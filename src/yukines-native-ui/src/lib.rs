@@ -202,7 +202,7 @@ pub enum DialogControlKind {
         colors: Box<[u32; 64]>,
     },
     KeyCapture {
-        text: String,
+        value: DialogValue,
     },
 }
 
@@ -365,9 +365,22 @@ impl DialogControlSpec {
 
     pub fn key_capture(id: u16, text: impl Into<String>) -> Self {
         let text = text.into();
-        let mut spec = Self::base(id, text.clone(), DialogControlKind::KeyCapture { text });
+        let mut spec = Self::base(
+            id,
+            text.clone(),
+            DialogControlKind::KeyCapture { value: DialogValue::Text(text) },
+        );
         spec.pref_w_dip = 120;
         spec
+    }
+
+    pub fn gamepad_capture(id: u16, button: i64) -> Self {
+        Self::base(
+            id,
+            String::new(),
+            DialogControlKind::KeyCapture { value: DialogValue::Int(button) },
+        )
+        .with_width(120)
     }
 }
 

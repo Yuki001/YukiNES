@@ -50,6 +50,22 @@ pub struct VideoLayout {
 }
 
 impl VideoLayout {
+    /// Unscaled visible frame dimensions after applying pixel aspect ratio and rotation.
+    pub fn display_size(
+        source_w: u32,
+        source_h: u32,
+        pixel_aspect: f64,
+        rotation_steps: u32,
+    ) -> (f64, f64) {
+        let width = f64::from(source_w.max(1)) * pixel_aspect;
+        let height = f64::from(source_h.max(1));
+        if rotation_steps & 1 != 0 {
+            (height, width)
+        } else {
+            (width, height)
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn compute(
         target_w: u32,
@@ -63,8 +79,6 @@ impl VideoLayout {
     ) -> Self {
         let tw = target_w.max(1) as i32;
         let th = target_h.max(1) as i32;
-        let sw = source_w.max(1) as f64;
-        let sh = source_h.max(1) as f64;
         let rot = rotation_steps & 3;
 
         let output_rect = if stretch {
@@ -75,11 +89,7 @@ impl VideoLayout {
                 h: th,
             }
         } else {
-            let (ew, eh) = if rot == 1 || rot == 3 {
-                (sh, sw * pixel_aspect)
-            } else {
-                (sw * pixel_aspect, sh)
-            };
+            let (ew, eh) = Self::display_size(source_w, source_h, pixel_aspect, rot);
             let ratio = (ew / eh).max(0.001);
             let dw = tw.min((th as f64 * ratio).round() as i32).max(1);
             let dh = th.min((tw as f64 / ratio).round() as i32).max(1);

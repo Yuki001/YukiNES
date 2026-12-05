@@ -14,8 +14,8 @@ use crate::layout::{compute_layout, scale_dip, LayoutNode, PlacedControl, RectI3
 use crate::win32::controls::{
     create_color_grid, create_key_capture, create_scroll_pane, ensure_custom_controls,
     grid_colors, grid_selected, install_focus_reveal, install_groupbox_background,
-    key_capture_text, set_content_height,
-    set_grid_colors, set_grid_selected, set_key_capture_text, set_scroll_offset, scroll_offset,
+    is_gamepad_capture_active, key_capture_value, set_content_height, set_grid_colors,
+    set_grid_selected, set_key_capture_value, set_scroll_offset, scroll_offset,
 };
 use crate::win32::{hwnd_from_isize, to_wide_null, window_dpi, window_rect_screen};
 use crate::{
@@ -709,6 +709,16 @@ impl PseudoModalDialog {
 
     pub fn control_hwnd(&self, id: u16) -> Option<isize> {
         self.entry(id).map(|c| c.hwnd as isize)
+    }
+
+    /// Returns the binding listening for a gamepad in this thread's focused control.
+    pub fn active_gamepad_capture(&self) -> Option<u16> {
+        let focus = unsafe { GetFocus() };
+        self.controls
+            .iter()
+            .find(|entry| entry.hwnd == focus && entry.tag == ControlTag::KeyCapture)
+            .filter(|entry| is_gamepad_capture_active(entry.hwnd))
+            .map(|entry| entry.id)
     }
 
     pub fn grid_colors(&self, id: u16) -> Option<[u32; 64]> {
@@ -1732,12 +1742,12 @@ fn create_control(
             );
             (hwnd, null_mut(), ControlTag::Grid)
         }
-        DialogControlKind::KeyCapture { text } => {
+        DialogControlKind::KeyCapture { value } => {
             let hwnd = create_key_capture(
                 parent,
                 ctrl.id,
                 rect,
-                text,
+                value.clone(),
                 dialog_id,
                 event_tx.clone(),
             );
@@ -1825,7 +1835,7 @@ fn read_entry_value(entry: &ControlEntry) -> Option<DialogValue> {
                 (sel >= 0).then_some(DialogValue::Index(sel as usize))
             }
             ControlTag::Grid => Some(DialogValue::Index(grid_selected(entry.hwnd))),
-            ControlTag::KeyCapture => Some(DialogValue::Text(key_capture_text(entry.hwnd))),
+            ControlTag::KeyCapture => key_capture_value(entry.hwnd),
             ControlTag::TrackBar => {
                 Some(DialogValue::Int(SendMessageW(entry.hwnd, TBM_GETPOS, 0, 0) as i64))
             }
@@ -1877,7 +1887,7 @@ fn write_control(entry: &ControlEntry, value: &DialogValue) {
                 SendMessageW(entry.hwnd, LB_SETCURSEL, value.as_index(), 0);
             }
             ControlTag::Grid => set_grid_selected(entry.hwnd, value.as_index()),
-            ControlTag::KeyCapture => set_key_capture_text(entry.hwnd, value.as_text()),
+            ControlTag::KeyCapture => set_key_capture_value(entry.hwnd, value),
             ControlTag::TrackBar => {
                 SendMessageW(entry.hwnd, TBM_SETPOS, 1, value.as_int() as isize);
                 if !entry.aux.is_null() {

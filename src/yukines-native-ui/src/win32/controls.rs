@@ -11,6 +11,7 @@
 
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+use crate::sdl_input::{gamepad_button_name, DEFAULT_GAMEPAD_BINDING, UNBOUND_GAMEPAD_BUTTON};
 use crate::win32::to_wide_null;
 use crate::{DialogValue, UiEvent};
 use std::ptr::null_mut;
@@ -30,14 +31,14 @@ use windows_sys::Win32::UI::Controls::{
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, SetFocus, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SHIFT, VK_UP,
+    GetFocus, GetKeyState, SetFocus, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClassNameW, GetClientRect, GetParent,
     GetNextDlgTabItem, GetScrollInfo, GetWindowLongPtrW, GetWindowRect, LoadCursorW, PostMessageW,
     RegisterClassExW, ScrollWindowEx, SendMessageW, SetWindowLongPtrW,
-    SetWindowTextW, ShowWindow, CREATESTRUCTW, GWL_STYLE, GWLP_USERDATA, IDC_ARROW,
+    SetWindowTextW, ShowWindow, BM_CLICK, CREATESTRUCTW, GWL_STYLE, GWLP_USERDATA, IDC_ARROW,
     SW_SHOW, WM_CLOSE, WM_COMMAND, WM_GETDLGCODE, WM_HSCROLL, WM_KEYDOWN, WM_KILLFOCUS,
     WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NOTIFY,
     WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT,
@@ -259,14 +260,17 @@ unsafe fn paint_key_capture(hwnd: HWND, hdc: HDC) {
     } else {
         SelectObject(hdc, (*state).font as *mut _)
     };
-    let label = if state.is_null() {
-        String::new()
-    } else if (*state).capturing {
-        "Press a key...".to_string()
-    } else {
-        (*state).text.clone()
+    let label = match state.as_ref() {
+        Some(state) => match (&state.value, state.capturing) {
+            (DialogValue::Int(_), true) => "Press a button...",
+            (_, true) => "Press a key...",
+            (DialogValue::Int(DEFAULT_GAMEPAD_BINDING), false) => "Default",
+            (DialogValue::Int(button), false) => gamepad_button_name(*button),
+            (value, false) => value.as_text(),
+        },
+        None => "",
     };
-    let wide = to_wide_null(&label);
+    let wide = to_wide_null(label);
     let mut text_rect = rect;
     DrawTextW(
         hdc,
@@ -460,7 +464,7 @@ pub fn set_grid_selected(hwnd: HWND, selected: usize) {
 // ---------------------------------------------------------------------------
 
 pub struct KeyCaptureState {
-    pub text: String,
+    pub value: DialogValue,
     pub capturing: bool,
     pub dialog_id: u32,
     pub control_id: u16,
@@ -531,7 +535,7 @@ unsafe extern "system" fn key_capture_wndproc(
             paint_key_capture(hwnd, wparam as HDC);
             0
         }
-        WM_LBUTTONDOWN => {
+        WM_LBUTTONDOWN | BM_CLICK => {
             let state = state();
             if !state.is_null() {
                 (*state).capturing = true;
@@ -567,19 +571,29 @@ unsafe extern "system" fn key_capture_wndproc(
                 InvalidateRect(hwnd, std::ptr::null(), 1);
                 return 0;
             }
-            let text = key_display_name(vk);
-            (*state).text = text.clone();
+            let gamepad = matches!((*state).value, DialogValue::Int(_));
+            let value = if gamepad {
+                if vk != VK_DELETE as u32 {
+                    return 0;
+                }
+                DialogValue::Int(UNBOUND_GAMEPAD_BUTTON)
+            } else {
+                DialogValue::Text(key_display_name(vk))
+            };
+            (*state).value = value.clone();
             (*state).capturing = false;
             InvalidateRect(hwnd, std::ptr::null(), 1);
             let _ = (*state).event_tx.send(UiEvent::DialogValueChanged {
                 dialog_id: (*state).dialog_id,
                 control_id: (*state).control_id,
-                value: DialogValue::Text(text),
+                value,
             });
             // Auto-advance to the next binding cell after a successful capture.
-            let next = GetNextDlgTabItem(GetParent(hwnd), hwnd, 0);
-            if !next.is_null() {
-                SetFocus(next);
+            if !gamepad {
+                let next = GetNextDlgTabItem(GetParent(hwnd), hwnd, 0);
+                if !next.is_null() {
+                    SetFocus(next);
+                }
             }
             0
         }
@@ -599,12 +613,12 @@ pub fn create_key_capture(
     parent: HWND,
     id: u16,
     rect: RECT,
-    text: &str,
+    value: DialogValue,
     dialog_id: u32,
     event_tx: Sender<UiEvent>,
 ) -> HWND {
     let state = Box::into_raw(Box::new(KeyCaptureState {
-        text: text.to_string(),
+        value,
         capturing: false,
         dialog_id,
         control_id: id,
@@ -634,21 +648,27 @@ pub fn create_key_capture(
     hwnd
 }
 
-pub fn key_capture_text(hwnd: HWND) -> String {
+pub fn key_capture_value(hwnd: HWND) -> Option<DialogValue> {
     let state = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const KeyCaptureState;
-    if state.is_null() {
-        return String::new();
-    }
-    unsafe { (*state).text.clone() }
+    unsafe { state.as_ref().map(|state| state.value.clone()) }
 }
 
-pub fn set_key_capture_text(hwnd: HWND, text: &str) {
+pub fn is_gamepad_capture_active(hwnd: HWND) -> bool {
+    let state = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const KeyCaptureState;
+    unsafe {
+        state.as_ref().is_some_and(|state| {
+            state.capturing && matches!(state.value, DialogValue::Int(_))
+        })
+    }
+}
+
+pub fn set_key_capture_value(hwnd: HWND, value: &DialogValue) {
     let state = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut KeyCaptureState;
     if state.is_null() {
         return;
     }
     unsafe {
-        (*state).text = text.to_string();
+        (*state).value = value.clone();
         (*state).capturing = false;
         InvalidateRect(hwnd, std::ptr::null(), 1);
     }

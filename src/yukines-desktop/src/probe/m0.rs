@@ -22,7 +22,7 @@ use yukines_native_ui::win32::{
     bring_to_front, capture_screen_rect_rgba, capture_window_rgba, capture_window_rgba_raw_alpha,
     client_rect_screen, comctl32_version, current_focus_hwnd, desktop_input_mode,
     dismiss_active_menu, find_window_by_title, is_per_monitor_v2_or_aware, place_window_below,
-    post_vk_to_window, send_mouse_click_screen, trigger_menu_bar_mnemonic,
+    post_vk_to_window, send_mouse_click_screen, trigger_menu_bar_mnemonic, window_rect_screen,
 };
 use yukines_native_ui::{
     pause_bits, DialogControlKind, DialogControlSpec, DialogLayoutSpec, DialogSpec, DialogTabSpec,
@@ -417,7 +417,7 @@ pub fn run_m0_probe(out_dir: &Path) -> Result<(), String> {
         .ok_or_else(|| "Gate 2 FAIL: File submenu handle missing".to_string())?;
     let menu_bar_cb = std::rc::Rc::clone(&menu_bar);
 
-    let _subclass = ParentSubclassGuard::install(
+    let subclass = ParentSubclassGuard::install(
         parent_hwnd,
         pause_wake.clone(),
         ui_tx.clone(),
@@ -430,9 +430,42 @@ pub fn run_m0_probe(out_dir: &Path) -> Result<(), String> {
         })),
     )?;
 
-    let normal_host = NormalHost::create(parent_hwnd, &menu_bar, ui_tx.clone())?;
+    let mut normal_host = NormalHost::create(parent_hwnd, &menu_bar, ui_tx.clone())?;
     let mut events = Vec::new();
     pump_for_ms(&sdl_app, &ui_rx, &mut events, 100);
+    for (pixel_aspect, expected_width) in [
+        (1.0, 512),
+        (5.0 / 4.0, 640),
+        (11.0 / 8.0, 704),
+        (8.0 / 7.0, 585),
+    ] {
+        let (display_w, display_h) = VideoLayout::display_size(256, 240, pixel_aspect, 0);
+        let ratio = display_w / display_h;
+        subclass.set_game_aspect(Some(ratio), normal_host.status_hwnd());
+        let game = normal_host
+            .resize_game_area(expected_width, 480)
+            .ok_or("Gate 2 FAIL: could not size normal window")?;
+        let (x, y, w, h) = window_rect_screen(parent_hwnd).ok_or("Gate 2 FAIL: no window bounds")?;
+        let proposal = RectI32 {
+            x,
+            y,
+            w: w + 150,
+            h: h + 10,
+        };
+        let adjusted = subclass.probe_bottom_right_sizing(proposal);
+        let adjusted_w = adjusted.w - (w - game.w);
+        let adjusted_h = adjusted.h - (h - game.h);
+        if (game.w, game.h) != (expected_width, 480)
+            || adjusted_w != (f64::from(adjusted_h) * ratio).round() as i32
+            || (adjusted.x, adjusted.y) != (x, y)
+        {
+            return Err(format!(
+                "Gate 2 FAIL: PAR {pixel_aspect}, game={game:?}, drag={adjusted_w}x{adjusted_h}"
+            ));
+        }
+    }
+    subclass.set_game_aspect(None, normal_host.status_hwnd());
+    logln!("[Gate 2 PASS] Preset and Win32 drag sizes keep the selected game area aspect ratio.");
     let (game_rect, sb_rect) = normal_host.verify_tiling()?;
 
     let mut active_surface: Option<ActiveSurface> = Some(present_hwnd_ctx.create_surface_for_hwnd(

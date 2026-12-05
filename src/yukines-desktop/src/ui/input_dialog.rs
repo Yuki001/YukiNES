@@ -1,10 +1,13 @@
 //! Input configuration dialog: Controller 1 / Controller 2 / Four Score /
-//! Shortcuts tabs with interactive key capture, gamepad identity info,
+//! Shortcuts tabs with interactive keyboard and gamepad capture,
 //! 1P/2P conflict detection and `Apply -> edit -> Cancel` rollback.
 
-use crate::config::Config;
+use crate::config::{Config, GamepadIdentity};
 use crate::ui::dialogs::{footer, SessionAction};
 use serde_json::{json, Map, Value};
+use yukines_native_ui::sdl_input::{
+    GamepadState, DEFAULT_GAMEPAD_BINDING, UNBOUND_GAMEPAD_BUTTON,
+};
 use yukines_native_ui::{DialogControlSpec, DialogLayoutSpec, DialogModel, DialogSpec, DialogTabSpec, DialogValue};
 
 pub const PAD_BUTTONS: [&str; 10] = [
@@ -59,10 +62,9 @@ pub mod ids {
     pub const DEFAULTS: u16 = 2065;
     pub const UNSET_ALL: u16 = 2066;
     pub const CONFLICT_HINT: u16 = 2067;
-    pub const JOY1_IDENTITY: u16 = 2068;
-    pub const JOY2_IDENTITY: u16 = 2069;
     pub const PAD3_ENABLED: u16 = 2070;
     pub const PAD4_ENABLED: u16 = 2071;
+    pub const GAMEPAD_BINDING_BASE: u16 = 2100;
 }
 
 const LABEL_BASE: u16 = 9200;
@@ -114,7 +116,7 @@ pub struct InputState {
     pub model: DialogModel,
     pub pads: [PadMap; 4],
     pub shortcuts: Vec<(String, String)>,
-    pub joystick_identity: [String; 2],
+    gamepads: [GamepadIdentity; 4],
     pub media: String,
 }
 
@@ -140,12 +142,16 @@ impl InputState {
                 )
             })
             .collect::<Vec<_>>();
-        let identities = config.decode::<[crate::config::GamepadIdentity; 4]>("SdlGamepads");
         let mut model = DialogModel::new();
         for (pad, map) in pads.iter().enumerate() {
             let base = pad_base(pad);
-            for index in 0..10 {
+            for (index, name) in PAD_BUTTONS.iter().enumerate() {
                 model.define_text(base + index as u16, map.get(index).to_string());
+                let binding = config.value("SdlGamepadBindings")[pad][name]
+                    .as_i64()
+                    .map(|button| button.max(UNBOUND_GAMEPAD_BUTTON))
+                    .unwrap_or(DEFAULT_GAMEPAD_BINDING);
+                model.define_int(gamepad_binding_id(pad, index), binding);
             }
         }
         for (index, (_, key)) in shortcuts.iter().enumerate() {
@@ -174,26 +180,12 @@ impl InputState {
         model.define_bool(ids::PAD3_ENABLED, config.int("ControllerMode", 0) == 2);
         model.define_bool(ids::PAD4_ENABLED, config.int("ControllerMode", 0) == 2);
 
-        let identity_text = |identity: &crate::config::GamepadIdentity| {
-            if identity.guid.is_empty() {
-                "Not claimed yet - press a gamepad button to claim this slot.".to_string()
-            } else {
-                format!(
-                    "{} | instance {} | order {} | {}",
-                    identity.guid, identity.instance, identity.order, identity.path
-                )
-            }
-        };
-
         Self {
             config: config.clone(),
             model,
             pads,
             shortcuts,
-            joystick_identity: [
-                identity_text(&identities[0]),
-                identity_text(&identities[1]),
-            ],
+            gamepads: config.decode("SdlGamepads"),
             media: media.into(),
         }
     }
@@ -227,20 +219,6 @@ impl InputState {
     }
 
     fn pad_page(&self, pad: usize) -> DialogLayoutSpec {
-        let base = pad_base(pad);
-        let mut rows = Vec::new();
-        for (index, label) in PAD_LABELS.iter().enumerate() {
-            let label_id = LABEL_BASE + (pad as u16) * 40 + index as u16;
-            let control = DialogControlSpec::key_capture(
-                base + index as u16,
-                self.model.text_at(base + index as u16),
-            );
-            rows.push(DialogLayoutSpec::row_w(
-                KEY_LABEL_DIP,
-                DialogControlSpec::label(label_id, *label),
-                control,
-            ));
-        }
         let mut option_rows = vec![
             DialogLayoutSpec::Control(DialogControlSpec::check(
                 ids::ENABLE_JOYSTICK1 + pad as u16,
@@ -259,8 +237,8 @@ impl InputState {
                 ),
             ),
             DialogLayoutSpec::Control(DialogControlSpec::label(
-                ids::JOY1_IDENTITY + pad as u16,
-                self.joystick_identity[pad.min(1)].clone(),
+                LABEL_BASE + 22 + pad as u16,
+                "Click a Gamepad cell, then press a button or move a stick. Delete clears it.",
             )),
             DialogLayoutSpec::hstack(
                 8,
@@ -278,7 +256,7 @@ impl InputState {
                 ],
             ),
         ];
-        option_rows.extend(rows);
+        option_rows.extend(self.binding_rows(pad));
         let column = DialogLayoutSpec::group(
             GROUP_BASE + pad as u16,
             format!("Controller {} bindings", pad + 1),
@@ -290,25 +268,13 @@ impl InputState {
     fn four_score_page(&self) -> DialogLayoutSpec {
         let mut rows = Vec::new();
         for pad in [2usize, 3] {
-            let base = pad_base(pad);
             let mut group_rows = vec![DialogLayoutSpec::Control(DialogControlSpec::check(
                 if pad == 2 { ids::PAD3_ENABLED } else { ids::PAD4_ENABLED },
                 format!("Controller {} is connected (Four Score)", pad + 1),
                 self.model
                     .bool_at(if pad == 2 { ids::PAD3_ENABLED } else { ids::PAD4_ENABLED }, false),
             ))];
-            for (index, label) in PAD_LABELS.iter().enumerate() {
-                let label_id = LABEL_BASE + 200 + (pad as u16) * 20 + index as u16;
-                let control = DialogControlSpec::key_capture(
-                    base + index as u16,
-                    self.model.text_at(base + index as u16),
-                );
-                group_rows.push(DialogLayoutSpec::row_w(
-                    KEY_LABEL_DIP,
-                    DialogControlSpec::label(label_id, *label),
-                    control,
-                ));
-            }
+            group_rows.extend(self.binding_rows(pad));
             rows.push(DialogLayoutSpec::group(
                 GROUP_BASE + 20 + pad as u16,
                 format!("Controller {} bindings", pad + 1),
@@ -316,6 +282,44 @@ impl InputState {
             ));
         }
         DialogLayoutSpec::scrollable(GROUP_BASE + 30, 430, DialogLayoutSpec::vstack(10, rows))
+    }
+
+    fn binding_rows(&self, pad: usize) -> Vec<DialogLayoutSpec> {
+        let label_base = LABEL_BASE + pad as u16 * 40;
+        let row = |label, keyboard, gamepad| {
+            DialogLayoutSpec::hstack(
+                8,
+                vec![
+                    DialogLayoutSpec::control(label),
+                    DialogLayoutSpec::control(keyboard),
+                    DialogLayoutSpec::control(gamepad),
+                ],
+            )
+        };
+        let mut rows = vec![row(
+            DialogControlSpec::label(label_base + 10, "NES input")
+                .fixed()
+                .with_width(KEY_LABEL_DIP),
+            DialogControlSpec::label(label_base + 11, "Keyboard")
+                .fixed()
+                .with_width(120),
+            DialogControlSpec::label(label_base + 12, "Gamepad"),
+        )];
+        for (index, label) in PAD_LABELS.iter().enumerate() {
+            let keyboard = pad_base(pad) + index as u16;
+            let gamepad = gamepad_binding_id(pad, index);
+            rows.push(row(
+                DialogControlSpec::label(label_base + index as u16, *label)
+                    .fixed()
+                    .with_width(KEY_LABEL_DIP),
+                DialogControlSpec::key_capture(keyboard, self.model.text_at(keyboard)),
+                DialogControlSpec::gamepad_capture(
+                    gamepad,
+                    self.model.int_at(gamepad, DEFAULT_GAMEPAD_BINDING),
+                ),
+            ));
+        }
+        rows
     }
 
     fn shortcuts_page(&self) -> DialogLayoutSpec {
@@ -416,6 +420,48 @@ impl InputState {
         Vec::new()
     }
 
+    pub fn bind_gamepad(&mut self, id: u16, pad: &GamepadState, devices: &[GamepadState]) {
+        if !(ids::GAMEPAD_BINDING_BASE..gamepad_binding_id(4, 0)).contains(&id)
+            || pad.pressed_bindings == 0
+        {
+            return;
+        }
+        let slot = usize::from(id - ids::GAMEPAD_BINDING_BASE) / PAD_BUTTONS.len();
+        let order = devices
+            .iter()
+            .take_while(|device| device.id != pad.id)
+            .filter(|device| device.guid == pad.guid)
+            .count();
+        for (index, identity) in self.gamepads.iter_mut().enumerate() {
+            if index != slot && identity.guid == pad.guid {
+                let same_device = if identity.path.is_empty() || pad.path.is_empty() {
+                    identity.instance == pad.id
+                } else {
+                    identity.path == pad.path
+                };
+                if same_device {
+                    *identity = GamepadIdentity::default();
+                }
+            }
+        }
+        self.gamepads[slot] = GamepadIdentity {
+            guid: pad.guid.clone(),
+            path: pad.path.clone(),
+            instance: pad.id,
+            order,
+        };
+        if let Some(&enable) = [ids::ENABLE_JOYSTICK1, ids::ENABLE_JOYSTICK2].get(slot) {
+            self.model.set_bool(enable, true);
+        }
+        self.model
+            .set_int(id, i64::from(pad.pressed_bindings.trailing_zeros()));
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.model.is_dirty()
+            || self.gamepads != self.config.decode::<[GamepadIdentity; 4]>("SdlGamepads")
+    }
+
     pub fn reset_defaults(&mut self) {
         for (pad, map) in self.pads.iter_mut().enumerate() {
             *map = PadMap::defaults(pad.min(1));
@@ -423,6 +469,8 @@ impl InputState {
             for index in 0..10 {
                 let value = map.get(index).to_string();
                 self.model.set_text(base + index as u16, value);
+                self.model
+                    .set_int(gamepad_binding_id(pad, index), DEFAULT_GAMEPAD_BINDING);
             }
         }
         for (index, (_, default)) in SHORTCUTS.iter().enumerate() {
@@ -436,6 +484,8 @@ impl InputState {
             for index in 0..10 {
                 self.pads[pad].set(index, "");
                 self.model.set_text(pad_base(pad) + index as u16, "");
+                self.model
+                    .set_int(gamepad_binding_id(pad, index), UNBOUND_GAMEPAD_BUTTON);
             }
         }
         for index in 0..SHORTCUTS.len() {
@@ -449,6 +499,21 @@ impl InputState {
         config.set("Pad2", self.pads[1].to_json());
         config.set("FourScorePad3", self.pads[2].to_json());
         config.set("FourScorePad4", self.pads[3].to_json());
+        let gamepad_bindings: [_; 4] = std::array::from_fn(|pad| {
+            PAD_BUTTONS
+                .iter()
+                .enumerate()
+                .filter_map(|(index, name)| {
+                    let button = self.model.int_at(
+                        gamepad_binding_id(pad, index),
+                        DEFAULT_GAMEPAD_BINDING,
+                    );
+                    (button != DEFAULT_GAMEPAD_BINDING).then(|| ((*name).to_owned(), json!(button)))
+                })
+                .collect::<Map<_, _>>()
+        });
+        config.set("SdlGamepadBindings", gamepad_bindings);
+        config.set("SdlGamepads", &self.gamepads);
         let mut shortcut_keys = Map::new();
         for (action, key) in &self.shortcuts {
             shortcut_keys.insert(action.clone(), json!(key));
@@ -488,8 +553,13 @@ impl InputState {
 
     pub fn cancel(&mut self) -> Vec<SessionAction> {
         self.model.rollback();
+        self.gamepads = self.config.decode("SdlGamepads");
         Vec::new()
     }
+}
+
+pub fn gamepad_binding_id(pad: usize, index: usize) -> u16 {
+    ids::GAMEPAD_BINDING_BASE + (pad * PAD_BUTTONS.len() + index) as u16
 }
 
 pub fn pad_base(pad: usize) -> u16 {

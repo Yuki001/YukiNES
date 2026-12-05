@@ -1,11 +1,9 @@
 use std::collections::HashSet;
 use yukines_bridge::FrameInput;
 use yukines_desktop::config::{Config, GamepadIdentity};
+use yukines_desktop::ui::input_dialog::PAD_BUTTONS;
 use yukines_native_ui::sdl_input::{key_modifier_group, winforms_key, GamepadState};
 
-const BUTTONS: [&str; 10] = [
-    "A", "B", "Select", "Start", "Up", "Down", "Left", "Right", "TurboA", "TurboB",
-];
 const DEFAULT_PADS: [[&str; 10]; 2] = [
     [
         "X", "Z", "Space", "Enter", "Up", "Down", "Left", "Right", "C", "V",
@@ -164,17 +162,17 @@ impl InputRouter {
             let bindings = cfg.value(name);
             if let Some(pad) = pads[i] {
                 state.pad[i] = pad.nes_buttons;
-                for (bit, button) in BUTTONS.into_iter().enumerate() {
+                for (bit, button) in PAD_BUTTONS.into_iter().enumerate() {
                     let binding = &cfg.value("SdlGamepadBindings")[i][button];
                     if let Some(sdl) = binding.as_i64() {
                         state.pad[i] &= !(1 << bit);
-                        if (0..32).contains(&sdl) && pad.sdl_buttons & (1 << sdl) != 0 {
+                        if (0..64).contains(&sdl) && pad.binding_inputs & (1 << sdl) != 0 {
                             state.pad[i] |= 1 << bit;
                         }
                     }
                 }
             }
-            for (bit, button) in BUTTONS.into_iter().enumerate() {
+            for (bit, button) in PAD_BUTTONS.into_iter().enumerate() {
                 let key = if bindings.is_object() {
                     key_value(&bindings[button])
                 } else {

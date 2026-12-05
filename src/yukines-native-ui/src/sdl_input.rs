@@ -1,4 +1,5 @@
 use sdl3_sys::gamepad::*;
+use sdl3_sys::hints::{SDL_SetHint, SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS};
 use sdl3_sys::init::{SDL_InitSubSystem, SDL_QuitSubSystem, SDL_INIT_GAMEPAD};
 use sdl3_sys::joystick::SDL_JoystickID;
 use sdl3_sys::keycode::SDL_Keycode as Key;
@@ -132,6 +133,75 @@ pub struct GamepadState {
     /// A, B, Select, Start, Up, Down, Left, Right, TurboA, TurboB.
     pub nes_buttons: u16,
     pub sdl_buttons: u32,
+    pub binding_inputs: u64,
+    pub pressed_bindings: u64,
+}
+
+const STANDARD_BUTTONS: [SDL_GamepadButton; 10] = [
+    SDL_GamepadButton::EAST,
+    SDL_GamepadButton::SOUTH,
+    SDL_GamepadButton::BACK,
+    SDL_GamepadButton::START,
+    SDL_GamepadButton::DPAD_UP,
+    SDL_GamepadButton::DPAD_DOWN,
+    SDL_GamepadButton::DPAD_LEFT,
+    SDL_GamepadButton::DPAD_RIGHT,
+    SDL_GamepadButton::NORTH,
+    SDL_GamepadButton::WEST,
+];
+
+pub const DEFAULT_GAMEPAD_BINDING: i64 = -2;
+pub const UNBOUND_GAMEPAD_BUTTON: i64 = -1;
+
+// SDL button bindings retain their existing indices. Use the upper bits for axes.
+const FIRST_AXIS_BINDING: i64 = 32;
+const AXIS_BINDING_NAMES: [&str; 10] = [
+    "Left Stick Up",
+    "Left Stick Down",
+    "Left Stick Left",
+    "Left Stick Right",
+    "Right Stick Up",
+    "Right Stick Down",
+    "Right Stick Left",
+    "Right Stick Right",
+    "L2 / LT",
+    "R2 / RT",
+];
+
+pub fn gamepad_button_name(button: i64) -> &'static str {
+    use SDL_GamepadButton as Button;
+    if (FIRST_AXIS_BINDING..FIRST_AXIS_BINDING + AXIS_BINDING_NAMES.len() as i64).contains(&button) {
+        return AXIS_BINDING_NAMES[(button - FIRST_AXIS_BINDING) as usize];
+    }
+    match i32::try_from(button).map(Button) {
+        Ok(Button::SOUTH) => "South",
+        Ok(Button::EAST) => "East",
+        Ok(Button::WEST) => "West",
+        Ok(Button::NORTH) => "North",
+        Ok(Button::BACK) => "Back",
+        Ok(Button::GUIDE) => "Guide",
+        Ok(Button::START) => "Start",
+        Ok(Button::LEFT_STICK) => "L3",
+        Ok(Button::RIGHT_STICK) => "R3",
+        Ok(Button::LEFT_SHOULDER) => "L1 / LB",
+        Ok(Button::RIGHT_SHOULDER) => "R1 / RB",
+        Ok(Button::DPAD_UP) => "D-Pad Up",
+        Ok(Button::DPAD_DOWN) => "D-Pad Down",
+        Ok(Button::DPAD_LEFT) => "D-Pad Left",
+        Ok(Button::DPAD_RIGHT) => "D-Pad Right",
+        Ok(Button::MISC1) => "Extra 1",
+        Ok(Button::RIGHT_PADDLE1) => "Right Paddle 1",
+        Ok(Button::LEFT_PADDLE1) => "Left Paddle 1",
+        Ok(Button::RIGHT_PADDLE2) => "Right Paddle 2",
+        Ok(Button::LEFT_PADDLE2) => "Left Paddle 2",
+        Ok(Button::TOUCHPAD) => "Touchpad",
+        Ok(Button::MISC2) => "Extra 2",
+        Ok(Button::MISC3) => "Extra 3",
+        Ok(Button::MISC4) => "Extra 4",
+        Ok(Button::MISC5) => "Extra 5",
+        Ok(Button::MISC6) => "Extra 6",
+        _ => "None",
+    }
 }
 
 pub struct Gamepads(BTreeMap<u32, Pad>);
@@ -140,10 +210,14 @@ struct Pad {
     handle: NonNull<SDL_Gamepad>,
     guid: String,
     path: String,
+    previous_bindings: u64,
 }
 
 impl Gamepads {
     pub fn open() -> Result<Self, String> {
+        // The Win32 settings dialog and skin host can take focus from the SDL
+        // window. The frontend checks focus when it consumes gamepad input.
+        unsafe { SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, c"1".as_ptr()) };
         if !unsafe { SDL_InitSubSystem(SDL_INIT_GAMEPAD) } {
             return Err("SDL gamepad initialization failed".into());
         }
@@ -167,7 +241,7 @@ impl Gamepads {
                 SDL_free(ids.cast());
             }
             self.0
-                .iter()
+                .iter_mut()
                 .map(|(&id, pad)| pad.sample(id, dead_zone))
                 .collect()
         }
@@ -197,10 +271,15 @@ impl Pad {
         } else {
             CStr::from_ptr(path).to_string_lossy().into_owned()
         };
-        Some(Self { handle, guid, path })
+        Some(Self {
+            handle,
+            guid,
+            path,
+            previous_bindings: 0,
+        })
     }
 
-    unsafe fn sample(&self, id: u32, dead_zone: f64) -> GamepadState {
+    unsafe fn sample(&mut self, id: u32, dead_zone: f64) -> GamepadState {
         use SDL_GamepadButton as Button;
         let handle = self.handle.as_ptr();
         let mut buttons = 0;
@@ -209,37 +288,39 @@ impl Pad {
                 buttons |= 1u32 << i;
             }
         }
-        let standard = [
-            Button::EAST,
-            Button::SOUTH,
-            Button::BACK,
-            Button::START,
-            Button::DPAD_UP,
-            Button::DPAD_DOWN,
-            Button::DPAD_LEFT,
-            Button::DPAD_RIGHT,
-            Button::NORTH,
-            Button::WEST,
-        ];
         let mut nes_buttons = 0;
-        for (i, button) in standard.into_iter().enumerate() {
+        for (i, button) in STANDARD_BUTTONS.into_iter().enumerate() {
             if buttons & (1 << button.0) != 0 {
                 nes_buttons |= 1 << i;
             }
         }
-        let x = SDL_GetGamepadAxis(handle, SDL_GamepadAxis::LEFTX);
-        let y = SDL_GetGamepadAxis(handle, SDL_GamepadAxis::LEFTY);
         let cutoff = (dead_zone.clamp(0.0, 0.9) * 32767.0) as i16;
-        nes_buttons |= u16::from(y < -cutoff) << 4
-            | u16::from(y > cutoff) << 5
-            | u16::from(x < -cutoff) << 6
-            | u16::from(x > cutoff) << 7;
+        use SDL_GamepadAxis as Axis;
+        let stick_directions = |x, y| {
+            let x = SDL_GetGamepadAxis(handle, x);
+            let y = SDL_GetGamepadAxis(handle, y);
+            u64::from(y < -cutoff)
+                | u64::from(y > cutoff) << 1
+                | u64::from(x < -cutoff) << 2
+                | u64::from(x > cutoff) << 3
+        };
+        let left_stick = stick_directions(Axis::LEFTX, Axis::LEFTY);
+        let right_stick = stick_directions(Axis::RIGHTX, Axis::RIGHTY);
+        let left_trigger = u64::from(SDL_GetGamepadAxis(handle, Axis::LEFT_TRIGGER) > cutoff);
+        let right_trigger = u64::from(SDL_GetGamepadAxis(handle, Axis::RIGHT_TRIGGER) > cutoff);
+        nes_buttons |= (left_stick as u16) << 4;
+        let axes = left_stick | right_stick << 4 | left_trigger << 8 | right_trigger << 9;
+        let binding_inputs = u64::from(buttons) | axes << FIRST_AXIS_BINDING;
+        let pressed_bindings =
+            binding_inputs & !std::mem::replace(&mut self.previous_bindings, binding_inputs);
         GamepadState {
             id,
             guid: self.guid.clone(),
             path: self.path.clone(),
             nes_buttons,
             sdl_buttons: buttons,
+            binding_inputs,
+            pressed_bindings,
         }
     }
 }

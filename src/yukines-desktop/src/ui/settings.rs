@@ -1746,6 +1746,29 @@ impl SettingsState {
         Vec::new()
     }
 
+    /// Carries a nested Input Settings commit into this dialog's baseline.
+    pub fn adopt_input_config(&mut self, config: &Config) {
+        for (key, id) in [
+            ("AllowOppositeDirections", ids::ALLOW_OPPOSITE),
+            ("EnableJoystick", ids::ENABLE_JOYSTICK),
+            ("EnableJoystick2", ids::ENABLE_JOYSTICK2),
+        ] {
+            if self.config.flag(key, false) != config.flag(key, false) {
+                self.model.define_bool(id, config.flag(key, false));
+            }
+        }
+        if self.config.int("TurboPeriodFrames", 4) != config.int("TurboPeriodFrames", 4) {
+            self.model.define_int(ids::TURBO_PERIOD, i64::from(config.int("TurboPeriodFrames", 4)));
+        }
+        if self.config.number("JoystickDeadZone", 0.35) != config.number("JoystickDeadZone", 0.35) {
+            self.model.define_int(
+                ids::DEAD_ZONE,
+                (config.number("JoystickDeadZone", 0.35) * 100.0).round() as i64,
+            );
+        }
+        self.config = config.clone();
+    }
+
     /// Commits the edited model into the configuration (and marks it applied).
     pub fn apply(&mut self) -> Result<Vec<SessionAction>, String> {
         let m = &self.model;

@@ -23,6 +23,7 @@ pub struct DesktopView {
     params: DisplayParams,
     crop: (u32, u32),
     source_size: (u32, u32),
+    display_size: (f64, f64),
     config: Config,
     stretch: bool,
     last_revision: Option<u64>,
@@ -49,6 +50,7 @@ impl DesktopView {
             params: DisplayParams::default(),
             crop: (0, 0),
             source_size: NES_SIZE,
+            display_size: (f64::from(NES_SIZE.0), f64::from(NES_SIZE.1)),
             config: Config::default(),
             stretch: false,
             last_revision: None,
@@ -329,6 +331,7 @@ impl DesktopView {
             n @ 0..=3 => n as u32,
             _ => 0,
         };
+        self.display_size = VideoLayout::display_size(crop.width, crop.height, aspect, rotation);
         self.layout = VideoLayout::compute(
             width,
             height,
@@ -368,6 +371,10 @@ impl DesktopView {
         (self.layout.target_w, self.layout.target_h)
     }
 
+    pub fn display_size(&self) -> (f64, f64) {
+        self.display_size
+    }
+
     pub fn present_mode(&self) -> Option<wgpu::PresentMode> {
         self.surface.as_ref().map(|surface| surface.present_mode)
     }
@@ -381,7 +388,8 @@ impl DesktopView {
         })
     }
 
-    pub fn present(&mut self, worker: &SessionWorker, repeat: bool) -> Result<(), String> {
+    /// Returns whether the visible frame geometry changed.
+    pub fn present(&mut self, worker: &SessionWorker, repeat: bool) -> Result<bool, String> {
         let (revision, frame) = {
             let published = worker.published.lock().expect("published frame poisoned");
             (
@@ -389,18 +397,17 @@ impl DesktopView {
                 (Some(published.revision) != self.last_revision).then(|| published.frame.clone()),
             )
         };
-        if let Some(frame) = &frame {
-            if self.source_size != frame.size {
-                self.source_size = frame.size;
-                self.update_layout();
-            }
+        let previous_size = self.display_size;
+        if let Some(frame) = frame.as_ref().filter(|frame| self.source_size != frame.size) {
+            self.source_size = frame.size;
+            self.update_layout();
         }
         if (repeat || frame.is_some())
             && self.render(frame.as_ref().map(|frame| (frame.size, &*frame.pixels)))?
         {
             self.last_revision = Some(revision);
         }
-        Ok(())
+        Ok(self.display_size != previous_size)
     }
 
     /// Renders an explicit standard-size probe frame without the emulation thread.

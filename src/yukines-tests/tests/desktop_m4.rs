@@ -19,6 +19,7 @@ use yukines_desktop::ui::stereo_dialog::{self, StereoState, CHANNEL_BASE, CHANNE
 use yukines_desktop::native_ui::layout::{
     compute_layout, LayoutNode, RectI32,
 };
+use yukines_desktop::native_ui::sdl_input::{GamepadState, DEFAULT_GAMEPAD_BINDING};
 use yukines_desktop::native_ui::{DialogModel, DialogValue};
 
 const DPIS: [u32; 3] = [96, 144, 192];
@@ -169,7 +170,7 @@ fn input_dialog_tabs_capture_and_rollback() {
             assert!(tab.ok(), "input tab {} at {dpi}: {:?}", tab.tab, tab.problems);
         }
     }
-    assert_eq!(state.model.len(), 4 * PAD_BUTTONS.len() + 13 + 7);
+    assert_eq!(state.model.len(), 8 * PAD_BUTTONS.len() + 13 + 7);
 
     // Key capture writes through the model and then into Pad1.
     let first = input_dialog::ids::PAD1_KEY_BASE;
@@ -198,6 +199,50 @@ fn input_dialog_tabs_capture_and_rollback() {
     assert_eq!(state.pads[0].get(0), "X");
     state.unset_all();
     assert!(state.pads[0].get(0).is_empty());
+}
+
+#[test]
+fn gamepad_capture_persists_through_input_and_parent_settings() {
+    let dir = temp_dir("input-gamepad");
+    let config = Config::default();
+    let mut settings = SettingsState::new_with_devices(&config, false, None, dir, Vec::new());
+    settings.apply_value(settings::ids::PAUSE_BACKGROUND, DialogValue::Bool(true));
+    let mut input = InputState::new(&config, "sample.nes");
+    let pad = GamepadState {
+        id: 8,
+        guid: "dualshock".into(),
+        path: "usb-pad".into(),
+        nes_buttons: 0x10,
+        sdl_buttons: 0,
+        binding_inputs: 1 << 32,
+        pressed_bindings: 1 << 32,
+    };
+    let binding = input_dialog::gamepad_binding_id(0, 0);
+    input.bind_gamepad(binding, &pad, std::slice::from_ref(&pad));
+    assert!(input.is_dirty());
+    input.apply().expect("apply gamepad binding");
+    assert_eq!(input.config.value("SdlGamepadBindings")[0]["A"], 32);
+    assert_eq!(input.config.value("SdlGamepads")[0]["Instance"], pad.id);
+    assert!(input.config.flag("EnableJoystick", false));
+    assert_eq!(input.config.value("Pad1")["A"], "X");
+
+    input.apply_value(binding, DialogValue::Int(-1));
+    input.cancel();
+    assert!(!input.is_dirty());
+    assert_eq!(input.model.int_at(binding, DEFAULT_GAMEPAD_BINDING), 32);
+
+    settings.adopt_input_config(&input.config);
+    settings.apply().expect("apply parent settings");
+    assert!(settings.config.flag("EnableJoystick", false));
+    assert!(settings.config.flag("PauseInBackground", false));
+    assert_eq!(settings.config.value("SdlGamepadBindings")[0]["A"], 32);
+    assert_eq!(settings.config.value("SdlGamepads")[0]["Instance"], pad.id);
+
+    let mut input = InputState::new(&settings.config, "sample.nes");
+    assert_eq!(input.model.int_at(binding, DEFAULT_GAMEPAD_BINDING), 32);
+    input.reset_defaults();
+    input.apply().expect("restore standard gamepad mapping");
+    assert!(input.config.value("SdlGamepadBindings")[0]["A"].is_null());
 }
 
 // ---------------------------------------------------------------------------

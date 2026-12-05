@@ -16,14 +16,14 @@ use yukines_desktop::skin::manager;
 use yukines_desktop::ui::cheats_dialog::{CheatEditState, CheatsState};
 use yukines_desktop::ui::dialogs::SessionAction;
 use yukines_desktop::ui::header_dialog::HeaderState;
-use yukines_desktop::ui::input_dialog::InputState;
+use yukines_desktop::ui::input_dialog::{self, InputState};
 use yukines_desktop::ui::log_dialog::{LogState, NsfState};
 use yukines_desktop::ui::menus::{self, ids, MenuSnapshot, SkinEntry};
 use yukines_desktop::ui::palette_dialog::PaletteState;
 use yukines_desktop::ui::settings::{self, SettingsState};
 use yukines_desktop::ui::stereo_dialog::StereoState;
 use yukines_native_ui::sdl_host::{SdlApp, SdlWindow, SdlWindowOptions};
-use yukines_native_ui::sdl_input::Gamepads;
+use yukines_native_ui::sdl_input::{GamepadState, Gamepads};
 use yukines_native_ui::win32::dialog::{DialogOptions, PseudoModalDialog};
 use yukines_native_ui::win32::menu::{show_popup_menu, MenuBarHost};
 use yukines_native_ui::win32::platform::{
@@ -105,6 +105,7 @@ struct Desktop {
     cached_slots_used: [bool; 10],
     menu_dirty: bool,
     last_snapshot_refresh: Instant,
+    parent_subclass: ParentSubclassGuard,
 }
 
 /// One open native business window plus its declarative view-model.
@@ -155,6 +156,13 @@ impl BusinessWindow {
             Self::Header(state) => &state.model,
             Self::Log(state) => &state.model,
             Self::Nsf(state) => &state.model,
+        }
+    }
+
+    fn is_dirty(&self) -> bool {
+        match self {
+            Self::Input(state) => state.is_dirty(),
+            _ => self.model().is_dirty(),
         }
     }
 
@@ -266,7 +274,7 @@ pub fn run(start: Startup) -> Result<(), String> {
     let menu = MenuBarHost::build(&menus::build_menu(&menu_snapshot, false))?;
     let callback_handle = menu.handle();
     let callback_snapshot = Arc::clone(&snapshot);
-    let _subclass = ParentSubclassGuard::install(
+    let parent_subclass = ParentSubclassGuard::install(
         hwnd,
         pause.clone(),
         tx.clone(),
@@ -326,6 +334,7 @@ pub fn run(start: Startup) -> Result<(), String> {
         cached_slots_used: [false; 10],
         menu_dirty: true,
         last_snapshot_refresh: Instant::now(),
+        parent_subclass,
     };
     app.show_normal()?;
     if let Some(issue) = app.store.issue() {
@@ -398,6 +407,7 @@ pub fn run(start: Startup) -> Result<(), String> {
         let pads = gamepads.as_mut().map_or_else(Vec::new, |devices| {
             devices.sample(app.store.values.number("JoystickDeadZone", 0.35))
         });
+        app.capture_gamepad(&pads);
         let (pads, changed) = claim_gamepads(&mut app.store.values, &pads);
         if changed {
             app.save_preferences();
@@ -442,7 +452,12 @@ pub fn run(start: Startup) -> Result<(), String> {
         if let Err(error) = app.update_overlay() {
             app.status = error;
         }
-        if let Err(error) = app.view.present(&app.worker, false) {
+        if let Err(error) = app.view.present(&app.worker, false).and_then(|changed| {
+            if changed {
+                app.resize_normal_client(None)?;
+            }
+            Ok(())
+        }) {
             app.status = error;
         }
         app.update_status();
@@ -603,6 +618,37 @@ impl Desktop {
     fn window_mut(&mut self, id: u32) -> Option<&mut OpenWindow> {
         let index = self.window_index(id)?;
         self.dialogs.get_mut(index)
+    }
+
+    fn capture_gamepad(&mut self, devices: &[GamepadState]) {
+        let Some(pad) = devices.iter().find(|pad| pad.pressed_bindings != 0) else {
+            return;
+        };
+        for window in self.dialogs.iter_mut().rev() {
+            let (BusinessWindow::Input(state), Some(native)) = (&mut window.window, &window.native)
+            else {
+                continue;
+            };
+            if !has_foreground(native.hwnd()) {
+                continue;
+            }
+            if let Some(control) = native.active_gamepad_capture() {
+                state.bind_gamepad(control, pad, devices);
+                native.write_values(&state.model);
+                native.set_apply_enabled(state.is_dirty());
+                break;
+            }
+        }
+    }
+
+    fn sync_parent_input(&mut self, parent: Option<u32>) -> Result<(), String> {
+        if let Some(index) = parent.and_then(|id| self.window_index(id)) {
+            if let BusinessWindow::Settings(state) = &mut self.dialogs[index].window {
+                state.adopt_input_config(&self.store.values);
+                self.sync_native(self.dialogs[index].id)?;
+            }
+        }
+        Ok(())
     }
 
     /// Opens a business window. `parent` is the id of the dialog that owns it.
@@ -847,7 +893,7 @@ impl Desktop {
             return Ok(());
         };
         let actions = self.dialogs[index].window.apply_value(control, value);
-        let dirty = self.dialogs[index].window.model().is_dirty();
+        let dirty = self.dialogs[index].window.is_dirty();
         // Dialogs whose edits derive other control values (palette swatch ->
         // RGB sliders, stereo preset -> per-channel tracks) re-push the model.
         let derived = matches!(
@@ -900,11 +946,17 @@ impl Desktop {
                 self.store.values = config.clone();
                 self.save_preferences();
             }
+            if name == "InputConfig" {
+                self.sync_parent_input(self.window_of(dialog_id).and_then(|window| window.parent))?;
+            }
             self.sync_native(dialog_id)?;
             self.run_actions(actions)?;
             return Ok(());
         }
         match (name, control) {
+            ("InputConfig", input_dialog::ids::DEFAULTS | input_dialog::ids::UNSET_ALL) => {
+                self.set_dialog_value(dialog_id, control, DialogValue::Bool(true));
+            }
             ("Settings", settings::ids::RECENT_CLEAR) => {
                 self.store.values.set("RecentRoms", Vec::<String>::new());
                 self.save_preferences();
@@ -1204,7 +1256,7 @@ impl Desktop {
             return;
         };
         let actions = self.dialogs[index].window.apply_value(control, value);
-        let dirty = self.dialogs[index].window.model().is_dirty();
+        let dirty = self.dialogs[index].window.is_dirty();
         if let Some(native) = &self.dialogs[index].native {
             native.set_apply_enabled(dirty);
             native.write_values(self.dialogs[index].window.model());
@@ -1235,7 +1287,7 @@ impl Desktop {
         let Some(index) = self.window_index(dialog_id) else {
             return Ok(());
         };
-        let dirty = self.dialogs[index].window.model().is_dirty();
+        let dirty = self.dialogs[index].window.is_dirty();
         if let Some(native) = &self.dialogs[index].native {
             native.write_values(self.dialogs[index].window.model());
             native.set_apply_enabled(dirty);
@@ -1305,6 +1357,9 @@ impl Desktop {
         if let Some(config) = window.window.config() {
             self.store.values = config.clone();
             self.save_preferences();
+        }
+        if accepted && matches!(window.window, BusinessWindow::Input(_)) {
+            self.sync_parent_input(window.parent)?;
         }
         if let Some(cheat) = cheat {
             if let Some(parent_id) = window.parent {
@@ -1960,7 +2015,9 @@ impl Desktop {
             .skin
             .as_ref()
             .is_some_and(|s| s.definition.viewport.fit == "stretch");
-        if let Err(error) = self.view.settings(&config, stretch) {
+        let settings = self.view.settings(&config, stretch);
+        let resize = self.resize_normal_client(None);
+        if let Err(error) = settings.and(resize) {
             self.status = error;
         }
     }
@@ -2019,6 +2076,8 @@ impl Desktop {
     }
 
     fn show_normal(&mut self) -> Result<(), String> {
+        let _ = self.sdl_window.set_fullscreen(false);
+        self.normal.set_fullscreen(false, &self.menu);
         let (rect, _) = self.normal.sync_layout();
         self.view.normal(
             self.normal.game_hwnd(),
@@ -2028,9 +2087,7 @@ impl Desktop {
         )?;
         self.skin = None;
         self.fullscreen = false;
-        let _ = self.sdl_window.set_fullscreen(false);
         self.sdl_window.show();
-        self.normal.set_fullscreen(false, &self.menu);
         self.apply_video();
         Ok(())
     }
@@ -2040,8 +2097,8 @@ impl Desktop {
             self.apply_skin_visuals()
         } else {
             self.apply_video();
-            self.resize_normal_client();
-            Ok(())
+            let scale = self.store.values.int("Scale", 3).clamp(1, 6);
+            self.resize_normal_client(Some(scale))
         }
     }
 
@@ -2075,20 +2132,30 @@ impl Desktop {
         Ok(())
     }
 
-    fn resize_normal_client(&mut self) {
-        if self.skin.is_some() || self.fullscreen {
-            return;
+    fn resize_normal_client(&mut self, scale: Option<i32>) -> Result<(), String> {
+        let (frame_w, frame_h) = self.view.display_size();
+        let aspect = frame_w / frame_h;
+        let windowed = self.skin.is_none() && !self.fullscreen;
+        self.parent_subclass
+            .set_game_aspect(windowed.then_some(aspect), self.normal.status_hwnd());
+        if !windowed {
+            return Ok(());
         }
-        let cfg = self.effective(self.media().path.as_deref());
-        let scale = cfg.int("Scale", 3).clamp(1, 6);
-        let (w, h) = (256 * scale, 240 * scale);
-        self.sdl_window.set_size(w, h + 90);
-        let (rect, _) = self.normal.sync_layout();
-        let _ = self.view.resize(
-            rect.w as u32,
-            rect.h as u32,
-            cfg.flag("VideoVSync", false),
-        );
+        let (current_w, current_h) = self.view.target_size();
+        let height = scale.map_or(current_h, |scale| {
+            (frame_h * f64::from(scale)).round() as u32
+        });
+        let width = (f64::from(height) * aspect).round().max(1.0) as u32;
+        if width != current_w || height != current_h {
+            if let Some(rect) = self.normal.resize_game_area(width as i32, height as i32) {
+                self.view.resize(
+                    rect.w as u32,
+                    rect.h as u32,
+                    self.store.values.flag("VideoVSync", false),
+                )?;
+            }
+        }
+        Ok(())
     }
 
     fn toggle_fullscreen(&mut self) -> Result<(), String> {

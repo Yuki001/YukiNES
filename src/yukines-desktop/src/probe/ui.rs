@@ -5,6 +5,7 @@
 //! platform-independent layout engine *and* the real GDI text extents, and the
 //! window checks drive live pseudo-modal windows through the single message pump.
 
+use crate::input::{claim_gamepads, InputRouter};
 use crate::probe::save_rgba_png;
 use yukines_desktop::config::Config;
 use yukines_desktop::ui::cheats_dialog::{
@@ -22,6 +23,7 @@ use yukines_desktop::ui::stereo_dialog::{self, StereoState, CHANNEL_BASE, CHANNE
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use yukines_bridge::tools::{palette_preset, Cheat, GameGenie, ProActionRocky};
+use yukines_desktop::native_ui::sdl_input::GamepadState;
 use yukines_desktop::native_ui::win32::dialog::{DialogOptions, PseudoModalDialog};
 use yukines_desktop::native_ui::win32::{
     activate_window, bring_to_front, capture_dialog_dwm_rgba, capture_dialog_gdi_rgba,
@@ -214,7 +216,7 @@ fn business_checks(report: &mut Report, work: &Path) {
     );
     report.check(
         "input.four_score_bindings",
-        input.model.len() == 4 * PAD_BUTTONS.len() + 13 + 7,
+        input.model.len() == 8 * PAD_BUTTONS.len() + 13 + 7,
         format!("{} values", input.model.len()),
     );
 
@@ -934,8 +936,44 @@ fn window_checks(report: &mut Report, out_dir: &Path, work: &Path) {
             );
             report.check(
                 "window.inputconfig.read_values",
-                values.len() >= 4 * PAD_BUTTONS.len(),
+                values.len() >= 8 * PAD_BUTTONS.len(),
                 format!("only {} values read back", values.len()),
+            );
+            let control = input_dialog::gamepad_binding_id(0, 0);
+            dialog.click_control(control);
+            let active = dialog.active_gamepad_capture();
+            report.check(
+                "window.inputconfig.gamepad_capture_armed",
+                active == Some(control),
+                format!("active capture {active:?}, focused window {}", focus_hwnd()),
+            );
+            let mut input = InputState::new(&Config::default(), "probe.nes");
+            let devices = [GamepadState {
+                id: 7,
+                guid: "probe-gamepad".into(),
+                path: "probe-device".into(),
+                nes_buttons: 1 << 4,
+                sdl_buttons: 0,
+                binding_inputs: 1 << 32,
+                pressed_bindings: 1 << 32,
+            }];
+            if let Some(active) = active {
+                input.bind_gamepad(active, &devices[0], &devices);
+                dialog.write_values(&input.model);
+                let _ = input.apply();
+            }
+            let (pads, _) = claim_gamepads(&mut input.config, &devices);
+            let (live, _) = InputRouter::default().update(&input.config, pads, true);
+            let native_binding = dialog
+                .read_values()
+                .into_iter()
+                .find(|(id, _)| *id == control);
+            report.check(
+                "window.inputconfig.gamepad_capture_routes_input",
+                native_binding == Some((control, DialogValue::Int(32)))
+                    && dialog.active_gamepad_capture().is_none()
+                    && live.pad[0] == 0x11,
+                format!("binding={native_binding:?}, pad={:#x}", live.pad[0]),
             );
         }
         if name == &"Settings" {
