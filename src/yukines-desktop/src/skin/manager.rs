@@ -103,7 +103,8 @@ pub fn canvas_plan(
 }
 
 /// Global defaults overlaid with per-game settings, then per-skin overrides, then the skin's
-/// fixed aspect ratio. Never mutates the stored configuration.
+/// fixed aspect ratio. A skin without a scale override uses the scale in its definition.
+/// Never mutates the stored configuration.
 pub fn resolve(cfg: &Config, rom: Option<&Path>, skin: Option<(&str, Option<i32>)>) -> Config {
     cfg.effective(rom, skin)
 }

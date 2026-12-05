@@ -1684,16 +1684,11 @@ impl Desktop {
             }
             ids::SCALE_ITEM..=ids::SCALE_ITEM_END => {
                 let scale = i32::from(id - ids::SCALE_ITEM) + 1;
-                if let Some(skin) = &self.skin {
-                    let _ = skin;
-                    if let Some(id) = self.skin_id() {
-                        manager::set_skin_override(&mut self.store.values, &id, "Scale", scale as f64);
-                    }
-                } else {
-                    self.store.values.set("Scale", scale);
-                }
+                self.store.values.set("Scale", scale);
                 self.save_preferences();
-                self.apply_skin_or_normal()?;
+                if self.skin.is_none() {
+                    self.apply_skin_or_normal()?;
+                }
             }
             ids::FULLSCREEN => self.toggle_fullscreen()?,
             ids::FILTER_ITEM..=ids::FILTER_ITEM_END => {
@@ -2345,6 +2340,12 @@ impl Desktop {
             &self.cached_skins,
             &self.cached_shaders,
         );
+        if self.skin.is_some() {
+            snapshot.shader = self
+                .effective(media.path.as_deref())
+                .text("PresentationShader", "display.wgsl")
+                .to_owned();
+        }
         snapshot.recent = cfg.recent();
         snapshot.has_media = media.path.is_some();
         snapshot.patched = media.patched;

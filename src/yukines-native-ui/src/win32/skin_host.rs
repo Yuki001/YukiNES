@@ -1,4 +1,4 @@
-use crate::win32::{to_wide_null, window_dpi};
+use crate::win32::{set_window_rect_screen, to_wide_null, window_dpi, window_rect_screen};
 use crate::{RectI32, SkinGeometrySpec, SkinHitResult, SkinHostMode, UiEvent};
 use std::ptr::null_mut;
 use std::sync::mpsc::Sender;
@@ -11,19 +11,23 @@ use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, RDH_RECTANGLES,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, ReleaseCapture, SetCapture, VK_ESCAPE,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BeginDeferWindowPos, CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyWindow,
     DispatchMessageW, EndDeferWindowPos, GetMessageW, GetWindowLongPtrW, GetWindowRect,
-    LoadCursorW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetLayeredWindowAttributes,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow,
-    CREATESTRUCTW, CS_DBLCLKS, GWLP_USERDATA, HTCAPTION, HTCLIENT, HTTRANSPARENT, IDC_ARROW,
-    LWA_ALPHA, MINMAXINFO, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
-    SW_SHOWNA,
-    ULW_ALPHA, WM_CANCELMODE, WM_CLOSE, WM_CONTEXTMENU, WM_CREATE, WM_ERASEBKGND, WM_GETMINMAXINFO,
+    LoadCursorW, PostQuitMessage, RegisterClassExW, SendMessageW, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
+    UpdateLayeredWindow, CREATESTRUCTW, CS_DBLCLKS, GWLP_USERDATA, HTCAPTION, HTCLIENT,
+    HTTRANSPARENT, IDC_ARROW, LWA_ALPHA, MINMAXINFO, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_HIDE, SW_SHOWNA, ULW_ALPHA, WINDOWPOS, WM_CANCELMODE, WM_CAPTURECHANGED,
+    WM_CLOSE, WM_CONTEXTMENU, WM_CREATE, WM_ERASEBKGND, WM_GETMINMAXINFO,
     WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_MOVING, WM_NCDESTROY, WM_NCHITTEST, WM_NCRBUTTONUP, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETFOCUS, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    WM_MOUSEMOVE, WM_MOVING, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
+    WM_NCRBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 static REGISTER_SKIN_CLASSES: Once = Once::new();
@@ -75,8 +79,13 @@ pub struct SkinClickStats {
     pub viewport_clicks: u32,
 }
 
+#[derive(Clone, Copy)]
+struct SkinDrag {
+    origin: (i32, i32),
+    anchor: POINT,
+}
+
 struct SkinArtState {
-    mode: SkinHostMode,
     geometry: SkinGeometrySpec,
     skin_scale: f64,
     max_scale: f64,
@@ -86,13 +95,13 @@ struct SkinArtState {
     artwork_h: i32,
     viewport_hwnd: HWND,
     moving_guard: bool,
+    drag: Option<SkinDrag>,
     menu_button_pressed: bool,
     rbutton_pressed: bool,
     layered_initialized: bool,
     last_layered_w: i32,
     last_layered_h: i32,
     last_layered_opacity_byte: u8,
-    last_vp_rect: Option<RectI32>,
     last_vp_alpha: Option<u8>,
     last_vp_visible: Option<bool>,
     layered_updates: u64,
@@ -122,6 +131,20 @@ impl SkinArtState {
             h: (b - t).max(0),
         }
     }
+
+    fn sync_viewport_rect(&self, artwork: HWND) -> bool {
+        let Some((x, y, _, _)) = window_rect_screen(artwork as isize) else {
+            return false;
+        };
+        let aperture = self.scaled_rect(self.geometry.viewport_design);
+        let viewport = self.viewport_hwnd as isize;
+        let x = x + aperture.x;
+        let y = y + aperture.y;
+        let w = aperture.w.max(1);
+        let h = aperture.h.max(1);
+        window_rect_screen(viewport) == Some((x, y, w, h))
+            || set_window_rect_screen(viewport, x, y, w, h)
+    }
 }
 
 unsafe extern "system" fn skin_art_wndproc(
@@ -138,6 +161,15 @@ unsafe extern "system" fn skin_art_wndproc(
         }
         WM_CLOSE | WM_SETFOCUS | WM_KILLFOCUS | WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SkinArtState;
+            if msg == WM_KEYDOWN && wparam == VK_ESCAPE as usize {
+                if let Some(drag) = end_skin_drag(ptr, hwnd) {
+                    apply_move_batch(ptr, hwnd, drag.origin.0, drag.origin.1);
+                    return 0;
+                }
+            }
+            if msg == WM_KILLFOCUS {
+                end_skin_drag(ptr, hwnd);
+            }
             if let Some(state) = ptr.as_mut() {
                 if msg == WM_KILLFOCUS {
                     state.menu_button_pressed = false;
@@ -155,9 +187,17 @@ unsafe extern "system" fn skin_art_wndproc(
         }
         WM_CANCELMODE => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SkinArtState;
+            end_skin_drag(ptr, hwnd);
             if let Some(state) = ptr.as_mut() {
                 state.menu_button_pressed = false;
                 state.rbutton_pressed = false;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_CAPTURECHANGED => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SkinArtState;
+            if let Some(state) = ptr.as_mut() {
+                state.drag = None;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
@@ -181,10 +221,7 @@ unsafe extern "system" fn skin_art_wndproc(
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SkinArtState;
             if !ptr.is_null() {
                 let s = &*ptr;
-                let mut pt = POINT {
-                    x: (lparam & 0xFFFF) as i16 as i32,
-                    y: ((lparam >> 16) & 0xFFFF) as i16 as i32,
-                };
+                let mut pt = mouse_point(lparam);
                 ScreenToClient(hwnd, &mut pt);
                 return match s.geometry.hit_test(
                     pt.x,
@@ -200,6 +237,26 @@ unsafe extern "system" fn skin_art_wndproc(
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if wparam == HTCAPTION as usize => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SkinArtState;
+            if ptr.as_ref().is_some_and(|s| !s.viewport_hwnd.is_null()) {
+                // Capture the skin drag ourselves so Windows cannot clamp its invisible caption.
+                let mut anchor = mouse_point(lparam);
+                if let Some((x, y, _, _)) = window_rect_screen(hwnd as isize) {
+                    if ScreenToClient(hwnd, &mut anchor) != 0 {
+                        SetCapture(hwnd);
+                        if GetCapture() == hwnd {
+                            (*ptr).drag = Some(SkinDrag {
+                                origin: (x, y),
+                                anchor,
+                            });
+                        }
+                    }
+                }
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_NCRBUTTONUP => {
             if wparam as u32 == HTCAPTION {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SkinArtState;
@@ -208,10 +265,7 @@ unsafe extern "system" fn skin_art_wndproc(
                     if let Ok(mut c) = s.clicks.lock() {
                         c.right_clicks += 1;
                     }
-                    let mut pt = POINT {
-                        x: (lparam & 0xFFFF) as i16 as i32,
-                        y: ((lparam >> 16) & 0xFFFF) as i16 as i32,
-                    };
+                    let mut pt = mouse_point(lparam);
                     ScreenToClient(hwnd, &mut pt);
                     let _ = s.event_tx.send(UiEvent::SkinMenuRequested {
                         client_x: pt.x,
@@ -272,8 +326,20 @@ unsafe extern "system" fn skin_art_wndproc(
             }
             0
         }
+        WM_MOUSEMOVE => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SkinArtState;
+            if let Some(drag) = ptr.as_ref().and_then(|state| state.drag) {
+                drag_skin_to_cursor(ptr, hwnd, drag, lparam);
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_LBUTTONUP => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SkinArtState;
+            if let Some(drag) = end_skin_drag(ptr, hwnd) {
+                drag_skin_to_cursor(ptr, hwnd, drag, lparam);
+                return 0;
+            }
             if let Some(s) = ptr.as_mut() {
                 let was_menu_btn = s.menu_button_pressed;
                 s.menu_button_pressed = false;
@@ -295,14 +361,26 @@ unsafe extern "system" fn skin_art_wndproc(
         WM_MOVING => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SkinArtState;
             if !ptr.is_null() && lparam != 0 {
-                let s = &mut *ptr;
                 let proposed = &*(lparam as *const RECT);
-                if apply_move_batch(s, hwnd, proposed.left, proposed.top) {
-                    let _ = s.event_tx.send(UiEvent::SkinMoved {
+                if apply_move_batch(ptr, hwnd, proposed.left, proposed.top) {
+                    let _ = (*ptr).event_tx.send(UiEvent::SkinMoved {
                         x: proposed.left,
                         y: proposed.top,
                     });
                     return 1;
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_WINDOWPOSCHANGED if lparam != 0 => {
+            let pos = &*(lparam as *const WINDOWPOS);
+            if pos.flags & SWP_NOMOVE == 0 {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SkinArtState;
+                if let Some(state) = ptr.as_ref() {
+                    // The native move loop can commit a different position after WM_MOVING.
+                    if !state.moving_guard && !state.viewport_hwnd.is_null() {
+                        state.sync_viewport_rect(hwnd);
+                    }
                 }
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -319,49 +397,60 @@ unsafe extern "system" fn skin_art_wndproc(
     }
 }
 
-/// Batches the artwork + owned viewport move into a single `DeferWindowPos` commit so the two
-/// layered windows can never be observed at different positions (§desktop-skins-and-shaders).
-fn apply_move_batch(state: &mut SkinArtState, artwork: HWND, x: i32, y: i32) -> bool {
-    if state.mode != SkinHostMode::OptionBDualHostLayered
-        || state.viewport_hwnd.is_null()
-        || state.moving_guard
+fn mouse_point(lparam: LPARAM) -> POINT {
+    POINT {
+        x: lparam as i16 as i32,
+        y: (lparam >> 16) as i16 as i32,
+    }
+}
+
+unsafe fn end_skin_drag(ptr: *mut SkinArtState, artwork: HWND) -> Option<SkinDrag> {
+    let drag = ptr.as_mut()?.drag.take()?;
+    if GetCapture() == artwork {
+        ReleaseCapture();
+    }
+    Some(drag)
+}
+
+unsafe fn drag_skin_to_cursor(ptr: *mut SkinArtState, artwork: HWND, drag: SkinDrag, lparam: LPARAM) {
+    let mut cursor = mouse_point(lparam);
+    if (cursor.x, cursor.y) == (drag.anchor.x, drag.anchor.y)
+        || ClientToScreen(artwork, &mut cursor) == 0
     {
+        return;
+    }
+    let x = cursor.x - drag.anchor.x;
+    let y = cursor.y - drag.anchor.y;
+    if apply_move_batch(ptr, artwork, x, y) {
+        let _ = (*ptr).event_tx.send(UiEvent::SkinMoved { x, y });
+    }
+}
+
+/// Batches the artwork and owned viewport move so the layered windows move together.
+unsafe fn apply_move_batch(ptr: *mut SkinArtState, artwork: HWND, x: i32, y: i32) -> bool {
+    let state = &*ptr;
+    let viewport = state.viewport_hwnd;
+    if viewport.is_null() || state.moving_guard {
         return false;
     }
     let vp = state.scaled_rect(state.geometry.viewport_design);
     const FLAGS: u32 = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
-    state.moving_guard = true;
-    unsafe {
-        let batch = BeginDeferWindowPos(2);
-        if !batch.is_null() {
-            let b1 = DeferWindowPos(batch, artwork, null_mut(), x, y, 0, 0, FLAGS);
-            let b2 = if !b1.is_null() {
-                DeferWindowPos(
-                    b1,
-                    state.viewport_hwnd,
-                    null_mut(),
-                    x + vp.x,
-                    y + vp.y,
-                    0,
-                    0,
-                    FLAGS,
-                )
-            } else {
-                null_mut()
-            };
-            if !b2.is_null() {
-                EndDeferWindowPos(b2);
-            }
-        }
+    let batch = BeginDeferWindowPos(2);
+    if batch.is_null() {
+        return false;
     }
-    state.moving_guard = false;
-    state.last_vp_rect = Some(RectI32 {
-        x: x + vp.x,
-        y: y + vp.y,
-        w: vp.w.max(1),
-        h: vp.h.max(1),
-    });
-    true
+    let batch = DeferWindowPos(batch, artwork, null_mut(), x, y, 0, 0, FLAGS);
+    if batch.is_null() {
+        return false;
+    }
+    let batch = DeferWindowPos(batch, viewport, null_mut(), x + vp.x, y + vp.y, 0, 0, FLAGS);
+    if batch.is_null() {
+        return false;
+    }
+    (*ptr).moving_guard = true;
+    let moved = EndDeferWindowPos(batch) != 0;
+    (*ptr).moving_guard = false;
+    moved && (*ptr).sync_viewport_rect(artwork)
 }
 
 unsafe extern "system" fn skin_vp_wndproc(
@@ -532,7 +621,6 @@ impl SkinHostWindow {
         let viewport_design = geometry.viewport_design;
 
         let art_state = Box::into_raw(Box::new(SkinArtState {
-            mode,
             geometry,
             skin_scale,
             max_scale,
@@ -542,13 +630,13 @@ impl SkinHostWindow {
             artwork_h: init_h,
             viewport_hwnd: null_mut(),
             moving_guard: false,
+            drag: None,
             menu_button_pressed: false,
             rbutton_pressed: false,
             layered_initialized: false,
             last_layered_w: 0,
             last_layered_h: 0,
             last_layered_opacity_byte: 0,
-            last_vp_rect: None,
             last_vp_alpha: None,
             last_vp_visible: None,
             layered_updates: 0,
@@ -644,6 +732,9 @@ impl SkinHostWindow {
         let show_vp = visible && self.viewport_opacity > 0.0;
         unsafe {
             let ptr = GetWindowLongPtrW(self.artwork_hwnd, GWLP_USERDATA) as *mut SkinArtState;
+            if !visible {
+                end_skin_drag(ptr, self.artwork_hwnd);
+            }
             if let Some(state) = ptr.as_mut() {
                 state.last_vp_visible = Some(show_vp);
             }
@@ -723,14 +814,14 @@ impl SkinHostWindow {
         self.viewport_window_alpha
     }
 
-    /// Moves both hosts through the same batched path used by native dragging (`WM_MOVING`).
+    /// Moves both hosts through the same batched path used by skin dragging.
     pub fn move_to(&self, x: i32, y: i32) -> bool {
         unsafe {
             let ptr = GetWindowLongPtrW(self.artwork_hwnd, GWLP_USERDATA) as *mut SkinArtState;
             if ptr.is_null() {
                 return false;
             }
-            apply_move_batch(&mut *ptr, self.artwork_hwnd, x, y)
+            apply_move_batch(ptr, self.artwork_hwnd, x, y)
         }
     }
 
@@ -851,50 +942,37 @@ impl SkinHostWindow {
         self.scale = skin_scale;
         self.viewport_opacity = viewport_opacity.clamp(0.0, 1.0);
         self.skin_opacity = skin_opacity.clamp(0.3, 1.0);
-        let state = unsafe {
+        let ptr = unsafe {
             let ptr = GetWindowLongPtrW(self.artwork_hwnd, GWLP_USERDATA) as *mut SkinArtState;
-            if ptr.is_null() {
+            let Some(state) = ptr.as_mut() else {
                 return Err("skin state missing".to_string());
-            }
-            &mut *ptr
+            };
+            state.skin_scale = skin_scale;
+            state.viewport_opacity = self.viewport_opacity;
+            state.skin_opacity = self.skin_opacity;
+            state.artwork_w = wanted_w as i32;
+            state.artwork_h = wanted_h as i32;
+            ptr
         };
-        state.skin_scale = skin_scale;
-        state.viewport_opacity = viewport_opacity.clamp(0.0, 1.0);
-        state.skin_opacity = skin_opacity.clamp(0.3, 1.0);
-        state.artwork_w = (state.geometry.design_w as f64 * layout_scale)
-            .round()
-            .max(1.0) as i32;
-        state.artwork_h = (state.geometry.design_h as f64 * layout_scale)
-            .round()
-            .max(1.0) as i32;
-
-        let mut wr = RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
-        unsafe {
-            GetWindowRect(self.artwork_hwnd, &mut wr);
-            let cur_w = wr.right - wr.left;
-            let cur_h = wr.bottom - wr.top;
-            if cur_w != state.artwork_w || cur_h != state.artwork_h {
-                SetWindowPos(
-                    self.artwork_hwnd,
-                    null_mut(),
-                    wr.left,
-                    wr.top,
-                    state.artwork_w,
-                    state.artwork_h,
-                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
-                );
-            }
-        }
 
         match self.mode {
             SkinHostMode::OptionASingleHwndDcompRgn => {
-                let rgn = build_skin_hit_rgn(state);
+                let size = (wanted_w as i32, wanted_h as i32);
                 unsafe {
+                    if window_rect_screen(self.artwork_hwnd as isize)
+                        .is_none_or(|(_, _, w, h)| (w, h) != size)
+                    {
+                        SetWindowPos(
+                            self.artwork_hwnd,
+                            null_mut(),
+                            0,
+                            0,
+                            size.0,
+                            size.1,
+                            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
+                        );
+                    }
+                    let rgn = build_skin_hit_rgn(&*ptr);
                     if SetWindowRgn(self.artwork_hwnd, rgn, 1) == 0 {
                         DeleteObject(rgn);
                         return Err("SetWindowRgn failed for Option A".to_string());
@@ -902,41 +980,28 @@ impl SkinHostWindow {
                 }
             }
             SkinHostMode::OptionBDualHostLayered => {
+                let state = unsafe { &*ptr };
                 let opacity_byte = (state.skin_opacity * 255.0).round().clamp(0.0, 255.0) as u8;
                 let need_artwork = !state.layered_initialized
                     || state.last_layered_w != state.artwork_w
                     || state.last_layered_h != state.artwork_h
                     || state.last_layered_opacity_byte != opacity_byte;
                 if need_artwork {
-                    update_layered_artwork(self.artwork_hwnd, state, wr.left, wr.top)?;
+                    update_layered_artwork(self.artwork_hwnd, state)?;
+                    let state = unsafe { &mut *ptr };
                     state.layered_initialized = true;
                     state.last_layered_w = state.artwork_w;
                     state.last_layered_h = state.artwork_h;
                     state.last_layered_opacity_byte = opacity_byte;
                     state.layered_updates += 1;
                 }
-                let vp = state.scaled_rect(state.geometry.viewport_design);
-                let target_vp = RectI32 {
-                    x: wr.left + vp.x,
-                    y: wr.top + vp.y,
-                    w: vp.w.max(1),
-                    h: vp.h.max(1),
-                };
                 let vp_alpha = self.viewport_window_alpha;
-                let want_visible = state.viewport_opacity > 0.0 && self.visible;
+                let want_visible = self.viewport_opacity > 0.0 && self.visible;
                 unsafe {
-                    if state.last_vp_rect != Some(target_vp) {
-                        SetWindowPos(
-                            self.viewport_hwnd,
-                            null_mut(),
-                            target_vp.x,
-                            target_vp.y,
-                            target_vp.w,
-                            target_vp.h,
-                            SWP_NOZORDER | SWP_NOACTIVATE,
-                        );
-                        state.last_vp_rect = Some(target_vp);
+                    if !(*ptr).sync_viewport_rect(self.artwork_hwnd) {
+                        return Err("Failed to align the skin viewport".to_string());
                     }
+                    let state = &mut *ptr;
                     if state.last_vp_alpha != Some(vp_alpha) {
                         SetLayeredWindowAttributes(self.viewport_hwnd, 0, vp_alpha, LWA_ALPHA);
                         state.last_vp_alpha = Some(vp_alpha);
@@ -1043,12 +1108,7 @@ fn build_skin_hit_rgn(state: &SkinArtState) -> HRGN {
     }
 }
 
-fn update_layered_artwork(
-    hwnd: HWND,
-    state: &SkinArtState,
-    dst_x: i32,
-    dst_y: i32,
-) -> Result<(), String> {
+fn update_layered_artwork(hwnd: HWND, state: &SkinArtState) -> Result<(), String> {
     let w = state.artwork_w.max(1);
     let h = state.artwork_h.max(1);
     let src_w = state.geometry.design_w as i32;
@@ -1161,7 +1221,6 @@ fn update_layered_artwork(
 
         let old = SelectObject(mem_dc, dib);
         let pt_src = POINT { x: 0, y: 0 };
-        let pt_dst = POINT { x: dst_x, y: dst_y };
         let size = SIZE { cx: w, cy: h };
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -1172,7 +1231,7 @@ fn update_layered_artwork(
         let ok = UpdateLayeredWindow(
             hwnd,
             screen_dc,
-            &pt_dst,
+            std::ptr::null(),
             &size,
             mem_dc,
             &pt_src,
@@ -1189,6 +1248,33 @@ fn update_layered_artwork(
         }
     }
     Ok(())
+}
+
+/// Drives the caption mouse messages on the probe's UI thread without moving the system cursor.
+pub fn probe_caption_drag(hwnd: isize, from: (i32, i32), to: (i32, i32)) -> bool {
+    let before = window_rect_screen(hwnd);
+    let hwnd = super::hwnd_from_isize(hwnd);
+    let from = super::pack_lparam(from.0, from.1);
+    unsafe {
+        if SendMessageW(hwnd, WM_NCHITTEST, 0, from) != HTCAPTION as isize {
+            return false;
+        }
+        SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, from);
+        if GetCapture() != hwnd {
+            return false;
+        }
+
+        let client_at_destination = || {
+            let mut pt = POINT { x: to.0, y: to.1 };
+            ScreenToClient(hwnd, &mut pt);
+            super::pack_lparam(pt.x, pt.y)
+        };
+        const MK_LBUTTON: WPARAM = 1;
+        SendMessageW(hwnd, WM_MOUSEMOVE, MK_LBUTTON, client_at_destination());
+        let moved = window_rect_screen(hwnd as isize) != before;
+        SendMessageW(hwnd, WM_LBUTTONUP, 0, client_at_destination());
+        moved && GetCapture() != hwnd
+    }
 }
 
 /// Helper used by the separate child process in M0 Gate 3 to verify real OS cross-process click-through.

@@ -29,7 +29,7 @@ fn main() {
         {
             let dst_shaders = profile_dir.join("Shaders");
             copy_dir_all(&src_shaders, &dst_shaders).expect("copy external shaders");
-            for skin in ["famicom-girl", "snow-girl"] {
+            for skin in ["famicom-girl", "snow-girl", "contra-girl"] {
                 copy_dir_all(&src_skins.join(skin), &profile_dir.join("Skins").join(skin))
                     .expect("copy external skin assets");
             }

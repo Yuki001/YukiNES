@@ -40,7 +40,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     PostMessageW, PW_RENDERFULLCONTENT, SC_KEYMENU, SendMessageW, SetCursorPos,
     SetForegroundWindow, SetWindowPos, WindowFromPoint, HTCAPTION, HTMENU, HWND_NOTOPMOST,
     HWND_TOP, HWND_TOPMOST, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_CANCELMODE, WM_KEYDOWN,
+    SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_CANCELMODE, WM_KEYDOWN,
     WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
     WM_NCRBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCOMMAND,
 };
@@ -156,6 +156,20 @@ pub fn window_rect_screen(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
         Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
     } else {
         None
+    }
+}
+
+pub fn set_window_rect_screen(hwnd: isize, x: i32, y: i32, w: i32, h: i32) -> bool {
+    unsafe {
+        SetWindowPos(
+            hwnd_from_isize(hwnd),
+            std::ptr::null_mut(),
+            x,
+            y,
+            w,
+            h,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        ) != 0
     }
 }
 

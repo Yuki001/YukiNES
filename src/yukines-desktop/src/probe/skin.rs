@@ -19,9 +19,9 @@ use yukines_native_ui::sdl_host::{SdlApp, SdlWindow, SdlWindowOptions};
 use yukines_native_ui::win32::menu::MenuBarHost;
 use yukines_native_ui::win32::{
     bring_to_front, find_window_by_title, place_window_below, send_mouse_click_screen,
-    window_from_point_screen,
+    set_window_rect_screen, window_from_point_screen, window_rect_screen,
 };
-use yukines_native_ui::win32::skin_host::SkinHostWindow;
+use yukines_native_ui::win32::skin_host::{probe_caption_drag, SkinHostWindow};
 use yukines_native_ui::win32::status_bar::NormalHost;
 use yukines_native_ui::win32::text_layer::{render_layer, FillRect, StrokeLine, TextFace, TextRun};
 use yukines_native_ui::{RectI32, SkinGeometrySpec, SkinHitResult, UiEvent};
@@ -277,7 +277,8 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
     let discovered = manager::discover(&skins_dir);
     report.check(
         discovered.iter().any(|s| s.id.ends_with("famicom-girl"))
-            && discovered.iter().any(|s| s.id.ends_with("snow-girl")),
+            && discovered.iter().any(|s| s.id.ends_with("snow-girl"))
+            && discovered.iter().any(|s| s.id == "yukines.contra-girl"),
         format!(
             "skin discovery found {} skins ({})",
             discovered.len(),
@@ -290,6 +291,7 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
     );
     let famicom = LoadedSkin::load(&skins_dir.join("famicom-girl/skin.json"))?;
     let snow = LoadedSkin::load(&skins_dir.join("snow-girl/skin.json"))?;
+    let contra = LoadedSkin::load(&skins_dir.join("contra-girl/skin.json"))?;
     report.log(format!(
         "famicom-girl {}x{} fixedPAR={:?}; snow-girl {}x{} fixedPAR={:?}",
         famicom.width,
@@ -339,16 +341,23 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
     let frame = generate_deterministic_frame(11);
     let mut last_skin: Option<(LoadedSkin, SkinGeometrySpec)> = None;
 
-    for skin in [&famicom, &snow] {
+    for skin in [&contra, &famicom, &snow] {
         let geom = geometry(skin);
         let mut base_cfg = Config::default();
         base_cfg.set("VideoVSync", false);
+        base_cfg.set("Scale", 3);
+        let definition = &skin.definition;
         for scale in scales {
             let mut cfg = base_cfg.clone();
-            cfg.set("Scale", scale);
-            cfg.set("Opacity", 1.0);
-            cfg.set("SkinOpacity", 1.0);
-            let installed = view.install_skin(&skin.clone(), &cfg, tx.clone(), (120, 70));
+            if scale != 0.8 {
+                manager::set_skin_override(&mut cfg, &definition.id, "Scale", scale);
+            }
+            let cfg = manager::resolve(
+                &cfg,
+                None,
+                Some((&definition.id, definition.aspect_ratio)),
+            );
+            let installed = view.install_skin(skin, &cfg, tx.clone(), (120, 70));
             if let Err(error) = installed {
                 report.check(false, format!("{}: install at {:.0}% failed: {error}", skin.definition.id, scale * 100.0));
                 continue;
@@ -493,9 +502,59 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         }
     }
     report.check(drag_ok, "64 drag moves keep artwork + viewport in lockstep");
-    if let Some(host) = view.skin.as_ref() {
-        let _ = host.move_to(120, 70);
-    }
+
+    let host = view.skin.as_ref().expect("skin host");
+    let (art_x, art_y) = (120, -(vp.y / 2).max(1));
+    // Grab below the clipped portion so the pointer stays on screen for the entire drag.
+    let grab = (vp.y..ah / 2)
+        .step_by(4)
+        .find_map(|y| {
+            (6..aw / 2).step_by(4).find_map(|x| {
+                (geom.hit_test(x, y, aw, ah, 1.0) == SkinHitResult::Drag).then_some((x, y))
+            })
+        })
+        .ok_or("no drag region below the top of the viewport")?;
+    let home = (art_x + grab.0, 70 + grab.1);
+    let above_edge = (art_x + grab.0, art_y + grab.1);
+    let aperture_at = |y| (art_x + vp.x, y + vp.y);
+    report.check(
+        host.move_to(art_x, 70)
+            && probe_caption_drag(host.artwork_hwnd(), home, above_edge)
+            && host.artwork_position() == (art_x, art_y)
+            && host.viewport_position() == aperture_at(art_y),
+        "caption mouse drag crosses the screen top while keeping the viewport aligned",
+    );
+    report.check(
+        probe_caption_drag(host.artwork_hwnd(), above_edge, home)
+            && host.artwork_position() == (art_x, 70)
+            && host.viewport_position() == aperture_at(70),
+        "the visible drag region moves a clipped skin back onto the screen",
+    );
+
+    // Reproduce an independent position change committed by Windows.
+    let proposed_move = host.move_to(art_x, art_y - 24);
+    let committed_move = set_window_rect_screen(host.artwork_hwnd(), art_x, art_y, aw, ah);
+    report.check(
+        proposed_move
+            && committed_move
+            && host.artwork_position() == (art_x, art_y)
+            && host.viewport_position() == (art_x + vp.x, art_y + vp.y),
+        "viewport follows the committed artwork position above the screen edge",
+    );
+    view.set_skin_visuals(1.0, 1.0, 1.0)?;
+    let host = view.skin.as_ref().expect("skin host");
+    let enlarged = host.viewport_rect_client();
+    let (enlarged_w, enlarged_h) = host.artwork_size();
+    report.check(
+        enlarged.w > vp.w
+            && window_rect_screen(host.artwork_hwnd())
+                == Some((art_x, art_y, enlarged_w, enlarged_h))
+            && window_rect_screen(host.render_surface_hwnd())
+                == Some((art_x + enlarged.x, art_y + enlarged.y, enlarged.w, enlarged.h)),
+        "scaling clipped artwork preserves its origin and the viewport aperture",
+    );
+    view.set_skin_visuals(0.8, 1.0, 1.0)?;
+    let _ = view.skin.as_ref().expect("skin host").move_to(120, 70);
     view.present_frame(Some(&frame))?;
 
     // ---------------------------------------------------------------- cross-process click-through
@@ -576,13 +635,13 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
     cfg.set("AspectRatio", 1);
     cfg.set("FilterMode", 2);
     cfg.set("Scale", 3);
-    manager::set_skin_override(&mut cfg, "famicom-girl", "Scale", 0.8);
+    manager::set_skin_override(&mut cfg, "famicom-girl", "Scale", 1.25);
     manager::set_skin_override(&mut cfg, "famicom-girl", "FilterMode", 1);
     let with_skin = manager::resolve(&cfg, None, Some(("famicom-girl", Some(2))));
     let without_skin = manager::resolve(&cfg, None, None);
     let other_skin = manager::resolve(&cfg, None, Some(("snow-girl", None)));
     report.check(
-        with_skin.number("Scale", 0.0) == 0.8
+        with_skin.number("Scale", 0.0) == 1.25
             && with_skin.int("FilterMode", 0) == 1
             && with_skin.int("AspectRatio", 0) == 2,
         "per-skin override + fixed PAR win for the active skin",
@@ -594,15 +653,17 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         "global preferences are never polluted by per-skin overrides",
     );
     report.check(
-        other_skin.number("Scale", 0.0) == 3.0 && other_skin.int("FilterMode", 0) == 2,
-        "switching to another skin restores global defaults",
+        other_skin.value("Scale").is_null() && other_skin.int("FilterMode", 0) == 2,
+        "switching skins uses the new skin's scale and restores unrelated global defaults",
     );
     let mut cleared = cfg.clone();
     manager::clear_skin_overrides(&mut cleared, "famicom-girl");
     let cleared_values = manager::resolve(&cleared, None, Some(("famicom-girl", Some(2))));
     report.check(
-        cleared_values.number("Scale", 0.0) == 3.0 && cleared_values.int("FilterMode", 0) == 2,
-        "Use skin defaults restores baseline values without touching globals",
+        cleared_values.value("Scale").is_null()
+            && cleared_values.int("FilterMode", 0) == 2
+            && cleared.number("Scale", 0.0) == 3.0,
+        "Use skin defaults restores the skin's own scale without changing the window scale",
     );
 
     let locked_snapshot = MenuSnapshot {

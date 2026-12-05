@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "yukines.contra-girl",
+  "name": "Contra Girl",
+  "image": "skin.png",
+  "designSize": { "width": 1620, "height": 1024 },
+  "viewport": { "x": 382, "y": 216, "width": 824, "height": 618, "opacity": 1.0, "fit": "aspect" },
+  "aspectRatio": 2,
+  "menuButton": { "x": 724, "y": 908, "width": 140, "height": 57 },
+  "scale": { "default": 0.8, "min": 0.35, "max": 1.5 },
+  "defaultShader": "crt",
+  "dragRegions": [
+    { "x": 30, "y": 177, "width": 352, "height": 780 },
+    { "x": 1206, "y": 177, "width": 392, "height": 784 },
+    { "x": 382, "y": 124, "width": 824, "height": 92 },
+    { "x": 382, "y": 834, "width": 824, "height": 144 }
+  ]
+}

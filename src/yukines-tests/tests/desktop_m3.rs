@@ -226,12 +226,12 @@ fn skin_override_precedence_is_isolated_from_globals() {
     cfg.set("AspectRatio", 1);
     cfg.set("FilterMode", 2);
     cfg.set("Scale", 3);
-    manager::set_skin_override(&mut cfg, "famicom-girl", "Scale", 0.8);
+    manager::set_skin_override(&mut cfg, "famicom-girl", "Scale", 1.25);
     manager::set_skin_override(&mut cfg, "famicom-girl", "FilterMode", 1);
     manager::set_skin_override(&mut cfg, "famicom-girl", "Opacity", 0.5);
 
     let active = manager::resolve(&cfg, None, Some(("famicom-girl", Some(2))));
-    assert_eq!(active.number("Scale", 0.0), 0.8);
+    assert_eq!(active.number("Scale", 0.0), 1.25);
     assert_eq!(active.int("FilterMode", 0), 1);
     assert_eq!(active.number("Opacity", 1.0), 0.5);
     // Fixed skin PAR wins over the per-skin override and over the global default.
@@ -243,14 +243,15 @@ fn skin_override_precedence_is_isolated_from_globals() {
     assert_eq!(bare.int("AspectRatio", 0), 1);
 
     let other = manager::resolve(&cfg, None, Some(("snow-girl", None)));
-    assert_eq!(other.number("Scale", 0.0), 3.0);
+    assert!(other.value("Scale").is_null());
     assert_eq!(other.int("FilterMode", 0), 2);
 
     let mut cleared = cfg.clone();
     manager::clear_skin_overrides(&mut cleared, "famicom-girl");
     let restored = manager::resolve(&cleared, None, Some(("famicom-girl", Some(2))));
-    assert_eq!(restored.number("Scale", 0.0), 3.0);
+    assert!(restored.value("Scale").is_null());
     assert_eq!(restored.int("FilterMode", 0), 2);
+    assert_eq!(cleared.number("Scale", 0.0), 3.0);
 
     assert!(manager::aspect_editable(None));
     assert!(!manager::aspect_editable(Some(2)));
@@ -261,10 +262,15 @@ fn skin_override_precedence_is_isolated_from_globals() {
 #[test]
 fn builtin_skins_load_and_validate_against_the_v1_schema() {
     let dir = skins_dir();
-    for (folder, expect_fixed_par) in [("famicom-girl", Some(2)), ("snow-girl", Some(2))] {
+    for (folder, expect_fixed_par) in [
+        ("famicom-girl", Some(2)),
+        ("snow-girl", Some(2)),
+        ("contra-girl", Some(2)),
+    ] {
         let skin = LoadedSkin::load(&dir.join(folder).join("skin.json")).expect(folder);
         assert!(skin.definition.id.ends_with(folder));
         assert_eq!(skin.definition.schema_version, 1);
+        assert_eq!(skin.definition.scale.default, 0.8, "{folder}");
         assert_eq!(skin.definition.aspect_ratio, expect_fixed_par);
         assert_eq!(skin.width as i32, skin.definition.design_size.width);
         assert_eq!(skin.height as i32, skin.definition.design_size.height);
@@ -294,6 +300,7 @@ fn builtin_skins_load_and_validate_against_the_v1_schema() {
         .iter()
         .any(|s| s.id.ends_with("famicom-girl") && s.path.ends_with("skin.json")));
     assert!(discovered.iter().any(|s| s.id.ends_with("snow-girl")));
+    assert!(discovered.iter().any(|s| s.id == "yukines.contra-girl"));
 }
 
 #[test]

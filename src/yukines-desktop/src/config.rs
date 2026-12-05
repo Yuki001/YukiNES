@@ -390,6 +390,9 @@ impl Config {
         }
         if let Some((id, fixed_aspect)) = skin {
             let overrides = &self.value("SkinOverrides")[id];
+            // Window scale is an integer multiplier. Only a per-skin override can replace
+            // the percentage supplied by the skin definition.
+            result.0.remove("Scale");
             for name in [
                 "Scale",
                 "Opacity",
