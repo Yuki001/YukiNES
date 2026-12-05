@@ -1,0 +1,1240 @@
+//! Top-level emulator machine.
+
+use crate::bus::Bus;
+use crate::error::{EmuError, EmuResult};
+use crate::input::{Arkanoid, BandaiHyperShot, FamilyTrainerMat, OekaKidsTablet, Zapper};
+use crate::machine::Machine;
+use crate::machine_core::MachineCore;
+use crate::media::nsf::NsfPlayer;
+use crate::ppu::{FB_HEIGHT, FB_WIDTH};
+use crate::rom::loader;
+use crate::rom::{Cartridge, GameGenieBios};
+use crate::savestate::{
+    StateReader, StateWriter, VtState, CURRENT_STATE_VERSION, MIN_STATE_VERSION, STATE_MAGIC,
+    VT_M1_MAGIC, VT_M2_MAGIC, VT_M3_MAGIC, VT_M4_MAGIC, VT_STATE_VERSION,
+};
+
+use crate::vt::{palette::Vt03PaletteStyle, vt369_spu::BIOS_SIZE, Vt369SoundMode};
+use std::sync::Arc;
+
+/// Borrowed ARGB8888 pixels and their matching dimensions and stride.
+#[derive(Clone, Copy, Debug)]
+pub struct FrameView<'a> {
+    pub pixels: &'a [u32],
+    pub width: u32,
+    pub height: u32,
+    pub pitch_pixels: u32,
+}
+
+/// Emulator configuration (the single source of truth for the core).
+#[derive(Clone, Debug)]
+pub struct EmulatorConfig {
+    /// Power-on RAM fill mode: 0 = `0x00`, 1 = `0xFF`, 2 = random.
+    pub initial_ram_mode: u8,
+    /// Power-up CPU/PPU alignment: 0 = default, 1 = randomize, 2 = increment.
+    pub power_up_alignment: u8,
+    /// Machine region: 0 = Auto (from ROM header), 1 = NTSC, 2 = PAL, 3 = Dendy.
+    pub region_mode: u8,
+    /// Auto-apply a sidecar `.ips`/`.ups`/`.bps` patch next to the ROM.
+    pub auto_patch: bool,
+    /// Save battery-backed memory beside the ROM during lifecycle transitions.
+    pub auto_save_battery: bool,
+    /// Load an existing `.sav` beside the ROM while constructing a cartridge.
+    pub load_battery_from_disk: bool,
+    pub enable_game_genie: bool,
+    pub game_genie_bios_path: String,
+    /// FDS BIOS (`disksys.rom`) path; empty means "look next to the image".
+    pub fds_bios_path: String,
+    /// Study Box BIOS (mapper 186) path.
+    pub study_box_bios_path: String,
+    /// Controller port device names: "StandardPad", "Zapper" or "Arkanoid".
+    pub port1_device: String,
+    pub port2_device: String,
+    /// Frames between rewind snapshots.
+    pub rewind_interval: i32,
+    /// Maximum snapshots kept (~30s at the default interval).
+    pub rewind_capacity: usize,
+    pub vt03_palette_style: Vt03PaletteStyle,
+    pub vt32_remove_blueish_cast: bool,
+    pub vt369_sound_mode: Vt369SoundMode,
+}
+
+impl Default for EmulatorConfig {
+    fn default() -> Self {
+        EmulatorConfig {
+            initial_ram_mode: 0,
+            power_up_alignment: 0,
+            region_mode: 0,
+            auto_patch: false,
+            auto_save_battery: true,
+            load_battery_from_disk: true,
+            enable_game_genie: false,
+            game_genie_bios_path: String::new(),
+            fds_bios_path: String::new(),
+            study_box_bios_path: String::new(),
+            port1_device: "StandardPad".to_string(),
+            port2_device: "StandardPad".to_string(),
+            rewind_interval: 6,
+            rewind_capacity: 300,
+            vt03_palette_style: Vt03PaletteStyle::default(),
+            vt32_remove_blueish_cast: true,
+            vt369_sound_mode: Vt369SoundMode::default(),
+        }
+    }
+}
+
+/// Deterministic SplitMix64 PRNG (no `rand` dependency).
+#[derive(Clone, Debug)]
+struct SplitMix64 {
+    state: u64,
+}
+
+impl SplitMix64 {
+    fn new(seed: u64) -> Self {
+        SplitMix64 { state: seed }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn fill(&mut self, dst: &mut [u8]) {
+        for chunk in dst.chunks_mut(8) {
+            let bytes = self.next_u64().to_le_bytes();
+            let n = chunk.len();
+            chunk.copy_from_slice(&bytes[..n]);
+        }
+    }
+}
+
+/// Top-level emulator: machine core, configuration and rewind buffer.
+pub struct Emulator {
+    pub config: EmulatorConfig,
+    /// `None` until a ROM (or other media) is loaded.
+    pub machine: Option<MachineCore>,
+    /// NSF/NSFE playback state, present only for music files.
+    pub nsf: Option<NsfPlayer>,
+    rewind: Vec<(i64, Vec<u8>)>,
+    buttons1: u8,
+    buttons2: u8,
+    vs_coin_frames: i32,
+    alignment_counter: u32,
+    ram_rng: SplitMix64,
+    vt369_bios: Option<Arc<[u8; BIOS_SIZE]>>,
+}
+
+impl Default for Emulator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Emulator {
+    /// Creates an emulator with default configuration and no media loaded.
+    pub fn new() -> Self {
+        Emulator {
+            config: EmulatorConfig::default(),
+            machine: None,
+            nsf: None,
+            rewind: Vec::new(),
+            buttons1: 0,
+            buttons2: 0,
+            vs_coin_frames: 0,
+            alignment_counter: 0,
+            vt369_bios: None,
+            ram_rng: SplitMix64::new(0x2545_F491_4F6C_DD1D),
+        }
+    }
+
+    fn core(&self) -> &MachineCore {
+        self.machine.as_ref().expect("no media loaded")
+    }
+
+    fn core_mut(&mut self) -> &mut MachineCore {
+        self.machine.as_mut().expect("no media loaded")
+    }
+
+    /// The running machine's bus.
+    pub fn bus(&self) -> &Bus {
+        &self.core().bus
+    }
+
+    /// Mutable access to the running machine's bus.
+    pub fn bus_mut(&mut self) -> &mut Bus {
+        &mut self.core_mut().bus
+    }
+
+    /// The running machine's CPU.
+    pub fn cpu(&self) -> &crate::cpu::Cpu6502 {
+        &self.core().cpu
+    }
+
+    /// The loaded cartridge.
+    pub fn cart(&self) -> &Cartridge {
+        &self.core().bus.cart
+    }
+
+    /// Mutable access to the loaded cartridge.
+    pub fn cart_mut(&mut self) -> &mut Cartridge {
+        &mut self.core_mut().bus.cart
+    }
+
+    /// True when a machine is loaded.
+    pub fn is_loaded(&self) -> bool {
+        self.machine.is_some()
+    }
+
+    /// The 256×240 ARGB8888 compatibility framebuffer.
+    pub fn framebuffer(&self) -> &[u32] {
+        &self.bus().ppu.framebuffer[..]
+    }
+
+    /// Dimensions of the native frame returned by [Self::frame_view].
+    pub fn framebuffer_size(&self) -> (usize, usize) {
+        self.machine.as_ref().map_or((FB_WIDTH, FB_HEIGHT), |core| {
+            core.bus.ppu.vt369_dimensions()
+        })
+    }
+
+    /// Borrows a native frame. VT369 resolution changes publish at frame completion.
+    pub fn frame_view(&self) -> FrameView<'_> {
+        let (width, height) = self.framebuffer_size();
+        let ppu = &self.bus().ppu;
+        let pixels: &[u32] = match ppu.vt369_video() {
+            Some(video) if video.frame_hires => &video.published,
+            _ => &ppu.framebuffer[..],
+        };
+        FrameView {
+            pixels,
+            width: width as u32,
+            height: height as u32,
+            pitch_pixels: width as u32,
+        }
+    }
+
+    /// Supplies the optional 4 KiB VT369-00.BIN firmware, or clears it with None.
+    /// A cartridge's embedded 4 KiB firmware takes precedence.
+    pub fn set_vt369_bios(&mut self, bios: Option<&[u8]>) -> EmuResult<()> {
+        let bios = bios
+            .map(|bytes| {
+                <&[u8; BIOS_SIZE]>::try_from(bytes)
+                    .copied()
+                    .map_err(|_| EmuError::invalid_rom("VT369 BIOS must be exactly 4096 bytes."))
+            })
+            .transpose()?;
+        self.vt369_bios = bios.map(Arc::new);
+        if let Some(core) = &mut self.machine {
+            core.bus.set_vt369_bios(self.vt369_bios.clone());
+        }
+        Ok(())
+    }
+
+    /// Applies the VT03/VT09 Y/C palette curve to subsequent pixels and future loads.
+    pub fn set_vt03_palette_style(&mut self, style: Vt03PaletteStyle) {
+        self.config.vt03_palette_style = style;
+        if let Some(core) = &mut self.machine {
+            core.bus
+                .ppu
+                .set_vt03_palette_style(style, core.bus.cart.data.submapper);
+        }
+    }
+
+    /// Applies the VT32 RGB444 correction to subsequent pixels and future loads.
+    pub fn set_vt32_remove_blueish_cast(&mut self, enabled: bool) {
+        self.config.vt32_remove_blueish_cast = enabled;
+        if let Some(core) = &mut self.machine {
+            core.bus.ppu.set_vt32_remove_blueish_cast(enabled);
+        }
+    }
+
+    fn configure_vt(&self, bus: &mut Bus) {
+        let config = &self.config;
+        bus.ppu
+            .set_vt03_palette_style(config.vt03_palette_style, bus.cart.data.submapper);
+        bus.ppu
+            .set_vt32_remove_blueish_cast(config.vt32_remove_blueish_cast);
+        bus.configure_vt369(self.vt369_bios.clone(), config.vt369_sound_mode);
+    }
+
+    /// Selects the sound CPU implementation for the current and future VT369 machines.
+    pub fn set_vt369_sound_mode(&mut self, mode: Vt369SoundMode) {
+        self.config.vt369_sound_mode = mode;
+        if let Some(core) = &mut self.machine {
+            core.bus.configure_vt369(self.vt369_bios.clone(), mode);
+        }
+    }
+
+    /// Completed frames since power-on.
+    pub fn frame_count(&self) -> i64 {
+        self.bus().ppu.frame_count
+    }
+
+    /// Enables or disables instruction tracing.
+    pub fn set_trace_enabled(&mut self, enabled: bool) {
+        if let Some(core) = self.machine.as_mut() {
+            core.cpu.trace_enabled = enabled;
+        }
+    }
+
+    /// True when instruction tracing is enabled.
+    pub fn trace_enabled(&self) -> bool {
+        self.machine
+            .as_ref()
+            .map(|c| c.cpu.trace_enabled)
+            .unwrap_or(false)
+    }
+
+    /// Loads any supported media image from a file.
+    pub fn load_rom(&mut self, path: &str) -> EmuResult<()> {
+        if has_extension(path, "studybox") {
+            return self.load_study_box(path);
+        }
+        let raw = loader::read_rom_bytes(std::path::Path::new(path))?;
+        if is_nsf_bytes(&raw) {
+            return self.load_nsf_from_bytes(&raw, path);
+        }
+        if raw.starts_with(b"STBX") {
+            return self.load_study_box_from_bytes(&raw, path);
+        }
+        self.save_battery();
+        if is_fds_bytes(&raw, path) {
+            let bios = self.fds_bios_bytes(path)?;
+            let cart = loader::load_fds_with_battery(
+                &raw,
+                path,
+                &bios,
+                self.config.load_battery_from_disk,
+            )?;
+            return self.install_cart(cart);
+        }
+        if crate::rom::unif::is_unif(&raw) {
+            let cart =
+                loader::load_unif_with_battery(&raw, path, self.config.load_battery_from_disk)?;
+            return self.install_cart(cart);
+        }
+        let data = if self.config.auto_patch {
+            crate::rom::patcher::try_auto_patch(&raw, path)?
+        } else {
+            raw
+        };
+        let cart =
+            loader::load_from_bytes_with_battery(&data, path, self.config.load_battery_from_disk)?;
+        self.install_cart(cart)
+    }
+
+    /// Loads any supported in-memory media image, keeping the supplied path.
+    pub fn load_rom_from_bytes(&mut self, data: &[u8], path: &str) -> EmuResult<()> {
+        let raw = loader::unpack_zip(data, std::path::Path::new(path))?;
+        if is_nsf_bytes(&raw) {
+            return self.load_nsf_from_bytes(&raw, path);
+        }
+        if raw.starts_with(b"STBX") {
+            return self.load_study_box_from_bytes(&raw, path);
+        }
+        self.save_battery();
+        let cart = if is_fds_bytes(&raw, path) {
+            let bios = self.fds_bios_bytes(path)?;
+            loader::load_fds_with_battery(&raw, path, &bios, self.config.load_battery_from_disk)?
+        } else if crate::rom::unif::is_unif(&raw) {
+            loader::load_unif_with_battery(&raw, path, self.config.load_battery_from_disk)?
+        } else {
+            loader::load_from_bytes_with_battery(&raw, path, self.config.load_battery_from_disk)?
+        };
+        self.install_cart(cart)
+    }
+
+    /// Loads an NSF/NSFE music file.
+    pub fn load_nsf(&mut self, path: &str) -> EmuResult<()> {
+        let raw = loader::read_rom_bytes(std::path::Path::new(path))?;
+        self.load_nsf_from_bytes(&raw, path)
+    }
+
+    /// Loads an NSF/NSFE music image without requiring a disk path.
+    pub fn load_nsf_from_bytes(&mut self, raw: &[u8], path: &str) -> EmuResult<()> {
+        let player = NsfPlayer::new(raw)?;
+        self.save_battery();
+        let header = player.header.clone();
+        let data = player.data.clone();
+
+        let cart_data = crate::rom::CartData {
+            rom_path: path.to_string(),
+            mapper_number: 0,
+            ..crate::rom::CartData::default()
+        };
+        let mapper = crate::media::nsf::MapperNsf::new(data, header.clone());
+        let cart = crate::rom::Cartridge::new(cart_data, Box::new(mapper));
+        let mut bus = Bus::new(cart, None, Machine::Ntsc);
+        bus.set_machine(match self.config.region_mode {
+            1 => Machine::Ntsc,
+            2 => Machine::Pal,
+            3 => Machine::Dendy,
+            _ => player.machine(),
+        });
+        bus.cart.mapper.set_machine_hint(bus.machine);
+        self.machine = Some(MachineCore::new(bus));
+        self.nsf = Some(player);
+        self.rewind.clear();
+        Ok(())
+    }
+
+    /// Patches one byte of the NSF data image in both the player copy and the
+    /// Live mapper image.
+    pub fn set_nsf_data_byte(&mut self, index: usize, value: u8) {
+        if let Some(nsf) = self.nsf.as_mut() {
+            if index < nsf.data.len() {
+                nsf.data[index] = value;
+            }
+        }
+        if let Some(machine) = self.machine.as_mut() {
+            if let Some(rom) = machine.bus.cart.mapper.nsf_rom_mut() {
+                if index < rom.len() {
+                    rom[index] = value;
+                }
+            }
+        }
+    }
+
+    /// True during NSF playback.
+    pub fn is_nsf(&self) -> bool {
+        self.nsf.is_some()
+    }
+
+    /// Opens cassette media as a game using the configured mapper-186 BIOS.
+    pub fn load_study_box(&mut self, path: &str) -> EmuResult<()> {
+        let raw = loader::read_rom_bytes(std::path::Path::new(path))?;
+        self.load_study_box_from_bytes(&raw, path)
+    }
+
+    /// Opens an in-memory STBX cassette using the configured mapper-186 BIOS.
+    pub fn load_study_box_from_bytes(&mut self, raw: &[u8], path: &str) -> EmuResult<()> {
+        let tape = crate::media::studybox::StudyBoxTape::parse(raw, path)?;
+        if self.config.study_box_bios_path.trim().is_empty() {
+            return Err(EmuError::MissingBios(
+                "Select the Study Box BIOS ROM in the settings before opening a cassette."
+                    .to_string(),
+            ));
+        }
+        let bios = self.config.study_box_bios_path.clone();
+        let data = loader::read_rom_bytes(std::path::Path::new(&bios))?;
+        let mut cart =
+            loader::load_from_bytes_with_battery(&data, &bios, self.config.load_battery_from_disk)?;
+        if cart.data.mapper_number != 186 {
+            return Err(EmuError::invalid_rom(
+                "The configured Study Box BIOS ROM must use mapper 186.",
+            ));
+        }
+        // Validate both files before replacing the running machine.
+        cart.mapper.insert_study_box_tape(Some(tape));
+        cart.data.rom_path = path.to_string();
+        self.save_battery();
+        self.install_cart(cart)
+    }
+
+    /// Inserts decoded Study Box media, then power-cycles the BIOS.
+    pub fn load_study_box_tape(&mut self, path: &str) -> EmuResult<()> {
+        if self.nsf.is_some() || !self.is_study_box() {
+            return Err(EmuError::invalid_rom(
+                "Open the mapper 186 Study Box BIOS first.",
+            ));
+        }
+        let tape = crate::media::studybox::StudyBoxTape::load(std::path::Path::new(path))?;
+        let machine = self.machine.as_mut().expect("machine");
+        machine.bus.cart.mapper.insert_study_box_tape(Some(tape));
+        self.reset();
+        self.rewind.clear();
+        Ok(())
+    }
+
+    /// Ejects the mounted Study Box cassette.
+    pub fn eject_study_box_tape(&mut self) {
+        if !self.is_study_box() {
+            return;
+        }
+        let machine = self.machine.as_mut().expect("machine");
+        machine.bus.cart.mapper.insert_study_box_tape(None);
+        self.reset();
+        self.rewind.clear();
+    }
+
+    /// True when a mapper-186 Study Box BIOS is loaded.
+    pub fn is_study_box(&self) -> bool {
+        self.machine
+            .as_ref()
+            .map(|m| m.bus.cart.data.mapper_number == 186)
+            .unwrap_or(false)
+    }
+
+    /// True when a Study Box cassette is currently mounted.
+    pub fn has_study_box_tape(&self) -> bool {
+        self.machine
+            .as_ref()
+            .and_then(|m| m.bus.cart.mapper.study_box_tape())
+            .is_some()
+    }
+
+    /// Loads an FDS image with the configured (or adjacent `disksys.rom`) BIOS.
+    pub fn load_fds(&mut self, path: &str) -> EmuResult<()> {
+        let raw = loader::read_rom_bytes(std::path::Path::new(path))?;
+        let bios = self.fds_bios_bytes(path)?;
+        let cart =
+            loader::load_fds_with_battery(&raw, path, &bios, self.config.load_battery_from_disk)?;
+        self.save_battery();
+        self.install_cart(cart)
+    }
+
+    /// Resolves the FDS BIOS bytes: the configured path, then `disksys.rom`
+    /// next to the image, then next to the executable.
+    fn fds_bios_bytes(&self, path: &str) -> EmuResult<Vec<u8>> {
+        let configured = self.config.fds_bios_path.clone();
+        if !configured.trim().is_empty() {
+            return Ok(std::fs::read(configured)?);
+        }
+        let beside = std::path::Path::new(path)
+            .parent()
+            .map(|d| d.join("disksys.rom"))
+            .unwrap_or_else(|| std::path::PathBuf::from("disksys.rom"));
+        if beside.exists() {
+            return Ok(std::fs::read(beside)?);
+        }
+        let exe = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("disksys.rom")))
+            .unwrap_or_else(|| std::path::PathBuf::from("disksys.rom"));
+        if exe.exists() {
+            return Ok(std::fs::read(exe)?);
+        }
+        Err(EmuError::invalid_rom(
+            "FDS requires an 8192-byte BIOS. Configure disksys.rom in the settings.",
+        ))
+    }
+
+    /// True when an FDS image is open.
+    pub fn is_fds(&self) -> bool {
+        self.machine
+            .as_ref()
+            .map(|m| m.bus.cart.data.mapper_number == 20)
+            .unwrap_or(false)
+    }
+
+    /// FDS side count, current/pending side and write-protect state.
+    pub fn fds_info(&self) -> Option<(usize, i32, i32, bool)> {
+        let machine = self.machine.as_ref()?;
+        if machine.bus.cart.data.mapper_number != 20 {
+            return None;
+        }
+        let mapper = machine.bus.cart.mapper.as_ref();
+        let (current, pending) = mapper.fds_side_state();
+        Some((
+            mapper.side_count(),
+            current,
+            pending,
+            mapper.fds_write_protected(),
+        ))
+    }
+
+    /// Changes the FDS write-protect switch without rebuilding the machine.
+    pub fn set_fds_write_protected(&mut self, value: bool) {
+        if let Some(machine) = self.machine.as_mut() {
+            machine.bus.cart.mapper.set_fds_write_protected(value);
+        }
+    }
+
+    /// Selects a 1-based NSF song and schedules its init routine.
+    pub fn nsf_select_song(&mut self, song: i32) {
+        if let Some(nsf) = self.nsf.as_mut() {
+            nsf.current_song = song;
+            nsf.initialized = false;
+        }
+    }
+
+    /// Replaces the active cartridge cheat list.
+    pub fn set_cheats(&mut self, cheats: Vec<crate::rom::Cheat>) {
+        if let Some(machine) = self.machine.as_mut() {
+            machine.bus.cart.data.cheats = cheats;
+        }
+    }
+
+    /// Inserts an FDS side.
+    pub fn insert_fds_disk(&mut self, side: i32) -> EmuResult<()> {
+        if !self.is_fds() {
+            return Err(EmuError::invalid_rom("Open an FDS image first."));
+        }
+        let machine = self.machine.as_mut().expect("machine");
+        machine.bus.cart.mapper.insert_fds_disk(side)?;
+        self.rewind.clear();
+        Ok(())
+    }
+
+    /// Ejects the FDS disk.
+    pub fn eject_fds_disk(&mut self) {
+        if let Some(machine) = self.machine.as_mut() {
+            machine.bus.cart.mapper.eject_fds_disk();
+        }
+        self.rewind.clear();
+    }
+
+    /// Changes to another FDS side after an observable ejection delay.
+    pub fn change_fds_disk(&mut self, side: i32) -> EmuResult<()> {
+        if !self.is_fds() {
+            return Err(EmuError::invalid_rom("Open an FDS image first."));
+        }
+        let machine = self.machine.as_mut().expect("machine");
+        machine.bus.cart.mapper.change_fds_disk(side)?;
+        self.rewind.clear();
+        Ok(())
+    }
+
+    /// Loads a UNIF image from a file.
+    pub fn load_unif(&mut self, path: &str) -> EmuResult<()> {
+        self.save_battery();
+        let raw = loader::read_rom_bytes(std::path::Path::new(path))?;
+        let cart = loader::load_unif_with_battery(&raw, path, self.config.load_battery_from_disk)?;
+        self.install_cart(cart)
+    }
+
+    fn install_cart(&mut self, cart: Cartridge) -> EmuResult<()> {
+        // Loads the Game Genie BIOS while constructing the new
+        // bus, so an invalid BIOS throws before the running machine is
+        // replaced. Keep that ordering: build first, mutate afterwards.
+        let gg = self.create_game_genie(&cart)?;
+        let mut bus = Bus::new(cart, gg, Machine::Ntsc);
+        self.configure_vt(&mut bus);
+        self.nsf = None;
+        self.machine = Some(MachineCore::new(bus));
+        let machine = self.resolve_machine();
+        self.core_mut().bus.set_machine(machine);
+        self.core_mut().bus.cart.mapper.set_machine_hint(machine);
+        self.connect_devices();
+        self.power_on();
+        self.apply_power_up_alignment();
+        self.rewind.clear();
+        Ok(())
+    }
+
+    fn create_game_genie(&self, cart: &Cartridge) -> EmuResult<Option<GameGenieBios>> {
+        if !self.config.enable_game_genie || cart.data.console_type == 1 {
+            return Ok(None);
+        }
+        GameGenieBios::load(std::path::Path::new(&self.config.game_genie_bios_path)).map(Some)
+    }
+
+    fn resolve_machine(&self) -> Machine {
+        match self.config.region_mode {
+            1 => Machine::Ntsc,
+            2 => Machine::Pal,
+            3 => Machine::Dendy,
+            _ => match self.cart().data.tv_system {
+                1 => Machine::Pal,
+                3 => Machine::Dendy,
+                _ => Machine::Ntsc,
+            },
+        }
+    }
+
+    /// Current host DIP switch value for the loaded cartridge.
+    pub fn dip_switch(&self) -> u8 {
+        self.machine
+            .as_ref()
+            .map(|m| m.bus.cart.data.dip_switch)
+            .unwrap_or(0)
+    }
+
+    /// Reconnects the configured controller-port devices on the current bus.
+    fn connect_devices(&mut self) {
+        let device = self.cart().data.input_device;
+        let port1 = self.config.port1_device.clone();
+        let port2 = self.config.port2_device.clone();
+        let bus = self.bus_mut();
+        bus.input.oeka_tablet = if device == 0x17 {
+            Some(OekaKidsTablet::new())
+        } else {
+            None
+        };
+        bus.input.family_trainer = if device == 0x0D || device == 0x0E {
+            Some(FamilyTrainerMat::new(device == 0x0E))
+        } else {
+            None
+        };
+        bus.input.bandai_hyper_shot = if device == 0x0A {
+            Some(BandaiHyperShot::default())
+        } else {
+            None
+        };
+        bus.input.arkanoid[0] = if port1 == "Arkanoid" {
+            Some(Arkanoid::default())
+        } else {
+            None
+        };
+        bus.input.arkanoid[1] = if port2 == "Arkanoid" {
+            Some(Arkanoid::default())
+        } else {
+            None
+        };
+        if port1 == "Zapper" {
+            bus.input.zapper = Some(Zapper::default());
+            bus.input.zapper_port = 0;
+        } else if port2 == "Zapper" {
+            bus.input.zapper = Some(Zapper::default());
+            bus.input.zapper_port = 1;
+        } else {
+            bus.input.zapper = None;
+        }
+    }
+
+    /// Public hook so the UI can hot-swap controller devices.
+    pub fn reconnect_devices(&mut self) {
+        if self.machine.is_some() {
+            self.connect_devices();
+        }
+    }
+
+    fn fill_ram(&mut self) {
+        let mode = self.config.initial_ram_mode;
+        let len = self.bus().ram_len();
+        let mut buffer = [0u8; 0x1000];
+        let ram = &mut buffer[..len];
+        match mode {
+            1 => ram.fill(0xFF),
+            2 => self.ram_rng.fill(ram),
+            _ => {}
+        }
+        self.bus_mut().ram[..len].copy_from_slice(ram);
+    }
+
+    /// Applies board-provided power-on CPU RAM images (copier trainers).
+    fn install_power_on_ram(&mut self) {
+        let bus = self.bus_mut();
+        for &(addr, value) in bus.cart.mapper.power_on_ram_pokes() {
+            bus.ram[(addr & bus.ram_mask) as usize] = value;
+        }
+    }
+
+    fn power_on(&mut self) {
+        self.vs_coin_frames = 0;
+        self.core_mut().bus.input.vs_coin = false;
+        self.fill_ram();
+        self.install_power_on_ram();
+        {
+            let core = self.core_mut();
+            core.cpu.a = 0;
+            core.cpu.x = 0;
+            core.cpu.y = 0;
+            // hardware power-on: S = 0; the reset sequence then decrements it by
+            // 3 (no stack writes) leaving $FD; P = $34
+            core.cpu.s = 0x00;
+            core.cpu.set_p(0x34);
+            core.cpu.pc = 0;
+            core.cpu.cycle = 0;
+        }
+        {
+            let MachineCore { cpu, bus } = self.machine.as_mut().unwrap();
+            cpu.reset(bus);
+        }
+        let entry = {
+            let core = self.core();
+            core.bus.cart.mapper.hard_reset_pc(&core.bus.cart.data)
+        };
+        if let Some(pc) = entry {
+            self.core_mut().cpu.pc = pc;
+        }
+        if self.core().bus.cart.data.trainer {
+            let trainer = self.core().bus.cart.data.trainer_data.clone();
+            self.core_mut().bus.cart.load_trainer(&trainer);
+        }
+    }
+
+    fn apply_power_up_alignment(&mut self) {
+        match self.config.power_up_alignment {
+            1 => {
+                let scanline = (self.ram_rng.next_u64() % 240) as i32;
+                let dot = (self.ram_rng.next_u64() % 341) as i32;
+                let ppu = &mut self.core_mut().bus.ppu;
+                ppu.scanline = scanline;
+                ppu.dot = dot;
+            }
+            2 => {
+                self.alignment_counter += 1;
+                let counter = self.alignment_counter;
+                let ppu = &mut self.core_mut().bus.ppu;
+                ppu.scanline = ((counter * 13) % 240) as i32;
+                ppu.dot = ((counter * 297) % 341) as i32;
+            }
+            _ => {}
+        }
+    }
+
+    /// Saves the battery payload next to the ROM (best effort).
+    pub fn save_battery(&self) {
+        if self.config.auto_save_battery {
+            if let Some(core) = self.machine.as_ref() {
+                let _ = core.bus.cart.save_battery();
+            }
+        }
+    }
+
+    /// Unloads media after applying the configured battery-save policy.
+    pub fn unload(&mut self) {
+        self.save_battery();
+        self.machine = None;
+        self.nsf = None;
+        self.rewind.clear();
+        self.vs_coin_frames = 0;
+        self.buttons1 = 0;
+        self.buttons2 = 0;
+    }
+
+    /// Hard reset (power cycle): fresh machine, RAM re-initialized.
+    pub fn reset(&mut self) {
+        let Some(old) = self.machine.take() else {
+            return;
+        };
+        if self.config.auto_save_battery {
+            let _ = old.bus.cart.save_battery();
+        }
+        let cart = old.bus.cart;
+        // A hard reset rebuilds the bus; a broken BIOS path only drops the
+        // Game Genie (cannot fail here because the bus already
+        // held a loaded BIOS).
+        let gg = self.create_game_genie(&cart).ok().flatten();
+        let mut bus = Bus::new(cart, gg, Machine::Ntsc);
+        self.configure_vt(&mut bus);
+        self.machine = Some(MachineCore::new(bus));
+        let machine = self.resolve_machine();
+        self.core_mut().bus.set_machine(machine);
+        self.connect_devices();
+        self.vs_coin_frames = 0;
+        self.core_mut().bus.input.vs_coin = false;
+        self.apply_power_up_alignment();
+        self.fill_ram();
+        self.install_power_on_ram();
+        {
+            let core = self.core_mut();
+            core.cpu.s = 0xFD;
+            core.cpu.set_p(0x24);
+        }
+        {
+            let MachineCore { cpu, bus } = self.machine.as_mut().unwrap();
+            cpu.reset(bus);
+        }
+        let entry = {
+            let core = self.core();
+            core.bus.cart.mapper.hard_reset_pc(&core.bus.cart.data)
+        };
+        if let Some(pc) = entry {
+            self.core_mut().cpu.pc = pc;
+        }
+        self.rewind.clear();
+    }
+
+    /// Soft reset (reset button): keep RAM, just reset the CPU/PPU/APU.
+    pub fn soft_reset(&mut self) {
+        let Some(core) = self.machine.as_mut() else {
+            return;
+        };
+        core.bus.apu.soft_reset();
+        core.bus.ppu.soft_reset();
+        core.bus.cart.reset();
+        core.bus.reset_vt(false);
+        for addr in core.bus.cart.mapper.reset_cpu_ram_pokes() {
+            core.bus.ram[(*addr & core.bus.ram_mask) as usize] = 0;
+        }
+        // `/RESET` also clears the CPU's external IRQ latch; the board's
+        // counters and enable bits are not reset.
+        core.bus.cart.mapper.clear_irq_line();
+        if let Some(gg) = core.bus.game_genie.as_mut() {
+            gg.reset();
+        }
+        core.cpu.reset(&mut core.bus);
+    }
+
+    /// Applies a host DIP-switch value to the board.
+    ///
+    /// Mirrors the copier/DIP handling of multicart boards; returns false when
+    /// the loaded board has no accessible DIP field.
+    pub fn set_dip_switch(&mut self, value: u8) -> bool {
+        let Some(core) = self.machine.as_mut() else {
+            return false;
+        };
+        core.bus.cart.data.dip_switch = value;
+        let Cartridge { data, mapper } = &mut core.bus.cart;
+        mapper.set_dip_switch(data, value)
+    }
+
+    /// Applies a host keyboard key event to boards with a keyboard adapter
+    /// (`Transformer`). Boards without one ignore it.
+    pub fn set_keyboard_key(&mut self, key: u8, pressed: bool) {
+        let Some(core) = self.machine.as_mut() else {
+            return;
+        };
+        core.bus.cart.mapper.set_keyboard_key(key, pressed);
+    }
+
+    /// Reads a nametable byte (`$2000-$3EFF`) without clocking mappers.
+    pub fn peek_nametable(&self, addr: u16) -> u8 {
+        let bus = self.bus();
+        bus.ppu
+            .peek_nametable(&bus.cart, bus.game_genie.as_ref(), addr)
+    }
+
+    /// Writes a nametable byte (`$2000-$3EFF`) for white-box probes.
+    pub fn poke_nametable(&mut self, addr: u16, value: u8) {
+        let Some(core) = self.machine.as_mut() else {
+            return;
+        };
+        let bus = &mut core.bus;
+        bus.ppu
+            .poke_nametable(&mut bus.cart, bus.game_genie.as_ref(), addr, value);
+    }
+
+    /// Serializes the full machine state.
+    pub fn save_state(&self) -> EmuResult<Vec<u8>> {
+        if self.nsf.is_some() {
+            return Err(EmuError::Unsupported(
+                "Save states are not available during NSF playback.".to_string(),
+            ));
+        }
+        let core = self.core();
+        let kind = core.bus.cart.data.console_kind;
+        let mut w = StateWriter::with_capacity(64 * 1024);
+        w.write_bytes(STATE_MAGIC);
+        w.write_i32(if kind.is_vt() {
+            VT_STATE_VERSION
+        } else {
+            CURRENT_STATE_VERSION
+        });
+        w.write_bool(core.bus.game_genie.is_some());
+        core.save_state(&mut w);
+        core.bus.cart.save_state(&mut w);
+        if let Some(gg) = core.bus.game_genie.as_ref() {
+            gg.save_state(&mut w);
+        }
+        if kind.is_vt() {
+            let caps = crate::vt::VtCapabilities::for_console(kind);
+            let marker = if caps.vt369_palette {
+                VT_M4_MAGIC
+            } else if caps.vt32_palette {
+                VT_M3_MAGIC
+            } else if caps.vt03_palette {
+                VT_M2_MAGIC
+            } else {
+                VT_M1_MAGIC
+            };
+            w.write_bytes(marker);
+            core.save_vt_state(&mut w);
+            core.bus.ppu.save_extended_state(&mut w);
+            if caps.vt369_palette {
+                core.bus.save_vt369_state(&mut w);
+            }
+            if let Some(encryption) = core
+                .bus
+                .vt_regs
+                .as_deref()
+                .and_then(|regs| regs.vt32_encryption.as_ref())
+            {
+                encryption.save(&mut w);
+                core.bus.apu.save_vt32_state(&mut w);
+                w.write_bool(core.bus.ppu.vt32_remove_blueish_cast());
+            }
+            VtState::write(
+                &mut w,
+                kind,
+                &core.bus.ram[0x800..],
+                core.bus.vt_regs.as_deref(),
+            );
+        }
+        Ok(w.into_bytes())
+    }
+
+    /// Restores a state previously produced by [`Emulator::save_state`].
+    pub fn load_state(&mut self, data: &[u8]) -> EmuResult<()> {
+        let mut r = StateReader::new(data);
+        let magic = r.read_bytes(STATE_MAGIC.len())?;
+        if magic != STATE_MAGIC {
+            return Err(EmuError::corrupt_state("Not a YukiNES save state."));
+        }
+        let version = r.read_i32()?;
+        if !(MIN_STATE_VERSION..=VT_STATE_VERSION).contains(&version) {
+            return Err(EmuError::UnsupportedSaveState(version));
+        }
+        let bus = self.bus();
+        let kind = bus.cart.data.console_kind;
+        let is_vt_state = version == VT_STATE_VERSION;
+        match (kind.is_vt(), is_vt_state) {
+            (false, true) => {
+                return Err(EmuError::corrupt_state(
+                    "A v14 VT save state requires a VT console.",
+                ));
+            }
+            (true, false) => {
+                return Err(EmuError::corrupt_state(format!(
+                    "The loaded {kind:?} console requires a v14 VT save state (found v{version})."
+                )));
+            }
+            _ => {}
+        }
+        let has_game_genie = bus.game_genie.is_some();
+        if version < 13 && has_game_genie {
+            return Err(EmuError::corrupt_state(
+                "This state predates Game Genie support; disable the BIOS before loading it.",
+            ));
+        }
+        if version >= 13 && r.read_bool()? != has_game_genie {
+            return Err(EmuError::corrupt_state(
+                "Game Genie BIOS setting must match the save state.",
+            ));
+        }
+        let vt_state = if is_vt_state {
+            let (legacy, vt_state) = VtState::split_from(r.read_bytes(r.remaining())?, kind)?;
+            r = StateReader::new(legacy);
+            Some(vt_state)
+        } else {
+            None
+        };
+        let core = self.core_mut();
+        let legacy_version = version.min(CURRENT_STATE_VERSION);
+        core.load_state(&mut r, legacy_version)?;
+        core.bus.cart.load_state(&mut r, legacy_version)?;
+        if let Some(gg) = core.bus.game_genie.as_mut() {
+            gg.load_state(&mut r)?;
+        }
+        if let Some(mut vt_state) = vt_state {
+            core.bus.ram[0x800..].copy_from_slice(vt_state.high_ram);
+            if let (Some(old), Some(new)) = (&mut core.bus.vt_regs, &mut vt_state.regs) {
+                new.vt369 = old.vt369.take();
+            }
+            core.bus.vt_regs = vt_state.regs;
+            let caps = crate::vt::VtCapabilities::for_console(kind);
+            if r.is_empty() {
+                core.reset_vt_runtime();
+                core.bus.ppu.load_extended_state(&mut r, false)?;
+            } else {
+                let marker = r.read_bytes(VT_M1_MAGIC.len())?;
+                let m2 = marker == VT_M2_MAGIC;
+                let m3 = marker == VT_M3_MAGIC;
+                let m4 = marker == VT_M4_MAGIC;
+                if !(marker == VT_M1_MAGIC
+                    || m2 && caps.vt03_palette
+                    || m3 && caps.vt32_palette
+                    || m4 && caps.vt369_palette)
+                {
+                    return Err(EmuError::corrupt_state("Unknown v14 VT hardware state."));
+                }
+                core.load_vt_state(&mut r, m2 || !caps.vt03_palette)?;
+                core.bus.ppu.load_extended_state(&mut r, m2 || m3 || m4)?;
+                if m4 {
+                    core.bus.load_vt369_state(&mut r)?;
+                }
+                if caps.vt32_palette {
+                    core.bus.reset_vt32_encryption();
+                    if m3 {
+                        core.bus
+                            .vt_regs
+                            .as_deref_mut()
+                            .and_then(|regs| regs.vt32_encryption.as_mut())
+                            .unwrap()
+                            .load(&mut r)?;
+                        core.bus.apu.load_vt32_state(&mut r)?;
+                        core.bus.ppu.set_vt32_remove_blueish_cast(r.read_bool()?);
+                    } else {
+                        core.bus.apu.enable_vt32();
+                    }
+                }
+                if !r.is_empty() {
+                    return Err(EmuError::corrupt_state(
+                        "Unexpected bytes in v14 VT hardware state.",
+                    ));
+                }
+            }
+            if let Some(regs) = core.bus.vt_regs.as_deref_mut() {
+                core.bus.cart.mapper.sync_vt(&mut core.bus.cart.data, regs);
+            }
+            core.bus.oam_dma_active = core.cpu.oam_dma_active();
+        }
+        let sound_mode = core.bus.vt369_sound_mode();
+        let corrected = core.bus.ppu.vt32_remove_blueish_cast();
+        if let Some(mode) = sound_mode {
+            self.config.vt369_sound_mode = mode;
+        }
+        if kind == crate::rom::ConsoleKind::Vt32 {
+            self.config.vt32_remove_blueish_cast = corrected;
+        }
+        Ok(())
+    }
+
+    /// Runs until the PPU completes a frame.
+    pub fn step_frame(&mut self) {
+        if self.nsf.is_some() {
+            let mut nsf = self.nsf.take().expect("nsf");
+            nsf.step_frame(self.core_mut());
+            self.nsf = Some(nsf);
+        } else {
+            self.core_mut().step_frame();
+        }
+        if self.vs_coin_frames > 0 {
+            self.vs_coin_frames -= 1;
+            self.core_mut().bus.input.vs_coin = self.vs_coin_frames > 0;
+        }
+    }
+
+    /// Executes one CPU instruction.
+    pub fn step_cpu(&mut self) {
+        self.core_mut().step_cpu();
+    }
+
+    /// Number of rewind snapshots currently buffered.
+    pub fn rewind_count(&self) -> usize {
+        self.rewind.len()
+    }
+
+    /// Call once per completed frame; captures a snapshot when due.
+    pub fn update_rewind(&mut self) {
+        let interval = self.config.rewind_interval.max(1) as i64;
+        if self.frame_count() % interval != 0 {
+            return;
+        }
+        let frame = self.frame_count();
+        if let Ok(state) = self.save_state() {
+            self.rewind.push((frame, state));
+            if self.rewind.len() > self.config.rewind_capacity {
+                self.rewind.remove(0);
+            }
+        }
+    }
+
+    /// Steps one rewind tick back. Returns false when the buffer is empty.
+    pub fn rewind_step(&mut self) -> bool {
+        let now = self.frame_count();
+        while self.rewind.last().is_some_and(|(frame, _)| *frame >= now) {
+            self.rewind.pop();
+        }
+        let Some((_, snapshot)) = self.rewind.pop() else {
+            return false;
+        };
+        self.load_state(&snapshot).is_ok()
+    }
+
+    /// Clears the rewind buffer.
+    pub fn clear_rewind(&mut self) {
+        self.rewind.clear();
+    }
+
+    /// Player 1 button state (bit 0 = A ... bit 7 = Right).
+    pub fn set_buttons1(&mut self, buttons: u8) {
+        let coin_was_pressed = ((self.buttons1 | self.buttons2) & 0x04) != 0;
+        self.buttons1 = buttons;
+        self.start_vs_coin_pulse(coin_was_pressed);
+        self.apply_controller_buttons();
+        if let Some(hyper) = self.core_mut().bus.input.bandai_hyper_shot.as_mut() {
+            hyper.set_buttons(buttons);
+        }
+        self.sync_trainer_buttons();
+    }
+
+    /// Player 2 button state.
+    pub fn set_buttons2(&mut self, buttons: u8) {
+        let coin_was_pressed = ((self.buttons1 | self.buttons2) & 0x04) != 0;
+        self.buttons2 = buttons;
+        self.start_vs_coin_pulse(coin_was_pressed);
+        self.apply_controller_buttons();
+        self.sync_trainer_buttons();
+    }
+
+    fn sync_trainer_buttons(&mut self) {
+        let buttons = self.buttons1 as u16 | ((self.buttons2 as u16) << 8);
+        if let Some(trainer) = self.core_mut().bus.input.family_trainer.as_mut() {
+            trainer.set_buttons(buttons);
+        }
+    }
+
+    fn apply_controller_buttons(&mut self) {
+        let mut p1 = self.buttons1;
+        let mut p2 = self.buttons2;
+        let cart = self.cart();
+        let vs = cart.data.console_type == 1 || matches!(cart.data.input_device, 4..=6);
+        let has_coin_input = vs || cart.data.mapper_number == 124;
+        let input_device = cart.data.input_device;
+        let vs_hardware_type = cart.data.vs_hardware_type;
+        let coin_pulse = self.vs_coin_frames > 0;
+        let bus = self.bus_mut();
+        bus.input.vs_coin = has_coin_input && coin_pulse;
+        if vs {
+            if input_device == 5 {
+                // Swap player controls, but the two cabinet Start/Select lines
+                // remain attached to their original player.
+                let old1 = p1;
+                p1 = (p1 & 0x0C) | (p2 & 0xF3);
+                p2 = (p2 & 0x0C) | (old1 & 0xF3);
+            } else if input_device == 6 {
+                let p1b = (p1 & 0x02) != 0;
+                let p2a = (p2 & 0x01) != 0;
+                p1 = (p1 & !0x02) | if p2a { 0x02 } else { 0 };
+                p2 = (p2 & !0x01) | if p1b { 0x01 } else { 0 };
+            }
+            p1 = swap_start_select(p1);
+            p2 = swap_start_select(p2);
+            if vs_hardware_type == 4 || vs_hardware_type == 6 {
+                p1 |= 0x08;
+                p2 |= 0x08;
+            }
+        }
+        bus.input.controller1.set_buttons(p1);
+        bus.input.controller2.set_buttons(p2);
+    }
+
+    fn start_vs_coin_pulse(&mut self, was_pressed: bool) {
+        let cart = self.cart();
+        let vs = cart.data.console_type == 1
+            || matches!(cart.data.input_device, 4..=7)
+            || cart.data.mapper_number == 124;
+        let is_pressed = ((self.buttons1 | self.buttons2) & 0x04) != 0;
+        if vs && !was_pressed && is_pressed {
+            self.vs_coin_frames = 4;
+        }
+    }
+
+    /// Blargg test-ROM result protocol (`$6000`, i.e. WRAM[0]).
+    pub fn test_result(&self) -> u8 {
+        self.cart().data.wram[0]
+    }
+
+    /// Blargg test-ROM message (`$6001..` signature `DE B0 61` + text).
+    pub fn test_message(&self) -> String {
+        let sig = &self.cart().data.wram;
+        if !(sig[1] == 0xDE && sig[2] == 0xB0 && sig[3] == 0x61) {
+            return String::new();
+        }
+        let mut out = String::new();
+        let mut i = 4;
+        while i < sig.len() && sig[i] != 0 {
+            out.push(sig[i] as char);
+            i += 1;
+        }
+        out
+    }
+}
+
+fn has_extension(path: &str, expected: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(expected))
+}
+
+fn is_nsf_bytes(data: &[u8]) -> bool {
+    data.starts_with(b"NESM\x1a") || data.starts_with(b"NSFE")
+}
+
+fn is_fds_bytes(data: &[u8], path: &str) -> bool {
+    crate::rom::fds::is_fds(data)
+        || (has_extension(path, "fds")
+            && !data.is_empty()
+            && data.len() % crate::rom::fds::SIDE_SIZE == 0)
+}
+
+fn swap_start_select(buttons: u8) -> u8 {
+    (buttons & !0x0C) | ((buttons & 0x04) << 1) | ((buttons & 0x08) >> 1)
+}

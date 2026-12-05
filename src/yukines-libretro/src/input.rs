@@ -1,0 +1,169 @@
+use yukines_bridge::FrameInput;
+
+use crate::core::LibretroCore;
+use crate::sys::*;
+
+pub fn poll(core: &mut LibretroCore) -> FrameInput {
+    let callbacks = core.callbacks;
+    if let Some(poll) = callbacks.input_poll {
+        unsafe { poll() };
+    }
+    let mut input = FrameInput::default();
+    for port in 0..4u32 {
+        input.pad[port as usize] = joypad(core, port);
+    }
+
+    let lightgun_port = core
+        .ports
+        .iter()
+        .position(|device| *device == RETRO_DEVICE_LIGHTGUN);
+    let pointer_port = core
+        .ports
+        .iter()
+        .position(|device| *device == RETRO_DEVICE_POINTER);
+    if let Some(port) = lightgun_port {
+        let port = port as u32;
+        let offscreen = state(
+            callbacks.input_state,
+            port,
+            RETRO_DEVICE_LIGHTGUN,
+            0,
+            RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN,
+        ) != 0;
+        if offscreen {
+            input.pointer_x = -1;
+            input.pointer_y = -1;
+        } else {
+            let x = state(
+                callbacks.input_state,
+                port,
+                RETRO_DEVICE_LIGHTGUN,
+                0,
+                RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X,
+            );
+            let y = state(
+                callbacks.input_state,
+                port,
+                RETRO_DEVICE_LIGHTGUN,
+                0,
+                RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y,
+            );
+            // Zapper samples the PPU's 256×240 coordinate space in both modes.
+            let (left, top) = core.overscan(256, 240);
+            input.pointer_x = normalize(x, 256 - 2 * left) + left as i32;
+            input.pointer_y = normalize(y, 240 - 2 * top) + top as i32;
+        }
+        input.pointer_trigger = state(
+            callbacks.input_state,
+            port,
+            RETRO_DEVICE_LIGHTGUN,
+            0,
+            RETRO_DEVICE_ID_LIGHTGUN_TRIGGER,
+        ) != 0;
+    } else if let Some(port) = pointer_port {
+        let port = port as u32;
+        let x = state(
+            callbacks.input_state,
+            port,
+            RETRO_DEVICE_POINTER,
+            0,
+            RETRO_DEVICE_ID_POINTER_X,
+        );
+        input.pointer_x = normalize(x, 256);
+        input.pointer_y = 0;
+        input.pointer_trigger = state(
+            callbacks.input_state,
+            port,
+            RETRO_DEVICE_POINTER,
+            0,
+            RETRO_DEVICE_ID_POINTER_PRESSED,
+        ) != 0;
+    }
+
+    input.mic_active = pressed(callbacks.input_state, 0, RETRO_DEVICE_ID_JOYPAD_L3);
+    if pressed(callbacks.input_state, 0, RETRO_DEVICE_ID_JOYPAD_R3) {
+        input.pad[0] |= 0x04;
+    }
+    handle_fds_shortcuts(core, callbacks.input_state);
+    core.frame_counter = core.frame_counter.wrapping_add(1);
+    input
+}
+
+fn joypad(core: &LibretroCore, port: u32) -> u8 {
+    let input = core.callbacks.input_state;
+    let mut buttons = 0u8;
+    for (retro_id, nes_bit) in [
+        (RETRO_DEVICE_ID_JOYPAD_A, 0x01),
+        (RETRO_DEVICE_ID_JOYPAD_B, 0x02),
+        (RETRO_DEVICE_ID_JOYPAD_SELECT, 0x04),
+        (RETRO_DEVICE_ID_JOYPAD_START, 0x08),
+        (RETRO_DEVICE_ID_JOYPAD_UP, 0x10),
+        (RETRO_DEVICE_ID_JOYPAD_DOWN, 0x20),
+        (RETRO_DEVICE_ID_JOYPAD_LEFT, 0x40),
+        (RETRO_DEVICE_ID_JOYPAD_RIGHT, 0x80),
+    ] {
+        if pressed(input, port, retro_id) {
+            buttons |= nes_bit;
+        }
+    }
+    let turbo_active =
+        core.frame_counter % (core.options.turbo_period * 2) < core.options.turbo_period;
+    if turbo_active && pressed(input, port, RETRO_DEVICE_ID_JOYPAD_X) {
+        buttons |= 0x01;
+    }
+    if turbo_active && pressed(input, port, RETRO_DEVICE_ID_JOYPAD_Y) {
+        buttons |= 0x02;
+    }
+    buttons
+}
+
+fn handle_fds_shortcuts(core: &mut LibretroCore, input: retro_input_state_t) {
+    let mut current = 0u8;
+    if pressed(input, 0, RETRO_DEVICE_ID_JOYPAD_L) {
+        current |= 1;
+    }
+    if pressed(input, 0, RETRO_DEVICE_ID_JOYPAD_R) {
+        current |= 2;
+    }
+    if pressed(input, 0, RETRO_DEVICE_ID_JOYPAD_L2) {
+        current |= 4;
+    }
+    let newly_pressed = current & !core.fds_shortcuts;
+    core.fds_shortcuts = current;
+    let Some(status) = core.session.fds_status() else {
+        return;
+    };
+    if newly_pressed & 1 != 0 {
+        let side = (status.current_side.max(0) as usize + 1) % status.side_count.max(1);
+        let _ = core.session.fds_change_disk(side as i32);
+    }
+    if newly_pressed & 2 != 0 {
+        let side = (status.current_side.max(0) as usize + status.side_count.saturating_sub(1))
+            % status.side_count.max(1);
+        let _ = core.session.fds_change_disk(side as i32);
+    }
+    if newly_pressed & 4 != 0 {
+        if core.disk_ejected {
+            let side = core.selected_disk.unwrap_or(0);
+            let _ = core.session.fds_insert_disk(side as i32);
+            core.selected_disk = Some(side);
+            core.disk_ejected = false;
+        } else {
+            let _ = core.session.fds_eject_disk();
+            core.disk_ejected = true;
+        }
+    }
+}
+
+fn pressed(input: retro_input_state_t, port: u32, id: u32) -> bool {
+    state(input, port, RETRO_DEVICE_JOYPAD, 0, id) != 0
+}
+
+fn state(input: retro_input_state_t, port: u32, device: u32, index: u32, id: u32) -> i16 {
+    input.map_or(0, |input| unsafe { input(port, device, index, id) })
+}
+
+fn normalize(value: i16, size: u32) -> i32 {
+    ((i32::from(value) + 32768) * (size.saturating_sub(1) as i32) / 65535)
+        .clamp(0, size.saturating_sub(1) as i32)
+}

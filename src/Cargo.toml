@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = [
+    "yukines-core",
+    "yukines-bridge",
+    "yukines-libretro",
+    "yukines-tests",
+    "yukines-debug-runner",
+    "yukines-native-ui",
+    "yukines-desktop",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "GPL-2.0-only"
+
+[workspace.dependencies]
+zip = { version = "2.6.1", default-features = false, features = ["deflate"] }
+sha2 = "0.10"
+
+# The emulator core is always optimized, even in test/dev profiles: several
+# precision ROMs run thousands of frames and would be unusably slow otherwise.
+# The test crate itself stays unoptimized (fast compiles, clear assertion stacks).
+[profile.test.package.yukines-core]
+opt-level = 2
+
+[profile.dev.package.yukines-core]
+opt-level = 2

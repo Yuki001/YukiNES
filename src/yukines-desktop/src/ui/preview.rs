@@ -1,0 +1,84 @@
+//! Builds one representative spec for every business window.
+//!
+//! Shared by `--probe-ui` and the M4 headless tests so that both validate the
+//! exact same declarative layouts.
+
+use crate::config::Config;
+use crate::ui::cheats_dialog::{CheatEditState, CheatsState};
+use crate::ui::header_dialog::HeaderState;
+use crate::ui::input_dialog::InputState;
+use crate::ui::log_dialog::{LogState, NsfState};
+use crate::ui::palette_dialog::PaletteState;
+use crate::ui::settings::SettingsState;
+use crate::ui::stereo_dialog::StereoState;
+use std::path::Path;
+use yukines_bridge::tools::palette_preset;
+use yukines_native_ui::DialogSpec;
+
+/// A synthetic 16-byte iNES header + 16 KiB PRG + 8 KiB CHR image.
+pub fn synthetic_ines() -> Vec<u8> {
+    let mut bytes = vec![
+        b'N', b'E', b'S', 0x1A, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    bytes.extend(std::iter::repeat_n(0xAAu8, 16 * 1024));
+    bytes.extend(std::iter::repeat_n(0x55u8, 8 * 1024));
+    bytes
+}
+
+/// Name + spec for every dialog the M4 milestone must render.
+pub fn all_specs(dir: &Path) -> Vec<(&'static str, DialogSpec)> {
+    let config = Config::default();
+    let rom = dir.join("sample.nes");
+
+    let mut cheats = CheatsState::new(Some(&rom));
+    cheats.add(yukines_bridge::tools::Cheat {
+        enabled: true,
+        description: "Infinite lives".to_string(),
+        address: 0x8123,
+        value: 0x45,
+        has_compare: false,
+        compare: 0,
+    });
+    cheats.add(yukines_bridge::tools::Cheat {
+        enabled: false,
+        description: "RAM patch".to_string(),
+        address: 0x0010,
+        value: 0x99,
+        has_compare: true,
+        compare: 0x01,
+    });
+
+    let cheat_edit = CheatEditState::new(cheats.cheats.first().map(|cheat| (0, cheat)));
+
+    let palette = palette_preset(0).unwrap_or_default();
+    let mut log = LogState::new(200);
+    for index in 0..24 {
+        log.append(format!("log line {index}: boot, configure audio, load media"));
+    }
+
+    let header = HeaderState::open(&rom, synthetic_ines(), false)
+        .expect("synthetic iNES image must parse");
+
+    vec![
+        (
+            "Settings",
+            SettingsState::new(&config, false, Some("sample".to_string()), dir).spec(),
+        ),
+        (
+            "InputConfig",
+            InputState::new(&config, "sample.nes").spec(),
+        ),
+        ("Cheats", cheats.spec()),
+        ("CheatEdit", cheat_edit.spec()),
+        ("PaletteEditor", PaletteState::new(palette).spec()),
+        ("StereoSetup", StereoState::new(&config).spec()),
+        ("HeaderEditor", header.spec()),
+        ("Log", log.spec()),
+        ("NsfTrackList", NsfState::new("Demo NSF", 6, 2).spec()),
+    ]
+}
+
+/// Same as [`all_specs`] but with a fixed-aspect (skin-locked) settings dialog.
+pub fn settings_spec_locked(dir: &Path) -> DialogSpec {
+    SettingsState::new(&Config::default(), true, None, dir).spec()
+}

@@ -1,0 +1,483 @@
+//! Cartridge model: `CartData` (owned ROM/RAM image) plus the mapper object.
+//!
+//! Cartridge ROM/RAM storage; mappers receive `&mut Cartridge` on each access
+//! Cartridge Cart`) and shared `Prg`/`Chr`/`Wram` arrays. Rust splits that into
+//! [`CartData`] (owned by the machine) and a mapper that only receives
+//! `&CartData` / `&mut CartData` per call.
+
+use crate::error::EmuResult;
+use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
+use crate::ppu::Mirroring;
+use crate::savestate::{StateReader, StateWriter};
+
+/// Battery save magic ("NSV1" read as a little-endian i32).
+pub const SAV_MAGIC: u32 = 0x4E53_5631;
+/// Default WRAM size (`$6000-$7FFF`).
+pub const DEFAULT_WRAM_LEN: usize = 0x2000;
+/// Default battery `.sav` WRAM payload size.
+pub const BATTERY_BASE_LEN: usize = 0x2000;
+
+/// NES 2.0 console type, including extended types from header byte 13.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConsoleKind {
+    #[default]
+    Standard = 0x00,
+    VsSystem = 0x01,
+    PlayChoice10 = 0x02,
+    BitCorp = 0x03,
+    Epsm = 0x04,
+    Vt01Stn = 0x05,
+    Vt02 = 0x06,
+    Vt03 = 0x07,
+    Vt09 = 0x08,
+    Vt32 = 0x09,
+    Vt369 = 0x0A,
+    Um6578 = 0x0B,
+    FcNetwork = 0x0C,
+}
+
+impl ConsoleKind {
+    pub(crate) const fn from_header_code(code: u8) -> Self {
+        match code {
+            0x01 => Self::VsSystem,
+            0x02 => Self::PlayChoice10,
+            0x03 => Self::BitCorp,
+            0x04 => Self::Epsm,
+            0x05 => Self::Vt01Stn,
+            0x06 => Self::Vt02,
+            0x07 => Self::Vt03,
+            0x08 => Self::Vt09,
+            0x09 => Self::Vt32,
+            0x0A => Self::Vt369,
+            0x0B => Self::Um6578,
+            0x0C => Self::FcNetwork,
+            _ => Self::Standard,
+        }
+    }
+
+    pub const fn is_vt(self) -> bool {
+        matches!(self, Self::Vt01Stn) || self.is_onebus_vt()
+    }
+
+    pub const fn is_onebus_vt(self) -> bool {
+        matches!(
+            self,
+            Self::Vt02 | Self::Vt03 | Self::Vt09 | Self::Vt32 | Self::Vt369
+        )
+    }
+}
+
+/// Cartridge data owned by the machine (ROM images plus board RAM).
+#[derive(Clone, Debug)]
+pub struct CartData {
+    pub prg: Vec<u8>,
+    pub chr: Vec<u8>,
+    /// NES 2.0 miscellaneous ROM (header byte 14; boards that need it, e.g. the
+    /// 60-1064-16L FDS conversion).
+    pub misc_rom: Vec<u8>,
+    pub wram: Vec<u8>,
+    pub chr_is_ram: bool,
+    pub chr_rom_size: usize,
+    pub chr_ram_size: usize,
+    /// NES 2.0 byte 10: volatile PRG RAM size (`64 << nibble`), 0 for iNES 1.0.
+    pub prg_ram_size: usize,
+    /// NES 2.0 byte 10: battery-backed PRG NVRAM size.
+    pub prg_ram_save_size: usize,
+    pub battery: bool,
+    pub trainer: bool,
+    /// Optional 512-byte iNES trainer image.
+    pub trainer_data: Vec<u8>,
+    /// NES 2.0 default expansion/input device (header byte 15).
+    pub input_device: u8,
+    /// Console type from iNES flags 7 (1 = VS System).
+    pub console_type: u8,
+    /// Decoded console type, including NES 2.0 extended types.
+    pub console_kind: ConsoleKind,
+    /// NES 2.0 byte 13 low/high nibbles for VS PPU and cabinet hardware.
+    pub vs_ppu_model: u8,
+    pub vs_hardware_type: u8,
+    /// CRC32 of the concatenated PRG+CHR ROM payload.
+    pub rom_crc32: u32,
+    pub mirroring: Mirroring,
+    pub mapper_number: u16,
+    pub submapper: u8,
+    pub nes2: bool,
+    /// TV system: 0=NTSC, 1=PAL, 2=multi, 3=Dendy (NES 2.0 byte 12; iNES 1 byte 9).
+    pub tv_system: u8,
+    /// Power-on DIP switch value (multicart menus). There is no header field
+    /// for it: the front end or a test harness sets it before the board powers
+    /// up, and boards that ignore DIPs simply never read it.
+    pub dip_switch: u8,
+    pub rom_path: String,
+    /// Active cheat list for this cartridge (patched at CPU-read time).
+    pub cheats: Vec<crate::rom::cheats::Cheat>,
+    /// True when the cartridge came from a UNIF image (board metadata in the
+    /// container, no header mirroring/PCB hints).
+    pub from_unif: bool,
+    /// UNIF-only board (`NO_INES` in `unif.c`) that owns its own implementation
+    /// in [`crate::mappers::unif`].
+    pub unif_board: Option<crate::rom::unif::UnifCustomBoard>,
+}
+
+impl Default for CartData {
+    fn default() -> Self {
+        CartData {
+            prg: Vec::new(),
+            chr: Vec::new(),
+            misc_rom: Vec::new(),
+            wram: vec![0u8; DEFAULT_WRAM_LEN],
+            chr_is_ram: false,
+            chr_rom_size: 0,
+            chr_ram_size: 0,
+            prg_ram_size: 0,
+            prg_ram_save_size: 0,
+            battery: false,
+            trainer: false,
+            trainer_data: Vec::new(),
+            input_device: 0,
+            console_type: 0,
+            console_kind: ConsoleKind::Standard,
+            vs_ppu_model: 0,
+            vs_hardware_type: 0,
+            rom_crc32: 0,
+            mirroring: Mirroring::Horizontal,
+            mapper_number: 0,
+            submapper: 0,
+            nes2: false,
+            tv_system: 0,
+            dip_switch: 0,
+            rom_path: String::new(),
+            cheats: Vec::new(),
+            from_unif: false,
+            unif_board: None,
+        }
+    }
+}
+
+impl CartData {
+    /// The 4 KiB VT369 firmware at the front of the miscellaneous ROM area.
+    pub fn vt369_embedded_rom(&self) -> Option<&[u8]> {
+        self.misc_rom.get(..4096)
+    }
+
+    /// The 256-byte serial ROM, stored alone or after an embedded ROM.
+    pub fn serial_rom_256(&self) -> Option<&[u8]> {
+        let len = self.misc_rom.len();
+        (len == 256 || len >= 4096 + 256).then(|| &self.misc_rom[len - 256..])
+    }
+
+    /// Whether VT369 firmware must be supplied separately from the cartridge.
+    pub fn needs_vt369_external_bios(&self) -> bool {
+        self.console_kind == ConsoleKind::Vt369 && self.vt369_embedded_rom().is_none()
+    }
+
+    /// Number of banks of `bank_size` bytes in PRG (at least 1
+    /// `Math.Max(1, Prg.Length / 16384)` guards).
+    #[inline]
+    pub fn prg_bank_count(&self, bank_size: usize) -> usize {
+        (self.prg.len() / bank_size).max(1)
+    }
+
+    /// Number of banks of `bank_size` bytes in CHR (at least 1).
+    #[inline]
+    pub fn chr_bank_count(&self, bank_size: usize) -> usize {
+        (self.chr.len() / bank_size).max(1)
+    }
+
+    /// Reads one byte from a 16 KB PRG bank, masking the bank with
+    /// `rem_euclid`.
+    #[inline]
+    pub fn read_prg_bank(&self, bank: i32, bank_size: usize, offset: usize) -> u8 {
+        if self.prg.is_empty() {
+            return 0;
+        }
+        let count = self.prg_bank_count(bank_size) as i32;
+        let b = bank.rem_euclid(count) as usize;
+        let idx = b * bank_size + (offset & (bank_size - 1));
+        self.prg[idx % self.prg.len()]
+    }
+
+    /// Reads one byte from a CHR bank.
+    #[inline]
+    pub fn read_chr_bank(&self, bank: i32, bank_size: usize, offset: usize) -> u8 {
+        if self.chr.is_empty() {
+            return 0;
+        }
+        let count = self.chr_bank_count(bank_size) as i32;
+        let b = bank.rem_euclid(count) as usize;
+        let idx = b * bank_size + (offset & (bank_size - 1));
+        self.chr[idx % self.chr.len()]
+    }
+
+    /// Writes one byte into a CHR bank (only when CHR is RAM).
+    #[inline]
+    pub fn write_chr_bank(&mut self, bank: i32, bank_size: usize, offset: usize, val: u8) {
+        if !self.chr_is_ram || self.chr.is_empty() {
+            return;
+        }
+        let count = self.chr_bank_count(bank_size) as i32;
+        let b = bank.rem_euclid(count) as usize;
+        let idx = (b * bank_size + (offset & (bank_size - 1))) % self.chr.len();
+        self.chr[idx] = val;
+    }
+
+    /// 16 KB PRG bank mask (`Math.Max(1, Prg.Length / 16384) - 1`).
+    #[inline]
+    pub fn prg_bank_mask16(&self) -> i32 {
+        self.prg_bank_count(16384) as i32 - 1
+    }
+
+    /// Applies the NES 2.0 PRG RAM size (byte 10) to `wram`, keeping at least 8 KB.
+    pub fn resize_wram_from_header(&mut self, bytes: usize) {
+        let len = bytes.max(DEFAULT_WRAM_LEN);
+        if len != self.wram.len() {
+            let old = std::mem::take(&mut self.wram);
+            let mut wram = vec![0u8; len];
+            let n = old.len().min(len);
+            wram[..n].copy_from_slice(&old[..n]);
+            self.wram = wram;
+        }
+    }
+
+    /// Serializes the battery payload (`NSV1` block format, or raw WRAM when the
+    /// mapper has no private blocks).
+    pub fn battery_bytes(&self, mapper: &dyn Mapper) -> Vec<u8> {
+        let blocks = mapper.get_battery_blocks();
+        let mut w = StateWriter::with_capacity(16 + self.wram.len());
+        w.write_u32(SAV_MAGIC);
+        w.write_i32(1 + blocks.len() as i32);
+        w.write_sized_bytes(&self.wram);
+        for block in &blocks {
+            w.write_sized_bytes(block);
+        }
+        w.into_bytes()
+    }
+
+    /// Restores a battery payload produced by [`CartData::battery_bytes`],
+    /// falling back to a raw WRAM image when the magic is absent.
+    pub fn load_battery_bytes(&mut self, data: &[u8], mapper: &mut dyn Mapper) -> EmuResult<()> {
+        if data.len() >= 8 && u32::from_le_bytes([data[0], data[1], data[2], data[3]]) == SAV_MAGIC {
+            let mut r = StateReader::new(data);
+            r.read_u32()?;
+            let count = r.read_i32()?;
+            let wram = r.read_sized_bytes()?;
+            let n = wram.len().min(self.wram.len());
+            self.wram[..n].copy_from_slice(&wram[..n]);
+            let mut blocks = Vec::new();
+            for _ in 1..count {
+                blocks.push(r.read_sized_bytes()?.to_vec());
+            }
+            mapper.set_battery_blocks(&blocks);
+        } else {
+            let n = data.len().min(self.wram.len());
+            self.wram[..n].copy_from_slice(&data[..n]);
+        }
+        Ok(())
+    }
+}
+
+/// Cartridge = owned data + mapper behaviour.
+pub struct Cartridge {
+    pub data: CartData,
+    pub mapper: Box<dyn Mapper>,
+}
+
+impl Cartridge {
+    /// Creates a cartridge from its data and board implementation.
+    pub fn new(data: CartData, mapper: Box<dyn Mapper>) -> Self {
+        Cartridge { data, mapper }
+    }
+
+    /// CPU read through the board mapping.
+    #[inline]
+    pub fn cpu_read(&mut self, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.mapper.cpu_read(&self.data, addr, ctx)
+    }
+
+    /// Side-effect-free CPU read for debugging.
+    #[inline]
+    pub fn peek_cpu(&self, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.mapper.peek_cpu(&self.data, addr, ctx)
+    }
+
+    /// CPU write through the board mapping.
+    #[inline]
+    pub fn cpu_write(&mut self, addr: u16, val: u8, ctx: &CpuBusCtx) {
+        self.mapper.cpu_write(&mut self.data, addr, val, ctx);
+    }
+
+    /// PPU read through the board mapping.
+    #[inline]
+    pub fn ppu_read(&mut self, addr: u16, ctx: &PpuBusCtx) -> u8 {
+        self.mapper.ppu_read(&self.data, addr, ctx)
+    }
+
+    /// PPU write through the board mapping.
+    #[inline]
+    pub fn ppu_write(&mut self, addr: u16, val: u8, ctx: &PpuBusCtx) {
+        self.mapper.ppu_write(&mut self.data, addr, val, ctx);
+    }
+
+    /// PPU bus clock (A12 rising edges etc.).
+    #[inline]
+    pub fn ppu_clock(&mut self, addr_bus: u16, ctx: &PpuBusCtx) {
+        self.mapper.ppu_clock(&mut self.data, addr_bus, ctx);
+    }
+
+    /// Nametable read through the board mapping.
+    #[inline]
+    pub fn read_nt(&mut self, addr: u16, ctx: &PpuBusCtx) -> u8 {
+        self.mapper.read_nt(&self.data, addr, ctx)
+    }
+
+    /// Side-effect-free nametable read.
+    #[inline]
+    pub fn peek_nt(&self, addr: u16, ctx: &PpuBusCtx) -> u8 {
+        self.mapper.peek_nt(&self.data, addr, ctx)
+    }
+
+    /// Nametable write through the board mapping.
+    #[inline]
+    pub fn write_nt(&mut self, addr: u16, val: u8) {
+        self.mapper.write_nt(&mut self.data, addr, val);
+    }
+
+    /// Expansion-area read.
+    #[inline]
+    pub fn cpu_read_exp(&mut self, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.mapper.cpu_read_exp(&self.data, addr, ctx)
+    }
+
+    /// Expansion-area write.
+    #[inline]
+    pub fn cpu_write_exp(&mut self, addr: u16, val: u8, ctx: &CpuBusCtx) {
+        self.mapper.cpu_write_exp(&mut self.data, addr, val, ctx);
+    }
+
+    /// `$6000-$7FFF` read while WRAM is disabled.
+    #[inline]
+    pub fn cpu_read_wram(&mut self, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.mapper.cpu_read_wram(&self.data, addr, ctx)
+    }
+
+    /// `$6000-$7FFF` write notification.
+    #[inline]
+    pub fn cpu_write_wram(&mut self, addr: u16, val: u8, ctx: &CpuBusCtx) {
+        self.mapper.cpu_write_wram(&mut self.data, addr, val, ctx);
+    }
+
+    /// Mapper-private `$0800-$0FFF` read.
+    #[inline]
+    pub fn cpu_read_ram_window(&mut self, addr: u16) -> u8 {
+        self.mapper.cpu_read_ram_window(&self.data, addr)
+    }
+
+    /// Mapper-private `$0800-$0FFF` write.
+    #[inline]
+    pub fn cpu_write_ram_window(&mut self, addr: u16, val: u8) {
+        self.mapper.cpu_write_ram_window(&mut self.data, addr, val);
+    }
+
+    /// IRQ line state.
+    #[inline]
+    pub fn irq_line(&self) -> bool {
+        self.mapper.irq_line()
+    }
+
+    /// Power-on hook.
+    pub fn power_on(&mut self) {
+        self.mapper.power_on(&mut self.data);
+    }
+
+    /// Reset-button hook (cartridge RAM preserved).
+    pub fn reset(&mut self) {
+        self.mapper.reset(&mut self.data);
+    }
+
+    /// Installs the iNES trainer image.
+    pub fn load_trainer(&mut self, trainer: &[u8]) {
+        self.mapper.load_trainer(&mut self.data, trainer);
+    }
+
+    /// Expansion-audio clock.
+    #[inline]
+    pub fn audio_clock(&mut self, machine: crate::machine::Machine) {
+        self.mapper.audio_clock(machine);
+    }
+
+    /// Expansion-audio quarter-frame hook.
+    pub fn audio_quarter_frame(&mut self) {
+        self.mapper.audio_quarter_frame();
+    }
+
+    /// Expansion-audio half-frame hook.
+    pub fn audio_half_frame(&mut self) {
+        self.mapper.audio_half_frame();
+    }
+
+    /// Expansion-audio contribution to the mix.
+    #[inline]
+    pub fn mix_expansion_audio(&self, gains: &[f32]) -> f32 {
+        self.mapper.mix_expansion_audio(&self.data, gains)
+    }
+
+    /// Serializes WRAM (and CHR when it is RAM) followed by the mapper state.
+    pub fn save_state(&self, w: &mut StateWriter) {
+        w.write_bytes(&self.data.wram);
+        if self.data.chr_is_ram {
+            w.write_bytes(&self.data.chr);
+        }
+        self.mapper.save_state(w);
+    }
+
+    /// Restores WRAM/CHR and the mapper state.
+    pub fn load_state(&mut self, r: &mut StateReader<'_>, version: i32) -> EmuResult<()> {
+        let wram_len = self.data.wram.len();
+        r.read_into(&mut self.data.wram[..wram_len])?;
+        if self.data.chr_is_ram {
+            let chr_len = self.data.chr.len();
+            r.read_into(&mut self.data.chr[..chr_len])?;
+        }
+        self.mapper.load_state(&mut self.data, r, version)
+    }
+
+    /// Battery payload for this cartridge.
+    pub fn battery_bytes(&self) -> Vec<u8> {
+        self.data.battery_bytes(self.mapper.as_ref())
+    }
+
+    /// Restores a battery payload.
+    pub fn load_battery_bytes(&mut self, data: &[u8]) -> EmuResult<()> {
+        let Cartridge { data: cart, mapper } = self;
+        cart.load_battery_bytes(data, mapper.as_mut())
+    }
+
+    /// Saves the battery payload next to the ROM.
+    pub fn save_battery(&self) -> Option<std::path::PathBuf> {
+        if !self.data.battery || self.data.rom_path.is_empty() {
+            return None;
+        }
+        let path = std::path::Path::new(&self.data.rom_path).with_extension("sav");
+        let bytes = self.battery_bytes();
+        std::fs::write(&path, bytes).ok().map(|_| path)
+    }
+
+    /// Loads a battery payload from an explicit path.
+    pub fn load_battery(&mut self, sav_path: &std::path::Path) -> EmuResult<()> {
+        let data = std::fs::read(sav_path)?;
+        self.load_battery_bytes(&data)
+    }
+}
+
+impl std::fmt::Debug for Cartridge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cartridge")
+            .field("mapper_number", &self.data.mapper_number)
+            .field("prg_len", &self.data.prg.len())
+            .field("chr_len", &self.data.chr.len())
+            .field("wram_len", &self.data.wram.len())
+            .field("mirroring", &self.data.mirroring)
+            .finish()
+    }
+}

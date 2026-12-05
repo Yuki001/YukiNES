@@ -1,0 +1,860 @@
+use super::readback::{DisplayParams, FilterMode, FrameGpu};
+use super::shader_lib::{compile_wgsl_validated, read_shader};
+use super::wgpu_renderer::{block_on, ActiveSurface, PresentContext};
+use super::VideoLayout;
+use std::path::Path;
+use yukines_desktop::nsf_screen::SPECTRUM_BAR_COUNT;
+
+pub const LAYER_W: u32 = 256;
+pub const LAYER_H: u32 = 240;
+const OVERLAY_UNIFORM_HEADER_BYTES: usize = 48;
+const OVERLAY_UNIFORM_SPECTRUM_BYTES: usize = SPECTRUM_BAR_COUNT * 4;
+const OVERLAY_UNIFORM_BYTES: usize = OVERLAY_UNIFORM_HEADER_BYTES + OVERLAY_UNIFORM_SPECTRUM_BYTES;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverlayMode {
+    /// FPS + controller input OSD composited over the game frame.
+    Osd,
+    /// NSF player screen (no game frame; procedural background + spectrum).
+    Nsf,
+}
+
+#[derive(Debug, Clone)]
+pub struct SpectrumBars {
+    pub x0: f32,
+    pub y_base: f32,
+    pub pitch: f32,
+    pub width: f32,
+    pub max_height: f32,
+    pub count: u32,
+}
+
+impl Default for SpectrumBars {
+    fn default() -> Self {
+        Self {
+            x0: 0.0,
+            y_base: 0.0,
+            pitch: 0.0,
+            width: 0.0,
+            max_height: 0.0,
+            count: 0,
+        }
+    }
+}
+
+/// One externally rasterized 256x240 premultiplied RGBA layer plus its GPU compositing mode.
+#[derive(Debug, Clone)]
+pub struct Overlay {
+    pub rgba: Vec<u8>,
+    pub mode: OverlayMode,
+    pub bars: SpectrumBars,
+    pub spectrum: [f32; SPECTRUM_BAR_COUNT],
+}
+
+struct OverlayGpu {
+    overlay_tex: wgpu::Texture,
+    overlay_view: wgpu::TextureView,
+    overlay_w: u32,
+    overlay_h: u32,
+    overlay_bgl: wgpu::BindGroupLayout,
+    osd_layer_pipe: wgpu::RenderPipeline,
+    nsf_pipe: wgpu::RenderPipeline,
+    osd_uniform: wgpu::Buffer,
+    _composed_tex: wgpu::Texture,
+    composed_view: wgpu::TextureView,
+    composite_tex: wgpu::Texture,
+    composite_view: wgpu::TextureView,
+    composite_w: u32,
+    composite_h: u32,
+    present_bind_composite: wgpu::BindGroup,
+}
+
+pub struct LiveDisplay {
+    pub gpu: FrameGpu,
+    pipeline: wgpu::RenderPipeline,
+    uniform: wgpu::Buffer,
+    shader_key: (String, String),
+    last_filter: FilterMode,
+    overlay: Option<Overlay>,
+    overlay_dirty: bool,
+    overlay_gpu: Option<OverlayGpu>,
+    layer_tex: wgpu::Texture,
+    layer_view: wgpu::TextureView,
+    layer_w: u32,
+    layer_h: u32,
+    present_pipe: wgpu::RenderPipeline,
+    present_bgl: wgpu::BindGroupLayout,
+    present_sampler: wgpu::Sampler,
+    present_bind: wgpu::BindGroup,
+    present_uniform: wgpu::Buffer,
+    capture_composite: bool,
+}
+
+#[derive(Default, Debug)]
+pub struct DisplayCounts {
+    pub submissions: u64,
+    pub present_returns: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PresentUniform {
+    opacity: f32,
+    premultiplied: u32,
+}
+
+impl LiveDisplay {
+    pub fn new(context: &PresentContext) -> Result<Self, String> {
+        let gpu = FrameGpu::on_device(context.device.clone(), context.queue.clone())?;
+        let pipeline = compile(&gpu, &gpu.shaders_dir, "display.wgsl")?;
+        let uniform = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("display parameters"),
+            size: 48,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let present_bgl = gpu
+            .device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("viewport present bindings"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
+            });
+        let present_pl = gpu
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("viewport present layout"),
+                bind_group_layouts: &[Some(&present_bgl)],
+                immediate_size: 0,
+            });
+        let present_pipe = compile_pipeline(
+            &gpu.device,
+            &present_pl,
+            &gpu.shaders_dir,
+            "present.wgsl",
+            wgpu::TextureFormat::Bgra8Unorm,
+        )?;
+        let present_uniform = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("viewport present uniform"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let present_sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("viewport present sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let (layer_tex, layer_view) = create_layer_texture(&gpu.device, 1, 1);
+        let present_bind = make_present_bind(
+            &gpu.device,
+            &present_bgl,
+            &layer_view,
+            &present_sampler,
+            &present_uniform,
+        );
+
+        Ok(Self {
+            gpu,
+            pipeline,
+            uniform,
+            shader_key: ("display.wgsl".into(), String::new()),
+            last_filter: FilterMode::None,
+            overlay: None,
+            overlay_dirty: false,
+            overlay_gpu: None,
+            layer_tex,
+            layer_view,
+            layer_w: 1,
+            layer_h: 1,
+            present_pipe,
+            present_bgl,
+            present_sampler,
+            present_bind,
+            present_uniform,
+            capture_composite: false,
+        })
+    }
+
+    fn ensure_overlay_gpu(&mut self) -> Result<&mut OverlayGpu, String> {
+        if self.overlay_gpu.is_none() {
+            let device = &self.gpu.device;
+            let overlay_tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("osd overlay layer"),
+                size: wgpu::Extent3d {
+                    width: LAYER_W,
+                    height: LAYER_H,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let overlay_view = overlay_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let composed_tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("composed 256x240 layer"),
+                size: wgpu::Extent3d {
+                    width: LAYER_W,
+                    height: LAYER_H,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let composed_view = composed_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+            let overlay_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("overlay compositor bindings"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
+            });
+            let overlay_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("overlay compositor layout"),
+                bind_group_layouts: &[Some(&overlay_bgl)],
+                immediate_size: 0,
+            });
+            let osd_layer_pipe = compile_pipeline(
+                device,
+                &overlay_pl,
+                &self.gpu.shaders_dir,
+                "osd.wgsl",
+                wgpu::TextureFormat::Bgra8Unorm,
+            )?;
+            let nsf_pipe = compile_pipeline(
+                device,
+                &overlay_pl,
+                &self.gpu.shaders_dir,
+                "nsf-screen.wgsl",
+                wgpu::TextureFormat::Rgba8Unorm,
+            )?;
+            let osd_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("overlay parameters"),
+                size: OVERLAY_UNIFORM_BYTES as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let (composite_tex, composite_view) =
+                create_layer_texture(device, self.layer_w, self.layer_h);
+            let present_bind_composite = make_present_bind(
+                device,
+                &self.present_bgl,
+                &composite_view,
+                &self.present_sampler,
+                &self.present_uniform,
+            );
+            self.overlay_gpu = Some(OverlayGpu {
+                overlay_tex,
+                overlay_view,
+                overlay_w: LAYER_W,
+                overlay_h: LAYER_H,
+                overlay_bgl,
+                osd_layer_pipe,
+                nsf_pipe,
+                osd_uniform,
+                _composed_tex: composed_tex,
+                composed_view,
+                composite_tex,
+                composite_view,
+                composite_w: self.layer_w,
+                composite_h: self.layer_h,
+                present_bind_composite,
+            });
+        }
+        Ok(self.overlay_gpu.as_mut().expect("overlay_gpu initialized"))
+    }
+
+    pub fn shader(&mut self, preset: &str, custom: &str) -> Result<(), String> {
+        if self.shader_key.0 == preset && self.shader_key.1 == custom {
+            return Ok(());
+        }
+        self.shader_key = (preset.into(), custom.into());
+        let result = if custom.is_empty() {
+            compile(&self.gpu, &self.gpu.shaders_dir, preset)
+        } else {
+            let path = Path::new(custom);
+            match (
+                path.parent(),
+                path.file_name().and_then(|name| name.to_str()),
+            ) {
+                (Some(dir), Some(name)) => compile(&self.gpu, dir, name),
+                _ => Err(format!("Invalid custom WGSL path {custom}")),
+            }
+        };
+        match result {
+            Ok(pipe) => self.pipeline = pipe,
+            Err(error) => {
+                self.pipeline = compile(&self.gpu, &self.gpu.shaders_dir, "display.wgsl")?;
+                return Err(format!("{error}. Using display.wgsl for this session."));
+            }
+        }
+        Ok(())
+    }
+
+    /// Registers (or clears) the externally rasterized OSD / NSF overlay layer.
+    ///
+    /// The OSD mode is rasterized at the viewport-layer size and composited after the display
+    /// pass; the NSF mode is a 256x240 screen composited before the display pass so aspect ratio,
+    /// crop and rotation apply to the player screen exactly like a game frame.
+    pub fn set_overlay(&mut self, overlay: Option<&Overlay>) -> Result<(), String> {
+        self.overlay = overlay.cloned();
+        self.overlay_dirty = true;
+        if self.overlay.is_some() {
+            let _ = self.ensure_overlay_gpu()?;
+        }
+        Ok(())
+    }
+
+    /// Updates only the spectrum uniform (bars are drawn by the GPU, text is not re-rasterized).
+    pub fn update_spectrum(&mut self, spectrum: &[f32; SPECTRUM_BAR_COUNT]) {
+        if let Some(overlay) = self.overlay.as_mut() {
+            overlay.spectrum = *spectrum;
+        }
+        let Some(og) = self.overlay_gpu.as_ref() else {
+            return;
+        };
+        let mut bytes = [0u8; OVERLAY_UNIFORM_SPECTRUM_BYTES];
+        for (index, value) in spectrum.iter().enumerate() {
+            bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        self.gpu
+            .queue
+            .write_buffer(&og.osd_uniform, OVERLAY_UNIFORM_HEADER_BYTES as u64, &bytes);
+    }
+
+    pub fn overlay_present(&self) -> bool {
+        self.overlay.is_some()
+    }
+
+    pub fn overlay_mode(&self) -> OverlayMode {
+        self.overlay
+            .as_ref()
+            .map_or(OverlayMode::Osd, |overlay| overlay.mode)
+    }
+
+    /// Sizes the overlay texture to the mode's coordinate space and uploads pending pixels.
+    fn sync_overlay_texture(&mut self) -> Result<(), String> {
+        let Some(mode) = self.overlay.as_ref().map(|o| o.mode) else {
+            return Ok(());
+        };
+        let layer_w = self.layer_w.max(1);
+        let layer_h = self.layer_h.max(1);
+        let (w, h) = match mode {
+            OverlayMode::Nsf => (LAYER_W, LAYER_H),
+            OverlayMode::Osd => (layer_w, layer_h),
+        };
+        let _ = self.ensure_overlay_gpu()?;
+        let og = self.overlay_gpu.as_mut().expect("overlay_gpu");
+        if og.composite_w != layer_w || og.composite_h != layer_h {
+            let (ctex, cview) = create_layer_texture(&self.gpu.device, layer_w, layer_h);
+            og.composite_tex = ctex;
+            og.composite_view = cview;
+            og.composite_w = layer_w;
+            og.composite_h = layer_h;
+            og.present_bind_composite = make_present_bind(
+                &self.gpu.device,
+                &self.present_bgl,
+                &og.composite_view,
+                &self.present_sampler,
+                &self.present_uniform,
+            );
+        }
+        if og.overlay_w != w || og.overlay_h != h {
+            let tex = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("osd overlay layer"),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            og.overlay_view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            og.overlay_tex = tex;
+            og.overlay_w = w;
+            og.overlay_h = h;
+            self.overlay_dirty = true;
+        }
+        let overlay = self.overlay.as_ref().expect("overlay present");
+        // The caller rasterizes at the current layer size; if it is one frame behind a resize,
+        // skip the OSD for this frame instead of failing the presentation.
+        if overlay.rgba.len() != (w * h * 4) as usize {
+            self.overlay_dirty = true;
+            return Ok(());
+        }
+        if self.overlay_dirty {
+            self.gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &og.overlay_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &overlay.rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * 4),
+                    rows_per_image: Some(h),
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.overlay_dirty = false;
+        }
+        let bars = &overlay.bars;
+        let mut params = [0u8; OVERLAY_UNIFORM_BYTES];
+        params[0..4].copy_from_slice(&u32::from(overlay.mode == OverlayMode::Nsf).to_le_bytes());
+        params[4..8].copy_from_slice(&bars.count.to_le_bytes());
+        for (offset, value) in [
+            (8usize, bars.x0),
+            (12, bars.y_base),
+            (16, bars.pitch),
+            (20, bars.width),
+            (24, bars.max_height),
+            (32, LAYER_W as f32),
+            (36, LAYER_H as f32),
+        ] {
+            params[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (index, value) in overlay.spectrum.iter().enumerate() {
+            let offset = OVERLAY_UNIFORM_HEADER_BYTES + index * 4;
+            params[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        self.gpu.queue.write_buffer(&og.osd_uniform, 0, &params);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn present(
+        &mut self,
+        active: &ActiveSurface,
+        layout: &VideoLayout,
+        params: DisplayParams,
+        filter: FilterMode,
+        frame_pixels: Option<((u32, u32), &[u8])>,
+        counts: &mut DisplayCounts,
+        viewport_opacity: f32,
+        premultiplied: bool,
+    ) -> Result<bool, String> {
+        let frame = match active.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            wgpu::CurrentSurfaceTexture::Validation => {
+                return Err("Display surface validation failed".into())
+            }
+            _ => return Ok(false),
+        };
+        if self.layer_w != active.width || self.layer_h != active.height {
+            let (tex, view) = create_layer_texture(&self.gpu.device, active.width, active.height);
+            self.layer_tex = tex;
+            self.layer_view = view;
+            self.layer_w = active.width;
+            self.layer_h = active.height;
+            self.present_bind = make_present_bind(
+                &self.gpu.device,
+                &self.present_bgl,
+                &self.layer_view,
+                &self.present_sampler,
+                &self.present_uniform,
+            );
+            self.overlay_dirty = true;
+        }
+        self.sync_overlay_texture()?;
+
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("desktop display"),
+            });
+        if let Some((size, pixels)) = frame_pixels {
+            self.gpu
+                .upload_source_and_optional_xbrz(pixels, size, filter)?;
+            if filter != FilterMode::None {
+                let _ = self.gpu.encode_filter_pass(&mut encoder, filter, 2)?;
+            }
+            self.last_filter = filter;
+        }
+
+        let mut display_params = params;
+        // §4.3: the display shader never applies viewport opacity; the layer pass does.
+        display_params.opacity = 1.0;
+        self.gpu
+            .queue
+            .write_buffer(&self.uniform, 0, &display_params.to_le_bytes());
+
+        let filtered = self.last_filter != FilterMode::None;
+        let overlay_mode = self.overlay.as_ref().map(|overlay| overlay.mode);
+        // NSF player screen is a 256x240 frame: compose before the display pass so aspect ratio,
+        // crop, rotation and 2x filters behave exactly like a game frame.
+        let source_view = if overlay_mode == Some(OverlayMode::Nsf) {
+            let og = self.overlay_gpu.as_ref().expect("overlay_gpu");
+            self.encode_overlay_pass(&mut encoder, filtered, og, &og.composed_view, &og.nsf_pipe)?;
+            og.composed_view.clone()
+        } else if filtered {
+            self.gpu.filtered_view()
+        } else {
+            self.gpu.src_view()
+        };
+
+        let display_bind = self
+            .gpu
+            .display_bind_group_for(&source_view, &self.uniform);
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("desktop viewport layer"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.layer_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            let rect = layout.output_rect;
+            pass.set_viewport(
+                rect.x as f32,
+                rect.y as f32,
+                rect.w as f32,
+                rect.h as f32,
+                0.0,
+                1.0,
+            );
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &display_bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+
+        // OSD (FPS + controller input) is composited onto the finished viewport layer, after the
+        // display pass: 2x filters are never downscaled and CRT/rotation/flip never distort it.
+        let osd_on_layer = overlay_mode == Some(OverlayMode::Osd)
+            && self.encode_osd_layer_pass(&mut encoder)?;
+        self.capture_composite = osd_on_layer;
+
+        let present_uniform = PresentUniform {
+            opacity: viewport_opacity.clamp(0.0, 1.0),
+            premultiplied: u32::from(premultiplied),
+        };
+        self.gpu.queue.write_buffer(
+            &self.present_uniform,
+            0,
+            &[
+                &present_uniform.opacity.to_le_bytes()[..],
+                &present_uniform.premultiplied.to_le_bytes()[..],
+                &0u32.to_le_bytes()[..],
+                &0u32.to_le_bytes()[..],
+            ]
+            .concat(),
+        );
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("desktop presentation"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.present_pipe);
+            let present_bg = if osd_on_layer {
+                &self
+                    .overlay_gpu
+                    .as_ref()
+                    .expect("overlay_gpu")
+                    .present_bind_composite
+            } else {
+                &self.present_bind
+            };
+            pass.set_bind_group(0, present_bg, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.gpu.queue.submit(Some(encoder.finish()));
+        counts.submissions += 1;
+        self.gpu.queue.present(frame);
+        counts.present_returns += 1;
+        Ok(true)
+    }
+
+    /// Composites the 256x240 NSF overlay over the (optionally filtered) frame.
+    fn encode_overlay_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        filtered: bool,
+        og: &OverlayGpu,
+        target: &wgpu::TextureView,
+        pipeline: &wgpu::RenderPipeline,
+    ) -> Result<(), String> {
+        let source = if filtered {
+            self.gpu.filtered_view()
+        } else {
+            self.gpu.src_view()
+        };
+        let bind = self.overlay_bind(og, &source);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("nsf screen composite pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.draw(0..3, 0..1);
+        Ok(())
+    }
+
+    /// Composites the OSD overlay onto the finished viewport layer (LoadOp::Load semantics by
+    /// re-compositing the layer through the OSD shader into the composite target).
+    fn encode_osd_layer_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<bool, String> {
+        if self.overlay.as_ref().is_none_or(|overlay| {
+            overlay.rgba.len() != (self.layer_w * self.layer_h * 4) as usize
+        }) {
+            return Ok(false);
+        }
+        let Some(og) = self.overlay_gpu.as_ref() else {
+            return Ok(false);
+        };
+        let source = self.layer_view.clone();
+        let bind = self.overlay_bind(og, &source);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("osd layer composite pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &og.composite_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&og.osd_layer_pipe);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.draw(0..3, 0..1);
+        Ok(true)
+    }
+
+    fn overlay_bind(&self, og: &OverlayGpu, source: &wgpu::TextureView) -> wgpu::BindGroup {
+        self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("overlay composite"),
+            layout: &og.overlay_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&og.overlay_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(self.gpu.nearest()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: og.osd_uniform.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    /// Reads back the last rendered viewport layer (game + bars + OSD) as straight RGBA8.
+    pub fn capture_rgba(&self) -> Result<(u32, u32, Vec<u8>), String> {
+        let texture = if self.capture_composite {
+            &self.overlay_gpu.as_ref().expect("overlay_gpu").composite_tex
+        } else {
+            &self.layer_tex
+        };
+        self.gpu
+            .read_texture_rgba(texture, self.layer_w, self.layer_h)
+    }
+}
+
+fn make_present_bind(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    view: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+    uniform: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("viewport present group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: uniform.as_entire_binding(),
+            },
+        ],
+    })
+}
+
+fn create_layer_texture(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("viewport layer"),
+        size: wgpu::Extent3d {
+            width: w.max(1),
+            height: h.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Bgra8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    (tex, view)
+}
+
+fn compile(gpu: &FrameGpu, dir: &Path, name: &str) -> Result<wgpu::RenderPipeline, String> {
+    compile_pipeline(
+        &gpu.device,
+        &gpu.display_pl,
+        dir,
+        name,
+        wgpu::TextureFormat::Bgra8Unorm,
+    )
+}
+
+fn compile_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    dir: &Path,
+    name: &str,
+    format: wgpu::TextureFormat,
+) -> Result<wgpu::RenderPipeline, String> {
+    let source = read_shader(dir, name)?;
+    let module = compile_wgsl_validated(device, name, &source)?;
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let pipe = FrameGpu::create_display_pipeline_from_module(device, layout, &module, format);
+    if let Some(error) = block_on(scope.pop()) {
+        return Err(format!("WGSL display ABI for {name}: {error}"));
+    }
+    Ok(pipe)
+}

@@ -1,0 +1,509 @@
+//! M3 headless tests: menu state, skin override precedence + limits, OSD layout and the NSF
+//! player-screen hit test through the unified `VideoLayout` inverse transform.
+
+use std::path::PathBuf;
+use yukines_desktop::config::Config;
+use yukines_desktop::nsf_screen::{self, NsfAction, NsfScreenState};
+use yukines_desktop::osd::{self, OsdState};
+use yukines_desktop::skin::definition::LoadedSkin;
+use yukines_desktop::skin::manager;
+use yukines_desktop::ui::menus::{self, ids, MenuItemSpec, MenuSnapshot};
+use yukines_desktop::video_layout::VideoLayout;
+
+fn skins_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../yukines-desktop/Skins")
+}
+
+fn find_submenu(spec: &MenuSpecRef, id: u16) -> Option<&Vec<MenuItemSpec>> {
+    for item in spec {
+        if let MenuItemSpec::Submenu {
+            id: item_id,
+            items,
+            ..
+        } = item
+        {
+            if *item_id == id {
+                return Some(items);
+            }
+            if let Some(found) = find_submenu(items, id) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+type MenuSpecRef = Vec<MenuItemSpec>;
+
+#[test]
+fn menu_has_five_roots_and_all_required_commands() {
+    let snapshot = MenuSnapshot::default();
+    let spec = menus::build_menu(&snapshot, false);
+    let roots: Vec<_> = spec
+        .items
+        .iter()
+        .filter(|item| matches!(item, MenuItemSpec::Submenu { .. }))
+        .collect();
+    assert_eq!(roots.len(), 5, "expected File/Emulation/Options/Skin/Help");
+    assert!(
+        menus::menu_depth(&spec) >= 3,
+        "menu hierarchy must reach sub-submenu depth"
+    );
+
+    let collected = menus::collect_items(&spec);
+    for required in [
+        ids::OPEN,
+        ids::RECENT_ITEM,
+        ids::RECENT_CLEAR,
+        ids::APPLY_PATCH,
+        ids::PAUSE,
+        ids::FRAME_ADVANCE,
+        ids::FAST_FORWARD,
+        ids::SOFT_RESET,
+        ids::HARD_RESET,
+        ids::TURN_OFF,
+        ids::FDS_EJECT,
+        ids::TAPE_INSERT,
+        ids::SAVE_STATE,
+        ids::LOAD_STATE,
+        ids::SLOT_ITEM,
+        ids::SAVE_STATE_AS,
+        ids::LOAD_STATE_FROM,
+        ids::SCREENSHOT,
+        ids::SCREENSHOT_1X,
+        ids::RECORD_AVI,
+        ids::RECORD_WAV,
+        ids::CHEATS,
+        ids::NSF_LIST,
+        ids::HEADER_EDITOR,
+        ids::PER_GAME_SAVE,
+        ids::PER_GAME_CLEAR,
+        ids::SCALE_ITEM,
+        ids::FULLSCREEN,
+        ids::FILTER_ITEM,
+        ids::ASPECT_ITEM,
+        ids::PALETTE_ITEM,
+        ids::SHADER_ITEM,
+        ids::SHOW_FPS,
+        ids::SHOW_INPUT,
+        ids::SETTINGS_GENERAL,
+        ids::SETTINGS_VIDEO,
+        ids::SETTINGS_AUDIO,
+        ids::SETTINGS_INPUT,
+        ids::SETTINGS_SHORTCUTS,
+        ids::SHOW_LOG,
+        ids::SKIN_NONE,
+        ids::SKIN_CUSTOM,
+        ids::ABOUT,
+    ] {
+        assert!(
+            collected.iter().any(|(id, ..)| *id == required),
+            "menu is missing command id {required}"
+        );
+    }
+    // Keyboard shortcut display strings are present on the high-frequency commands.
+    let shortcut = |id: u16| {
+        collected
+            .iter()
+            .find(|(found, ..)| *found == id)
+            .map(|(_, text, ..)| text.clone())
+            .unwrap_or_default()
+    };
+    assert!(shortcut(ids::SAVE_STATE).contains("F5"));
+    assert!(shortcut(ids::LOAD_STATE).contains("F8"));
+    assert!(shortcut(ids::SCREENSHOT).contains("F9"));
+    assert!(shortcut(ids::FULLSCREEN).contains("Alt+Enter"));
+    assert!(shortcut(ids::SETTINGS_GENERAL).contains("F12"));
+}
+
+#[test]
+fn emulation_menu_refresh_tracks_loaded_media() {
+    for has_media in [false, true] {
+        let snapshot = MenuSnapshot {
+            has_media,
+            ..MenuSnapshot::default()
+        };
+        let states = menus::menu_item_state(&snapshot);
+        for id in [
+            ids::FRAME_ADVANCE,
+            ids::SOFT_RESET,
+            ids::HARD_RESET,
+            ids::TURN_OFF,
+            ids::SAVE_STATE,
+            ids::LOAD_STATE,
+            ids::SAVE_STATE_AS,
+            ids::LOAD_STATE_FROM,
+            ids::SCREENSHOT,
+            ids::SCREENSHOT_1X,
+            ids::CHEATS,
+        ] {
+            let (_, _, enabled) = states.get(&id).expect("missing from menu refresh");
+            assert_eq!(*enabled, has_media, "unexpected state for command {id}");
+        }
+    }
+}
+
+#[test]
+fn fixed_par_disables_every_aspect_ratio_entry() {
+    let locked = MenuSnapshot {
+        aspect: 2,
+        aspect_locked: true,
+        ..MenuSnapshot::default()
+    };
+    let states = menus::menu_item_state(&locked);
+    for value in 0..4u16 {
+        let (text, checked, enabled) =
+            states.get(&(ids::ASPECT_ITEM + value)).expect("aspect item");
+        assert!(!enabled, "aspect item {text} must be disabled by a fixed PAR");
+        assert_eq!(*checked, Some(value == 2), "fixed PAR selects its own index");
+    }
+    let editable = menus::menu_item_state(&MenuSnapshot::default());
+    assert!(editable.get(&ids::ASPECT_ITEM).expect("aspect item").2);
+
+    let spec = menus::build_menu(&locked, false);
+    let collected = menus::collect_items(&spec);
+    let aspect: Vec<_> = collected
+        .iter()
+        .filter(|(id, ..)| (ids::ASPECT_ITEM..=ids::ASPECT_ITEM_END).contains(id))
+        .collect();
+    assert_eq!(aspect.len(), 4);
+    assert!(aspect.iter().all(|(.., enabled)| !enabled));
+}
+
+#[test]
+fn dynamic_submenus_reflect_session_state() {
+    let snapshot = MenuSnapshot {
+        recent: vec!["C:/roms/One.nes".into(), "C:/roms/Two.nes".into()],
+        slot: 3,
+        slots_used: [true; 10],
+        has_media: true,
+        is_nsf: true,
+        paused: true,
+        recording_avi: true,
+        ..MenuSnapshot::default()
+    };
+    let spec = menus::build_menu(&snapshot, false).items;
+    let recent = find_submenu(&spec, ids::RECENT).expect("recent submenu");
+    let labels: Vec<String> = recent
+        .iter()
+        .filter_map(|item| match item {
+            MenuItemSpec::Action { text, enabled, .. } => Some(format!("{text}:{enabled}")),
+            _ => None,
+        })
+        .collect();
+    assert!(labels.contains(&"One.nes:true".to_string()));
+    assert!(labels.contains(&"Two.nes:true".to_string()));
+    assert!(labels.contains(&"(empty):false".to_string()));
+    assert!(labels.iter().any(|label| label.starts_with("Clear List")));
+
+    let slots = find_submenu(&spec, ids::SLOT).expect("slot submenu");
+    let slot_labels: Vec<&String> = slots
+        .iter()
+        .filter_map(|item| match item {
+            MenuItemSpec::Radio { text, checked, .. } => {
+                assert!(!text.contains("(empty)"));
+                checked.then_some(text)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(slot_labels.len(), 1);
+    assert!(slot_labels[0].starts_with("Slot 4"));
+
+    let states = menus::menu_item_state(&snapshot);
+    assert_eq!(states[&ids::PAUSE].1, Some(true));
+    assert!(states[&ids::RECORD_AVI].0.contains("Stop AVI"));
+    assert!(states[&ids::NSF_LIST].2);
+    assert!(!states[&ids::HEADER_EDITOR].2);
+    assert!(menus::menu_item_state(&MenuSnapshot::default())[&ids::NSF_LIST]
+        .2
+        .eq(&false));
+}
+
+#[test]
+fn skin_override_precedence_is_isolated_from_globals() {
+    let mut cfg = Config::default();
+    cfg.set("AspectRatio", 1);
+    cfg.set("FilterMode", 2);
+    cfg.set("Scale", 3);
+    manager::set_skin_override(&mut cfg, "famicom-girl", "Scale", 0.8);
+    manager::set_skin_override(&mut cfg, "famicom-girl", "FilterMode", 1);
+    manager::set_skin_override(&mut cfg, "famicom-girl", "Opacity", 0.5);
+
+    let active = manager::resolve(&cfg, None, Some(("famicom-girl", Some(2))));
+    assert_eq!(active.number("Scale", 0.0), 0.8);
+    assert_eq!(active.int("FilterMode", 0), 1);
+    assert_eq!(active.number("Opacity", 1.0), 0.5);
+    // Fixed skin PAR wins over the per-skin override and over the global default.
+    assert_eq!(active.int("AspectRatio", 0), 2);
+
+    let bare = manager::resolve(&cfg, None, None);
+    assert_eq!(bare.number("Scale", 0.0), 3.0);
+    assert_eq!(bare.int("FilterMode", 0), 2);
+    assert_eq!(bare.int("AspectRatio", 0), 1);
+
+    let other = manager::resolve(&cfg, None, Some(("snow-girl", None)));
+    assert_eq!(other.number("Scale", 0.0), 3.0);
+    assert_eq!(other.int("FilterMode", 0), 2);
+
+    let mut cleared = cfg.clone();
+    manager::clear_skin_overrides(&mut cleared, "famicom-girl");
+    let restored = manager::resolve(&cleared, None, Some(("famicom-girl", Some(2))));
+    assert_eq!(restored.number("Scale", 0.0), 3.0);
+    assert_eq!(restored.int("FilterMode", 0), 2);
+
+    assert!(manager::aspect_editable(None));
+    assert!(!manager::aspect_editable(Some(2)));
+    assert_eq!(manager::effective_aspect(&cfg, Some(2)), 2);
+    assert_eq!(manager::effective_aspect(&cfg, None), 1);
+}
+
+#[test]
+fn builtin_skins_load_and_validate_against_the_v1_schema() {
+    let dir = skins_dir();
+    for (folder, expect_fixed_par) in [("famicom-girl", Some(2)), ("snow-girl", Some(2))] {
+        let skin = LoadedSkin::load(&dir.join(folder).join("skin.json")).expect(folder);
+        assert!(skin.definition.id.ends_with(folder));
+        assert_eq!(skin.definition.schema_version, 1);
+        assert_eq!(skin.definition.aspect_ratio, expect_fixed_par);
+        assert_eq!(skin.width as i32, skin.definition.design_size.width);
+        assert_eq!(skin.height as i32, skin.definition.design_size.height);
+        assert!(skin.width <= 4096 && skin.height <= 4096);
+        assert!(!skin.definition.drag_regions.is_empty());
+        assert_eq!(skin.rgba.len(), (skin.width * skin.height * 4) as usize);
+        // Viewport must be fully transparent in the artwork (the game is drawn into that hole).
+        let vp = &skin.definition.viewport;
+        let mut transparent = 0;
+        let mut total = 0;
+        for y in (vp.y + 4..vp.y + vp.height - 4).step_by(7) {
+            for x in (vp.x + 4..vp.x + vp.width - 4).step_by(7) {
+                let index = ((y as u32 * skin.width + x as u32) * 4 + 3) as usize;
+                total += 1;
+                if skin.rgba[index] == 0 {
+                    transparent += 1;
+                }
+            }
+        }
+        assert!(
+            transparent * 10 > total * 9,
+            "{folder}: viewport opening should be transparent ({transparent}/{total})"
+        );
+    }
+    let discovered = manager::discover(&dir);
+    assert!(discovered
+        .iter()
+        .any(|s| s.id.ends_with("famicom-girl") && s.path.ends_with("skin.json")));
+    assert!(discovered.iter().any(|s| s.id.ends_with("snow-girl")));
+}
+
+#[test]
+fn canvas_limit_guard_rejects_oversized_targets_with_a_clear_error() {
+    let ok = manager::canvas_plan(2048, 1536, 856, 642, 0.5, 96, 4096).expect("fits");
+    assert_eq!(ok.artwork_w, 1024);
+    assert_eq!(ok.viewport_h, 321);
+
+    let too_big = manager::canvas_plan(4096, 4096, 856, 642, 1.0, 96, 2048);
+    let error = too_big.expect_err("must reject 4096px canvas against a 2048px limit");
+    assert!(error.contains("exceeds the GPU texture limit"), "{error}");
+    assert!(error.contains("normal window"), "{error}");
+
+    let dpi = manager::canvas_plan(1024, 1024, 512, 512, 1.0, 192, 4096).expect("2x dpi fits");
+    assert_eq!(dpi.artwork_w, 2048);
+
+    assert!(manager::canvas_plan(5000, 100, 10, 10, 1.0, 96, 4096).is_err());
+    assert!(manager::canvas_plan(1, 1, 1, 1, 1.0, 96, 0).is_ok());
+}
+
+#[test]
+fn osd_layout_stacks_rows_and_respects_toggles() {
+    let state = OsdState {
+        enabled: true,
+        show_fps: true,
+        fps: 60.1,
+        show_input: true,
+        pads: [0x53, 0x8c],
+        turbo: [(true, false), (false, true)],
+    };
+    let layout = osd::layout(&state);
+    assert_eq!(layout.text.len(), 3);
+    assert_eq!(layout.fills.len(), 3);
+    assert!(layout.text[0].text.contains("60.1"));
+    assert_eq!(layout.text[0].y, 4);
+    assert_eq!(layout.text[1].y, 16);
+    assert_eq!(layout.text[2].y, 28);
+    for (fill, text) in layout.fills.iter().zip(&layout.text) {
+        assert_eq!(fill.y, text.y);
+        assert!(fill.w > 0 && fill.h > 0);
+        assert!(fill.x + fill.w <= 256);
+    }
+    assert_eq!(
+        osd::input_row("P1", 0x53, (true, false)),
+        "P1 < ^ . .  B* A* TB. TA* St. Se."
+    );
+    assert_eq!(osd::input_row("P2", 0, (false, false)), "P2 . . . .  B. A. TB. TA. St. Se.");
+
+    // The OSD is rasterized at the real viewport size and composited after the display pass:
+    // every row must fit completely, including the long controller rows, at any viewport size.
+    for (w, h) in [(256, 198), (320, 240), (512, 480), (720, 548), (1280, 960)] {
+        let layout = osd::layout_pixels(&state, w, h);
+        assert_eq!(layout.text.len(), 3, "{w}x{h}");
+        for (fill, text) in layout.fills.iter().zip(&layout.text) {
+            assert_eq!(fill.x, 4);
+            assert!(
+                fill.x + fill.w + 2 <= w,
+                "OSD row {:?} at {w}x{h} overflows the viewport ({} + {} > {w})",
+                text.text,
+                fill.x,
+                fill.w
+            );
+            assert!(fill.y + fill.h <= h);
+            assert!(fill.h >= 8);
+        }
+        // Rows stay ordered and never overlap.
+        assert!(layout.fills[0].y + layout.fills[0].h <= layout.fills[1].y);
+        assert!(layout.fills[1].y + layout.fills[1].h <= layout.fills[2].y);
+        // The controller row carries the complete tail.
+        assert!(layout.text[1].text.ends_with("Se."));
+        assert!(layout.text[2].text.ends_with("Se*"));
+    }
+
+    let off = osd::layout(&OsdState {
+        enabled: true,
+        ..Default::default()
+    });
+    assert!(off.is_empty());
+    let disabled = osd::layout(&OsdState {
+        show_fps: true,
+        ..Default::default()
+    });
+    assert!(disabled.is_empty(), "OSD requires a loaded media session");
+}
+
+#[test]
+fn nsf_screen_layout_and_hit_test_match_the_reference_geometry() {
+    let state = NsfScreenState {
+        title: "Example".into(),
+        artist: "Artist".into(),
+        copyright: "1991".into(),
+        song: 3,
+        total_songs: 12,
+        elapsed_secs: 125.0,
+        paused: false,
+    };
+    let layout = nsf_screen::layout(&state);
+    assert!(layout.fills.iter().any(|f| f.x == 16 && f.y == 194));
+    assert!(layout.text.iter().any(|t| t.text == "03 / 12"));
+    // The gradient background and the spectrum graph trough are drawn by `nsf-screen.wgsl`, so the
+    // no part of the overlay layer may be opaque over the graph interior (otherwise the live GPU
+    // spectrum bars would be occluded).
+    let (gx, gy, gw, gh) = nsf_screen::graph_rect();
+    for fill in &layout.fills {
+        let overlaps_graph =
+            fill.x < gx + gw && fill.x + fill.w > gx && fill.y < gy + gh && fill.y + fill.h > gy;
+        assert!(
+            !overlaps_graph,
+            "overlay fill {fill:?} covers the GPU spectrum graph"
+        );
+        assert!(
+            !(fill.w >= 256 && fill.h >= 240),
+            "overlay must not paint an opaque full-screen background"
+        );
+    }
+    let bars = nsf_screen::bars();
+    assert!(bars.y_base > gy && bars.y_base < gy + gh);
+    assert!(bars.x0 >= gx && bars.x0 + bars.pitch * bars.count <= gx + gw);
+    assert!(layout.text.iter().any(|t| t.text == "02:05"));
+    assert_eq!(layout.bars.count, nsf_screen::bar_count());
+
+    assert_eq!(nsf_screen::hit_test(20, 200, 12), NsfAction::Previous);
+    assert_eq!(nsf_screen::hit_test(80, 200, 12), NsfAction::PlayPause);
+    assert_eq!(nsf_screen::hit_test(150, 200, 12), NsfAction::Next);
+    assert_eq!(nsf_screen::hit_test(200, 200, 12), NsfAction::TrackList);
+    assert_eq!(nsf_screen::hit_test(5, 5, 12), NsfAction::None);
+    assert_eq!(nsf_screen::hit_test(16, 183, 1), NsfAction::SelectTrack(1));
+    assert_eq!(nsf_screen::hit_test(239, 183, 12), NsfAction::SelectTrack(12));
+    assert_eq!(
+        nsf_screen::hit_test(239, 183, 0),
+        NsfAction::None,
+        "no tracks means no track-bar selection"
+    );
+}
+
+#[test]
+fn nsf_transport_hit_test_survives_rotation_and_flip_inverse_transform() {
+    // Brute-force the inverse mapping so the test fails if rotation/flip handling drifts.
+    for rotation in 0..4u32 {
+        for flip in [false, true] {
+            let layout = VideoLayout::compute(256, 240, 256, 240, 1.0, rotation, flip, false);
+            let target = (38u16, 208u16);
+            let mut mapped = None;
+            'search: for cy in 0..240 {
+                for cx in 0..256 {
+                    if layout.client_to_nes(cx, cy) == Some(target) {
+                        mapped = Some((cx, cy));
+                        break 'search;
+                    }
+                }
+            }
+            let (cx, cy) = mapped.expect("inverse transform must cover every source pixel");
+            let back = layout.client_to_nes(cx, cy).expect("mapping");
+            assert_eq!(
+                nsf_screen::hit_test(i32::from(back.0), i32::from(back.1), 12),
+                NsfAction::Previous,
+                "rotation {rotation} flip {flip}"
+            );
+            // Outside the image (letterbox area) nothing maps.
+            let stretched = VideoLayout::compute(320, 260, 256, 240, 1.0, rotation, flip, false);
+            assert!(stretched.client_to_nes(0, 0).is_none());
+        }
+    }
+}
+
+#[test]
+fn nsf_spectrum_analyzer_matches_reference_fft_bands_and_scale() {
+    let mut analyzer = nsf_screen::NsfSpectrumAnalyzer::new();
+    let sample_rate = 48_000u32;
+    let frame_len = 800usize; // ~60 fps
+    let mut phase = 0.0f64;
+    let freq = 1000.0f64; // sits at the boundary of band 3/4 (column ~112)
+    let mut buf = vec![0i16; frame_len];
+
+    // Push enough frames to fill the 8192-sample window and trigger analysis.
+    for _ in 0..14 {
+        for sample in &mut buf {
+            *sample = ((phase * std::f64::consts::TAU).sin() * 4000.0) as i16;
+            phase += freq / f64::from(sample_rate);
+        }
+        analyzer.push(&buf, sample_rate, 1);
+    }
+
+    let levels = analyzer.levels();
+    assert_eq!(levels.len(), 224);
+    let (peak_idx, peak_val) = levels
+        .iter()
+        .copied()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .expect("non-empty spectrum");
+    // 1000 Hz sits right at the edge between range 3 (700..1000 Hz, cols 84..112)
+    // and range 4 (1000..2000 Hz, cols 112..140).
+    assert!(
+        (108..=115).contains(&peak_idx),
+        "expected 1000 Hz peak near column 112, got {peak_idx} (level {peak_val})"
+    );
+    // Log2 compressed height for a 4000-amplitude sine must be clearly visible (> 50% height).
+    assert!(
+        peak_val > 0.5,
+        "expected visible log-compressed bar height (> 0.5), got {peak_val}"
+    );
+    // Distant frequency bands should stay near zero.
+    assert!(
+        levels[10] < 0.05 && levels[200] < 0.05,
+        "unexpected leakage: low={}, high={}",
+        levels[10],
+        levels[200]
+    );
+
+    analyzer.reset();
+    assert!(analyzer.levels().iter().all(|&v| v == 0.0));
+}

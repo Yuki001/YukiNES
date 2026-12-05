@@ -1,0 +1,11 @@
+[package]
+name = "yukines-debug-runner"
+description = "Headless ROM runner for yukines-core (port of tools/YukiNES.DebugRunner)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+yukines-core = { path = "../yukines-core" }

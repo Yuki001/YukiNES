@@ -1,0 +1,54 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn main() {
+    println!("cargo:rerun-if-changed=app.manifest");
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        let manifest = manifest_dir.join("app.manifest");
+        println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
+            manifest.display()
+        );
+    }
+
+    // Copy external WGSL shaders beside target binary (`target/{debug,release}/Shaders/`).
+    let src_shaders = manifest_dir.join("Shaders");
+    println!("cargo:rerun-if-changed={}", src_shaders.display());
+    let src_skins = manifest_dir.join("Skins");
+    println!("cargo:rerun-if-changed={}", src_skins.display());
+    if let Ok(out_dir) = std::env::var("OUT_DIR") {
+        // OUT_DIR = <target>/<profile>/build/<pkg-hash>/out
+        let out_path = PathBuf::from(out_dir);
+        if let Some(profile_dir) = out_path
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+        {
+            let dst_shaders = profile_dir.join("Shaders");
+            copy_dir_all(&src_shaders, &dst_shaders).expect("copy external shaders");
+            for skin in ["famicom-girl", "snow-girl"] {
+                copy_dir_all(&src_skins.join(skin), &profile_dir.join("Skins").join(skin))
+                    .expect("copy external skin assets");
+            }
+        }
+    }
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let path = entry.path();
+        println!("cargo:rerun-if-changed={}", path.display());
+        let target = dst.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir_all(&path, &target)?;
+        } else {
+            fs::copy(&path, &target)?;
+        }
+    }
+    Ok(())
+}

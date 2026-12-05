@@ -1,0 +1,974 @@
+//! M4 headless acceptance tests: dialog view-models, dirty tracking /
+//! `Apply -> edit -> Cancel` rollback, header write-back, `.cht` round-trip,
+//! palette transforms and layout bounds at 100% / 150% / 200% DPI.
+
+use std::path::{Path, PathBuf};
+use yukines_bridge::tools::{palette_preset, Cheat, GameGenie, ProActionRocky};
+use yukines_desktop::config::Config;
+use yukines_desktop::ui::cheats_dialog::{
+    self, edit_ids, load_cheat_file, save_cheat_file, CheatEditState, CheatFormat, CheatsState,
+};
+use yukines_desktop::ui::header_dialog::{self, HeaderState};
+use yukines_desktop::ui::input_dialog::{self, InputState, PAD_BUTTONS};
+use yukines_desktop::ui::layout_check::{validate_footer, validate_spec};
+use yukines_desktop::ui::log_dialog::{log_ids, nsf_ids, LogState, NsfState};
+use yukines_desktop::ui::palette_dialog::{self, render_probe_frame, PaletteState};
+use yukines_desktop::ui::preview::{self, synthetic_ines};
+use yukines_desktop::ui::settings::{self, SettingsState};
+use yukines_desktop::ui::stereo_dialog::{self, StereoState, CHANNEL_BASE, CHANNEL_NAMES};
+use yukines_desktop::native_ui::layout::{
+    compute_layout, LayoutNode, RectI32,
+};
+use yukines_desktop::native_ui::{DialogModel, DialogValue};
+
+const DPIS: [u32; 3] = [96, 144, 192];
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "yukines-m4-{name}-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+fn write_rom(dir: &Path) -> PathBuf {
+    let path = dir.join("sample.nes");
+    std::fs::write(&path, synthetic_ines()).expect("write rom");
+    path
+}
+
+// ---------------------------------------------------------------------------
+// Dialog model / dirty tracking
+// ---------------------------------------------------------------------------
+
+#[test]
+fn dialog_model_dirty_tracking_apply_and_rollback() {
+    let mut model = DialogModel::new();
+    model.define_bool(10, false);
+    model.define_int(11, 5);
+    model.define_text(12, "A");
+    assert!(!model.is_dirty());
+
+    assert!(model.set_bool(10, true));
+    assert!(model.is_dirty());
+    assert_eq!(model.dirty_controls(), vec![10]);
+
+    model.mark_applied();
+    assert!(!model.is_dirty());
+
+    assert!(model.set_text(12, "B"));
+    model.rollback();
+    assert_eq!(model.text_at(12), "A");
+    assert_eq!(model.int_at(11, 0), 5);
+    assert!(!model.is_dirty());
+}
+
+#[test]
+fn dialog_model_key_capture_state() {
+    let mut model = DialogModel::new();
+    model.define_text(20, "X");
+    model.begin_capture(20);
+    assert_eq!(model.capturing(), Some(20));
+    assert!(model.finish_capture("F7"));
+    assert_eq!(model.text_at(20), "F7");
+    assert!(!model.is_capturing());
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+#[test]
+fn settings_has_six_tabs_and_all_items() {
+    let dir = temp_dir("settings-spec");
+    let state = SettingsState::new(&Config::default(), false, None, &dir);
+    let spec = state.spec();
+    assert_eq!(spec.tabs.len(), 6);
+    assert_eq!(
+        spec.tabs.iter().map(|tab| tab.title.as_str()).collect::<Vec<_>>(),
+        vec!["General", "Video", "Audio", "Input", "Shortcuts", "About"]
+    );
+    for dpi in DPIS {
+        for tab in validate_spec(&spec, dpi) {
+            assert!(
+                tab.ok(),
+                "settings tab {} at {dpi} dpi: {:?}",
+                tab.tab,
+                tab.problems
+            );
+        }
+        assert!(validate_footer(&spec, dpi).is_empty());
+    }
+    let total: usize = yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, 96)
+        .iter()
+        .map(|tab| tab.controls.len())
+        .sum();
+    assert!(total >= 82, "settings should expose ~82 controls, found {total}");
+    assert!(
+        state.setting_count() >= 60,
+        "settings should bind at least 60 values, found {}",
+        state.setting_count()
+    );
+}
+
+#[test]
+fn settings_dirty_apply_edit_cancel() {
+    let dir = temp_dir("settings-rollback");
+    let mut state = SettingsState::new(&Config::default(), false, None, &dir);
+    assert!(!state.model.is_dirty());
+
+    assert!(!state.config.flag("PauseInBackground", false));
+    state.apply_value(
+        settings::ids::PAUSE_BACKGROUND,
+        DialogValue::Bool(true),
+    );
+    assert!(state.model.is_dirty());
+
+    state.apply().expect("apply settings");
+    assert!(!state.model.is_dirty());
+    assert!(state.config.flag("PauseInBackground", false));
+
+    // Further edit + Cancel must return to the last applied snapshot.
+    state.apply_value(settings::ids::PAUSE_BACKGROUND, DialogValue::Bool(false));
+    state.apply_value(settings::ids::FILTER, DialogValue::Index(3));
+    assert!(state.model.is_dirty());
+    state.cancel();
+    assert!(!state.model.is_dirty());
+    assert!(state.model.bool_at(settings::ids::PAUSE_BACKGROUND, false));
+    assert_eq!(state.model.index_at(settings::ids::FILTER, 0), 0);
+    assert!(state.config.flag("PauseInBackground", false));
+    assert_eq!(state.config.int("FilterMode", 0), 0);
+}
+
+#[test]
+fn settings_fixed_aspect_locked() {
+    let dir = temp_dir("settings-aspect");
+    let mut state = SettingsState::new(&Config::default(), true, None, &dir);
+    state.apply_value(settings::ids::ASPECT, DialogValue::Index(2));
+    state.apply().expect("apply");
+    assert_eq!(state.config.int("AspectRatio", 0), 0);
+    assert!(!state.aspect_locked || state.config.int("AspectRatio", 0) == 0);
+}
+
+// ---------------------------------------------------------------------------
+// Input configuration
+// ---------------------------------------------------------------------------
+
+#[test]
+fn input_dialog_tabs_capture_and_rollback() {
+    let mut state = InputState::new(&Config::default(), "sample.nes");
+    let spec = state.spec();
+    assert_eq!(spec.tabs.len(), 4);
+    assert_eq!(spec.tabs[0].title, "Controller 1");
+    assert_eq!(spec.tabs[2].title, "Four Score");
+    for dpi in DPIS {
+        for tab in validate_spec(&spec, dpi) {
+            assert!(tab.ok(), "input tab {} at {dpi}: {:?}", tab.tab, tab.problems);
+        }
+    }
+    assert_eq!(state.model.len(), 4 * PAD_BUTTONS.len() + 13 + 7);
+
+    // Key capture writes through the model and then into Pad1.
+    let first = input_dialog::ids::PAD1_KEY_BASE;
+    state.apply_value(first, DialogValue::Text("K".to_string()));
+    state.apply().expect("apply input");
+    assert_eq!(state.config.value("Pad1")["A"], "K");
+    assert_eq!(state.config.text("Pad1", ""), "");
+
+    // Apply -> edit -> Cancel.
+    state.apply_value(first, DialogValue::Text("J".to_string()));
+    assert!(state.model.is_dirty());
+    state.cancel();
+    assert_eq!(state.model.text_at(first), "K");
+
+    // Conflict detection.
+    state.apply_value(
+        input_dialog::ids::PAD2_KEY_BASE,
+        DialogValue::Text("K".to_string()),
+    );
+    let conflicts = state.conflicts();
+    assert_eq!(conflicts.len(), 1, "expected one 1P/2P conflict: {conflicts:?}");
+    assert!(state.conflict_summary().contains("K"));
+
+    // Defaults / unset.
+    state.reset_defaults();
+    assert_eq!(state.pads[0].get(0), "X");
+    state.unset_all();
+    assert!(state.pads[0].get(0).is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Cheats
+// ---------------------------------------------------------------------------
+
+fn ram_cheat(address: u16, value: u8) -> Cheat {
+    Cheat {
+        enabled: true,
+        description: "ram".to_string(),
+        address,
+        value,
+        has_compare: false,
+        compare: 0,
+    }
+}
+
+#[test]
+fn cheats_support_all_code_formats() {
+    // Game Genie 6-letter.
+    let six = GameGenie::decode("GOSSIP").expect("6-letter code should decode");
+    let state = CheatEditState::new(None);
+    let _ = state;
+    let mut edit = CheatEditState::new(None);
+    edit.apply_value(edit_ids::FORMAT, DialogValue::Index(0));
+    edit.apply_value(edit_ids::CODE, DialogValue::Text("GOSSIP".into()));
+    let decoded = edit.build().expect("legal 6-letter code");
+    assert_eq!((decoded.address, decoded.value), (six.address, six.value));
+
+    // Game Genie 8-letter (compare byte).
+    let compare_code = GameGenie::encode(&Cheat {
+        enabled: true,
+        description: String::new(),
+        address: 0x8456,
+        value: 0x42,
+        has_compare: true,
+        compare: 0x12,
+    });
+    assert_eq!(compare_code.len(), 8, "8-letter code: {compare_code}");
+    let mut edit = CheatEditState::new(None);
+    edit.apply_value(edit_ids::FORMAT, DialogValue::Index(1));
+    edit.apply_value(edit_ids::CODE, DialogValue::Text(compare_code.clone()));
+    let decoded = edit.build().expect("legal 8-letter code");
+    assert!(decoded.has_compare);
+    assert_eq!(decoded.compare, 0x12);
+
+    // Pro Action Rocky.
+    let par_source = Cheat {
+        enabled: true,
+        description: String::new(),
+        address: 0x8123,
+        value: 0x45,
+        has_compare: true,
+        compare: 0x12,
+    };
+    let par_code = ProActionRocky::encode(&par_source);
+    assert_eq!(par_code.len(), 8, "PAR code: {par_code}");
+    let mut edit = CheatEditState::new(None);
+    edit.apply_value(edit_ids::FORMAT, DialogValue::Index(2));
+    edit.apply_value(edit_ids::CODE, DialogValue::Text(par_code.clone()));
+    let decoded = edit.build().expect("legal PAR code");
+    assert_eq!(decoded.address, 0x8123);
+
+    // RAM patch.
+    let mut edit = CheatEditState::new(None);
+    edit.apply_value(edit_ids::FORMAT, DialogValue::Index(3));
+    edit.apply_value(edit_ids::ADDRESS, DialogValue::Int(0x10));
+    edit.apply_value(edit_ids::VALUE, DialogValue::Int(0x99));
+    let ram = edit.build().expect("RAM cheat");
+    assert_eq!((ram.address, ram.value), (0x10, 0x99));
+
+    assert_eq!(CheatFormat::detect(&ram), CheatFormat::Ram);
+    assert_eq!(CheatFormat::detect(&six), CheatFormat::GameGenie6);
+}
+
+#[test]
+fn cheats_add_edit_toggle_delete_and_cht_roundtrip() {
+    let dir = temp_dir("cheats");
+    let rom = write_rom(&dir);
+    let mut state = CheatsState::new(Some(&rom));
+    assert!(state.cheats.is_empty());
+
+    // Add via the nested editor model.
+    let mut edit = CheatEditState::new(None);
+    edit.apply_value(edit_ids::FORMAT, DialogValue::Index(0));
+    edit.apply_value(edit_ids::CODE, DialogValue::Text("GOSSIP".into()));
+    edit.apply_value(edit_ids::DESCRIPTION, DialogValue::Text("lives".into()));
+    state.add(edit.build().unwrap());
+    state.add(ram_cheat(0x0010, 0x99));
+    assert_eq!(state.cheats.len(), 2);
+
+    // Edit (replace) through the nested dialog.
+    let mut edit = CheatEditState::new(state.cheats.first().map(|cheat| (0, cheat)));
+    edit.apply_value(edit_ids::DESCRIPTION, DialogValue::Text("edited".into()));
+    state.replace(0, edit.build().unwrap());
+    assert_eq!(state.cheats[0].description, "edited");
+
+    // Toggle + delete.
+    state.toggle(1);
+    assert!(!state.cheats[1].enabled);
+    state.delete(1);
+    assert_eq!(state.cheats.len(), 1);
+
+    // `.cht` round-trip through the bridge helpers.
+    let cht = cheats_dialog::cheat_path_for(Some(&rom)).expect("cht path");
+    save_cheat_file(&cht, &state.cheats).expect("save cheats");
+    let reloaded = load_cheat_file(&cht).expect("load cheats");
+    assert_eq!(reloaded, state.cheats);
+
+    let actions = state.save().expect("save through the dialog");
+    assert!(actions
+        .iter()
+        .any(|action| matches!(action, yukines_desktop::ui::dialogs::SessionAction::SetCheats(_))));
+
+    state.clear_all();
+    assert!(state.cheats.is_empty());
+}
+
+#[test]
+fn cheats_spec_is_consistent_across_dpis() {
+    let dir = temp_dir("cheats-spec");
+    let rom = write_rom(&dir);
+    let mut state = CheatsState::new(Some(&rom));
+    state.add(ram_cheat(0x0010, 0x99));
+    let spec = state.spec();
+    for dpi in DPIS {
+        for tab in validate_spec(&spec, dpi) {
+            assert!(tab.ok(), "cheats at {dpi}: {:?}", tab.problems);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Palette editor
+// ---------------------------------------------------------------------------
+
+#[test]
+fn palette_live_preview_apply_edit_cancel_restores_pixels() {
+    let mut state = PaletteState::new(palette_preset(0).unwrap_or_default());
+    let baseline = render_probe_frame(&state.working, 64, 64);
+
+    let actions = state.apply_value(palette_dialog::ids::RED, DialogValue::Int(255));
+    assert!(matches!(
+        actions.first(),
+        Some(yukines_desktop::ui::dialogs::SessionAction::SetPalette(_))
+    ));
+    let preview = render_probe_frame(&state.working, 64, 64);
+    assert_ne!(baseline, preview, "live preview must change rendered pixels");
+
+    state.apply().expect("apply palette");
+    let applied = render_probe_frame(&state.working, 64, 64);
+    assert_eq!(applied, preview);
+
+    // Further edit changes the preview again...
+    state.apply_value(palette_dialog::ids::GREEN, DialogValue::Int(7));
+    let edited = render_probe_frame(&state.working, 64, 64);
+    assert_ne!(applied, edited);
+
+    // ...and Cancel restores both the palette data and the rendered pixels.
+    let actions = state.cancel();
+    assert!(matches!(
+        actions.first(),
+        Some(yukines_desktop::ui::dialogs::SessionAction::SetPalette(_))
+    ));
+    assert_eq!(render_probe_frame(&state.working, 64, 64), applied);
+    assert_eq!(state.working, state.applied);
+}
+
+#[test]
+fn palette_pal_roundtrip_and_transforms() {
+    let dir = temp_dir("palette");
+    let mut state = PaletteState::new(palette_preset(0).unwrap_or_default());
+    state.apply_value(palette_dialog::ids::GRID, DialogValue::Index(7));
+    state.apply_value(palette_dialog::ids::BLUE, DialogValue::Int(0x40));
+    let exported = dir.join("custom.pal");
+    state.export(&exported).expect("export .pal");
+    let bytes = std::fs::read(&exported).expect("read .pal");
+    assert_eq!(bytes.len(), 192);
+
+    let mut imported = PaletteState::new(palette_preset(3).unwrap_or_default());
+    imported.import(&exported).expect("import .pal");
+    assert_eq!(imported.colors(), state.colors());
+
+    let expected_blue = (state.colors()[7] & 0xFF) as u8;
+    assert_eq!(expected_blue, 0x40);
+
+    let mono = PaletteState::new(palette_preset(0).unwrap_or_default());
+    let mono_colors = mono.working.monochrome().colors().to_vec();
+    for color in mono_colors {
+        let r = (color >> 16) & 0xFF;
+        let g = (color >> 8) & 0xFF;
+        let b = color & 0xFF;
+        assert_eq!(r, g);
+        assert_eq!(g, b);
+    }
+    let green = mono.working.green().colors().to_vec();
+    for color in green {
+        assert_eq!(color & 0xFF0000, 0);
+        assert_eq!(color & 0xFF, 0);
+        assert!(color & 0xFF00 > 0 || color == 0);
+    }
+    assert_eq!(palette_dialog::hex_of(0x123456), "#123456");
+    assert_eq!(palette_dialog::rgb_of(0x123456), (0x12, 0x34, 0x56));
+}
+
+#[test]
+fn palette_spec_contains_grid_and_sliders() {
+    let state = PaletteState::new(palette_preset(0).unwrap_or_default());
+    let spec = state.spec();
+    for dpi in DPIS {
+        for tab in validate_spec(&spec, dpi) {
+            assert!(tab.ok(), "palette at {dpi}: {:?}", tab.problems);
+            let measured = &yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, dpi)[0];
+            let ids: Vec<u16> = measured.controls.iter().map(|control| control.id).collect();
+            assert!(ids.contains(&palette_dialog::ids::GRID));
+            assert!(ids.contains(&palette_dialog::ids::RED));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stereo setup
+// ---------------------------------------------------------------------------
+
+#[test]
+fn stereo_twelve_channels_apply_and_rollback() {
+    let mut state = StereoState::new(&Config::default());
+    assert_eq!(state.channel_count(), 12);
+    assert_eq!(CHANNEL_NAMES.len(), 12);
+
+    for channel in 0..12 {
+        assert!(state.channel_enabled(channel));
+        assert_eq!(state.channel_volume(channel), 100);
+        let base = CHANNEL_BASE + channel as u16 * stereo_dialog::CHANNEL_STRIDE;
+        state.apply_value(base + 1, DialogValue::Int(150));
+        state.apply_value(base + 2, DialogValue::Int(25));
+        state.apply_value(base, DialogValue::Bool(false));
+    }
+    state.apply_value(stereo_dialog::ids::DELAY, DialogValue::Int(20));
+    state.apply().expect("apply stereo");
+
+    let volumes: [i32; 12] = state.config.decode("ChannelVolumes");
+    let pans: [i32; 12] = state.config.decode("ChannelPans");
+    let enabled: [bool; 12] = state.config.decode("ChannelEnabled");
+    assert_eq!(volumes, [150; 12]);
+    assert_eq!(pans, [25; 12]);
+    assert_eq!(enabled, [false; 12]);
+    assert_eq!(state.config.int("StereoDelayMs", 0), 20);
+
+    // Apply -> edit -> Cancel rolls back the model and keeps the applied config.
+    let base = CHANNEL_BASE;
+    state.apply_value(base + 1, DialogValue::Int(5));
+    assert!(state.model.is_dirty());
+    let actions = state.cancel();
+    assert!(matches!(
+        actions.first(),
+        Some(yukines_desktop::ui::dialogs::SessionAction::ApplyLive)
+    ));
+    assert_eq!(state.channel_volume(0), 150);
+    let volumes: [i32; 12] = state.config.decode("ChannelVolumes");
+    assert_eq!(volumes, [150; 12]);
+
+    state.reset();
+    assert_eq!(state.channel_volume(0), 100);
+}
+
+#[test]
+fn stereo_spec_lists_all_channels() {
+    let state = StereoState::new(&Config::default());
+    let spec = state.spec();
+    for dpi in DPIS {
+        for tab in validate_spec(&spec, dpi) {
+            assert!(tab.ok(), "stereo at {dpi}: {:?}", tab.problems);
+            let measured = &yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, dpi)[0];
+            for channel in 0..12 {
+                let base = CHANNEL_BASE + channel as u16 * stereo_dialog::CHANNEL_STRIDE;
+                assert!(measured.controls.iter().any(|control| control.id == base));
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Header editor
+// ---------------------------------------------------------------------------
+
+#[test]
+fn header_zip_is_read_only() {
+    let dir = temp_dir("header-zip");
+    let path = dir.join("archive.zip");
+    std::fs::write(&path, synthetic_ines()).expect("write zip stand-in");
+    let mut state = HeaderState::open(&path, synthetic_ines(), true).expect("open header");
+    assert!(state.read_only);
+    assert!(state.write_back().is_err());
+    assert!(!state.backup().exists());
+}
+
+#[test]
+fn header_first_write_creates_backup_then_preserves_it() {
+    let dir = temp_dir("header-backup");
+    let rom = write_rom(&dir);
+    let original = std::fs::read(&rom).expect("read rom");
+    let mut state = HeaderState::open(&rom, original.clone(), false).expect("open header");
+    assert!(!state.read_only);
+
+    state.apply_value(header_dialog::ids::MAPPER, DialogValue::Int(4));
+    let actions = state.write_back().expect("write back header");
+    assert!(actions
+        .iter()
+        .any(|action| matches!(action, yukines_desktop::ui::dialogs::SessionAction::ReloadMedia)));
+
+    let backup = state.backup();
+    assert!(backup.exists(), "first save must create <rom>.bak");
+    assert_eq!(std::fs::read(&backup).unwrap(), original);
+
+    let written = std::fs::read(&rom).expect("read updated rom");
+    assert_eq!(&written[..4], b"NES\x1a");
+    assert_eq!(written[6] >> 4, 4, "mapper low nibble must be 4");
+    assert_eq!(written.len(), original.len());
+    assert_eq!(&written[16..], &original[16..], "payload must be untouched");
+
+    // Second save must not overwrite the backup.
+    state.apply_value(header_dialog::ids::MAPPER, DialogValue::Int(9));
+    state.write_back().expect("second write back");
+    assert_eq!(std::fs::read(&backup).unwrap(), original);
+    let written = std::fs::read(&rom).expect("read rom again");
+    assert_eq!(written[6] >> 4, 9);
+}
+
+#[test]
+fn header_validation_rejects_impossible_sizes() {
+    let dir = temp_dir("header-validate");
+    let rom = write_rom(&dir);
+    let bytes = synthetic_ines();
+    let mut state = HeaderState::open(&rom, bytes, false).expect("open header");
+    state.apply_value(header_dialog::ids::PRG, DialogValue::Int(200));
+    assert!(state.header().is_err(), "huge PRG must fail validation");
+}
+
+#[test]
+fn header_spec_is_consistent_across_dpis() {
+    let dir = temp_dir("header-spec");
+    let rom = write_rom(&dir);
+    let state = HeaderState::open(&rom, synthetic_ines(), true).expect("open header");
+    let spec = state.spec();
+    for dpi in DPIS {
+        for tab in validate_spec(&spec, dpi) {
+            assert!(tab.ok(), "header at {dpi}: {:?}", tab.problems);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Log + NSF track list
+// ---------------------------------------------------------------------------
+
+#[test]
+fn log_appends_and_clears() {
+    let mut state = LogState::new(64);
+    state.append("first");
+    state.append("second");
+    assert_eq!(state.text(), "first\r\nsecond");
+    assert_eq!(state.model.text_at(log_ids::TEXT), state.text());
+    state.clear();
+    assert!(state.text().is_empty());
+
+    let mut small = LogState::new(32);
+    for index in 0..100 {
+        small.append(format!("line {index}"));
+    }
+    assert_eq!(small.lines.len(), 32);
+    assert!(small.text().ends_with("line 99"));
+}
+
+#[test]
+fn nsf_track_list_lists_and_selects() {
+    let mut state = NsfState::new("Demo NSF", 6, 2);
+    assert_eq!(state.tracks.len(), 6);
+    assert_eq!(state.selected_song(), 2);
+    state = state.with_titles(vec![("Intro".to_string(), Some(12.0))]);
+    let with_titles = state
+        .tracks
+        .first()
+        .map(|track| track.title.clone())
+        .unwrap();
+    assert_eq!(with_titles, "Intro");
+    state.apply_value(nsf_ids::TRACKS, DialogValue::Index(4));
+    assert_eq!(state.selected_song(), 5);
+    let actions = state.select().expect("select track");
+    assert!(actions.iter().any(|action| matches!(
+        action,
+        yukines_desktop::ui::dialogs::SessionAction::SelectNsfSong(5)
+    )));
+    assert_eq!(state.current, 5);
+}
+
+// ---------------------------------------------------------------------------
+// Layout: zero clipping at 100% / 150% / 200% and scroll math
+// ---------------------------------------------------------------------------
+
+#[test]
+fn all_windows_zero_clipping_at_all_dpis() {
+    let dir = temp_dir("layout");
+    let specs = preview::all_specs(&dir);
+    assert_eq!(specs.len(), 9, "all 8 windows + nested cheat editor");
+    for (name, spec) in &specs {
+        for dpi in DPIS {
+            let tabs = validate_spec(spec, dpi);
+            assert!(!tabs.is_empty(), "{name} has no tabs");
+            for tab in tabs {
+                assert!(
+                    tab.ok(),
+                    "{name} tab {:?} at {dpi} dpi has problems: {:?}",
+                    tab.tab,
+                    tab.problems
+                );
+                assert!(tab.controls > 0, "{name} tab {:?} is empty", tab.tab);
+                assert!(
+                    tab.content.0 <= tab.page.0 + 2,
+                    "{name} content is wider than the page"
+                );
+            }
+            assert!(
+                validate_footer(spec, dpi).is_empty(),
+                "{name} footer does not fit at {dpi} dpi"
+            );
+        }
+    }
+}
+
+#[test]
+fn locked_settings_spec_fits_at_all_dpis() {
+    let dir = temp_dir("layout-locked");
+    let spec = preview::settings_spec_locked(&dir);
+    for dpi in DPIS {
+        for tab in validate_spec(&spec, dpi) {
+            assert!(tab.ok(), "locked settings at {dpi}: {:?}", tab.problems);
+        }
+    }
+}
+
+#[test]
+fn scrollable_layout_reports_overflow_and_reveal_offsets() {
+    let node = LayoutNode::Scrollable {
+        id: 1,
+        viewport_h: 100,
+        spacing: 0,
+        scrollbar_w: 18,
+        child: Box::new(LayoutNode::VStack {
+            spacing: 4,
+            children: (0..20)
+                .map(|index| LayoutNode::Control {
+                    id: 100 + index,
+                    pref_w: 100,
+                    pref_h: 24,
+                    expand_x: true,
+                })
+                .collect(),
+        }),
+    };
+    let result = compute_layout(&node, 0, 0, 200);
+    let region = result.scroll_region(1).expect("scroll region");
+    assert!(region.needs_scroll());
+    assert!(region.content_h > region.viewport.h);
+    assert_eq!(region.max_scroll(), region.content_h - region.viewport.h);
+    assert_eq!(region.clamp_offset(-10), 0);
+    assert_eq!(region.clamp_offset(100_000), region.max_scroll());
+
+    let last = result.rect(119).expect("last row rect");
+    let offset = region.offset_to_reveal(last, 0);
+    assert!(offset > 0, "revealing a below-the-fold row scrolls");
+    assert!(last.y - offset >= 0);
+    assert!(last.bottom() - offset <= region.viewport.h);
+
+    let container = RectI32 {
+        x: 0,
+        y: 0,
+        w: 200,
+        h: region.content_h,
+    };
+    assert!(result.fits(container));
+    assert!(result.overlapping_pairs().is_empty());
+}
+
+#[test]
+fn layout_detects_overflow_and_overlap() {
+    let node = LayoutNode::VStack {
+        spacing: 0,
+        children: vec![
+            LayoutNode::Control {
+                id: 1,
+                pref_w: 400,
+                pref_h: 20,
+                expand_x: false,
+            },
+            LayoutNode::Control {
+                id: 2,
+                pref_w: 100,
+                pref_h: 20,
+                expand_x: false,
+            },
+        ],
+    };
+    let result = compute_layout(&node, 0, 0, 200);
+    let narrow = RectI32 {
+        x: 0,
+        y: 0,
+        w: 100,
+        h: 100,
+    };
+    assert!(!result.fits(narrow));
+
+    let mut placed = result.placed.clone();
+    placed.push(yukines_desktop::native_ui::PlacedControl {
+        id: 3,
+        rect: RectI32 {
+            x: 0,
+            y: 0,
+            w: 50,
+            h: 20,
+        },
+        is_group: false,
+    });
+    let overlapping = yukines_desktop::native_ui::layout::LayoutResult {
+        placed,
+        content_size: result.content_size,
+        scroll_regions: result.scroll_regions.clone(),
+    };
+    assert_eq!(overlapping.overlapping_pairs().len(), 1);
+}
+
+#[test]
+fn every_window_reports_measurable_controls() {
+    let dir = temp_dir("measure");
+    for (name, spec) in preview::all_specs(&dir) {
+        let tabs = yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, 144);
+        let controls: usize = tabs.iter().map(|tab| tab.controls.len()).sum();
+        let total = controls + spec.footer_buttons.len();
+        assert!(total >= 4, "{name} exposes only {total} controls");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Settings: 12-channel audio mixer + shortcuts list
+// ---------------------------------------------------------------------------
+
+fn settings_state(dir: &Path) -> SettingsState {
+    SettingsState::new_with_devices(&Config::default(), false, None, dir, Vec::new())
+}
+
+#[test]
+fn settings_audio_tab_has_twelve_channel_mixer() {
+    let dir = temp_dir("settings-audio-spec");
+    let state = settings_state(&dir);
+    let spec = state.spec();
+    for dpi in DPIS {
+        let tabs =
+            yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, dpi);
+        let audio = &tabs[settings::TAB_AUDIO];
+        for channel in 0..12u16 {
+            let enable = settings::ids::CH_ENABLE_BASE + channel;
+            let volume = settings::ids::CH_VOLUME_BASE + channel;
+            assert!(
+                audio.controls.iter().any(|control| control.id == enable
+                    && control.kind == "check"),
+                "channel {channel} enable checkbox missing at {dpi} dpi"
+            );
+            assert!(
+                audio.controls.iter().any(|control| control.id == volume
+                    && control.kind == "trackbar"),
+                "channel {channel} volume slider missing at {dpi} dpi"
+            );
+        }
+        for id in [
+            settings::ids::AUDIO_ENABLE_ALL,
+            settings::ids::AUDIO_DISABLE_ALL,
+            settings::ids::AUDIO_RESET_VOLUMES,
+        ] {
+            assert!(
+                audio.controls.iter().any(|control| control.id == id),
+                "mixer action {id} missing at {dpi} dpi"
+            );
+        }
+    }
+    // Buffer/sample-rate options match `SettingsForm.cs`.
+    assert_eq!(settings::SAMPLE_RATES.len(), 6);
+    assert_eq!(settings::BUFFER_LABELS.len(), 4);
+}
+
+#[test]
+fn settings_audio_mixer_applies_channels_and_legacy_flags() {
+    let dir = temp_dir("settings-audio-apply");
+    let mut state = settings_state(&dir);
+    state.apply_value(
+        settings::ids::CH_VOLUME_BASE,
+        DialogValue::Int(150),
+    );
+    state.apply_value(
+        settings::ids::CH_ENABLE_BASE + 3,
+        DialogValue::Bool(false),
+    );
+    for channel in 5..12u16 {
+        state.apply_value(
+            settings::ids::CH_ENABLE_BASE + channel,
+            DialogValue::Bool(false),
+        );
+    }
+    state.apply().expect("apply audio");
+    let volumes: [i32; 12] = state.config.decode("ChannelVolumes");
+    let enabled: [bool; 12] = state.config.decode("ChannelEnabled");
+    assert_eq!(volumes[0], 150);
+    assert!(!enabled[3], "noise channel must be disabled");
+    assert!(enabled[0]);
+    assert!(state.config.flag("EnablePulse1", true));
+    assert!(!state.config.flag("EnableNoise", true));
+    assert!(
+        !state.config.flag("EnableExpansionAudio", true),
+        "every expansion channel disabled => legacy flag off"
+    );
+
+    state.disable_all_channels();
+    state.apply().expect("apply disable-all");
+    let enabled: [bool; 12] = state.config.decode("ChannelEnabled");
+    assert!(enabled.iter().all(|on| !on));
+    assert!(!state.config.flag("EnablePulse1", true));
+
+    state.enable_all_channels();
+    state.reset_channel_volumes();
+    state.apply().expect("apply enable-all");
+    let enabled: [bool; 12] = state.config.decode("ChannelEnabled");
+    let volumes: [i32; 12] = state.config.decode("ChannelVolumes");
+    assert!(enabled.iter().all(|on| *on));
+    assert_eq!(volumes, [100; 12]);
+    assert!(state.config.flag("EnableExpansionAudio", true));
+}
+
+#[test]
+fn settings_shortcuts_list_is_tall() {
+    let dir = temp_dir("settings-shortcuts-spec");
+    let state = settings_state(&dir);
+    let spec = state.spec();
+    for dpi in DPIS {
+        let tabs =
+            yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, dpi);
+        let list = tabs[settings::TAB_SHORTCUTS]
+            .controls
+            .iter()
+            .find(|control| control.id == settings::ids::SHORTCUT_LIST)
+            .expect("shortcuts list");
+        let needed = ((260.0 * f64::from(dpi)) / 96.0).round() as i32;
+        assert!(
+            list.rect.h >= needed,
+            "shortcuts list is {}px tall at {dpi} dpi (needs {needed}px)",
+            list.rect.h
+        );
+        assert!(list.rect.w > 300);
+    }
+}
+
+#[test]
+fn settings_shortcut_actions_stage_and_apply() {
+    let dir = temp_dir("settings-shortcuts-actions");
+    let mut state = settings_state(&dir);
+    state.model.set_index(settings::ids::SHORTCUT_LIST, 0);
+    state.clear_shortcut();
+    state.set_shortcut_joystick(4);
+    assert!(state.shortcut_items()[0].contains("Button 5"));
+    state.apply().expect("apply shortcuts");
+    assert_eq!(state.config.value("ShortcutKeys")["Pause"], "None");
+    assert_eq!(state.config.value("ShortcutJoyButtons")["Pause"], 4);
+
+    // Cancel drops staged edits instead of writing them.
+    state.clear_shortcut();
+    state.cancel();
+    assert!(state.pending_shortcuts.is_empty());
+    assert_eq!(state.config.value("ShortcutKeys")["Pause"], "None");
+}
+
+#[test]
+fn settings_audio_device_combo_has_default_entry() {
+    let dir = temp_dir("settings-devices");
+    let state = SettingsState::new_with_devices(
+        &Config::default(),
+        false,
+        None,
+        &dir,
+        vec!["Speakers".to_string(), "Headphones".to_string()],
+    );
+    assert_eq!(
+        state.device_names(),
+        vec![
+            "Default".to_string(),
+            "Speakers".to_string(),
+            "Headphones".to_string()
+        ]
+    );
+    let mut state = state;
+    state.apply_value(settings::ids::OUTPUT_DEVICE, DialogValue::Index(2));
+    state.apply().expect("apply device");
+    assert_eq!(state.config.text("OutputDeviceName", ""), "Headphones");
+    state.apply_value(settings::ids::OUTPUT_DEVICE, DialogValue::Index(0));
+    state.apply().expect("apply default device");
+    assert_eq!(state.config.text("OutputDeviceName", ""), "");
+}
+
+#[test]
+fn settings_video_has_screen_effect_preset() {
+    let dir = temp_dir("settings-shader");
+    let mut state = settings_state(&dir);
+    assert_eq!(state.shader_items()[0], "None");
+    assert_eq!(state.shader_items()[1], "CRT");
+    let spec = state.spec();
+    for dpi in DPIS {
+        let tabs = yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, dpi);
+        let video = &tabs[settings::TAB_VIDEO];
+        assert!(
+            video.controls.iter().any(|control| {
+                control.id == settings::ids::PRESENTATION_SHADER && control.kind == "combo"
+            }),
+            "Screen effect combo missing at {dpi} dpi"
+        );
+        assert!(
+            video.content_h <= video.page_h,
+            "video tab needs a vertical scrollbar at {dpi} dpi ({} > {})",
+            video.content_h,
+            video.page_h
+        );
+    }
+    state.apply_value(
+        settings::ids::PRESENTATION_SHADER,
+        DialogValue::Index(1),
+    );
+    state.apply().expect("apply shader preset");
+    assert_eq!(
+        state.config.text("PresentationShader", ""),
+        "crt.display.wgsl"
+    );
+    assert_eq!(state.config.text("CustomShaderPath", ""), "");
+}
+
+#[test]
+fn settings_shortcuts_show_default_keys_until_cleared() {
+    let dir = temp_dir("settings-shortcut-defaults");
+    let mut state = settings_state(&dir);
+    let items = state.shortcut_items();
+    assert_eq!(items.len(), 13);
+    assert!(items[0].contains("=  P "), "{}", items[0]);
+    assert!(items[1].contains("=  . "), "{}", items[1]);
+    assert!(
+        items.iter().all(|line| !line.contains("=  (none) ")),
+        "unset shortcuts must show their defaults: {items:?}"
+    );
+    state.model.set_index(settings::ids::SHORTCUT_LIST, 0);
+    state.clear_shortcut();
+    assert!(state.shortcut_items()[0].contains("(none)"));
+}
+
+#[test]
+fn settings_microphone_lives_on_the_input_tab() {
+    let dir = temp_dir("settings-mic");
+    let state = settings_state(&dir);
+    let spec = state.spec();
+    let tabs = yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, 96);
+    let audio = &tabs[settings::TAB_AUDIO];
+    assert!(
+        audio.controls.iter().all(|control| control.id != settings::ids::ENABLE_MIC),
+        "microphone checkbox must not be on the Audio tab"
+    );
+    let input = &tabs[settings::TAB_INPUT];
+    assert!(
+        input.controls.iter().any(|control| control.id == settings::ids::ENABLE_MIC),
+        "microphone checkbox missing from the Input tab"
+    );
+}

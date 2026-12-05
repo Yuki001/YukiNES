@@ -1,0 +1,2661 @@
+use crate::app_session::{palette, MediaStatus, MEDIA_FILTER};
+use crate::desktop_view::{filter, load_skin, DesktopView};
+use crate::emu_thread::session_worker::{Engine, SessionWorker};
+use crate::input::{claim_gamepads, InputRouter};
+use crate::recording;
+use crate::video::live_display::{Overlay, OverlayMode, SpectrumBars};
+use crate::video::readback::OffscreenRecorder;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use yukines_desktop::config::{Config, ConfigStore};
+use yukines_desktop::osd::{self, OsdState};
+use yukines_desktop::skin::definition::LoadedSkin;
+use yukines_desktop::skin::manager;
+use yukines_desktop::ui::cheats_dialog::{CheatEditState, CheatsState};
+use yukines_desktop::ui::dialogs::SessionAction;
+use yukines_desktop::ui::header_dialog::HeaderState;
+use yukines_desktop::ui::input_dialog::InputState;
+use yukines_desktop::ui::log_dialog::{LogState, NsfState};
+use yukines_desktop::ui::menus::{self, ids, MenuSnapshot, SkinEntry};
+use yukines_desktop::ui::palette_dialog::PaletteState;
+use yukines_desktop::ui::settings::{self, SettingsState};
+use yukines_desktop::ui::stereo_dialog::StereoState;
+use yukines_native_ui::sdl_host::{SdlApp, SdlWindow, SdlWindowOptions};
+use yukines_native_ui::sdl_input::Gamepads;
+use yukines_native_ui::win32::dialog::{DialogOptions, PseudoModalDialog};
+use yukines_native_ui::win32::menu::{show_popup_menu, MenuBarHost};
+use yukines_native_ui::win32::platform::{
+    choose_file, client_to_screen, confirm, has_foreground, pointer_client, show_notice,
+};
+use yukines_native_ui::win32::pump::pump_once;
+use yukines_native_ui::win32::status_bar::NormalHost;
+use yukines_native_ui::win32::subclass::ParentSubclassGuard;
+use yukines_native_ui::win32::text_layer::{render_layer, FillRect, StrokeLine, TextFace, TextRun};
+use yukines_native_ui::{
+    pause_bits, DialogModel, DialogSpec, DialogValue, PauseWakeHandle, UiEvent,
+};
+
+#[derive(Default)]
+pub struct Startup {
+    pub rom: Option<PathBuf>,
+    pub tape: Option<PathBuf>,
+    pub study_bios: Option<PathBuf>,
+}
+
+impl Startup {
+    pub fn parse(args: &[String]) -> Result<Self, String> {
+        let mut start = Self::default();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let slot = match arg.as_str() {
+                "--studybox" => &mut start.tape,
+                "--studybox-bios" => &mut start.study_bios,
+                unknown if unknown.starts_with('-') => {
+                    return Err(format!("Unknown option {unknown}"))
+                }
+                rom if start.rom.is_none() => {
+                    start.rom = Some(rom.into());
+                    continue;
+                }
+                rom => return Err(format!("Unexpected extra media path {rom}")),
+            };
+            let path = args
+                .next()
+                .filter(|value| !value.starts_with("--"))
+                .ok_or_else(|| format!("{arg} needs a file path"))?;
+            *slot = Some(path.into());
+        }
+        Ok(start)
+    }
+}
+
+struct Desktop {
+    view: DesktopView,
+    normal: NormalHost,
+    menu: MenuBarHost,
+    snapshot: Arc<Mutex<MenuSnapshot>>,
+    worker: SessionWorker,
+    store: ConfigStore,
+    dir: PathBuf,
+    sdl_window: SdlWindow,
+    hwnd: isize,
+    tx: Sender<UiEvent>,
+    skin: Option<LoadedSkin>,
+    skin_path: String,
+    router: InputRouter,
+    status: String,
+    recorder: Option<OffscreenRecorder>,
+    wav: bool,
+    study_bios_override: Option<PathBuf>,
+    fullscreen: bool,
+    fps: f32,
+    fps_frames: u64,
+    fps_last: Instant,
+    last_revision: u64,
+    overlay_key: Option<u64>,
+    nsf_frames: u64,
+    log: Vec<String>,
+    dialogs: Vec<OpenWindow>,
+    next_dialog_id: u32,
+    log_window: Option<u32>,
+    cached_skins: Vec<SkinEntry>,
+    cached_shaders: Vec<String>,
+    cached_slots_used: [bool; 10],
+    menu_dirty: bool,
+    last_snapshot_refresh: Instant,
+}
+
+/// One open native business window plus its declarative view-model.
+struct OpenWindow {
+    id: u32,
+    parent: Option<u32>,
+    window: BusinessWindow,
+    native: Option<PseudoModalDialog>,
+}
+
+/// All 8 business windows share the same lifecycle contract.
+#[allow(clippy::large_enum_variant)]
+enum BusinessWindow {
+    Settings(SettingsState),
+    Input(InputState),
+    Cheats(CheatsState),
+    CheatEdit(CheatEditState),
+    Palette(PaletteState),
+    Stereo(StereoState),
+    Header(HeaderState),
+    Log(LogState),
+    Nsf(NsfState),
+}
+
+impl BusinessWindow {
+    fn spec(&self) -> DialogSpec {
+        match self {
+            Self::Settings(state) => state.spec(),
+            Self::Input(state) => state.spec(),
+            Self::Cheats(state) => state.spec(),
+            Self::CheatEdit(state) => state.spec(),
+            Self::Palette(state) => state.spec(),
+            Self::Stereo(state) => state.spec(),
+            Self::Header(state) => state.spec(),
+            Self::Log(state) => state.spec(),
+            Self::Nsf(state) => state.spec(),
+        }
+    }
+
+    fn model(&self) -> &DialogModel {
+        match self {
+            Self::Settings(state) => &state.model,
+            Self::Input(state) => &state.model,
+            Self::Cheats(state) => &state.model,
+            Self::CheatEdit(state) => &state.model,
+            Self::Palette(state) => &state.model,
+            Self::Stereo(state) => &state.model,
+            Self::Header(state) => &state.model,
+            Self::Log(state) => &state.model,
+            Self::Nsf(state) => &state.model,
+        }
+    }
+
+    fn apply_value(&mut self, id: u16, value: DialogValue) -> Vec<SessionAction> {
+        match self {
+            Self::Settings(state) => state.apply_value(id, value),
+            Self::Input(state) => state.apply_value(id, value),
+            Self::Cheats(state) => state.apply_value(id, value),
+            Self::CheatEdit(state) => state.apply_value(id, value),
+            Self::Palette(state) => state.apply_value(id, value),
+            Self::Stereo(state) => state.apply_value(id, value),
+            Self::Header(state) => state.apply_value(id, value),
+            Self::Log(state) => state.apply_value(id, value),
+            Self::Nsf(state) => state.apply_value(id, value),
+        }
+    }
+
+    fn apply(&mut self) -> Result<Vec<SessionAction>, String> {
+        match self {
+            Self::Settings(state) => state.apply(),
+            Self::Input(state) => state.apply(),
+            Self::Cheats(state) => state.apply(),
+            Self::CheatEdit(state) => state.apply(),
+            Self::Palette(state) => state.apply(),
+            Self::Stereo(state) => state.apply(),
+            Self::Header(state) => state.apply(),
+            Self::Log(_) => Ok(Vec::new()),
+            Self::Nsf(state) => state.select(),
+        }
+    }
+
+    fn cancel(&mut self) -> Vec<SessionAction> {
+        match self {
+            Self::Settings(state) => state.cancel(),
+            Self::Input(state) => state.cancel(),
+            Self::Cheats(state) => state.cancel(),
+            Self::CheatEdit(state) => state.cancel(),
+            Self::Palette(state) => state.cancel(),
+            Self::Stereo(state) => state.cancel(),
+            Self::Header(state) => state.cancel(),
+            Self::Log(_) => Vec::new(),
+            Self::Nsf(state) => state.cancel(),
+        }
+    }
+
+    fn is_modeless(&self) -> bool {
+        matches!(self, Self::Log(_))
+    }
+
+    fn config(&self) -> Option<&Config> {
+        match self {
+            Self::Settings(state) => Some(&state.config),
+            Self::Input(state) => Some(&state.config),
+            Self::Stereo(state) => Some(&state.config),
+            _ => None,
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Settings(_) => "Settings",
+            Self::Input(_) => "InputConfig",
+            Self::Cheats(_) => "Cheats",
+            Self::CheatEdit(_) => "CheatEdit",
+            Self::Palette(_) => "PaletteEditor",
+            Self::Stereo(_) => "StereoSetup",
+            Self::Header(_) => "HeaderEditor",
+            Self::Log(_) => "Log",
+            Self::Nsf(_) => "NsfTrackList",
+        }
+    }
+}
+
+pub fn run(start: Startup) -> Result<(), String> {
+    let dir = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .ok_or("APPDATA is unavailable")?
+        .join("YukiNES");
+    let store = ConfigStore::open(dir.clone());
+    let sdl = SdlApp::init()?;
+    let mut gamepads = Gamepads::open().ok();
+    let window = SdlWindow::create(
+        &sdl,
+        SdlWindowOptions {
+            title: "YukiNES",
+            width: 720,
+            height: 560,
+            resizable: true,
+            hidden: false,
+            transparent: false,
+            borderless: false,
+        },
+    )?;
+    let hwnd = window
+        .win32_hwnd()
+        .ok_or("SDL did not expose a Win32 window")?;
+    let (tx, rx) = mpsc::channel();
+    let pause = PauseWakeHandle::new();
+
+    let initial_skins = manager::discover(&manager::skins_dir());
+    let initial_shaders =
+        crate::video::shader_lib::discover_display_presets(&shader_dir_or_default());
+    let snapshot = Arc::new(Mutex::new(MenuSnapshot::default()));
+    let mut menu_snapshot = MenuSnapshot::default();
+    fill_config_snapshot(&mut menu_snapshot, &store.values, &initial_skins, &initial_shaders);
+    if let Ok(mut guard) = snapshot.lock() {
+        *guard = menu_snapshot.clone();
+    }
+    let menu = MenuBarHost::build(&menus::build_menu(&menu_snapshot, false))?;
+    let callback_handle = menu.handle();
+    let callback_snapshot = Arc::clone(&snapshot);
+    let _subclass = ParentSubclassGuard::install(
+        hwnd,
+        pause.clone(),
+        tx.clone(),
+        menu.registered_ids(),
+        Some(Box::new(move |hmenu| {
+            let Ok(mut snapshot) = callback_snapshot.lock() else {
+                return;
+            };
+            // Discover skins/shaders from disk on demand when opening those popups rather than
+            // polling the filesystem every frame in the main loop.
+            match callback_handle.popup_id(hmenu) {
+                Some(ids::SKIN_ROOT) => {
+                    snapshot.skins = manager::discover(&manager::skins_dir());
+                }
+                Some(ids::SHADER) => {
+                    snapshot.shader_presets =
+                        crate::video::shader_lib::discover_display_presets(&shader_dir_or_default());
+                }
+                _ => {}
+            }
+            let _ = menus::apply_snapshot(&snapshot, &callback_handle, hmenu);
+        })),
+    )?;
+    let normal = NormalHost::create(hwnd, &menu, tx.clone())?;
+    let worker = SessionWorker::start(pause, false)?;
+    let mut app = Desktop {
+        view: DesktopView::new()?,
+        normal,
+        menu,
+        snapshot,
+        worker,
+        store,
+        dir,
+        sdl_window: window,
+        hwnd,
+        tx,
+        skin: None,
+        skin_path: String::new(),
+        router: InputRouter::default(),
+        status: String::new(),
+        recorder: None,
+        wav: false,
+        study_bios_override: start.study_bios,
+        fullscreen: false,
+        fps: 0.0,
+        fps_frames: 0,
+        fps_last: Instant::now(),
+        last_revision: 0,
+        overlay_key: None,
+        nsf_frames: 0,
+        log: Vec::new(),
+        dialogs: Vec::new(),
+        next_dialog_id: 1,
+        log_window: None,
+        cached_skins: initial_skins,
+        cached_shaders: initial_shaders,
+        cached_slots_used: [false; 10],
+        menu_dirty: true,
+        last_snapshot_refresh: Instant::now(),
+    };
+    app.show_normal()?;
+    if let Some(issue) = app.store.issue() {
+        show_notice(hwnd, "YukiNES preferences", issue);
+    }
+    let skin = app.store.values.text("SkinPath", "").to_owned();
+    if !skin.is_empty() {
+        if let Err(error) = app.show_skin(&skin) {
+            app.status = error;
+        }
+    }
+    let initial = match (start.rom, start.tape) {
+        (Some(rom), tape) => app
+            .open(rom, false)
+            .and_then(|()| tape.map_or(Ok(()), |p| app.insert_tape(p))),
+        (None, Some(tape)) => app.open(tape, false),
+        (None, None) => match app.study_bios_override.clone() {
+            Some(bios) => app.open(bios, true),
+            None => Ok(()),
+        },
+    };
+    if let Err(error) = initial {
+        app.status = error;
+    }
+
+    let mut events = Vec::new();
+    let mut running = true;
+    while running {
+        if app.menu_dirty || app.last_snapshot_refresh.elapsed() >= Duration::from_millis(250) {
+            app.refresh_menu_snapshot(false);
+        }
+        events.clear();
+        let active_dialog = app
+            .dialogs
+            .last()
+            .and_then(|window| window.native.as_ref())
+            .map(PseudoModalDialog::hwnd);
+        pump_once(&sdl, active_dialog, &mut events);
+        events.extend(rx.try_iter());
+        let mut audio_device_changed = false;
+        let mut handled_skin_menu = false;
+        for event in events.drain(..) {
+            if event == UiEvent::AudioDeviceChanged {
+                audio_device_changed = true;
+                continue;
+            }
+            if matches!(event, UiEvent::SkinMenuRequested { .. }) {
+                if handled_skin_menu {
+                    continue;
+                }
+                handled_skin_menu = true;
+            }
+            match app.event(event) {
+                Ok(false) => running = false,
+                Ok(true) => {}
+                Err(error) => app.status = error,
+            }
+        }
+        if !running {
+            break;
+        }
+        if audio_device_changed
+            && app.store.values.flag("EnableAudio", true)
+            && app.media().path.is_some()
+        {
+            if let Err(error) = app.worker.call(Engine::restart_audio) {
+                app.status = error;
+            }
+        }
+        let pads = gamepads.as_mut().map_or_else(Vec::new, |devices| {
+            devices.sample(app.store.values.number("JoystickDeadZone", 0.35))
+        });
+        let (pads, changed) = claim_gamepads(&mut app.store.values, &pads);
+        if changed {
+            app.save_preferences();
+        }
+        let focused = app.view.skin.as_ref().map_or_else(
+            || app.sdl_window.has_keyboard_focus(),
+            |skin| has_foreground(skin.artwork_hwnd()),
+        );
+        if !focused {
+            app.router.clear();
+        } else {
+            let target = app
+                .view
+                .skin
+                .as_ref()
+                .map_or(app.normal.game_hwnd(), |skin| skin.render_surface_hwnd());
+            if let Some(((x, y), down)) = pointer_client(target) {
+                app.router.pointer = app.view.pointer(x, y);
+                app.router.click &= down;
+            }
+        }
+        let (input, actions) = app.router.update(
+            &app.store.values,
+            pads,
+            focused
+                && app.worker.pause.load()
+                    & (pause_bits::MENU | pause_bits::MODAL | pause_bits::SIZEMOVE)
+                    == 0,
+        );
+        *app.worker.input.lock().expect("input poisoned") = input;
+        for action in actions {
+            if let Err(error) = app.shortcut(action) {
+                app.status = error;
+            }
+        }
+        if let Some(recorder) = &mut app.recorder {
+            if let Err(error) = recording::pump(&app.worker, recorder) {
+                let _ = app.stop_avi();
+                app.status = error;
+            }
+        }
+        if let Err(error) = app.update_overlay() {
+            app.status = error;
+        }
+        if let Err(error) = app.view.present(&app.worker, false) {
+            app.status = error;
+        }
+        app.update_status();
+        sdl.delay_precise(2_000_000);
+    }
+    app.stop_recordings()
+}
+
+fn fill_config_snapshot(
+    snapshot: &mut MenuSnapshot,
+    cfg: &Config,
+    skins: &[SkinEntry],
+    shaders: &[String],
+) {
+    let sample_rate = cfg.int("SampleRate", 48000);
+    let _ = sample_rate;
+    snapshot.scale = cfg.int("Scale", 3).clamp(1, 6);
+    snapshot.filter = cfg.int("FilterMode", 0).clamp(0, 3);
+    snapshot.show_fps = cfg.flag("ShowFpsOsd", false);
+    snapshot.show_input = cfg.flag("ShowInputOsd", false);
+    snapshot.vsync = cfg.flag("VideoVSync", false);
+    snapshot.slot = cfg.int("StateSlot", 0).clamp(0, 9) as u8;
+    snapshot.skins = skins.to_vec();
+    snapshot.shader_presets = shaders.to_vec();
+    snapshot.shader = cfg.text("PresentationShader", "display.wgsl").to_string();
+    snapshot.palette = cfg.text("PaletteName", "Default").to_string();
+}
+
+fn shader_dir_or_default() -> PathBuf {
+    crate::video::shader_lib::locate_shaders_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+impl Desktop {
+    fn event(&mut self, event: UiEvent) -> Result<bool, String> {
+        match event {
+            UiEvent::QuitRequested | UiEvent::CloseRequested | UiEvent::MenuCommand(ids::EXIT) => {
+                return Ok(false)
+            }
+            UiEvent::MenuCommand(id) => {
+                if id == ids::SKIN_EXIT {
+                    return Ok(false);
+                }
+                self.command(id)?;
+                self.menu_dirty = true;
+            }
+            UiEvent::SkinMenuRequested { client_x, client_y } => {
+                let owner = self.owner();
+                let (x, y) = client_to_screen(owner, client_x, client_y);
+                self.clear_input();
+                let snapshot = self.build_snapshot(true);
+                let spec = menus::build_menu(&snapshot, true);
+                if let Some(id) = show_popup_menu(owner, x, y, &spec, Some(&self.worker.pause))? {
+                    if id == ids::EXIT || id == ids::SKIN_EXIT {
+                        return Ok(false);
+                    }
+                    self.command(id)?;
+                    self.menu_dirty = true;
+                }
+            }
+            UiEvent::WindowResized { .. } | UiEvent::DpiChanged { .. }
+                if self.skin.is_none() || self.fullscreen =>
+            {
+                let (rect, _) = self.normal.sync_layout();
+                self.view.resize(
+                    rect.w as u32,
+                    rect.h as u32,
+                    self.store.values.flag("VideoVSync", false),
+                )?;
+                self.apply_video();
+            }
+            UiEvent::MenuOpened | UiEvent::SizeMoveEntered => self.clear_input(),
+            UiEvent::MenuClosed | UiEvent::SizeMoveExited => {}
+            UiEvent::FocusLost => {
+                self.clear_input();
+                if self.store.values.flag("PauseInBackground", false) {
+                    self.worker.pause.set_bits(pause_bits::BACKGROUND);
+                }
+            }
+            UiEvent::FocusGained => self.worker.pause.clear_bits(pause_bits::BACKGROUND),
+            UiEvent::LogicalKey {
+                keycode,
+                modifiers,
+                down,
+                repeat,
+            } if !down || !repeat => self.router.key(keycode, modifiers, down),
+            UiEvent::GameMouseMove { x, y } => self.router.pointer = self.view.pointer(x, y),
+            UiEvent::GameMouseDown {
+                button: yukines_native_ui::MouseBtn::Left,
+                x,
+                y,
+            } => {
+                let mapped = self.view.pointer(x, y);
+                let media = self.media();
+                if media.song.is_some() && self.handle_nsf_click(mapped)? {
+                    // The click was consumed by the NSF transport.
+                } else {
+                    self.router.pointer = mapped;
+                    self.router.click = true;
+                }
+            }
+            UiEvent::GameMouseUp {
+                button: yukines_native_ui::MouseBtn::Left,
+                x,
+                y,
+            } => {
+                self.router.pointer = self.view.pointer(x, y);
+                self.router.click = false;
+            }
+            UiEvent::DialogValueChanged {
+                dialog_id,
+                control_id,
+                value,
+            } => self.on_dialog_value(dialog_id, control_id, value)?,
+            UiEvent::DialogButtonClicked {
+                dialog_id,
+                control_id,
+            } => self.on_dialog_button(dialog_id, control_id)?,
+            UiEvent::DialogClosed {
+                dialog_id,
+                accepted,
+            } => self.close_dialog(dialog_id, accepted)?,
+            _ => {}
+        }
+        Ok(true)
+    }
+
+    fn clear_input(&mut self) {
+        self.router.clear();
+        *self.worker.input.lock().expect("input poisoned") = Default::default();
+        self.worker.pause.unpark_emulator();
+    }
+
+    // -----------------------------------------------------------------
+    // Native business windows (M4)
+    // -----------------------------------------------------------------
+
+    fn window_index(&self, id: u32) -> Option<usize> {
+        self.dialogs.iter().position(|window| window.id == id)
+    }
+
+    fn window_of(&self, id: u32) -> Option<&OpenWindow> {
+        self.window_index(id).map(|index| &self.dialogs[index])
+    }
+
+    fn native_hwnd(&self, id: u32) -> Option<isize> {
+        self.window_of(id)
+            .and_then(|window| window.native.as_ref())
+            .map(PseudoModalDialog::hwnd)
+    }
+
+    fn window_of_kind(&self, name: &str) -> Option<u32> {
+        self.dialogs
+            .iter()
+            .find(|window| window.window.name() == name)
+            .map(|window| window.id)
+    }
+
+    fn window_mut(&mut self, id: u32) -> Option<&mut OpenWindow> {
+        let index = self.window_index(id)?;
+        self.dialogs.get_mut(index)
+    }
+
+    /// Opens a business window. `parent` is the id of the dialog that owns it.
+    fn open_window(
+        &mut self,
+        window: BusinessWindow,
+        parent: Option<u32>,
+        modeless: bool,
+    ) -> Result<u32, String> {
+        let id = self.next_dialog_id;
+        self.next_dialog_id += 1;
+        let spec = window.spec();
+        let name = window.name();
+        let owner = parent
+            .and_then(|parent_id| self.native_hwnd(parent_id))
+            .unwrap_or_else(|| self.owner());
+        let extra: Vec<isize> = if self.skin.is_some() {
+            vec![self.hwnd]
+        } else {
+            Vec::new()
+        };
+        let native = if modeless {
+            PseudoModalDialog::open_modeless(
+                id,
+                owner,
+                &spec,
+                DialogOptions::default(),
+                self.tx.clone(),
+            )?
+        } else {
+            PseudoModalDialog::open(
+                id,
+                owner,
+                &extra,
+                &spec,
+                Some(self.worker.pause.clone()),
+                parent.is_none(),
+                self.tx.clone(),
+            )?
+        };
+        native.write_values(window.model());
+        native.set_apply_enabled(false);
+        self.dialogs.push(OpenWindow {
+            id,
+            parent,
+            window,
+            native: Some(native),
+        });
+        self.log(format!("Opened {name} window"));
+        Ok(id)
+    }
+
+    fn open_settings(&mut self, tab: usize) -> Result<(), String> {
+        if let Some(existing) = self.window_of_kind("Settings") {
+            if let Some(native) = self
+                .window_index(existing)
+                .and_then(|index| self.dialogs[index].native.as_ref())
+            {
+                native.select_tab(tab);
+            }
+            return Ok(());
+        }
+        let stem = self
+            .media()
+            .path
+            .as_deref()
+            .and_then(Path::file_stem)
+            .and_then(|stem| stem.to_str())
+            .map(str::to_owned);
+        let state = SettingsState::new(
+            &self.store.values,
+            self.aspect_locked(),
+            stem,
+            &self.dir,
+        );
+        let locked = state.aspect_locked;
+        let id = self.open_window(BusinessWindow::Settings(state), None, false)?;
+        if let Some(native) = self
+            .window_index(id)
+            .and_then(|index| self.dialogs[index].native.as_ref())
+        {
+            native.select_tab(tab.min(native.tab_count().saturating_sub(1)));
+            native.set_control_enabled(settings::ids::ASPECT, !locked);
+        }
+        Ok(())
+    }
+
+    fn open_input(&mut self, tab: usize, parent: Option<u32>) -> Result<(), String> {
+        if let Some(existing) = self.window_of_kind("InputConfig") {
+            if let Some(native) = self
+                .window_index(existing)
+                .and_then(|index| self.dialogs[index].native.as_ref())
+            {
+                native.select_tab(tab);
+            }
+            return Ok(());
+        }
+        let media = self
+            .media()
+            .path
+            .as_deref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "no media".to_string());
+        let state = InputState::new(&self.store.values, media);
+        let id = self.open_window(BusinessWindow::Input(state), parent, false)?;
+        if let Some(native) = self
+            .window_index(id)
+            .and_then(|index| self.dialogs[index].native.as_ref())
+        {
+            native.select_tab(tab);
+        }
+        Ok(())
+    }
+
+    fn open_cheats(&mut self) -> Result<(), String> {
+        let path = self.media().path.clone();
+        let state = CheatsState::new(path.as_deref());
+        let id = self.open_window(BusinessWindow::Cheats(state), None, false)?;
+        let cheats = match self.window_of(id).map(|window| &window.window) {
+            Some(BusinessWindow::Cheats(state)) => state.cheats.clone(),
+            _ => Vec::new(),
+        };
+        self.worker.call(move |engine| {
+            engine.app.host.set_cheats(cheats);
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    fn open_cheat_edit(&mut self, parent: u32, index: Option<usize>) -> Result<(), String> {
+        let existing = {
+            let Some(window) = self.window_of(parent) else {
+                return Ok(());
+            };
+            match &window.window {
+                BusinessWindow::Cheats(state) => match index {
+                    Some(index) => state
+                        .cheats
+                        .get(index)
+                        .map(|cheat| (index, cheat.clone())),
+                    None => None,
+                },
+                _ => return Ok(()),
+            }
+        };
+        let state = CheatEditState::new(existing.as_ref().map(|(index, cheat)| (*index, cheat)));
+        self.open_window(BusinessWindow::CheatEdit(state), Some(parent), false)?;
+        Ok(())
+    }
+
+    fn open_palette(&mut self, parent: Option<u32>) -> Result<(), String> {
+        let palette = yukines_desktop::app_session::palette(&self.store.values)
+            .unwrap_or_else(|_| yukines_bridge::tools::palette_preset(0).unwrap_or_default());
+        let state = PaletteState::new(palette);
+        self.open_window(BusinessWindow::Palette(state), parent, false)?;
+        Ok(())
+    }
+
+    fn open_stereo(&mut self, parent: Option<u32>) -> Result<(), String> {
+        let state = StereoState::new(&self.store.values);
+        self.open_window(BusinessWindow::Stereo(state), parent, false)?;
+        Ok(())
+    }
+
+    fn open_header(&mut self) -> Result<(), String> {
+        let media = self.media();
+        let Some(path) = media.path else {
+            return Err("Open a ROM before editing its header.".into());
+        };
+        let bytes = self
+            .worker
+            .call(|engine| Ok(engine.app.raw_bytes().to_vec()))?;
+        if bytes.len() < 16 {
+            return Err("This media has no iNES header.".into());
+        }
+        let state = HeaderState::open(&path, bytes, media.archived)?;
+        let read_only = state.read_only;
+        let id = self.open_window(BusinessWindow::Header(state), None, false)?;
+        if read_only {
+            if let Some(native) = self
+                .window_index(id)
+                .and_then(|index| self.dialogs[index].native.as_ref())
+            {
+                native.set_control_enabled(yukines_desktop::ui::header_dialog::ids::SAVE, false);
+            }
+        }
+        Ok(())
+    }
+
+    fn open_nsf_list(&mut self) -> Result<(), String> {
+        let info = self
+            .worker
+            .call(|engine| Ok(engine.app.host.nsf_info()))?
+            .ok_or("Open an NSF or NSFe file first.")?;
+        if let Some(existing) = self.window_of_kind("NsfTrackList") {
+            if let Some(native) = self
+                .window_index(existing)
+                .and_then(|index| self.dialogs[index].native.as_ref())
+            {
+                native.focus_control(yukines_desktop::ui::log_dialog::nsf_ids::TRACKS);
+            }
+            return Ok(());
+        }
+        let state = NsfState::new(
+            if info.title.is_empty() {
+                "NSF".to_string()
+            } else {
+                info.title.clone()
+            },
+            info.total_songs,
+            info.current_song,
+        );
+        self.open_window(BusinessWindow::Nsf(state), None, false)?;
+        Ok(())
+    }
+
+    fn open_log(&mut self) -> Result<(), String> {
+        if let Some(existing) = self.log_window {
+            if let Some(native) = self.native_hwnd(existing) {
+                yukines_native_ui::win32::bring_to_front(native, false);
+                return Ok(());
+            }
+            self.log_window = None;
+        }
+        let mut state = LogState::new(400);
+        for line in &self.log {
+            state.append(line.clone());
+        }
+        let id = self.open_window(BusinessWindow::Log(state), None, true)?;
+        self.log_window = Some(id);
+        Ok(())
+    }
+
+    fn on_dialog_value(
+        &mut self,
+        dialog_id: u32,
+        control: u16,
+        value: DialogValue,
+    ) -> Result<(), String> {
+        let Some(index) = self.window_index(dialog_id) else {
+            return Ok(());
+        };
+        let actions = self.dialogs[index].window.apply_value(control, value);
+        let dirty = self.dialogs[index].window.model().is_dirty();
+        // Dialogs whose edits derive other control values (palette swatch ->
+        // RGB sliders, stereo preset -> per-channel tracks) re-push the model.
+        let derived = matches!(
+            self.dialogs[index].window,
+            BusinessWindow::Palette(_) | BusinessWindow::Stereo(_)
+        );
+        if let Some(native) = &self.dialogs[index].native {
+            native.set_apply_enabled(dirty);
+            if derived {
+                native.write_values(self.dialogs[index].window.model());
+                if let BusinessWindow::Palette(state) = &self.dialogs[index].window {
+                    native.set_grid_colors(
+                        yukines_desktop::ui::palette_dialog::ids::GRID,
+                        state.colors(),
+                    );
+                }
+            }
+            match &self.dialogs[index].window {
+                BusinessWindow::Settings(settings) => {
+                    native.set_control_enabled(settings::ids::ASPECT, !settings.aspect_locked)
+                }
+                BusinessWindow::Header(state) => native.set_control_enabled(
+                    yukines_desktop::ui::header_dialog::ids::SAVE,
+                    !state.read_only,
+                ),
+                _ => {}
+            }
+        }
+        self.run_actions(actions)
+    }
+
+    fn on_dialog_button(&mut self, dialog_id: u32, control: u16) -> Result<(), String> {
+        use yukines_desktop::ui::cheats_dialog::ids as cheat_ids;
+        use yukines_desktop::ui::header_dialog::ids as header_ids;
+        use yukines_desktop::ui::log_dialog::{log_ids, nsf_ids};
+        use yukines_desktop::ui::palette_dialog::ids as palette_ids;
+        use yukines_desktop::ui::stereo_dialog::ids as stereo_ids;
+
+        let Some(name) = self.window_of(dialog_id).map(|window| window.window.name()) else {
+            return Ok(());
+        };
+        // `Apply` commits without closing; the dialog stays open and the apply
+        // button goes back to disabled until the next edit.
+        if control == yukines_native_ui::dialog_ids::APPLY {
+            let actions = match self.window_mut(dialog_id).map(|window| &mut window.window) {
+                Some(window) => window.apply()?,
+                None => return Ok(()),
+            };
+            if let Some(config) = self.window_of(dialog_id).and_then(|w| w.window.config()) {
+                self.store.values = config.clone();
+                self.save_preferences();
+            }
+            self.sync_native(dialog_id)?;
+            self.run_actions(actions)?;
+            return Ok(());
+        }
+        match (name, control) {
+            ("Settings", settings::ids::RECENT_CLEAR) => {
+                self.store.values.set("RecentRoms", Vec::<String>::new());
+                self.save_preferences();
+                self.log("Cleared the recent ROM list");
+            }
+            ("Settings", settings::ids::CONFIG_FOLDER)
+            | ("Settings", settings::ids::OPEN_FOLDER) => {
+                self.open_config_folder()?;
+            }
+            ("Settings", settings::ids::OPEN_LOG) => self.open_log()?,
+            ("Settings", settings::ids::PALETTE_EDITOR) => {
+                self.open_palette(Some(dialog_id))?
+            }
+            ("Settings", settings::ids::STEREO_SETUP) => self.open_stereo(Some(dialog_id))?,
+            ("Settings", settings::ids::INPUT_CONFIG) => self.open_input(0, Some(dialog_id))?,
+            ("Settings", settings::ids::FOURSCORE_CONFIG) => {
+                self.open_input(2, Some(dialog_id))?
+            }
+            ("Settings", settings::ids::SHORTCUT_EDIT) => self.open_input(3, Some(dialog_id))?,
+            ("Settings", settings::ids::AUDIO_ENABLE_ALL)
+            | ("Settings", settings::ids::AUDIO_DISABLE_ALL)
+            | ("Settings", settings::ids::AUDIO_RESET_VOLUMES) => {
+                if let Some(BusinessWindow::Settings(state)) =
+                    self.window_mut(dialog_id).map(|window| &mut window.window)
+                {
+                    match control {
+                        settings::ids::AUDIO_ENABLE_ALL => state.enable_all_channels(),
+                        settings::ids::AUDIO_DISABLE_ALL => state.disable_all_channels(),
+                        _ => state.reset_channel_volumes(),
+                    }
+                }
+                self.sync_native(dialog_id)?;
+            }
+            ("Settings", settings::ids::SHORTCUT_CLEAR)
+            | ("Settings", settings::ids::SHORTCUT_SET_JOY)
+            | ("Settings", settings::ids::SHORTCUT_RESET) => {
+                if let Some(BusinessWindow::Settings(state)) =
+                    self.window_mut(dialog_id).map(|window| &mut window.window)
+                {
+                    match control {
+                        settings::ids::SHORTCUT_CLEAR => state.clear_shortcut(),
+                        settings::ids::SHORTCUT_SET_JOY => {
+                            let button =
+                                state.model.int_at(settings::ids::SHORTCUT_JOY, -1) as i32;
+                            state.set_shortcut_joystick(button);
+                        }
+                        _ => state.reset_shortcuts(),
+                    }
+                }
+                self.sync_native(dialog_id)?;
+            }
+            ("Settings", settings::ids::CROP_NTSC) => {
+                for (id, value) in [
+                    (settings::ids::CROP_TOP, 8),
+                    (settings::ids::CROP_BOTTOM, 8),
+                    (settings::ids::CROP_LEFT, 8),
+                    (settings::ids::CROP_RIGHT, 9),
+                ] {
+                    self.set_dialog_value(dialog_id, id, DialogValue::Int(value));
+                }
+            }
+            ("Settings", settings::ids::CROP_PAL) => {
+                for (id, value) in [
+                    (settings::ids::CROP_TOP, 0),
+                    (settings::ids::CROP_BOTTOM, 16),
+                    (settings::ids::CROP_LEFT, 0),
+                    (settings::ids::CROP_RIGHT, 0),
+                ] {
+                    self.set_dialog_value(dialog_id, id, DialogValue::Int(value));
+                }
+            }
+            ("Settings", settings::ids::CROP_ZERO) => {
+                for id in [
+                    settings::ids::CROP_TOP,
+                    settings::ids::CROP_BOTTOM,
+                    settings::ids::CROP_LEFT,
+                    settings::ids::CROP_RIGHT,
+                ] {
+                    self.set_dialog_value(dialog_id, id, DialogValue::Int(0));
+                }
+            }
+            ("Settings", settings::ids::FDS_BROWSE)
+            | ("Settings", settings::ids::STUDY_BROWSE)
+            | ("Settings", settings::ids::GG_BROWSE) => {
+                if let Some(path) = self.pick(
+                    "Select BIOS image",
+                    "NES image",
+                    "*.rom;*.nes;*.bin",
+                    false,
+                )? {
+                    let target = match control {
+                        settings::ids::FDS_BROWSE => settings::ids::FDS_BIOS,
+                        settings::ids::STUDY_BROWSE => settings::ids::STUDY_BIOS,
+                        _ => settings::ids::GG_BIOS,
+                    };
+                    self.set_dialog_value(
+                        dialog_id,
+                        target,
+                        DialogValue::Text(path.to_string_lossy().into_owned()),
+                    );
+                }
+            }
+            ("Settings", settings::ids::VT369_BROWSE) => {
+                if let Some(path) =
+                    self.pick("Select VT369-00.BIN", "VT369 BIOS", "*.bin", false)?
+                {
+                    self.set_dialog_value(
+                        dialog_id,
+                        settings::ids::VT369_BIOS,
+                        DialogValue::Text(path.to_string_lossy().into_owned()),
+                    );
+                }
+            }
+            ("Settings", settings::ids::PALETTE_BROWSE) => {
+                if let Some(path) =
+                    self.pick("Palette file", "NES palette", "*.pal", false)?
+                {
+                    self.set_dialog_value(
+                        dialog_id,
+                        settings::ids::PALETTE_FILE,
+                        DialogValue::Text(path.to_string_lossy().into_owned()),
+                    );
+                }
+            }
+            ("Cheats", cheat_ids::ADD) => self.open_cheat_edit(dialog_id, None)?,
+            ("Cheats", cheat_ids::EDIT) => {
+                let index = match self.window_of(dialog_id).map(|window| &window.window) {
+                    Some(BusinessWindow::Cheats(state)) => state.selected(),
+                    _ => None,
+                };
+                match index {
+                    Some(index) => self.open_cheat_edit(dialog_id, Some(index))?,
+                    None => self.log("Select a cheat before editing it"),
+                }
+            }
+            ("NsfTrackList", nsf_ids::TRACKS) => {
+                let actions = match self.window_mut(dialog_id).map(|window| &mut window.window) {
+                    Some(BusinessWindow::Nsf(state)) => state.select()?,
+                    _ => Vec::new(),
+                };
+                self.run_actions(actions)?;
+            }
+            ("Cheats", cheat_ids::DELETE) => {
+                if let Some(BusinessWindow::Cheats(state)) =
+                    self.window_mut(dialog_id).map(|window| &mut window.window)
+                {
+                    if let Some(index) = state.selected() {
+                        state.delete(index);
+                    }
+                }
+                self.sync_native(dialog_id)?;
+                self.sync_cheats(dialog_id)?;
+            }
+            ("Cheats", cheat_ids::TOGGLE) => {
+                if let Some(BusinessWindow::Cheats(state)) =
+                    self.window_mut(dialog_id).map(|window| &mut window.window)
+                {
+                    if let Some(index) = state.selected() {
+                        state.toggle(index);
+                    }
+                }
+                self.sync_native(dialog_id)?;
+                self.sync_cheats(dialog_id)?;
+            }
+            ("Cheats", cheat_ids::CLEAR_ALL) => {
+                if let Some(BusinessWindow::Cheats(state)) =
+                    self.window_mut(dialog_id).map(|window| &mut window.window)
+                {
+                    state.clear_all();
+                }
+                self.sync_native(dialog_id)?;
+                self.sync_cheats(dialog_id)?;
+            }
+            ("Cheats", cheat_ids::IMPORT) => {
+                if let Some(path) = self.pick("Import cheats", "Cheat files", "*.cht", false)? {
+                    if let Some(BusinessWindow::Cheats(state)) =
+                        self.window_mut(dialog_id).map(|window| &mut window.window)
+                    {
+                        state.import(&path)?;
+                    }
+                    self.sync_native(dialog_id)?;
+                }
+            }
+            ("Cheats", cheat_ids::EXPORT) => {
+                if let Some(path) = self.pick("Export cheats", "Cheat files", "*.cht", true)? {
+                    if let Some(BusinessWindow::Cheats(state)) =
+                        self.window_mut(dialog_id).map(|window| &mut window.window)
+                    {
+                        state.export(&path)?;
+                    }
+                }
+            }
+            ("Cheats", cheat_ids::SAVE) => {
+                let actions = match self.window_mut(dialog_id).map(|window| &mut window.window) {
+                    Some(BusinessWindow::Cheats(state)) => state.save()?,
+                    _ => Vec::new(),
+                };
+                self.run_actions(actions)?;
+            }
+            ("PaletteEditor", palette_ids::MONOCHROME) => {
+                let actions = match self.window_mut(dialog_id).map(|window| &mut window.window) {
+                    Some(BusinessWindow::Palette(state)) => state.monochrome(),
+                    _ => Vec::new(),
+                };
+                self.sync_native(dialog_id)?;
+                self.run_actions(actions)?;
+            }
+            ("PaletteEditor", palette_ids::GREEN_SCREEN) => {
+                let actions = match self.window_mut(dialog_id).map(|window| &mut window.window) {
+                    Some(BusinessWindow::Palette(state)) => state.green(),
+                    _ => Vec::new(),
+                };
+                self.sync_native(dialog_id)?;
+                self.run_actions(actions)?;
+            }
+            ("PaletteEditor", palette_ids::RESET) => {
+                let actions = match self.window_mut(dialog_id).map(|window| &mut window.window) {
+                    Some(BusinessWindow::Palette(state)) => state.reset(),
+                    _ => Vec::new(),
+                };
+                self.sync_native(dialog_id)?;
+                self.run_actions(actions)?;
+            }
+            ("PaletteEditor", palette_ids::IMPORT) => {
+                if let Some(path) = self.pick("Import palette", "NES palette", "*.pal", false)?
+                {
+                    let actions = match self.window_mut(dialog_id).map(|window| &mut window.window) {
+                        Some(BusinessWindow::Palette(state)) => state.import(&path)?,
+                        _ => Vec::new(),
+                    };
+                    self.sync_native(dialog_id)?;
+                    self.run_actions(actions)?;
+                }
+            }
+            ("PaletteEditor", palette_ids::EXPORT) => {
+                if let Some(path) = self.pick("Export palette", "NES palette", "*.pal", true)? {
+                    if let Some(BusinessWindow::Palette(state)) =
+                        self.window_mut(dialog_id).map(|window| &mut window.window)
+                    {
+                        state.export(&path)?;
+                    }
+                    self.sync_native(dialog_id)?;
+                }
+            }
+            ("StereoSetup", stereo_ids::RESET) => {
+                if let Some(BusinessWindow::Stereo(state)) =
+                    self.window_mut(dialog_id).map(|window| &mut window.window)
+                {
+                    state.reset();
+                }
+                self.sync_native(dialog_id)?;
+            }
+            ("HeaderEditor", header_ids::SAVE) => {
+                let actions = match self.window_mut(dialog_id).map(|window| &mut window.window) {
+                    Some(BusinessWindow::Header(state)) => match state.write_back() {
+                        Ok(actions) => actions,
+                        Err(error) => {
+                            state.status = error.clone();
+                            vec![SessionAction::Status(error)]
+                        }
+                    },
+                    _ => Vec::new(),
+                };
+                self.sync_native(dialog_id)?;
+                self.run_actions(actions)?;
+            }
+            ("NsfTrackList", nsf_ids::SELECT) | ("NsfTrackList", nsf_ids::REFRESH) => {
+                let actions = match self.window_mut(dialog_id).map(|window| &mut window.window) {
+                    Some(BusinessWindow::Nsf(state)) => state.select()?,
+                    _ => Vec::new(),
+                };
+                self.run_actions(actions)?;
+            }
+            ("Log", log_ids::COPY) => {
+                let text = match self.window_of(dialog_id).map(|window| &window.window) {
+                    Some(BusinessWindow::Log(state)) => state.text(),
+                    _ => String::new(),
+                };
+                yukines_native_ui::win32::set_clipboard_text(&text);
+            }
+            ("Log", log_ids::CLEAR) => {
+                if let Some(BusinessWindow::Log(state)) =
+                    self.window_mut(dialog_id).map(|window| &mut window.window)
+                {
+                    state.clear();
+                }
+                self.sync_native(dialog_id)?;
+            }
+            ("Log", log_ids::CLOSE) => self.close_dialog(dialog_id, false)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn set_dialog_value(&mut self, dialog_id: u32, control: u16, value: DialogValue) {
+        let Some(index) = self.window_index(dialog_id) else {
+            return;
+        };
+        let actions = self.dialogs[index].window.apply_value(control, value);
+        let dirty = self.dialogs[index].window.model().is_dirty();
+        if let Some(native) = &self.dialogs[index].native {
+            native.set_apply_enabled(dirty);
+            native.write_values(self.dialogs[index].window.model());
+            if let BusinessWindow::Palette(state) = &self.dialogs[index].window {
+                native.set_grid_colors(
+                    yukines_desktop::ui::palette_dialog::ids::GRID,
+                    state.colors(),
+                );
+            }
+        }
+        let _ = self.run_actions(actions);
+    }
+
+    /// Pushes the model back into the native controls (after programmatic edits).
+    /// Pushes the current cheat list into the running session (live sync).
+    fn sync_cheats(&mut self, dialog_id: u32) -> Result<(), String> {
+        let cheats = match self.window_of(dialog_id).map(|window| &window.window) {
+            Some(BusinessWindow::Cheats(state)) => state.cheats.clone(),
+            _ => return Ok(()),
+        };
+        self.worker.call(move |engine| {
+            engine.app.host.set_cheats(cheats);
+            Ok(())
+        })
+    }
+
+    fn sync_native(&mut self, dialog_id: u32) -> Result<(), String> {
+        let Some(index) = self.window_index(dialog_id) else {
+            return Ok(());
+        };
+        let dirty = self.dialogs[index].window.model().is_dirty();
+        if let Some(native) = &self.dialogs[index].native {
+            native.write_values(self.dialogs[index].window.model());
+            native.set_apply_enabled(dirty);
+            match &self.dialogs[index].window {
+                BusinessWindow::Palette(state) => native.set_grid_colors(
+                    yukines_desktop::ui::palette_dialog::ids::GRID,
+                    state.colors(),
+                ),
+                // Cheats/header show a live status line instead of the raw
+                // file-system error the first time a `.cht` does not exist.
+                BusinessWindow::Cheats(state) => native.set_control_text(
+                    yukines_desktop::ui::cheats_dialog::ids::HINT,
+                    &state.status_line(),
+                ),
+                BusinessWindow::Header(state) => native.set_control_text(
+                    yukines_desktop::ui::header_dialog::ids::VALIDATION,
+                    &state.status,
+                ),
+                BusinessWindow::Settings(state) => native.set_list_items(
+                    settings::ids::SHORTCUT_LIST,
+                    &state.shortcut_items(),
+                    state.model.index_at(settings::ids::SHORTCUT_LIST, 0),
+                ),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn close_dialog(&mut self, dialog_id: u32, accepted: bool) -> Result<(), String> {
+        let Some(index) = self.window_index(dialog_id) else {
+            return Ok(());
+        };
+        // Close nested windows first (they hold the same modal stack level).
+        while let Some(child) = self
+            .dialogs
+            .iter()
+            .rev()
+            .find(|window| window.parent == Some(dialog_id))
+            .map(|window| window.id)
+        {
+            self.close_dialog(child, false)?;
+        }
+        let mut window = self.dialogs.remove(index);
+        let was_modeless = window.window.is_modeless();
+        let is_cheat_edit = matches!(window.window, BusinessWindow::CheatEdit(_));
+        let cheat = if accepted && is_cheat_edit {
+            match &window.window {
+                BusinessWindow::CheatEdit(state) => state.build().ok(),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let cheat_index = match &window.window {
+            BusinessWindow::CheatEdit(state) => state.index,
+            _ => None,
+        };
+        let actions = if accepted {
+            window.window.apply().unwrap_or_else(|error| {
+                self.log(error);
+                Vec::new()
+            })
+        } else {
+            window.window.cancel()
+        };
+        if let Some(config) = window.window.config() {
+            self.store.values = config.clone();
+            self.save_preferences();
+        }
+        if let Some(cheat) = cheat {
+            if let Some(parent_id) = window.parent {
+                if let Some(parent_index) = self.window_index(parent_id) {
+                    if let BusinessWindow::Cheats(state) = &mut self.dialogs[parent_index].window {
+                        match cheat_index {
+                            Some(index) => state.replace(index, cheat),
+                            None => state.add(cheat),
+                        }
+                    }
+                }
+                self.sync_native(parent_id)?;
+            }
+        }
+        if was_modeless && self.log_window == Some(dialog_id) {
+            self.log_window = None;
+        }
+        if let Some(parent_id) = window.parent {
+            if let Some(native) = self.native_hwnd(parent_id) {
+                yukines_native_ui::win32::bring_to_front(native, false);
+            }
+        }
+        drop(window);
+        self.run_actions(actions)?;
+        Ok(())
+    }
+
+    fn run_actions(&mut self, actions: Vec<SessionAction>) -> Result<(), String> {
+        for action in actions {
+            match action {
+                SessionAction::SetPalette(palette) => {
+                    self.worker.call(move |engine| {
+                        engine.app.host.set_palette(palette);
+                        Ok(())
+                    })?;
+                    self.apply_video();
+                }
+                SessionAction::SetCheats(cheats) => {
+                    self.worker.call(move |engine| {
+                        engine.app.host.set_cheats(cheats);
+                        Ok(())
+                    })?;
+                }
+                SessionAction::ApplyLive => self.apply_live()?,
+                SessionAction::ApplyVideo => self.apply_video(),
+                SessionAction::ApplyAudio => {
+                    if self.store.values.flag("EnableAudio", true) {
+                        if let Err(error) = self.worker.call(Engine::restart_audio) {
+                            self.status = error;
+                        }
+                    }
+                }
+                SessionAction::ReloadMedia => self.reload_media()?,
+                SessionAction::OpenLog => self.open_log()?,
+                SessionAction::OpenConfigFolder => self.open_config_folder()?,
+                SessionAction::OpenPaletteEditor => self.open_palette(None)?,
+                SessionAction::OpenInputConfig(tab) => self.open_input(tab, None)?,
+                SessionAction::OpenSettings(tab) => self.open_settings(tab)?,
+                SessionAction::SelectNsfSong(song) => self.select_nsf_song(song)?,
+                SessionAction::CopyToClipboard(text) => {
+                    yukines_native_ui::win32::set_clipboard_text(&text);
+                }
+                SessionAction::Status(message) => self.log(message),
+            }
+        }
+        Ok(())
+    }
+
+    fn open_config_folder(&mut self) -> Result<(), String> {
+        std::fs::create_dir_all(&self.dir).map_err(|error| error.to_string())?;
+        std::process::Command::new("explorer.exe")
+            .arg(&self.dir)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    fn reload_media(&mut self) -> Result<(), String> {
+        let Some(path) = self.media().path.clone() else {
+            return Ok(());
+        };
+        self.open(path, false)
+    }
+
+    fn log(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        self.log.push(message.clone());
+        if self.log.len() > 200 {
+            self.log.remove(0);
+        }
+        self.status = message.clone();
+        // Mirror into the modeless Log window without touching emulation state.
+        if let Some(log_id) = self.log_window {
+            if let Some(index) = self.window_index(log_id) {
+                if let BusinessWindow::Log(state) = &mut self.dialogs[index].window {
+                    state.append(message);
+                }
+                let _ = self.sync_native(log_id);
+            }
+        }
+    }
+
+    fn command(&mut self, id: u16) -> Result<(), String> {
+        match id {
+            ids::OPEN => {
+                if let Some(path) = self.pick("Open media", "NES media", MEDIA_FILTER, false)? {
+                    self.open(path, false)?;
+                }
+            }
+            ids::RECENT_ITEM..=ids::RECENT_ITEM_END => {
+                let mut recent = self.store.values.recent();
+                let index = (id - ids::RECENT_ITEM) as usize;
+                if let Some(path) = recent.get(index).map(PathBuf::from) {
+                    if path.try_exists().map_err(|e| e.to_string())? {
+                        self.open(path, false)?;
+                    } else if self.ask(
+                        "Recent ROM missing",
+                        &format!("{} is missing. Remove it from Recent ROMs?", path.display()),
+                    ) {
+                        recent.remove(index);
+                        self.store.values.set("RecentRoms", recent);
+                        self.save_preferences();
+                    }
+                }
+            }
+            ids::RECENT_CLEAR => {
+                self.store.values.set("RecentRoms", Vec::<String>::new());
+                self.save_preferences();
+            }
+            ids::APPLY_PATCH => {
+                if let Some(path) =
+                    self.pick("Apply Patch", "ROM patches", "*.ips;*.ups;*.bps", false)?
+                {
+                    self.stop_recordings()?;
+                    self.worker.call(move |engine| {
+                        engine.app.patch(&path)?;
+                        engine.after_media_change()
+                    })?;
+                }
+            }
+            ids::CONFIG_FOLDER => {
+                std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+                std::process::Command::new("explorer.exe")
+                    .arg(&self.dir)
+                    .spawn()
+                    .map_err(|e| e.to_string())?;
+            }
+            ids::PAUSE => self.toggle_pause(),
+            ids::FRAME_ADVANCE => {
+                self.worker.pause.set_bits(pause_bits::USER);
+                self.worker.call(|engine| {
+                    engine.frame_advance = true;
+                    Ok(())
+                })?;
+            }
+            ids::FAST_FORWARD => self.router.fast_toggle = !self.router.fast_toggle,
+            ids::SOFT_RESET | ids::HARD_RESET => self.worker.call(move |engine| {
+                let result = if id == ids::SOFT_RESET {
+                    engine.app.host.soft_reset()
+                } else {
+                    engine.app.host.reset()
+                };
+                result.map_err(|e| e.to_string())?;
+                engine.after_media_change()
+            })?,
+            ids::TURN_OFF => {
+                self.stop_recordings()?;
+                self.clear_input();
+                self.worker.call(|engine| {
+                    engine.app.unload();
+                    engine.after_media_change()
+                })?;
+                self.apply_video();
+                self.overlay_key = None;
+            }
+            ids::FDS_EJECT => self.worker.call(|engine| {
+                if engine.app.host.fds_status().is_none() {
+                    return Err("Open an FDS disk first.".into());
+                }
+                engine.app.host.fds_eject_disk().map_err(|e| e.to_string())
+            })?,
+            ids::FDS_SIDE..=ids::FDS_SIDE_END => {
+                let side = i32::from(id - ids::FDS_SIDE);
+                self.worker.call(move |engine| {
+                    if engine.app.host.fds_status().is_none() {
+                        return Err("Open an FDS disk first.".into());
+                    }
+                    engine
+                        .app
+                        .host
+                        .fds_change_disk(side)
+                        .map_err(|e| e.to_string())
+                })?;
+            }
+            ids::TAPE_INSERT => {
+                if let Some(path) =
+                    self.pick("Insert Study Box Tape", "Study Box tape", "*.studybox", false)?
+                {
+                    if self.media().study_box {
+                        self.insert_tape(path)?;
+                    } else {
+                        self.open(path, false)?;
+                    }
+                }
+            }
+            ids::TAPE_EJECT => {
+                self.stop_recordings()?;
+                self.worker.call(|engine| {
+                    engine
+                        .app
+                        .host
+                        .study_box_eject_tape()
+                        .map_err(|e| e.to_string())?;
+                    engine.after_media_change()
+                })?;
+            }
+            ids::SAVE_STATE | ids::LOAD_STATE => {
+                self.state(None, id == ids::SAVE_STATE)?;
+            }
+            ids::SAVE_STATE_AS | ids::LOAD_STATE_FROM => {
+                let save = id == ids::SAVE_STATE_AS;
+                if let Some(path) = self.pick(
+                    if save {
+                        "Save State As"
+                    } else {
+                        "Load State From"
+                    },
+                    "Save states",
+                    "*.state",
+                    save,
+                )? {
+                    self.state(Some(path), save)?;
+                }
+            }
+            ids::SLOT_ITEM..=ids::SLOT_ITEM_END => {
+                self.store
+                    .values
+                    .set("StateSlot", i32::from(id - ids::SLOT_ITEM));
+                self.save_preferences();
+            }
+            ids::SLOT_NEXT | ids::SLOT_PREV => {
+                let slot = if id == ids::SLOT_NEXT {
+                    (self.slot() + 1) % 10
+                } else {
+                    (self.slot() + 9) % 10
+                };
+                self.store.values.set("StateSlot", slot);
+                self.save_preferences();
+            }
+            ids::SCREENSHOT => {
+                if let Some(path) = self.pick("Save Screenshot", "PNG image", "*.png", true)? {
+                    match self.view.capture() {
+                        Ok((w, h, rgba)) => crate::probe::save_rgba_png(&path, w, h, &rgba)?,
+                        Err(_) => self.worker.frame().save_png(&path)?,
+                    }
+                }
+            }
+            ids::SCREENSHOT_1X => {
+                if let Some(path) =
+                    self.pick("Save Unaltered Screenshot", "PNG image", "*.png", true)?
+                {
+                    self.worker.frame().save_png(&path)?;
+                }
+            }
+            ids::RECORD_AVI => {
+                if self.recorder.is_some() {
+                    self.stop_avi()?;
+                } else {
+                    if self.media().path.is_none() {
+                        return Err("Open media before recording AVI.".into());
+                    }
+                    if let Some(path) = self.pick("Record AVI", "AVI video", "*.avi", true)? {
+                        let cfg = self.effective(self.media().path.as_deref());
+                        self.recorder = Some(recording::start(
+                            &self.worker,
+                            path,
+                            filter(&cfg),
+                            cfg.int("RecordResolution", 1).clamp(1, 2) as u32,
+                            Duration::ZERO,
+                        )?);
+                    }
+                }
+            }
+            ids::RECORD_WAV => {
+                if self.wav {
+                    self.worker.call(Engine::stop_wav)?;
+                    self.wav = false;
+                    self.apply_live()?;
+                } else {
+                    if self.media().path.is_none() {
+                        return Err("Open media before recording WAV.".into());
+                    }
+                    if let Some(path) = self.pick("Record WAV", "WAV audio", "*.wav", true)? {
+                        self.worker.call(move |engine| engine.start_wav(&path))?;
+                        self.wav = true;
+                    }
+                }
+            }
+            ids::CHEATS => self.open_cheats()?,
+            ids::NSF_LIST => self.open_nsf_list()?,
+            ids::HEADER_EDITOR => self.open_header()?,
+            ids::PER_GAME_SAVE => self.save_per_game()?,
+            ids::PER_GAME_CLEAR => {
+                let Some(stem) = self
+                    .media()
+                    .path
+                    .as_deref()
+                    .and_then(Path::file_stem)
+                    .and_then(|s| s.to_str())
+                    .map(str::to_owned)
+                else {
+                    return Err("Open a ROM first.".into());
+                };
+                let mut map = self.store.values.value("PerGameSettings").clone();
+                if let Some(object) = map.as_object_mut() {
+                    object.remove(&stem);
+                }
+                self.store.values.set("PerGameSettings", map);
+                self.save_preferences();
+                self.apply_video();
+                self.log(format!("Cleared per-game settings for {stem}"));
+            }
+            ids::SCALE_ITEM..=ids::SCALE_ITEM_END => {
+                let scale = i32::from(id - ids::SCALE_ITEM) + 1;
+                if let Some(skin) = &self.skin {
+                    let _ = skin;
+                    if let Some(id) = self.skin_id() {
+                        manager::set_skin_override(&mut self.store.values, &id, "Scale", scale as f64);
+                    }
+                } else {
+                    self.store.values.set("Scale", scale);
+                }
+                self.save_preferences();
+                self.apply_skin_or_normal()?;
+            }
+            ids::FULLSCREEN => self.toggle_fullscreen()?,
+            ids::FILTER_ITEM..=ids::FILTER_ITEM_END => {
+                let mode = i32::from(id - ids::FILTER_ITEM);
+                if let Some(skin) = self.skin_id() {
+                    manager::set_skin_override(&mut self.store.values, &skin, "FilterMode", mode);
+                } else {
+                    self.store.values.set("FilterMode", mode);
+                }
+                self.save_preferences();
+                self.apply_video();
+            }
+            ids::ASPECT_ITEM..=ids::ASPECT_ITEM_END => {
+                if self.aspect_locked() {
+                    self.log("Aspect ratio is fixed by the active skin.");
+                    return Ok(());
+                }
+                self.store
+                    .values
+                    .set("AspectRatio", i32::from(id - ids::ASPECT_ITEM));
+                self.save_preferences();
+                self.apply_video();
+            }
+            ids::PALETTE_ITEM..=ids::PALETTE_ITEM_END => {
+                let name = ids::PALETTE_NAMES[(id - ids::PALETTE_ITEM) as usize];
+                self.store.values.set("PaletteName", name);
+                self.store.values.set("PaletteFile", "");
+                self.apply_live()?;
+                self.apply_video();
+                self.save_preferences();
+            }
+            ids::PALETTE_FROM_FILE => {
+                if let Some(path) = self.pick("Palette file", "NES palette", "*.pal", false)? {
+                    self.store.values.set("PaletteName", "From File");
+                    self.store.values.set("PaletteFile", path);
+                    self.apply_live()?;
+                    self.save_preferences();
+                }
+            }
+            ids::PALETTE_EDITOR => self.open_palette(None)?,
+            ids::SHADER_ITEM..=ids::SHADER_ITEM_END => {
+                let presets = crate::video::shader_lib::discover_display_presets(&shader_dir_or_default());
+                if let Some(name) = presets.get((id - ids::SHADER_ITEM) as usize).cloned() {
+                    if let Some(skin) = self.skin_id() {
+                        manager::set_skin_override(
+                            &mut self.store.values,
+                            &skin,
+                            "PresentationShader",
+                            &name,
+                        );
+                    } else {
+                        self.store.values.set("PresentationShader", name);
+                    }
+                    self.save_preferences();
+                    self.apply_video();
+                }
+            }
+            ids::SHOW_FPS => {
+                let value = !self.store.values.flag("ShowFpsOsd", false);
+                self.store.values.set("ShowFpsOsd", value);
+                self.overlay_key = None;
+                self.save_preferences();
+            }
+            ids::SHOW_INPUT => {
+                let value = !self.store.values.flag("ShowInputOsd", false);
+                self.store.values.set("ShowInputOsd", value);
+                self.overlay_key = None;
+                self.save_preferences();
+            }
+            ids::VSYNC => {
+                let vsync = !self.store.values.flag("VideoVSync", false);
+                self.store.values.set("VideoVSync", vsync);
+                let (w, h) = (self.view.layout.target_w, self.view.layout.target_h);
+                self.view.resize(w, h, vsync)?;
+                self.apply_video();
+                self.save_preferences();
+            }
+            ids::SETTINGS_GENERAL => self.open_settings(settings::TAB_GENERAL)?,
+            ids::SETTINGS_VIDEO => self.open_settings(settings::TAB_VIDEO)?,
+            ids::SETTINGS_AUDIO => self.open_settings(settings::TAB_AUDIO)?,
+            ids::SETTINGS_INPUT => self.open_settings(settings::TAB_INPUT)?,
+            ids::SETTINGS_SHORTCUTS => self.open_settings(settings::TAB_SHORTCUTS)?,
+            ids::SHOW_LOG => self.open_log()?,
+            ids::ABOUT => self.open_settings(settings::TAB_ABOUT)?,
+            ids::SKIN_NONE | ids::SKIN_RETURN_NORMAL => {
+                self.show_normal()?;
+                self.store.values.set("SkinPath", "");
+                self.skin_path.clear();
+                self.save_preferences();
+            }
+            ids::SKIN_ITEM..=ids::SKIN_ITEM_END => {
+                let index = (id - ids::SKIN_ITEM) as usize;
+                let skins = manager::discover(&manager::skins_dir());
+                if let Some(entry) = skins.get(index) {
+                    let path = entry.path.clone();
+                    self.show_skin(&path)?;
+                    self.store.values.set("SkinPath", &path);
+                    self.save_preferences();
+                }
+            }
+            ids::SKIN_CUSTOM => {
+                if let Some(path) = self.pick("Open Skin", "Skin definition", "*.json", false)? {
+                    let path = path.to_string_lossy().into_owned();
+                    self.show_skin(&path)?;
+                    self.store.values.set("SkinPath", &path);
+                    self.save_preferences();
+                }
+            }
+            ids::SKIN_OPACITY_ITEM..=ids::SKIN_OPACITY_ITEM_END => {
+                let value = ids::OPACITIES[(id - ids::SKIN_OPACITY_ITEM) as usize];
+                if let Some(skin) = self.skin_id() {
+                    manager::set_skin_override(
+                        &mut self.store.values,
+                        &skin,
+                        "SkinOpacity",
+                        value,
+                    );
+                }
+                self.save_preferences();
+                self.apply_skin_visuals()?;
+            }
+            ids::VIEWPORT_OPACITY_ITEM..=ids::VIEWPORT_OPACITY_ITEM_END => {
+                let value = ids::OPACITIES[(id - ids::VIEWPORT_OPACITY_ITEM) as usize];
+                if let Some(skin) = self.skin_id() {
+                    manager::set_skin_override(&mut self.store.values, &skin, "Opacity", value);
+                }
+                self.save_preferences();
+                self.apply_skin_visuals()?;
+            }
+            ids::SKIN_SIZE_ITEM..=ids::SKIN_SIZE_ITEM_END => {
+                let value = ids::SCALES[(id - ids::SKIN_SIZE_ITEM) as usize];
+                if let Some(skin) = self.skin_id() {
+                    manager::set_skin_override(&mut self.store.values, &skin, "Scale", value);
+                }
+                self.save_preferences();
+                self.apply_skin_or_normal()?;
+            }
+            ids::SKIN_DEFAULTS => {
+                if let Some(skin) = self.skin_id() {
+                    manager::clear_skin_overrides(&mut self.store.values, &skin);
+                }
+                self.save_preferences();
+                self.apply_skin_or_normal()?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn shortcut(&mut self, action: &str) -> Result<(), String> {
+        let id = match action {
+            "Pause" => ids::PAUSE,
+            "SoftReset" => ids::SOFT_RESET,
+            "HardReset" => ids::HARD_RESET,
+            "SaveState" => ids::SAVE_STATE,
+            "LoadState" => ids::LOAD_STATE,
+            "Screenshot" => ids::SCREENSHOT,
+            "SlotNext" => ids::SLOT_NEXT,
+            "SlotPrev" => ids::SLOT_PREV,
+            "FrameAdvance" => ids::FRAME_ADVANCE,
+            "FastForwardToggle" => ids::FAST_FORWARD,
+            _ => return Ok(()),
+        };
+        self.command(id)
+    }
+
+    fn media(&self) -> MediaStatus {
+        self.worker
+            .published
+            .lock()
+            .expect("published frame poisoned")
+            .media
+            .clone()
+    }
+
+    fn skin_id(&self) -> Option<String> {
+        self.skin.as_ref().map(|skin| skin.definition.id.clone())
+    }
+
+    fn aspect_locked(&self) -> bool {
+        self.skin
+            .as_ref()
+            .is_some_and(|skin| skin.definition.aspect_ratio.is_some())
+    }
+
+    fn owner(&self) -> isize {
+        self.view
+            .skin
+            .as_ref()
+            .map_or(self.hwnd, |skin| skin.artwork_hwnd())
+    }
+
+    fn slot(&self) -> u8 {
+        self.store.values.int("StateSlot", 0).clamp(0, 9) as u8
+    }
+
+    fn toggle_pause(&self) {
+        if self.worker.pause.load() & pause_bits::USER != 0 {
+            self.worker.pause.clear_bits(pause_bits::USER);
+        } else {
+            self.worker.pause.set_bits(pause_bits::USER);
+        }
+    }
+
+    fn pick(
+        &mut self,
+        title: &str,
+        label: &str,
+        patterns: &str,
+        save: bool,
+    ) -> Result<Option<PathBuf>, String> {
+        self.clear_input();
+        self.worker.pause.set_bits(pause_bits::MODAL);
+        let path = choose_file(self.owner(), title, label, patterns, save);
+        self.worker.pause.clear_bits(pause_bits::MODAL);
+        path
+    }
+
+    fn ask(&mut self, title: &str, message: &str) -> bool {
+        self.clear_input();
+        self.worker.pause.set_bits(pause_bits::MODAL);
+        let answer = confirm(self.owner(), title, message);
+        self.worker.pause.clear_bits(pause_bits::MODAL);
+        answer
+    }
+
+    fn open(&mut self, path: PathBuf, study_bios: bool) -> Result<(), String> {
+        self.stop_recordings()?;
+        self.clear_input();
+        let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+        let media = path.clone();
+        let config = self.effective(Some(&path));
+        let mut boot = config.boot(&self.dir);
+        if let Some(bios) = &self.study_bios_override {
+            boot.bios.study_box_bios_path = bios.to_string_lossy().into_owned();
+        }
+        let palette = palette(&config)?;
+        self.worker.call(move |engine| {
+            let mut live = config.live();
+            engine
+                .app
+                .open(path, &boot, live.clone(), palette, study_bios)?;
+            engine.configure_audio(
+                &mut live,
+                config.flag("EnableAudio", true),
+                config.text("OutputDeviceName", ""),
+            );
+            engine.fast_speed = config.int("FastForwardSpeed", 0).clamp(0, 16) as u32;
+            engine.after_media_change()
+        })?;
+        self.worker.pause.clear_bits(pause_bits::USER);
+        self.nsf_frames = 0;
+        self.apply_video();
+        self.view.set_overlay(None)?;
+        self.overlay_key = None;
+        let mut recent = self.store.values.recent();
+        let media = media.to_string_lossy().into_owned();
+        recent.retain(|entry| !entry.eq_ignore_ascii_case(&media));
+        recent.insert(0, media);
+        recent.truncate(10);
+        self.store.values.set("RecentRoms", recent);
+        self.save_preferences();
+        self.refresh_slots_used(self.media().path.as_deref());
+        self.menu_dirty = true;
+        Ok(())
+    }
+
+    fn state(&mut self, path: Option<PathBuf>, save: bool) -> Result<(), String> {
+        let slot = self.slot();
+        self.worker.call(move |engine| {
+            engine.app.state(path, slot, save)?;
+            if save {
+                Ok(())
+            } else {
+                engine.after_media_change()
+            }
+        })?;
+        self.refresh_slots_used(self.media().path.as_deref());
+        self.menu_dirty = true;
+        Ok(())
+    }
+
+    fn insert_tape(&mut self, path: PathBuf) -> Result<(), String> {
+        self.stop_recordings()?;
+        self.worker.call(move |engine| {
+            engine
+                .app
+                .host
+                .study_box_load_tape(&path.to_string_lossy())
+                .map_err(|e| e.to_string())?;
+            engine.after_media_change()
+        })
+    }
+
+    fn effective(&self, rom: Option<&Path>) -> Config {
+        let Some(skin) = &self.skin else {
+            return self.store.values.effective(rom, None);
+        };
+        let def = &skin.definition;
+        let mut result = manager::resolve(
+            &self.store.values,
+            rom,
+            Some((&def.id, def.aspect_ratio)),
+        );
+        let override_shader =
+            self.store.values.value("SkinOverrides")[&def.id]["PresentationShader"].as_str();
+        if override_shader.is_none()
+            && result.text("CustomShaderPath", "").is_empty()
+            && def.default_shader.as_deref() == Some("crt")
+        {
+            result.set("PresentationShader", "crt.display.wgsl");
+        }
+        result
+    }
+
+    fn apply_video(&mut self) {
+        let config = self.effective(self.media().path.as_deref());
+        let stretch = self
+            .skin
+            .as_ref()
+            .is_some_and(|s| s.definition.viewport.fit == "stretch");
+        if let Err(error) = self.view.settings(&config, stretch) {
+            self.status = error;
+        }
+    }
+
+    fn apply_live(&self) -> Result<(), String> {
+        let cfg = self.effective(self.media().path.as_deref());
+        self.worker.call(move |engine| {
+            let mut live = cfg.live();
+            engine.configure_audio(
+                &mut live,
+                cfg.flag("EnableAudio", true),
+                cfg.text("OutputDeviceName", ""),
+            );
+            engine.app.host.set_palette(palette(&cfg)?);
+            engine
+                .app
+                .host
+                .set_live_config(live)
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    fn show_skin(&mut self, path: &str) -> Result<(), String> {
+        let skin = load_skin(path)?;
+        let cfg = self.store.values.effective(
+            self.media().path.as_deref(),
+            Some((&skin.definition.id, skin.definition.aspect_ratio)),
+        );
+        let pos = self
+            .view
+            .skin
+            .as_ref()
+            .map(|host| host.artwork_position())
+            .unwrap_or((140, 90));
+        match self
+            .view
+            .install_skin(&skin, &cfg, self.tx.clone(), pos)
+        {
+            Ok(()) => {}
+            Err(error) => {
+                // §4.2: report clearly and fall back to the normal window without crashing.
+                self.show_normal()?;
+                self.skin = None;
+                self.skin_path.clear();
+                self.store.values.set("SkinPath", "");
+                self.save_preferences();
+                return Err(error);
+            }
+        }
+        self.skin = Some(skin);
+        self.skin_path = path.to_string();
+        self.sdl_window.hide();
+        self.fullscreen = false;
+        self.apply_video();
+        Ok(())
+    }
+
+    fn show_normal(&mut self) -> Result<(), String> {
+        let (rect, _) = self.normal.sync_layout();
+        self.view.normal(
+            self.normal.game_hwnd(),
+            rect.w as u32,
+            rect.h as u32,
+            self.store.values.flag("VideoVSync", false),
+        )?;
+        self.skin = None;
+        self.fullscreen = false;
+        let _ = self.sdl_window.set_fullscreen(false);
+        self.sdl_window.show();
+        self.normal.set_fullscreen(false, &self.menu);
+        self.apply_video();
+        Ok(())
+    }
+
+    fn apply_skin_or_normal(&mut self) -> Result<(), String> {
+        if self.skin.is_some() {
+            self.apply_skin_visuals()
+        } else {
+            self.apply_video();
+            self.resize_normal_client();
+            Ok(())
+        }
+    }
+
+    fn apply_skin_visuals(&mut self) -> Result<(), String> {
+        let Some(skin) = self.skin.clone() else {
+            return Ok(());
+        };
+        let cfg = self.store.values.effective(
+            self.media().path.as_deref(),
+            Some((&skin.definition.id, skin.definition.aspect_ratio)),
+        );
+        let scale = cfg
+            .number("Scale", skin.definition.scale.default)
+            .clamp(skin.definition.scale.min, skin.definition.scale.max);
+        let opacity = cfg
+            .number("Opacity", skin.definition.viewport.opacity)
+            .clamp(0.0, 1.0);
+        let skin_opacity = cfg.number("SkinOpacity", 1.0).clamp(0.0, 1.0);
+        if let Err(error) = self
+            .view
+            .set_skin_visuals(scale, opacity, skin_opacity)
+        {
+            self.show_normal()?;
+            self.skin = None;
+            self.skin_path.clear();
+            self.store.values.set("SkinPath", "");
+            self.save_preferences();
+            return Err(error);
+        }
+        self.apply_video();
+        Ok(())
+    }
+
+    fn resize_normal_client(&mut self) {
+        if self.skin.is_some() || self.fullscreen {
+            return;
+        }
+        let cfg = self.effective(self.media().path.as_deref());
+        let scale = cfg.int("Scale", 3).clamp(1, 6);
+        let (w, h) = (256 * scale, 240 * scale);
+        self.sdl_window.set_size(w, h + 90);
+        let (rect, _) = self.normal.sync_layout();
+        let _ = self.view.resize(
+            rect.w as u32,
+            rect.h as u32,
+            cfg.flag("VideoVSync", false),
+        );
+    }
+
+    fn toggle_fullscreen(&mut self) -> Result<(), String> {
+        self.clear_input();
+        if self.skin.is_some() {
+            if !self.fullscreen {
+                // Skin -> Fullscreen: keep skin state, show the ordinary fullscreen host.
+                self.fullscreen = true;
+                self.view.set_skin_visible(false);
+                self.sdl_window.show();
+                self.sdl_window.set_fullscreen(true)?;
+                self.normal.set_fullscreen(true, &self.menu);
+                let (rect, _) = self.normal.sync_layout();
+                self.view.attach_normal_surface(
+                    self.normal.game_hwnd(),
+                    rect.w as u32,
+                    rect.h as u32,
+                    self.store.values.flag("VideoVSync", false),
+                )?;
+                self.apply_video();
+            } else {
+                // Fullscreen -> Skin: restore the skin host and its own swapchain.
+                self.fullscreen = false;
+                self.sdl_window.set_fullscreen(false)?;
+                self.normal.set_fullscreen(false, &self.menu);
+                self.sdl_window.hide();
+                self.view.set_skin_visible(true);
+                let cfg = self.store.values.effective(
+                    self.media().path.as_deref(),
+                    self.skin
+                        .as_ref()
+                        .map(|skin| (skin.definition.id.as_str(), skin.definition.aspect_ratio)),
+                );
+                self.view.restore_skin_surface(&cfg)?;
+                self.apply_video();
+            }
+            return Ok(());
+        }
+        self.fullscreen = !self.fullscreen;
+        self.sdl_window.set_fullscreen(self.fullscreen)?;
+        self.normal.set_fullscreen(self.fullscreen, &self.menu);
+        let (rect, _) = self.normal.sync_layout();
+        self.view.resize(
+            rect.w as u32,
+            rect.h as u32,
+            self.store.values.flag("VideoVSync", false),
+        )?;
+        self.apply_video();
+        Ok(())
+    }
+
+    fn handle_nsf_click(&mut self, mapped: Option<(u16, u16)>) -> Result<bool, String> {
+        let Some((x, y)) = mapped else {
+            return Ok(false);
+        };
+        let total = self.media().song.map_or(0, |(_, total)| total);
+        let action = yukines_desktop::nsf_screen::hit_test(i32::from(x), i32::from(y), total);
+        match action {
+            yukines_desktop::nsf_screen::NsfAction::None => Ok(false),
+            yukines_desktop::nsf_screen::NsfAction::Previous => {
+                self.step_nsf_song(-1)?;
+                Ok(true)
+            }
+            yukines_desktop::nsf_screen::NsfAction::Next => {
+                self.step_nsf_song(1)?;
+                Ok(true)
+            }
+            yukines_desktop::nsf_screen::NsfAction::PlayPause => {
+                self.toggle_pause();
+                Ok(true)
+            }
+            yukines_desktop::nsf_screen::NsfAction::TrackList => {
+                self.open_nsf_list()?;
+                Ok(true)
+            }
+            yukines_desktop::nsf_screen::NsfAction::SelectTrack(song) => {
+                self.select_nsf_song(song)?;
+                Ok(true)
+            }
+        }
+    }
+
+    fn step_nsf_song(&mut self, delta: i32) -> Result<(), String> {
+        let current = self.media().song.map_or(1, |(song, _)| song);
+        self.worker.call(move |engine| {
+            let nsf = engine
+                .app
+                .host
+                .nsf_info()
+                .ok_or("Open an NSF or NSFe file first.")?;
+            let total = nsf.total_songs.max(1);
+            let next = (current + delta - 1).rem_euclid(total) + 1;
+            engine
+                .app
+                .host
+                .nsf_select_song(next)
+                .map_err(|e| e.to_string())?;
+            engine.clear_audio()
+        })?;
+        self.nsf_frames = 0;
+        self.overlay_key = None;
+        Ok(())
+    }
+
+    fn select_nsf_song(&mut self, song: i32) -> Result<(), String> {
+        self.worker.call(move |engine| {
+            let nsf = engine
+                .app
+                .host
+                .nsf_info()
+                .ok_or("Open an NSF or NSFe file first.")?;
+            let total = nsf.total_songs.max(1);
+            let next = song.clamp(1, total);
+            engine
+                .app
+                .host
+                .nsf_select_song(next)
+                .map_err(|e| e.to_string())?;
+            engine.clear_audio()
+        })?;
+        self.nsf_frames = 0;
+        self.overlay_key = None;
+        Ok(())
+    }
+
+    fn save_per_game(&mut self) -> Result<(), String> {
+        let Some(stem) = self
+            .media()
+            .path
+            .as_deref()
+            .and_then(Path::file_stem)
+            .and_then(|s| s.to_str())
+            .map(str::to_owned)
+        else {
+            return Err("Open a ROM first.".into());
+        };
+        let cfg = self.effective(self.media().path.as_deref());
+        let edges = ["OverscanTop", "OverscanBottom", "OverscanLeft", "OverscanRight"]
+            .map(|key| cfg.int(key, 8).to_string());
+        let value = format!(
+            "{},{},{},{},{},{},{}",
+            cfg.int("OverclockScanlines", 0),
+            u8::from(cfg.flag("OverscanCrop", false)),
+            edges[0],
+            edges[1],
+            edges[2],
+            edges[3],
+            cfg.text("PaletteName", "Default"),
+        );
+        let mut map = self.store.values.value("PerGameSettings").clone();
+        if !map.is_object() {
+            map = serde_json::json!({});
+        }
+        if let Some(object) = map.as_object_mut() {
+            object.insert(stem.clone(), serde_json::Value::String(value));
+        }
+        self.store.values.set("PerGameSettings", map);
+        self.save_preferences();
+        self.log(format!("Saved per-game video settings for {stem}"));
+        Ok(())
+    }
+
+    fn refresh_slots_used(&mut self, media_path: Option<&Path>) {
+        self.cached_slots_used = [false; 10];
+        if let Some(path) = media_path {
+            for slot in 0..10usize {
+                let mut candidate = path.as_os_str().to_os_string();
+                candidate.push(format!(".slot{slot}.state"));
+                self.cached_slots_used[slot] = Path::new(&candidate).is_file();
+            }
+        }
+    }
+
+    fn build_snapshot(&mut self, refresh_disk: bool) -> MenuSnapshot {
+        let media = self.media();
+        if refresh_disk {
+            self.cached_skins = manager::discover(&manager::skins_dir());
+            self.cached_shaders =
+                crate::video::shader_lib::discover_display_presets(&shader_dir_or_default());
+            self.refresh_slots_used(media.path.as_deref());
+        }
+        let cfg = &self.store.values;
+        let mut snapshot = MenuSnapshot::default();
+        fill_config_snapshot(
+            &mut snapshot,
+            cfg,
+            &self.cached_skins,
+            &self.cached_shaders,
+        );
+        snapshot.recent = cfg.recent();
+        snapshot.has_media = media.path.is_some();
+        snapshot.patched = media.patched;
+        snapshot.is_fds = media.fds.is_some();
+        if let Some(fds) = media.fds {
+            snapshot.fds_sides = fds.side_count as i32;
+            snapshot.fds_current = fds.current_side;
+            snapshot.fds_pending = fds.pending_side;
+        }
+        snapshot.is_studybox = media.study_box;
+        snapshot.has_tape = media.tape;
+        snapshot.is_nsf = media.song.is_some();
+        snapshot.paused = self.worker.pause.is_paused();
+        snapshot.fast = self.router.fast_toggle;
+        snapshot.recording_avi = self.recorder.is_some();
+        snapshot.recording_wav = self.wav;
+        snapshot.fullscreen = self.fullscreen;
+        snapshot.filter_xbrz_available = true;
+        let fixed = self
+            .skin
+            .as_ref()
+            .and_then(|skin| skin.definition.aspect_ratio);
+        snapshot.aspect = manager::effective_aspect(cfg, fixed);
+        snapshot.aspect_locked = !manager::aspect_editable(fixed);
+        snapshot.active_skin = self.skin.as_ref().map(|skin| skin.definition.id.clone());
+        snapshot.active_skin_scale = self
+            .skin
+            .as_ref()
+            .and_then(|skin| self.view.skin.as_ref().map(|host| (skin, host)))
+            .map_or(1.0, |(_, host)| host.scale());
+        snapshot.active_skin_viewport_opacity = self
+            .view
+            .skin
+            .as_ref()
+            .map_or(1.0, |host| host.viewport_opacity());
+        snapshot.active_skin_opacity = self
+            .view
+            .skin
+            .as_ref()
+            .map_or(1.0, |host| host.skin_opacity());
+        snapshot.skin_scale_min = self
+            .skin
+            .as_ref()
+            .map_or(0.35, |skin| skin.definition.scale.min);
+        snapshot.skin_scale_max = self
+            .skin
+            .as_ref()
+            .map_or(1.5, |skin| skin.definition.scale.max);
+        snapshot.config_blocked = self.store.issue().is_some_and(|issue| {
+            issue.contains("Could not") || issue.contains("Retry")
+        });
+        snapshot.config_notice = self.store.issue().map(str::to_owned);
+        snapshot.slots_used = self.cached_slots_used;
+        snapshot
+    }
+
+    fn refresh_menu_snapshot(&mut self, refresh_disk: bool) {
+        let snapshot = self.build_snapshot(refresh_disk);
+        if let Ok(mut guard) = self.snapshot.lock() {
+            *guard = snapshot;
+        }
+        self.menu_dirty = false;
+        self.last_snapshot_refresh = Instant::now();
+    }
+
+    fn update_overlay(&mut self) -> Result<(), String> {
+        let media = self.media();
+        let cfg = self.effective(media.path.as_deref());
+        let (spectrum, revision) = {
+            let frame = self.worker
+                .published
+                .lock()
+                .expect("published frame poisoned");
+            (frame.spectrum, frame.revision)
+        };
+        if revision != self.last_revision {
+            self.nsf_frames += 1;
+            self.last_revision = revision;
+        }
+        if media.song.is_some() {
+            let (song, total) = media.song.unwrap_or((1, 1));
+            let state = yukines_desktop::nsf_screen::NsfScreenState {
+                title: media.nsf_title.clone(),
+                artist: media.nsf_artist.clone(),
+                copyright: media.nsf_copyright.clone(),
+                song,
+                total_songs: total,
+                elapsed_secs: f64::from(self.nsf_frames as u32) / media.target_fps.max(1.0),
+                paused: self.worker.pause.is_paused(),
+            };
+            let layout = yukines_desktop::nsf_screen::layout(&state);
+            let key = hash_text(&[
+                state.title.clone(),
+                state.artist.clone(),
+                state.copyright.clone(),
+                state.song.to_string(),
+                state.total_songs.to_string(),
+                format!("{:.0}", state.elapsed_secs),
+                state.paused.to_string(),
+            ]);
+            if self.overlay_key != Some(key) {
+                let rgba = render_layout(&layout.fills, &layout.lines, &layout.text)?;
+                let bars = SpectrumBars {
+                    x0: layout.bars.x0 as f32,
+                    y_base: layout.bars.y_base as f32,
+                    pitch: layout.bars.pitch as f32,
+                    width: layout.bars.width as f32,
+                    max_height: layout.bars.max_height as f32,
+                    count: layout.bars.count as u32,
+                };
+                self.view.set_overlay(Some(&Overlay {
+                    rgba,
+                    mode: OverlayMode::Nsf,
+                    bars,
+                    spectrum,
+                }))?;
+                self.overlay_key = Some(key);
+            } else {
+                self.view.update_spectrum(&spectrum);
+            }
+            return Ok(());
+        }
+
+        let show_fps = cfg.flag("ShowFpsOsd", false);
+        let show_input = cfg.flag("ShowInputOsd", false);
+        if !show_fps && !show_input {
+            if self.overlay_key.is_some() || self.view.display().overlay_present() {
+                self.view.set_overlay(None)?;
+                self.overlay_key = None;
+            }
+            return Ok(());
+        }
+        let input = *self.worker.input.lock().expect("input poisoned");
+        let osd_state = OsdState {
+            show_fps,
+            fps: self.fps,
+            show_input,
+            pads: [input.pad[0], input.pad[1]],
+            turbo: [
+                (
+                    input.pad[0] & 0x100 != 0,
+                    input.pad[0] & 0x200 != 0,
+                ),
+                (
+                    input.pad[1] & 0x100 != 0,
+                    input.pad[1] & 0x200 != 0,
+                ),
+            ],
+            enabled: media.path.is_some(),
+        };
+        // The OSD is composited after the display pass, so it is rasterized at the real layer
+        // size: no downscale with 2x filters, no rotation/flip distortion, no right-edge clipping.
+        let (layer_w, layer_h) = self.view.target_size();
+        if layer_w == 0 || layer_h == 0 || layer_w > 4096 || layer_h > 4096 {
+            // The rasterizer caps layers at 4096px; skip the OSD rather than erroring every frame.
+            if self.overlay_key.is_some() || self.view.display().overlay_present() {
+                self.view.set_overlay(None)?;
+                self.overlay_key = None;
+            }
+            return Ok(());
+        }
+        let layout = osd::layout_pixels(&osd_state, layer_w as i32, layer_h as i32);
+        if layout.is_empty() {
+            if self.overlay_key.is_some() || self.view.display().overlay_present() {
+                self.view.set_overlay(None)?;
+                self.overlay_key = None;
+            }
+            return Ok(());
+        }
+        let mut key_parts: Vec<String> = layout
+            .text
+            .iter()
+            .map(|run| format!("{}@{}x{}", run.text, run.x, run.height))
+            .collect();
+        key_parts.push(format!("{layer_w}x{layer_h}"));
+        let key = hash_text(&key_parts);
+        if self.overlay_key != Some(key) {
+            let rgba = render_layout_sized(layer_w as i32, layer_h as i32, &layout.fills, &[], &layout.text)?;
+            self.view.set_overlay(Some(&Overlay {
+                rgba,
+                mode: OverlayMode::Osd,
+                bars: SpectrumBars::default(),
+                spectrum,
+            }))?;
+            self.overlay_key = Some(key);
+        }
+        Ok(())
+    }
+
+    fn stop_avi(&mut self) -> Result<(), String> {
+        if let Some(recorder) = self.recorder.take() {
+            let (_, summary) = recording::finish(&self.worker, recorder)?;
+            if let Some(reason) = summary.failure_reason {
+                return Err(reason);
+            }
+            if !summary.bad_seq_errors.is_empty() {
+                return Err(summary.bad_seq_errors.join("; "));
+            }
+        }
+        Ok(())
+    }
+
+    fn stop_recordings(&mut self) -> Result<(), String> {
+        let avi = self.stop_avi();
+        let wav = if self.wav {
+            self.wav = false;
+            let result = self.worker.call(Engine::stop_wav);
+            result.and(self.apply_live())
+        } else {
+            Ok(())
+        };
+        avi.and(wav)
+    }
+
+    fn save_preferences(&mut self) {
+        self.menu_dirty = true;
+        if let Err(error) = self.store.save() {
+            self.status = error.to_string();
+        }
+    }
+
+    fn update_status(&mut self) {
+        let media = {
+            let mut frame = self
+                .worker
+                .published
+                .lock()
+                .expect("published frame poisoned");
+            if let Some(error) = frame.error.take() {
+                self.status = error;
+            }
+            frame.media.clone()
+        };
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.fps_last).as_secs_f64();
+        if elapsed >= 0.5 {
+            let delta = self.last_revision as f64 - self.fps_frames as f64;
+            if delta > 0.0 {
+                let measured = delta / elapsed;
+                self.fps = if self.fps <= 0.0 {
+                    measured as f32
+                } else {
+                    self.fps * 0.5 + measured as f32 * 0.5
+                };
+            }
+            self.fps_frames = self.last_revision;
+            self.fps_last = now;
+        }
+        let label = media
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "No ROM loaded. File > Open ROM...".to_string());
+        let label = if media.patched {
+            format!("*{label}")
+        } else {
+            label
+        };
+        let info = self
+            .store
+            .issue()
+            .map(str::to_owned)
+            .or_else(|| (!self.status.is_empty()).then(|| self.status.clone()))
+            .unwrap_or(label);
+        let state = if media.path.is_none() {
+            ""
+        } else if self.worker.pause.is_paused() {
+            "Paused"
+        } else if self.router.fast_toggle {
+            "Fast"
+        } else {
+            "Running"
+        };
+        let region = match media.region.as_str() {
+            "Pal" => "PAL",
+            "Dendy" => "Dendy",
+            "Ntsc" => "NTSC",
+            "" => "",
+            other => other,
+        };
+        let kind = if media.song.is_some() {
+            "NSF"
+        } else if media.study_box {
+            "Study Box"
+        } else if media.fds.is_some() {
+            "FDS"
+        } else if media.path.is_some() {
+            "iNES"
+        } else {
+            ""
+        };
+        let region = if region.is_empty() {
+            String::new()
+        } else if kind.is_empty() {
+            region.to_string()
+        } else {
+            format!("{region} ({kind})")
+        };
+        let slot = format!("Slot {}", self.slot() + 1);
+        let recording = if self.recorder.is_some() || self.wav {
+            "\u{25cf} REC"
+        } else {
+            ""
+        };
+        let fps = if media.path.is_some() && self.fps > 0.0 {
+            format!("{:.1} fps", self.fps)
+        } else {
+            String::new()
+        };
+        if self.skin.is_some() && !self.fullscreen {
+            return;
+        }
+        self.normal.set_status_segments(&[
+            &info, state, &region, &slot, recording, &fps,
+        ]);
+    }
+}
+
+fn hash_text(parts: &[String]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for part in parts {
+        part.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn render_layout(
+    fills: &[yukines_desktop::osd::Fill],
+    lines: &[yukines_desktop::nsf_screen::ScreenLine],
+    text: &[yukines_desktop::osd::Text],
+) -> Result<Vec<u8>, String> {
+    render_layout_sized(256, 240, fills, lines, text)
+}
+
+fn render_layout_sized(
+    width: i32,
+    height: i32,
+    fills: &[yukines_desktop::osd::Fill],
+    lines: &[yukines_desktop::nsf_screen::ScreenLine],
+    text: &[yukines_desktop::osd::Text],
+) -> Result<Vec<u8>, String> {
+    let fill_rects: Vec<FillRect> = fills
+        .iter()
+        .map(|fill| FillRect {
+            x: fill.x,
+            y: fill.y,
+            w: fill.w,
+            h: fill.h,
+            color: fill.rgba,
+        })
+        .collect();
+    let strokes: Vec<StrokeLine> = lines
+        .iter()
+        .map(|((x1, y1), (x2, y2), color)| StrokeLine {
+            x1: *x1,
+            y1: *y1,
+            x2: *x2,
+            y2: *y2,
+            color: *color,
+        })
+        .collect();
+    let runs: Vec<TextRun> = text
+        .iter()
+        .map(|run| TextRun {
+            x: run.x,
+            y: run.y,
+            height: run.height,
+            face: if run.mono {
+                TextFace::Mono
+            } else {
+                TextFace::Message
+            },
+            bold: run.bold,
+            color: run.rgba,
+            text: run.text.clone(),
+        })
+        .collect();
+    render_layer(width, height, &fill_rects, &strokes, &runs)
+}

@@ -1,0 +1,251 @@
+//! ROM container loading (P1, T03): ZIP entry selection, iNES/NES 2.0 header
+//! decoding and UNIF board resolution.
+
+use std::io::Write;
+
+use yukines_core::rom::loader::{parse_ines, read_rom_bytes};
+use yukines_core::rom::unif;
+use yukines_core::ppu::Mirroring;
+use yukines_tests::{testrom_path, TempDirGuard};
+
+/// Minimal valid NROM image: 2 x 16 KiB PRG, 8 KiB CHR.
+fn nrom_image() -> Vec<u8> {
+    let mut rom = vec![b'N', b'E', b'S', 0x1A, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    rom.resize(16 + 2 * 16384 + 8192, 0);
+    rom
+}
+
+fn ascii(s: &str) -> Vec<u8> {
+    s.as_bytes().to_vec()
+}
+
+fn push_chunk(data: &mut Vec<u8>, id: &str, payload: &[u8]) {
+    data.extend_from_slice(id.as_bytes());
+    data.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    data.extend_from_slice(payload);
+}
+
+fn unif_header() -> Vec<u8> {
+    let mut data = ascii("UNIF");
+    data.extend_from_slice(&[0u8; 28]); // revision/expansion
+    data
+}
+
+#[test]
+fn zip_reads_first_nes_entry() {
+    let dir = TempDirGuard::new("zip_first");
+    let path = dir.join("roms.zip");
+    let rom = nrom_image();
+
+    {
+        let file = std::fs::File::create(&path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("readme.txt", options).unwrap();
+        zip.write_all(b"hello").unwrap();
+        zip.start_file("game.nes", options).unwrap();
+        zip.write_all(&rom).unwrap();
+        zip.finish().unwrap();
+    }
+
+    let data = read_rom_bytes(&path).unwrap();
+    assert_eq!(data.len(), rom.len());
+    assert_eq!(data[0], b'N');
+}
+
+#[test]
+fn zip_without_rom_fails_loudly() {
+    let dir = TempDirGuard::new("zip_empty");
+    let path = dir.join("empty.zip");
+    {
+        let file = std::fs::File::create(&path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("dir/", options).unwrap();
+        zip.finish().unwrap();
+    }
+    assert!(read_rom_bytes(&path).is_err());
+}
+
+#[test]
+fn ines_header_decodes_sizes_and_mapper() {
+    let mut rom = nrom_image();
+    rom[6] = 0x41; // vertical mirroring + mapper low nibble 4
+    let cart = parse_ines(&rom, "synthetic.nes").unwrap();
+    assert_eq!(cart.prg.len(), 2 * 16384);
+    assert_eq!(cart.chr.len(), 8192);
+    assert!(!cart.chr_is_ram);
+    assert_eq!(cart.mirroring, Mirroring::Vertical);
+    assert_eq!(cart.mapper_number, 4);
+    assert!(cart.rom_crc32 != 0);
+}
+
+#[test]
+fn ines_chr_ram_when_no_chr_banks() {
+    let mut rom = nrom_image();
+    rom[5] = 0; // no CHR banks -> 8 KiB CHR RAM
+    let cart = parse_ines(&rom, "synthetic.nes").unwrap();
+    assert!(cart.chr_is_ram);
+    assert_eq!(cart.chr.len(), 8192);
+}
+
+#[test]
+fn ines_trainer_is_split_out_of_prg() {
+    let mut rom = vec![b'N', b'E', b'S', 0x1A, 2, 1, 0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    rom.extend_from_slice(&[0x5Au8; 512]);
+    rom.resize(16 + 512 + 2 * 16384 + 8192, 0);
+    let cart = parse_ines(&rom, "trainer.nes").unwrap();
+    assert!(cart.trainer);
+    assert_eq!(cart.trainer_data.len(), 512);
+    assert_eq!(cart.trainer_data[0], 0x5A);
+    assert_eq!(cart.prg.len(), 2 * 16384);
+}
+
+#[test]
+fn ines_nes2_exponent_form_matches_reference_decoder() {
+    // NES 2.0: byte 9 low nibble $F selects exponent/multiplier notation.
+    // lsb = 0b0000_0001 -> E=0, M=1 -> multiplier 3 -> returns
+    // 2^0 * 3 = 3 bytes (it does NOT multiply by the bank size in this branch;
+    // `RomLoader.DecodeRomSize` returns the raw value). Reproduced verbatim so
+    // Header parsing is pinned here so any behavioral change is a
+    // deliberate decision rather than a silent divergence.
+    let mut rom = vec![b'N', b'E', b'S', 0x1A, 0x01, 1, 0, 0x08, 0, 0x0F, 0, 0, 0, 0, 0, 0];
+    rom.resize(16 + 3 + 8192, 0);
+    let cart = parse_ines(&rom, "nes2.nes").unwrap();
+    assert!(cart.nes2);
+    assert_eq!(cart.prg.len(), 3);
+    assert_eq!(cart.submapper, 0);
+}
+
+#[test]
+fn ines_rejects_bad_header() {
+    assert!(parse_ines(&[0u8; 15], "short.nes").is_err());
+    assert!(parse_ines(b"NOTNES\x1a\x00\x00\x00\x00\x00\x00\x00\x00\x00", "bad.nes").is_err());
+}
+
+fn build_unif(board: &str, mirroring: u8, with_chr: bool) -> Vec<u8> {
+    let mut data = unif_header();
+    push_chunk(&mut data, "MAPR", &ascii(board));
+    push_chunk(&mut data, "MIRR", &[mirroring, 0, 0, 0]);
+    let mut prg1 = vec![0u8; 16384];
+    prg1[0] = 0xAB;
+    push_chunk(&mut data, "PRG ", &prg1);
+    push_chunk(&mut data, "PRG ", &vec![0u8; 16384]);
+    if with_chr {
+        let mut chr1 = vec![0u8; 8192];
+        chr1[5] = 0xCD;
+        push_chunk(&mut data, "CHR ", &chr1);
+    }
+    data
+}
+
+#[test]
+fn unif_mmc3_board_parses_with_prg_chr_and_mirroring() {
+    let data = build_unif("NES-MMC3 ", 1, true);
+    let image = unif::parse(&data, "test.unf").unwrap();
+    assert_eq!(image.board.mapper_number(), 4);
+    assert_eq!(image.mirroring, Mirroring::Vertical);
+    assert_eq!(image.prg.len(), 2 * 16384);
+    assert_eq!(image.chr.len(), 8192);
+    assert_eq!(image.prg[0], 0xAB);
+    assert_eq!(image.chr[5], 0xCD);
+
+    let cart = image.into_cart_data();
+    assert_eq!(cart.mapper_number, 4);
+    assert_eq!(cart.prg[0], 0xAB);
+    assert_eq!(cart.chr[5], 0xCD);
+}
+
+#[test]
+fn unif_unknown_board_fails_loudly() {
+    let mut data = unif_header();
+    push_chunk(&mut data, "MAPR", &ascii("BMC-SOMETHING-WEIRD "));
+    push_chunk(&mut data, "PRG ", &vec![0u8; 16384]);
+    let err = unif::parse(&data, "test.unf").unwrap_err();
+    assert!(err.to_string().contains("not supported"));
+}
+
+#[test]
+fn unif_without_prg_fails() {
+    let mut data = unif_header();
+    push_chunk(&mut data, "MAPR", &ascii("NROM"));
+    assert!(unif::parse(&data, "test.unf").is_err());
+}
+
+#[test]
+fn unif_chr_ram_when_no_chr_chips() {
+    let data = build_unif("NROM", 0, false);
+    let image = unif::parse(&data, "nrom.unf").unwrap();
+    assert!(image.chr.is_empty());
+    let cart = image.into_cart_data();
+    assert!(cart.chr_is_ram);
+    assert_eq!(cart.chr.len(), 8192);
+}
+
+#[test]
+fn shared_accuracy_rom_is_readable() {
+    // Sanity check that the shared testroms directory resolves from the test crate.
+    let rom = std::fs::read(testrom_path("nestest.nes")).unwrap();
+    let cart = parse_ines(&rom, "nestest.nes").unwrap();
+    assert!(!cart.prg.is_empty());
+}
+
+#[test]
+fn zip_full_load_through_cartridge() {
+    let dir = TempDirGuard::new("zip_cart");
+    let path = dir.join("cart.zip");
+    let rom = nrom_image();
+    {
+        let file = std::fs::File::create(&path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("game.nes", options).unwrap();
+        zip.write_all(&rom).unwrap();
+        zip.finish().unwrap();
+    }
+
+    let cart = yukines_core::rom::loader::load(&path, false).expect("ZIP loads through the loader");
+    assert_eq!(cart.data.prg.len(), 2 * 16384);
+    assert_eq!(cart.data.chr.len(), 8192);
+    assert_eq!(cart.data.rom_path, path.to_string_lossy());
+}
+
+#[test]
+fn unif_mmc3_board_loads_natively() {
+    // Builds a minimal UNIF MMC3 test image.
+    fn chunk(data: &mut Vec<u8>, id: &[u8; 4], payload: &[u8]) {
+        data.extend_from_slice(id);
+        let len = payload.len() as u32;
+        data.extend_from_slice(&len.to_le_bytes());
+        data.extend_from_slice(payload);
+    }
+
+    let mut data = Vec::new();
+    data.extend_from_slice(b"UNIF");
+    data.extend_from_slice(&[0u8; 28]); // revision/expansion
+
+    chunk(&mut data, b"MAPR", b"NES-MMC3 ");
+    chunk(&mut data, b"MIRR", &[1, 0, 0, 0]); // vertical
+
+    // Each PRG chunk represents one ROM chip without a count prefix
+    let mut prg1 = vec![0u8; 16384];
+    prg1[0] = 0xAB;
+    let prg2 = vec![0u8; 16384];
+    chunk(&mut data, b"PRG ", &prg1);
+    chunk(&mut data, b"PRG ", &prg2);
+    let mut chr1 = vec![0u8; 8192];
+    chr1[5] = 0xCD;
+    chunk(&mut data, b"CHR ", &chr1);
+
+    let cart = yukines_core::rom::unif::parse(&data, "test.unf").expect("UNIF loads");
+    assert_eq!(4, cart.board.mapper_number());
+    let cart = cart.into_cart_data();
+    assert_eq!(yukines_core::ppu::Mirroring::Vertical, cart.mirroring);
+    assert_eq!(2 * 16384, cart.prg.len());
+    assert_eq!(8192, cart.chr.len());
+    assert_eq!(0xAB, cart.prg[0]);
+    assert_eq!(0xCD, cart.chr[5]);
+}

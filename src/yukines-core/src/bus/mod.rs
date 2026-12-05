@@ -1,0 +1,849 @@
+//! CPU bus: RAM, PPU registers, APU/IO and the cartridge.
+//!
+//! The CPU is stored as a sibling of `Bus` in `MachineCore` to avoid
+//! sibling inside [`crate::machine_core::MachineCore`]; the `$4014` OAM DMA
+//! request is a deferred slot (`oam_dma_request`) that the CPU consumes right
+//! after the write, and the PPU owns its own `/NMI` line.
+
+use crate::apu::Apu;
+use crate::error::EmuResult;
+use crate::input::InputPorts;
+use crate::machine::Machine;
+use crate::mappers::CpuBusCtx;
+use crate::ppu::Ppu;
+use crate::rom::cheats::CheatPatcher;
+use crate::rom::{Cartridge, ConsoleKind, GameGenieBios};
+use crate::savestate::{StateReader, StateWriter};
+use crate::vt::{ppu_ext, VtCapabilities, VtRegFile};
+
+pub(crate) mod vt369;
+
+/// Machine bus.
+pub struct Bus {
+    pub ram: [u8; 0x1000],
+    pub ram_mask: u16,
+    pub vt_regs: Option<Box<VtRegFile>>,
+    pub(crate) vt_dma_control: Option<u8>,
+    pub ppu: Ppu,
+    pub apu: Apu,
+    pub cart: Cartridge,
+    pub game_genie: Option<GameGenieBios>,
+    pub input: InputPorts,
+    /// External data bus (updated by CPU and DMA accesses).
+    pub open_bus: u8,
+    /// Internal data bus (updated by CPU accesses only).
+    pub internal_bus: u8,
+    /// CPU address bus: the address of the access the CPU is currently
+    /// performing. DMA halt/dummy cycles re-read this address.
+    pub cpu_address_bus: u16,
+    /// True while OAM DMA is running (for `$4016`/`$4017` bus-conflict masking).
+    pub oam_dma_active: bool,
+    /// Deferred `$4014` request consumed by the CPU right after the write.
+    pub oam_dma_request: Option<u8>,
+    pub machine: Machine,
+    /// True when the mapper decodes reads in `$4020-$5FFF`.
+    pub mapper_has_exp_reads: bool,
+    /// True when the mapper replaces the `$4016`/`$4017` read path.
+    pub mapper_remaps_ports: bool,
+    /// True when the mapper rewrites instruction opcodes after the fetch.
+    pub mapper_opcode_hook: bool,
+    /// True when the mapper decodes the `$2010-$201F` register window.
+    pub mapper_handles_ppu_regs: bool,
+    /// True when the mapper wraps the `$4000-$401F` APU/IO registers.
+    pub mapper_handles_apu: bool,
+    /// True when the mapper moves bytes through its own DMA engine.
+    pub mapper_bus_engine: bool,
+    /// True when the mapper observes each PPU dot.
+    mapper_observes_ppu_bus: bool,
+    // ---- legacy save-state slots (kept for byte-compatible layouts) ----
+    pub(crate) oam_dma_page: u8,
+    pub(crate) oam_dma_pending: bool,
+    pub(crate) dmc_dma_requested: bool,
+    /// True when the last DMA fetch drove a real value onto the bus.
+    data_pins_not_floating: bool,
+}
+
+impl Bus {
+    /// Creates a bus around a cartridge, powering the board on.
+    pub fn new(cart: Cartridge, game_genie: Option<GameGenieBios>, machine: Machine) -> Bus {
+        let kind = cart.data.console_kind;
+        let caps = VtCapabilities::for_console(kind);
+        let mut bus = Bus {
+            ram: [0u8; 0x1000],
+            ram_mask: if caps.ram_4k { 0x0FFF } else { 0x07FF },
+            vt_regs: caps
+                .onebus_ppu
+                .then(|| Box::new(VtRegFile::for_console(kind))),
+            vt_dma_control: (caps.dual_apu || caps.vt32_adpcm_alu || caps.vt369_spu_and_modes)
+                .then_some(0),
+            ppu: Ppu::new(machine),
+            apu: Apu::new(),
+            cart,
+            game_genie,
+            input: InputPorts::new(),
+            open_bus: 0,
+            internal_bus: 0,
+            cpu_address_bus: 0,
+            oam_dma_active: false,
+            oam_dma_request: None,
+            machine,
+            mapper_has_exp_reads: false,
+            mapper_remaps_ports: false,
+            mapper_opcode_hook: false,
+            mapper_handles_ppu_regs: false,
+            mapper_handles_apu: false,
+            mapper_bus_engine: false,
+            mapper_observes_ppu_bus: false,
+            oam_dma_page: 0,
+            oam_dma_pending: false,
+            dmc_dma_requested: false,
+            data_pins_not_floating: false,
+        };
+        bus.apu.machine = machine;
+        bus.mapper_observes_ppu_bus = bus.cart.mapper.observes_ppu_bus();
+        if kind == ConsoleKind::Vt01Stn {
+            bus.ppu.use_stn_palette();
+        }
+        if caps.bpp4_ext_palette {
+            bus.ppu.enable_extended_palette();
+        }
+        if caps.vt369_palette {
+            bus.ppu.enable_vt369();
+            bus.vt_regs.as_mut().unwrap().vt369 = Some(Box::default());
+        }
+        if caps.dual_apu {
+            bus.apu.enable_onebus();
+        }
+        if caps.vt32_adpcm_alu {
+            bus.apu.enable_vt32();
+        }
+        bus.apu.exp_audio_clock = bus.cart.mapper.wants_audio_clock();
+        bus.apu.exp_audio_frame_clock = bus.cart.mapper.wants_audio_frame_clock();
+        bus.mapper_has_exp_reads = bus.cart.mapper.has_exp_reads();
+        bus.mapper_remaps_ports = bus.cart.mapper.remaps_controller_ports();
+        bus.mapper_opcode_hook = bus.cart.mapper.has_opcode_fetch_hook();
+        bus.mapper_handles_ppu_regs = bus.cart.mapper.handles_ppu_regs();
+        bus.mapper_handles_apu = bus.cart.mapper.handles_apu_regs();
+        bus.mapper_bus_engine = bus.cart.mapper.has_bus_engine();
+        bus.cart.power_on();
+        bus.reset_vt(true);
+        for (addr, value) in bus.cart.mapper.power_on_ram_pokes().to_vec() {
+            bus.ram[(addr & bus.ram_mask) as usize] = value;
+        }
+        bus
+    }
+
+    /// Changes the region/timing mode and propagates it to PPU and APU.
+    pub fn set_machine(&mut self, machine: Machine) {
+        self.machine = machine;
+        self.ppu.machine = machine;
+        self.apu.machine = machine;
+        self.apu.set_onebus_region(machine);
+    }
+
+    fn cpu_ctx(&self, cpu_cycle: i64) -> CpuBusCtx {
+        CpuBusCtx {
+            open_bus: self.open_bus,
+            machine: self.machine,
+            cpu_cycle,
+            vs_coin: self.input.vs_coin,
+        }
+    }
+
+    /// CPU-visible internal RAM size, with mirrors excluded.
+    pub fn ram_len(&self) -> usize {
+        usize::from(self.ram_mask) + 1
+    }
+
+    #[inline]
+    fn mapper_owns_ram_mirror(&self, addr: u16) -> bool {
+        // Mapper overlays only replace mirrors of the first 2 KiB.
+        addr >= 0x0800
+            && self.ram_mask == 0x07FF
+            && ((addr < 0x1000 && self.cart.mapper.handles_cpu_ram_window())
+                || self.cart.mapper.handles_cpu_ram_window_2k())
+    }
+
+    pub(crate) fn reset_vt(&mut self, hard: bool) {
+        if let Some(regs) = self.vt_regs.as_deref_mut() {
+            let Cartridge { data, mapper } = &mut self.cart;
+            mapper.reset_vt(data, regs, hard);
+            self.reset_vt_runtime();
+        }
+    }
+
+    pub(crate) fn reset_vt_runtime(&mut self) {
+        self.vt_dma_control = self.vt_dma_control.map(|_| 0);
+        self.oam_dma_request = None;
+        if self.vt_regs.is_some() {
+            self.mapper_opcode_hook = self.cart.data.submapper >= 12;
+        }
+        self.reset_vt32_encryption();
+        self.reset_vt369();
+        self.cpu_address_bus = 0;
+        self.data_pins_not_floating = false;
+    }
+
+    pub(crate) fn reset_vt32_encryption(&mut self) {
+        if let Some(encryption) = self
+            .vt_regs
+            .as_deref_mut()
+            .and_then(|regs| regs.vt32_encryption.as_mut())
+        {
+            *encryption = Default::default();
+            self.mapper_opcode_hook = true;
+        }
+    }
+
+    fn read_ppu_register(&mut self, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if let Some(regs) = self.vt_regs.as_deref() {
+            let kind = self.cart.data.console_kind;
+            let addr = ppu_ext::register_address(kind, addr);
+            if kind == ConsoleKind::Vt369 && addr <= 0x2008 {
+                return self.ppu.vt369_read_register(
+                    addr,
+                    &mut self.cart,
+                    self.game_genie.as_ref(),
+                    regs,
+                );
+            }
+            if addr <= 0x2007
+                || kind == ConsoleKind::Vt02
+                || (self.vt_dma_control.is_some() && addr == 0x201F)
+            {
+                return self.ppu.read_register_vt(
+                    (addr - 0x2000).min(0xFF) as u8,
+                    &mut self.cart,
+                    self.game_genie.as_ref(),
+                    regs,
+                );
+            }
+            let Cartridge { data, mapper } = &mut self.cart;
+            return mapper.cpu_read_vt(data, addr, ctx, regs);
+        }
+        self.ppu
+            .read_register((addr & 7) as u8, &mut self.cart, self.game_genie.as_ref())
+    }
+
+    fn read_expansion(&mut self, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if let Some(regs) = self.vt_regs.as_deref() {
+            if let Some(value) = self.read_vt369(addr) {
+                return value;
+            }
+            if let Some(value) = self.apu.read_vt32_register(addr) {
+                return value;
+            }
+            match addr {
+                0x4035 => {
+                    if let Some(status) = self.apu.read_onebus_status() {
+                        return status;
+                    }
+                }
+                0x410E | 0x410F => return regs.read_gpio(usize::from(addr & 1)),
+                0x4119 => {
+                    return if self.machine == Machine::Ntsc {
+                        0
+                    } else {
+                        0x18
+                    }
+                }
+                _ => {}
+            }
+            let Cartridge { data, mapper } = &mut self.cart;
+            mapper.cpu_read_vt(data, addr, ctx, regs)
+        } else if self.mapper_has_exp_reads {
+            self.cart.cpu_read_exp(addr, ctx)
+        } else {
+            self.open_bus
+        }
+    }
+
+    fn read_prg(&mut self, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if let Some(regs) = self.vt_regs.as_deref() {
+            let Cartridge { data, mapper } = &mut self.cart;
+            mapper.cpu_read_vt(data, addr, ctx, regs)
+        } else {
+            self.cart.cpu_read(addr, ctx)
+        }
+    }
+
+    /// Dispatches a full-width address to the VT mapper hook when present.
+    fn write_vt(&mut self, addr: u16, value: u8, ctx: &CpuBusCtx) -> bool {
+        let Some(regs) = self.vt_regs.as_deref_mut() else {
+            return false;
+        };
+        let Cartridge { data, mapper } = &mut self.cart;
+        if addr == 0x411E {
+            if let Some(encryption) = &mut regs.vt32_encryption {
+                encryption.write(value);
+            }
+        }
+        match (data.console_kind, data.submapper, addr) {
+            (ConsoleKind::Vt02 | ConsoleKind::Vt03 | ConsoleKind::Vt09, 12 | 14, 0x411C) => {
+                self.mapper_opcode_hook = value & 0x40 != 0
+            }
+            (
+                ConsoleKind::Vt02 | ConsoleKind::Vt03 | ConsoleKind::Vt09 | ConsoleKind::Vt369,
+                13 | 15,
+                0x4169,
+            ) => self.mapper_opcode_hook = value & 1 == 0,
+            _ => {}
+        }
+        mapper.cpu_write_vt(data, addr, value, ctx, regs);
+        regs.update_relative8k();
+        true
+    }
+
+    /// Board post-processing of a `$4000-$401F` read.
+    #[inline]
+    fn mapper_apu_read(&mut self, addr: u16, value: u8) -> u8 {
+        let Cartridge { data, mapper } = &mut self.cart;
+        mapper.cpu_read_apu_reg(data, addr, value)
+    }
+
+    /// Transforms a fetched instruction opcode (OneBus scrambling).
+    #[inline]
+    pub fn decrypt_opcode(&mut self, opcode: u8) -> u8 {
+        if !self.mapper_opcode_hook {
+            return opcode;
+        }
+        if self.vt_regs.is_some() {
+            return self.decrypt_vt_opcode(opcode);
+        }
+        self.cart.mapper.decrypt_opcode(opcode)
+    }
+
+    #[inline(never)]
+    fn decrypt_vt_opcode(&mut self, opcode: u8) -> u8 {
+        if let Some(encryption) = self
+            .vt_regs
+            .as_deref_mut()
+            .and_then(|regs| regs.vt32_encryption.as_mut())
+        {
+            return encryption.fetch_opcode(opcode);
+        }
+        let swap = |a: u8, b: u8| ((opcode >> a) ^ (opcode >> b)) & 1;
+        match self.cart.data.submapper {
+            12 => opcode ^ (swap(1, 2) * 0x06) ^ (swap(6, 7) * 0xC0),
+            13 => opcode ^ (swap(1, 4) * 0x12),
+            14 => opcode ^ (swap(6, 7) * 0xC0),
+            _ => opcode ^ (swap(5, 6) * 0x60),
+        }
+    }
+
+    /// Runs the byte moves a board DMA engine queued during a bus access.
+    fn run_mapper_bus_engine(&mut self, cpu_cycle: i64) {
+        loop {
+            let request = self.cart.mapper.take_dma_request();
+            let Some((base, count, register)) = request else {
+                break;
+            };
+            for index in 0..count {
+                let addr = base.wrapping_add(index);
+                let value = self.cpu_read(addr, cpu_cycle);
+                self.ppu.write_register(
+                    register & 7,
+                    value,
+                    &mut self.cart,
+                    self.game_genie.as_ref(),
+                );
+            }
+        }
+        if let Some(level) = self.cart.mapper.take_pcm_sample() {
+            self.apu.write_register(0x4011, level);
+        }
+    }
+
+    /// Side-effect-free CPU read used by the `/RESET` vector fetch.
+    ///
+    /// This core performs the reset-vector fetch eagerly while powering on,
+    /// whereas the reference reads it lazily from the first instruction fetch.
+    /// Probing instead keeps read-sensitive boards (mapper 554's bank-on-read,
+    /// the Game Doctor's one-shot trainer trampoline) in the same observable
+    /// state the reference has before any CPU cycle runs.
+    pub fn peek_cpu(&self, addr: u16, cpu_cycle: i64) -> u8 {
+        if let Some(value) = self.read_vt369(addr) {
+            return value;
+        }
+        if addr < 0x2000 {
+            self.ram[(addr & self.ram_mask) as usize]
+        } else if addr >= 0x8000 {
+            let ctx = self.cpu_ctx(cpu_cycle);
+            self.cart.peek_cpu(addr, &ctx)
+        } else {
+            self.open_bus
+        }
+    }
+
+    /// IRQ line: APU frame/DMC IRQs or the cartridge mapper IRQ.
+    pub fn irq_line(&self) -> bool {
+        self.apu.irq_line()
+            || (self.game_genie.as_ref().map(|g| g.booting()) != Some(true) && self.cart.irq_line())
+    }
+
+    /// CPU read.
+    #[inline]
+    pub fn cpu_read(&mut self, addr: u16, cpu_cycle: i64) -> u8 {
+        if self.is_vt369() {
+            self.cpu_read_inner::<true>(addr, cpu_cycle)
+        } else {
+            self.cpu_read_inner::<false>(addr, cpu_cycle)
+        }
+    }
+
+    #[inline]
+    pub(crate) fn cpu_read_inner<const VT369: bool>(&mut self, addr: u16, cpu_cycle: i64) -> u8 {
+        self.cpu_address_bus = addr;
+        // Zero page and stack always address internal RAM. Only the mirror
+        // windows involve mapper routing, and RAM cheats need the full path.
+        let value = if addr < 0x0800 && self.cart.data.cheats.is_empty() {
+            self.ram[(addr & self.ram_mask) as usize]
+        } else if addr >= 0x8000
+            && self.vt_regs.is_none()
+            && self.game_genie.is_none()
+            && self.cart.data.cheats.is_empty()
+        {
+            let ctx = self.cpu_ctx(cpu_cycle);
+            self.cart.cpu_read(addr, &ctx)
+        } else {
+            return self.cpu_read_mapped::<VT369>(addr, cpu_cycle);
+        };
+        self.open_bus = value;
+        self.internal_bus = value;
+        value
+    }
+
+    fn cpu_read_mapped<const VT369: bool>(&mut self, addr: u16, cpu_cycle: i64) -> u8 {
+        let ctx = self.cpu_ctx(cpu_cycle);
+        let mut v;
+        if VT369 && matches!(addr, 0x1000..=0x1FFF | 0x3000..=0x3FFF) {
+            v = self.read_vt369(addr).unwrap();
+        } else if addr < 0x2000 {
+            v = if self.mapper_owns_ram_mirror(addr) {
+                self.cart.cpu_read_ram_window(addr)
+            } else {
+                self.ram[(addr & self.ram_mask) as usize]
+            };
+        } else if addr < 0x4000 {
+            v = self.read_ppu_register(addr, &ctx);
+        } else if addr == 0x4015 {
+            // reading $4015 does not update either data bus
+            let v = self.apu.read_status(self.internal_bus);
+            return if self.mapper_handles_apu {
+                self.mapper_apu_read(addr, v)
+            } else {
+                v
+            };
+        } else if addr == 0x4016 || addr == 0x4017 {
+            let remapped = if self.mapper_remaps_ports {
+                self.cart
+                    .mapper
+                    .cpu_read_controller(addr, self.input.controller1.live_state())
+            } else {
+                None
+            };
+            v = match remapped {
+                Some(value) => value,
+                None => {
+                    let scanline = self.ppu.scanline;
+                    if addr == 0x4016 {
+                        self.input.read_4016(
+                            self.open_bus,
+                            &self.cart.data,
+                            scanline,
+                            &self.ppu.framebuffer[..],
+                        )
+                    } else {
+                        self.input.read_4017(
+                            self.open_bus,
+                            &self.cart.data,
+                            scanline,
+                            &self.ppu.framebuffer[..],
+                        )
+                    }
+                }
+            };
+        } else if addr < 0x4020 {
+            v = if addr == 0x4014 {
+                self.apu.read_vt32_register(addr).unwrap_or(self.open_bus)
+            } else {
+                self.open_bus
+            };
+        } else if addr < 0x6000 {
+            // expansion area: mappers without registers there leave the bus floating
+            v = self.read_expansion(addr, &ctx);
+        } else if VT369 && addr < 0x8000 && self.vt369_rom_window() {
+            v = self.read_prg(addr, &ctx);
+        } else if addr < 0x8000 {
+            if self.cart.mapper.wants_cpu_ram() && addr < 0x7000 {
+                let len = self.ram_len();
+                self.cart.mapper.set_cpu_ram(&self.ram[..len]);
+            }
+            v = if self.cart.mapper.wram_enabled() {
+                self.cart.data.wram[(addr & 0x1FFF) as usize]
+            } else {
+                self.cart.cpu_read_wram(addr, &ctx)
+            };
+        } else {
+            v = match self.game_genie.as_ref().filter(|g| g.booting()) {
+                Some(gg) => gg.read_prg(addr),
+                None => self.read_prg(addr, &ctx),
+            };
+        }
+
+        // Boards that wrap the APU/IO registers post-process the result the
+        // stock handler produced (OneBus `$4015`/`$4017`).
+        if self.mapper_handles_apu && (0x4000..0x4020).contains(&addr) {
+            v = self.mapper_apu_read(addr, v);
+        }
+
+        // cheat patching: RAM cheats use the
+        // 2KB-mirrored address, WRAM cheats the 8KB offset, ROM/Game Genie
+        // cheats the full $8000-$FFFF address.
+        if self.game_genie.as_ref().map(|g| g.booting()) != Some(true) {
+            if addr >= 0x8000 {
+                if let Some(gg) = self.game_genie.as_ref() {
+                    v = CheatPatcher::apply(gg.codes(), addr, v);
+                }
+            }
+            if !self.cart.data.cheats.is_empty() {
+                v = CheatPatcher::apply(&self.cart.data.cheats, addr, v);
+            }
+        }
+        self.open_bus = v;
+        self.internal_bus = v;
+        v
+    }
+
+    /// CPU write.
+    pub fn cpu_write(&mut self, addr: u16, value: u8, cpu_cycle: i64) {
+        if self.is_vt369() {
+            self.cpu_write_inner::<true>(addr, value, cpu_cycle);
+        } else {
+            self.cpu_write_inner::<false>(addr, value, cpu_cycle);
+        }
+    }
+
+    pub(crate) fn cpu_write_inner<const VT369: bool>(
+        &mut self,
+        addr: u16,
+        value: u8,
+        cpu_cycle: i64,
+    ) {
+        self.cpu_address_bus = addr;
+        self.open_bus = value;
+        self.internal_bus = value;
+        let ctx = self.cpu_ctx(cpu_cycle);
+        if self.game_genie.as_ref().map(|g| g.booting()) != Some(true) {
+            self.cart.mapper.cpu_write_clock();
+        }
+        if VT369 && addr >= 0x1000 && self.write_vt369(addr, value, &ctx) {
+            return;
+        }
+        if addr < 0x2000 {
+            if self.mapper_owns_ram_mirror(addr) {
+                self.cart.cpu_write_ram_window(addr, value);
+            } else {
+                self.ram[(addr & self.ram_mask) as usize] = value;
+            }
+        } else if addr < 0x4000 {
+            if self.vt_regs.is_some() {
+                let addr = ppu_ext::register_address(self.cart.data.console_kind, addr);
+                if addr <= 0x2007 {
+                    self.ppu.write_register_vt(
+                        (addr & 7) as u8,
+                        value,
+                        &mut self.cart,
+                        self.game_genie.as_ref(),
+                    );
+                } else {
+                    self.write_vt(addr, value, &ctx);
+                }
+            } else if self.mapper_handles_ppu_regs && (0x2010..=0x201F).contains(&addr) {
+                let Cartridge { data, mapper } = &mut self.cart;
+                mapper.cpu_write_ppu_reg(data, addr, value, &ctx);
+            } else {
+                self.ppu.write_register(
+                    (addr & 7) as u8,
+                    value,
+                    &mut self.cart,
+                    self.game_genie.as_ref(),
+                );
+            }
+        } else if addr < 0x4020 {
+            // APU/IO block; the board may wrap (or consume) the write first.
+            let mut value = value;
+            let mut forwarded = true;
+            if self.mapper_handles_apu {
+                let Cartridge { data, mapper } = &mut self.cart;
+                match mapper.cpu_write_apu_reg(data, addr, value) {
+                    Some(filtered) => value = filtered,
+                    None => forwarded = false,
+                }
+            }
+            if forwarded {
+                if addr == 0x4014 {
+                    // The CPU consumes this right after the write and starts
+                    // the DMA, where the bus advances the PPU/APU
+                    // `Cpu.StartOamDma`.
+                    self.oam_dma_request = Some(value);
+                } else if addr == 0x4016 {
+                    self.input.write_strobe(value);
+                    // VS System DIP latch (mapper 99) observes the strobe write
+                    self.cart.mapper.cpu_write_4016(&mut self.cart.data, value);
+                } else {
+                    self.apu.write_register(addr, value);
+                }
+            }
+        } else if addr < 0x6000 {
+            if addr == 0x4034 && self.vt_dma_control.is_some() {
+                self.vt_dma_control = Some(value);
+            } else if !self.apu.write_extended_register(addr, value)
+                && !self.write_vt(addr, value, &ctx)
+            {
+                self.cart.cpu_write_exp(addr, value, &ctx);
+            }
+        } else if addr < 0x8000 {
+            if self.cart.mapper.wram_enabled() {
+                self.cart.data.wram[(addr & 0x1FFF) as usize] = value;
+            }
+            self.cart.cpu_write_wram(addr, value, &ctx);
+        } else if self.game_genie.as_ref().map(|g| g.booting()) == Some(true) {
+            if let Some(gg) = self.game_genie.as_mut() {
+                gg.write(addr, value);
+            }
+        } else if !self.write_vt(addr, value, &ctx) {
+            self.cart.cpu_write(addr, value, &ctx);
+        }
+        if self.mapper_bus_engine {
+            self.run_mapper_bus_engine(cpu_cycle);
+        }
+    }
+
+    /// DMA bus read.
+    pub fn dma_fetch(&mut self, addr: u16, cpu_cycle: i64) -> u8 {
+        self.data_pins_not_floating = false;
+        let ctx = self.cpu_ctx(cpu_cycle);
+        let mut v;
+        if addr >= 0x8000 || (addr >= 0x6000 && self.vt369_rom_window()) {
+            v = self.read_prg(addr, &ctx);
+            self.data_pins_not_floating = true;
+        } else if addr < 0x2000 {
+            v = self
+                .read_vt369(addr)
+                .unwrap_or(self.ram[(addr & self.ram_mask) as usize]);
+            self.data_pins_not_floating = true;
+        } else if addr < 0x4000 {
+            v = if let Some(value) = self.read_vt369(addr) {
+                value
+            } else {
+                self.read_ppu_register(addr, &ctx)
+            };
+            self.data_pins_not_floating = true;
+        } else if addr >= 0x4020 {
+            v = if addr < 0x6000 {
+                self.read_expansion(addr, &ctx)
+            } else if self.cart.mapper.wram_enabled() {
+                self.cart.data.wram[(addr & 0x1FFF) as usize]
+            } else {
+                self.cart.cpu_read_wram(addr, &ctx)
+            };
+        } else {
+            v = self.open_bus; // $4000-$401F main path: open bus
+        }
+
+        if (0x4000..=0x401F).contains(&self.cpu_address_bus) {
+            let reg = addr & 0x1F;
+            if reg == 0x15 {
+                // DMA read of $4015: bit 5 comes from the EXTERNAL bus; the
+                // frame-IRQ clear side effect still fires.
+                let status = self.apu.read_status_dma(v);
+                self.open_bus = v;
+                return status;
+            }
+            if reg == 0x16 || reg == 0x17 {
+                let ctrl = self.input.dma_read_pad((reg - 0x16) as usize, v);
+                if self.oam_dma_active && self.data_pins_not_floating {
+                    self.open_bus = v;
+                    return v; // controller bits are not visible over a driven bus
+                }
+                v = ctrl;
+            }
+        }
+
+        self.open_bus = v;
+        v
+    }
+
+    /// Side-effect-free read used by the tracer and debugger.
+    pub fn peek(&self, addr: u16) -> u8 {
+        if let Some(value) = self.read_vt369(addr) {
+            return value;
+        }
+        if addr < 0x2000 {
+            return self.ram[(addr & self.ram_mask) as usize];
+        }
+        if addr < 0x4020 {
+            return if addr == 0x4014 {
+                self.apu.read_vt32_register(addr).unwrap_or(0xFF)
+            } else {
+                0xFF
+            };
+        }
+        if addr < 0x6000 {
+            return if self.vt_regs.is_some() {
+                self.apu
+                    .read_vt32_register(addr)
+                    .unwrap_or_else(|| self.cart.peek_cpu(addr, &self.cpu_ctx(0)))
+            } else {
+                self.open_bus
+            };
+        }
+        if addr < 0x8000 {
+            return if self.cart.mapper.wram_enabled() {
+                self.cart.data.wram[(addr & 0x1FFF) as usize]
+            } else {
+                self.open_bus
+            };
+        }
+        let ctx = self.cpu_ctx(0);
+        self.cart.peek_cpu(addr, &ctx)
+    }
+
+    /// Drives the external data bus (DMA `$2004` write cycle).
+    pub fn dma_drive_bus(&mut self, value: u8) {
+        self.open_bus = value;
+    }
+
+    /// Advances the PPU by one dot (magic: the mapper sees the new bus state).
+    pub fn tick_ppu(&mut self) {
+        self.tick_ppu_dots::<1>();
+    }
+
+    #[inline]
+    pub(crate) fn tick_ppu_dots<const DOTS: usize>(&mut self) {
+        if let Some(regs) = self.vt_regs.as_deref() {
+            for _ in 0..DOTS {
+                self.ppu
+                    .tick_vt(&mut self.cart, self.game_genie.as_ref(), regs);
+            }
+        } else if self.mapper_observes_ppu_bus {
+            for _ in 0..DOTS {
+                self.ppu.tick(&mut self.cart, self.game_genie.as_ref());
+            }
+        } else {
+            for _ in 0..DOTS {
+                self.ppu
+                    .tick_without_mapper_observer(&mut self.cart, self.game_genie.as_ref());
+            }
+        }
+    }
+
+    fn vt369_rom_window(&self) -> bool {
+        self.is_vt369() && self.vt_regs.as_ref().unwrap().reg4100[0x1C] & 0x40 != 0
+    }
+
+    pub(crate) fn oam_dma_write_vt(&mut self, reg: u8, value: u8) {
+        if self.is_vt369() {
+            self.ppu.vt369_write_register(
+                0x2000 | u16::from(reg),
+                value,
+                &mut self.cart,
+                self.game_genie.as_ref(),
+                self.vt_regs.as_deref().unwrap(),
+            );
+        } else {
+            self.ppu
+                .dma_write_vt(reg, value, &mut self.cart, self.game_genie.as_ref());
+        }
+    }
+
+    /// Advances the APU by one CPU cycle.
+    #[inline]
+    pub fn tick_apu(&mut self) {
+        if self.is_vt369() {
+            self.tick_vt369_apu();
+            return;
+        }
+        self.tick_base_apu();
+    }
+
+    #[inline]
+    pub(crate) fn tick_base_apu(&mut self) {
+        let machine = self.machine;
+        self.apu.tick(&mut self.input, &mut self.cart, machine);
+    }
+
+    /// Per-CPU-cycle mapper tick (IRQ timers).
+    pub fn tick_cart(&mut self) {
+        if self.game_genie.as_ref().map(|g| g.booting()) == Some(true) {
+            return;
+        }
+        if self.cart.mapper.wants_cpu_tick() {
+            let ctx = self.cpu_ctx(0);
+            self.cart.mapper.cpu_tick(&mut self.cart.data, &ctx);
+        }
+        if self.mapper_bus_engine {
+            if let Some(level) = self.cart.mapper.take_pcm_sample() {
+                self.apu.write_register(0x4011, level);
+            }
+        }
+    }
+
+    /// Debug nametable read.
+    pub fn peek_nametable(&self, addr: u16) -> u8 {
+        self.ppu
+            .peek_nametable(&self.cart, self.game_genie.as_ref(), addr)
+    }
+
+    pub(crate) fn save_vt_state(&self, w: &mut StateWriter) {
+        w.write_u16(self.cpu_address_bus);
+        w.write_bool(self.data_pins_not_floating);
+        w.write_bool(self.oam_dma_request.is_some());
+        w.write_u8(self.oam_dma_request.unwrap_or(0));
+        if let Some(regs) = self.vt_regs.as_deref() {
+            w.write_u8(self.vt_dma_control.unwrap_or(0));
+            w.write_bool(self.mapper_opcode_hook);
+            w.write_bytes(&regs.gpio_inputs);
+        }
+    }
+
+    pub(crate) fn load_vt_state(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
+        self.cpu_address_bus = r.read_u16()?;
+        self.data_pins_not_floating = r.read_bool()?;
+        let pending = r.read_bool()?;
+        self.oam_dma_request = pending.then_some(r.read_u8()?);
+        if let Some(regs) = self.vt_regs.as_deref_mut() {
+            let control = r.read_u8()?;
+            self.vt_dma_control = self.vt_dma_control.map(|_| control);
+            self.mapper_opcode_hook = r.read_bool()?;
+            r.read_into(&mut regs.gpio_inputs)?;
+        }
+        Ok(())
+    }
+
+    /// Serializes the bus fields in canonical save-state order (without CPU).
+    pub(crate) fn save_state_prefix(&self, w: &mut StateWriter) {
+        w.write_bytes(&self.ram[..0x800]);
+        w.write_u8(self.open_bus);
+        w.write_u8(self.oam_dma_page);
+        w.write_bool(self.oam_dma_pending);
+        w.write_bool(self.dmc_dma_requested);
+        w.write_u8(self.internal_bus);
+        w.write_bool(self.input.controller_strobing);
+        w.write_bool(self.input.controller_strobed);
+    }
+
+    /// Restores the fields written by [`Bus::save_state_prefix`].
+    pub(crate) fn load_state_prefix(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
+        r.read_into(&mut self.ram[..0x800])?;
+        self.open_bus = r.read_u8()?;
+        self.oam_dma_page = r.read_u8()?;
+        self.oam_dma_pending = r.read_bool()?;
+        self.dmc_dma_requested = r.read_bool()?;
+        self.internal_bus = r.read_u8()?;
+        self.input.controller_strobing = r.read_bool()?;
+        self.input.controller_strobed = r.read_bool()?;
+        Ok(())
+    }
+}

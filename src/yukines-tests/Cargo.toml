@@ -1,0 +1,18 @@
+[package]
+name = "yukines-tests"
+description = "Test suite for yukines-core, yukines-bridge, yukines-libretro, and yukines-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+yukines-core = { path = "../yukines-core" }
+yukines-bridge = { path = "../yukines-bridge" }
+yukines-libretro = { path = "../yukines-libretro" }
+
+[dev-dependencies]
+zip = { workspace = true }
+yukines-desktop = { path = "../yukines-desktop" }
+sevenz-rust2 = { version = "0.20.2", default-features = false, features = ["compress"] }

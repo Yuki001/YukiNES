@@ -1,0 +1,202 @@
+use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+use yukines_bridge::tools::Palette;
+use yukines_bridge::{BootConfig, LiveConfig};
+use yukines_desktop::app_session::AppSession;
+use yukines_desktop::ui::header_dialog::HeaderState;
+use yukines_desktop::wav_writer::{AudioFormat, WavWriter};
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("yukines-desktop-{}-{nonce}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn nes_image() -> Vec<u8> {
+    let mut image = vec![0; 16 + 16384];
+    image[..16].copy_from_slice(b"NES\x1a\x01\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    image[16..19].copy_from_slice(&[0x4c, 0x00, 0x80]);
+    image[16 + 0x3ffc..16 + 0x3ffe].copy_from_slice(&[0, 0x80]);
+    image
+}
+
+#[test]
+fn patch_uses_cached_zip_payload_and_preserves_sidecar_identity() {
+    let dir = TempDir::new();
+    let path = dir.0.join("original.zip");
+    let first = dir.0.join("first.ips");
+    let second = dir.0.join("second.ips");
+    let empty = dir.0.join("empty.ips");
+    let bad = dir.0.join("bad.ips");
+    fs::write(&first, b"PATCH\x00\x00\x20\x00\x01\xa5EOF").unwrap();
+    fs::write(&second, b"PATCH\x00\x00\x21\x00\x01\x5aEOF").unwrap();
+    fs::write(&empty, b"PATCHEOF").unwrap();
+    fs::write(&bad, b"PATCH").unwrap();
+    let image = nes_image();
+    let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    zip.add_directory("directory.nes/", options).unwrap();
+    zip.start_file("empty.nes", options).unwrap();
+    zip.start_file("README.txt", options).unwrap();
+    zip.write_all(b"README").unwrap();
+    zip.start_file("inside/Z.NES", options).unwrap();
+    zip.write_all(&image).unwrap();
+    zip.start_file("A.nes", options).unwrap();
+    zip.write_all(b"later ROM entry").unwrap();
+    zip.finish().unwrap();
+
+    let mut session = AppSession::new();
+    session
+        .open(
+            path.clone(),
+            &BootConfig::default(),
+            LiveConfig::default(),
+            Palette::default(),
+            false,
+        )
+        .unwrap();
+    assert_eq!(session.raw_bytes(), image);
+    assert!(session.media.archived);
+    let original = session.host.cart_info().unwrap().rom_crc32;
+    let rom_path = session.host.rom_path().unwrap().to_owned();
+    session.host.direct_save_ram_mut().unwrap()[17] = 42;
+    session.host.step_frame().unwrap();
+    session.state(None, 3, true).unwrap();
+    assert!(dir.0.join("original.zip.slot3.state").is_file());
+
+    // No additional read of the original archive is needed to apply a patch.
+    fs::remove_file(&path).unwrap();
+    session.patch(&first).unwrap();
+    let first_crc = session.host.cart_info().unwrap().rom_crc32;
+    assert_ne!(first_crc, original);
+    assert!(session.media.patched);
+    assert_eq!(session.host.direct_save_ram().unwrap()[17], 42);
+    assert!(dir.0.join("original.sav").is_file());
+    assert!(session.patch(&bad).is_err());
+    assert_eq!(session.host.cart_info().unwrap().rom_crc32, first_crc);
+
+    session.patch(&second).unwrap();
+    let second_crc = session.host.cart_info().unwrap().rom_crc32;
+    assert_ne!(second_crc, first_crc);
+    assert_ne!(second_crc, original);
+    session.patch(&empty).unwrap();
+    assert_eq!(session.host.cart_info().unwrap().rom_crc32, original);
+    assert_eq!(session.host.rom_path(), Some(rom_path.as_str()));
+    session.state(None, 3, false).unwrap();
+    session.unload();
+    assert!(!session.host.is_loaded());
+    assert!(session.media.path.is_none());
+}
+
+#[test]
+fn seven_zip_loads_first_rom_from_solid_and_non_solid_archives() {
+    let dir = TempDir::new();
+    let image = nes_image();
+    let entries = [
+        ("README.txt", &b"README"[..]),
+        ("nested/Z.NES", image.as_slice()),
+        ("A.nes", &b"later ROM entry"[..]),
+    ];
+    for solid in [true, false] {
+        let path = dir.0.join(format!("game-{solid}.7Z"));
+        let mut archive = ArchiveWriter::new(File::create(&path).unwrap()).unwrap();
+        archive
+            .push_archive_entry(ArchiveEntry::new_directory("directory.nes"), None::<&[u8]>)
+            .unwrap();
+        archive
+            .push_archive_entry(ArchiveEntry::new_file("empty.nes"), None::<&[u8]>)
+            .unwrap();
+        if solid {
+            archive
+                .push_archive_entries(
+                    entries
+                        .iter()
+                        .map(|(name, _)| ArchiveEntry::new_file(name))
+                        .collect(),
+                    entries
+                        .iter()
+                        .map(|(_, data)| SourceReader::new(*data))
+                        .collect(),
+                )
+                .unwrap();
+        } else {
+            for (name, data) in entries {
+                archive
+                    .push_archive_entry(ArchiveEntry::new_file(name), Some(data))
+                    .unwrap();
+            }
+        }
+        archive.finish().unwrap();
+
+        let mut session = AppSession::new();
+        session
+            .open(
+                path.clone(),
+                &BootConfig::default(),
+                LiveConfig::default(),
+                Palette::default(),
+                false,
+            )
+            .unwrap();
+        assert_eq!(session.raw_bytes(), image);
+        assert_eq!(session.media.path.as_ref(), Some(&path));
+        assert!(session.media.archived);
+        let mut header = HeaderState::open(&path, image.clone(), session.media.archived).unwrap();
+        assert!(header.read_only);
+        assert!(header.write_back().is_err());
+    }
+}
+
+#[test]
+fn wav_disk_writer_keeps_pcm_rate_alignment_and_data_length() {
+    let dir = TempDir::new();
+    for (rate, stereo) in [(22050, false), (48000, true)] {
+        let path = dir.0.join(format!("audio-{rate}.wav"));
+        let format = AudioFormat::new(rate, stereo);
+        let wav = WavWriter::start(&path, format).unwrap();
+        let samples: Vec<i16> = (0..6 * i16::try_from(format.channels).unwrap())
+            .map(|n| n * -3)
+            .collect();
+        wav.append(&samples).unwrap();
+        wav.append(&samples).unwrap();
+        wav.finish().unwrap();
+        let bytes = fs::read(path).unwrap();
+        let u16_at = |i| u16::from_le_bytes(bytes[i..i + 2].try_into().unwrap());
+        let u32_at = |i| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+        assert_eq!(&bytes[..4], b"RIFF");
+        assert_eq!(u32_at(4), (bytes.len() - 8) as u32);
+        assert_eq!(&bytes[8..12], b"WAVE");
+        assert_eq!(u16_at(20), 1);
+        assert_eq!(u16_at(22), format.channels);
+        assert_eq!(u32_at(24), format.rate);
+        assert_eq!(u32_at(28), format.rate * u32::from(format.channels) * 2);
+        assert_eq!(u16_at(32), format.channels * 2);
+        assert_eq!(u16_at(34), 16);
+        assert_eq!(&bytes[36..40], b"data");
+        assert_eq!(u32_at(40), format.frames_to_bytes(12) as u32);
+        let expected: Vec<_> = samples
+            .iter()
+            .chain(&samples)
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
+        assert_eq!(&bytes[44..], expected);
+    }
+}

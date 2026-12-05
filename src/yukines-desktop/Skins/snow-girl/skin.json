@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "yukines.snow-girl",
+  "name": "Snow Girl",
+  "image": "skin.png",
+  "designSize": { "width": 1536, "height": 1000 },
+  "viewport": { "x": 500, "y": 130, "width": 712, "height": 534, "opacity": 1.0, "fit": "aspect" },
+  "aspectRatio": 2,
+  "menuButton": { "x": 1250, "y": 413, "width": 85, "height": 89 },
+  "scale": { "default": 0.8, "min": 0.35, "max": 1.5 },
+  "defaultShader": "crt",
+  "dragRegions": [
+    { "x": 22, "y": 228, "width": 454, "height": 727 },
+    { "x": 430, "y": 53, "width": 839, "height": 62 },
+    { "x": 535, "y": 677, "width": 700, "height": 68 },
+    { "x": 1150, "y": 807, "width": 350, "height": 159 }
+  ]
+}

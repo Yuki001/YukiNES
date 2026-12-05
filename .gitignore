@@ -1,0 +1,25 @@
+## Rust workspace build artifacts
+src/target/
+
+## Distribution output
+dist/
+
+## Runtime save data produced by the emulator
+*.sav
+*.state
+## ...except the persistence test fixtures
+!src/yukines-tests/fixtures/*.sav
+!src/yukines-tests/fixtures/*.state
+
+## Screenshots / dumps produced by DebugRunner
+*.bmp
+
+## Editor / OS junk
+.vs/
+.idea/
+.vscode/
+*.tmp
+Thumbs.db
+Desktop.ini
+__pycache__/
+*.pyc

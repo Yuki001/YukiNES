@@ -1,0 +1,449 @@
+//! `Mapper` trait, dispatch contexts and modular board implementations.
+//!
+//! Rust has no class inheritance, so shared hardware chips become explicit
+//! building blocks under [`common`], tightly-coupled multi-ID chip families
+//! live under [`families`], UNIF-only boards live under [`unif`], and
+//! individual mappers live in one file per board under `m000_099`..`m500_640`.
+//! Mappers never hold a reference to `Bus`/`Cartridge`: everything they need
+//! arrives as `&CartData` plus a small `Copy` context value.
+
+pub mod common;
+pub mod families;
+pub mod m000_099;
+pub mod m100_199;
+pub mod m200_255;
+pub mod m256_399;
+pub mod m400_499;
+pub mod m500_640;
+pub mod registry;
+pub mod unif;
+
+use crate::audio::AudioChannel;
+use crate::machine::Machine;
+use crate::rom::CartData;
+use crate::savestate::{StateReader, StateWriter};
+use crate::vt::{VtChrAccess, VtRegFile};
+use crate::EmuError;
+
+/// Read-only bus snapshot handed to mappers on CPU-bus accesses.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CpuBusCtx {
+    /// Current external data bus value (open bus).
+    pub open_bus: u8,
+    /// Region/timing mode of the running machine.
+    pub machine: Machine,
+    /// CPU cycle counter (`Cpu6502::cycle`).
+    pub cpu_cycle: i64,
+    /// VS System coin pulse state.
+    pub vs_coin: bool,
+}
+
+/// Read-only PPU snapshot handed to mappers on PPU-bus accesses.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PpuBusCtx {
+    /// Current scanline (`-1` on the pre-render line).
+    pub scanline: i32,
+    /// Current dot within the scanline.
+    pub dot: i32,
+    /// Background/sprite rendering enabled (`$2001` mask bits).
+    pub render_enabled: bool,
+    /// True on the pre-render scanline.
+    pub is_pre_render_line: bool,
+    /// True while the PPU is fetching background nametable/attribute/pattern data.
+    pub bg_fetch: bool,
+    /// True while the PPU is fetching sprite pattern data (MMC5 page select).
+    pub sprite_fetch: bool,
+    /// True while fetching 8x16 sprite patterns (MMC5 page select).
+    pub sprite_16: bool,
+    /// Source of a VT CHR access.
+    pub vt_access: VtChrAccess,
+    /// Three-bit extended video address (EVA), from 0 to 7.
+    pub vt_eva: u8,
+    /// Selects the high 4bpp bitplanes.
+    pub vt_plane_hi: bool,
+    /// 16-bit video data bus enabled.
+    pub vt_v16b_en: bool,
+}
+
+impl PpuBusCtx {
+    /// One HBlank clock per visible rendered scanline for boards modeled with
+    /// Per-scanline HBlank IRQ hook. A12-driven boards use the PPU address bus.
+    #[inline]
+    pub(crate) fn rendered_hblank(&self) -> bool {
+        self.dot == 260 && self.render_enabled && (0..240).contains(&self.scanline)
+    }
+}
+
+/// Cartridge board behaviour.
+///
+/// Capability flags describing optional mapper bus hooks
+/// `MapperHasExpReads` reflection probe (`Bus.cs:86`); a mapper that decodes
+/// `$4020-$5FFF` reads must return `true` from [`Mapper::has_exp_reads`].
+pub trait Mapper: Send {
+    /// False for boards whose PPU bus clock callback is always a no-op.
+    /// The bus may cache this property for the lifetime of the cartridge.
+    fn observes_ppu_bus(&self) -> bool {
+        true
+    }
+
+    // ---- capability flags ----
+    /// True when the board decodes `$4020-$5FFF` reads itself.
+    fn has_exp_reads(&self) -> bool {
+        false
+    }
+    /// Current IRQ line state.
+    fn irq_line(&self) -> bool {
+        false
+    }
+    /// True when the board needs a per-CPU-cycle tick.
+    fn wants_cpu_tick(&self) -> bool {
+        false
+    }
+    /// True when the board has expansion audio clocked once per CPU cycle.
+    fn wants_audio_clock(&self) -> bool {
+        false
+    }
+    /// True when the board's expansion audio needs APU frame-sequencer hooks.
+    fn wants_audio_frame_clock(&self) -> bool {
+        false
+    }
+    /// When false, `$6000-$7FFF` accesses bypass WRAM and hit the mapper.
+    fn wram_enabled(&self) -> bool {
+        true
+    }
+    /// True when the board provides its own nametable storage/mirroring.
+    fn handles_nametables(&self) -> bool {
+        false
+    }
+    /// True when the board replaces the CPU `$0800-$0FFF` RAM mirror.
+    fn handles_cpu_ram_window(&self) -> bool {
+        false
+    }
+    /// True when the board replaces the whole CPU `$0800-$1FFF` RAM area
+    /// (FamicomBox `SSS-NROM-256`, whose `$0800/$1000/$1800` windows are three
+    /// separate 2 KiB WRAM banks).
+    fn handles_cpu_ram_window_2k(&self) -> bool {
+        false
+    }
+    /// PEC-586 `PEC586Hack`: background pattern fetches ignore `$2000` bit 4 and
+    /// take both bitplanes from the byte selected by the nametable address.
+    fn pec586_bg_fetch(&self) -> bool {
+        false
+    }
+    /// Host keyboard input for the `Transformer` cassette/teletype adapter.
+    fn set_keyboard_key(&mut self, _key: u8, _pressed: bool) {}
+    /// True when the board decodes `$2010-$201F` itself (OneBus SoC boards).
+    /// Non-OneBus mappers keep the standard `$2000-$3FFF` mirroring.
+    fn handles_ppu_regs(&self) -> bool {
+        false
+    }
+    /// True when the board wraps the `$4000-$401F` APU/IO registers.
+    fn handles_apu_regs(&self) -> bool {
+        false
+    }
+    /// True when the board rewrites CPU **opcode fetches** only.
+    ///
+    /// The hook is invoked after the fetch cycle for the instruction opcode
+    /// and never for operand or data reads (OneBus opcode scrambling).
+    fn has_opcode_fetch_hook(&self) -> bool {
+        false
+    }
+    /// True when the board drives its own bus DMA engine
+    /// ([`Mapper::take_dma_request`] / [`Mapper::take_pcm_sample`]).
+    fn has_bus_engine(&self) -> bool {
+        false
+    }
+    /// Entry point used by copier/backup-unit bootstrap firmware on a hard reset.
+    fn hard_reset_pc(&self, _cart: &CartData) -> Option<u16> {
+        None
+    }
+    /// Selects the alternate MMC6/MMC3-rev-A IRQ revision (MMC3 boards only).
+    fn set_mmc6_mode(&mut self, _on: bool) {}
+    /// Inserts an FDS side (FDS boards only).
+    fn insert_fds_disk(&mut self, _side: i32) -> Result<(), EmuError> {
+        Err(EmuError::invalid_rom("Not an FDS image."))
+    }
+    /// Ejects the FDS disk (FDS boards only).
+    fn eject_fds_disk(&mut self) {}
+    /// Number of FDS sides (FDS boards only).
+    fn side_count(&self) -> usize {
+        0
+    }
+    /// `(current, pending)` FDS side indices.
+    fn fds_side_state(&self) -> (i32, i32) {
+        (-1, -1)
+    }
+    /// Current FDS write-protect switch state.
+    fn fds_write_protected(&self) -> bool {
+        false
+    }
+    /// Sets the FDS write-protect switch.
+    fn set_fds_write_protected(&mut self, _value: bool) {}
+    /// Changes the FDS side after an observable ejection delay.
+    fn change_fds_disk(&mut self, _side: i32) -> Result<(), EmuError> {
+        Err(EmuError::invalid_rom("Not an FDS image."))
+    }
+    /// Sets the machine mode a board may need for timing (FDS disk change).
+    fn set_machine_hint(&mut self, _machine: Machine) {}
+    /// Restores the FDS bank window from the header (NSF playback only).
+    fn reset_nsf_fds_memory(&mut self) {}
+    /// Mounts or ejects a Study Box cassette (mapper 186 only).
+    fn insert_study_box_tape(&mut self, _tape: Option<crate::media::studybox::StudyBoxTape>) {}
+    /// Currently mounted Study Box cassette, when any.
+    fn study_box_tape(&self) -> Option<&crate::media::studybox::StudyBoxTape> {
+        None
+    }
+    /// Live NSF data image, for tools that patch the music image in place.
+    fn nsf_rom_mut(&mut self) -> Option<&mut Vec<u8>> {
+        None
+    }
+
+    // ---- lifecycle ----
+    fn power_on(&mut self, _cart: &mut CartData) {}
+    fn reset(&mut self, _cart: &mut CartData) {}
+
+    /// Initializes shared OneBus registers after a board power-on or reset.
+    fn reset_vt(&mut self, _cart: &mut CartData, _regs: &mut VtRegFile, _hard: bool) {}
+
+    /// Rebuilds board state derived from the shared OneBus registers.
+    fn sync_vt(&mut self, _cart: &mut CartData, _regs: &mut VtRegFile) {}
+
+    fn save_vt_state(&self, _w: &mut StateWriter) {}
+
+    fn load_vt_state(&mut self, _r: &mut StateReader<'_>) -> Result<(), EmuError> {
+        Ok(())
+    }
+
+    fn save_vt369_state(&self, _w: &mut StateWriter) {}
+
+    fn load_vt369_state(&mut self, _r: &mut StateReader<'_>) -> Result<(), EmuError> {
+        Ok(())
+    }
+
+    /// CPU RAM bytes the board overwrites when the reset button is pressed
+    /// .
+    fn reset_cpu_ram_pokes(&self) -> &'static [u16] {
+        &[]
+    }
+
+    /// Host DIP-switch write (multicart menu boards). Returns false when the
+    /// board has no accessible DIP field.
+    fn set_dip_switch(&mut self, _cart: &mut CartData, _value: u8) -> bool {
+        false
+    }
+
+    /// Clears a latched external IRQ line when the reset button is pressed
+    /// (board counters and enable bits survive the reset).
+    fn clear_irq_line(&mut self) {}
+
+    /// Installs an iNES trainer into the board's CPU RAM window. Most boards
+    /// expose ordinary PRG RAM at `$7000-$71FF`.
+    fn load_trainer(&mut self, cart: &mut CartData, trainer: &[u8]) {
+        let len = trainer.len().min(512);
+        if cart.wram.len() >= 0x1000 + len {
+            cart.wram[0x1000..0x1000 + len].copy_from_slice(&trainer[..len]);
+        }
+    }
+
+    // ---- CPU bus ----
+    fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8;
+    fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8;
+    fn cpu_write(&mut self, cart: &mut CartData, addr: u16, val: u8, ctx: &CpuBusCtx);
+    /// Reads through the VT register or PRG window with the full CPU address.
+    fn cpu_read_vt(
+        &mut self,
+        cart: &CartData,
+        addr: u16,
+        ctx: &CpuBusCtx,
+        regs: &VtRegFile,
+    ) -> u8 {
+        match addr {
+            0x2010..=0x20FF => regs.reg2000[usize::from(addr & 0xFF)],
+            0x4020..=0x5FFF if self.has_exp_reads() => self.cpu_read_exp(cart, addr, ctx),
+            0x8000..=0xFFFF => self.cpu_read(cart, addr, ctx),
+            _ => ctx.open_bus,
+        }
+    }
+
+    /// Observes a VT register or PRG write and may update the shared registers.
+    fn cpu_write_vt(
+        &mut self,
+        cart: &mut CartData,
+        addr: u16,
+        val: u8,
+        ctx: &CpuBusCtx,
+        regs: &mut VtRegFile,
+    ) {
+        match addr {
+            0x2010..=0x20FF => regs.reg2000[usize::from(addr & 0xFF)] = val,
+            0x4100..=0x41FF => regs.reg4100[usize::from(addr & 0xFF)] = val,
+            _ => {}
+        }
+        match addr {
+            0x2010..=0x201F if self.handles_ppu_regs() => {
+                self.cpu_write_ppu_reg(cart, addr, val, ctx);
+            }
+            0x4020..=0x5FFF => self.cpu_write_exp(cart, addr, val, ctx),
+            0x8000..=0xFFFF => self.cpu_write(cart, addr, val, ctx),
+            _ => {}
+        }
+    }
+    /// Expansion-area (`$4020-$5FFF`) read; default is open bus.
+    fn cpu_read_exp(&mut self, _cart: &CartData, _addr: u16, ctx: &CpuBusCtx) -> u8 {
+        ctx.open_bus
+    }
+    fn cpu_write_exp(&mut self, _cart: &mut CartData, _addr: u16, _val: u8, _ctx: &CpuBusCtx) {}
+    /// Read of `$6000-$7FFF` while [`Mapper::wram_enabled`] is false.
+    fn cpu_read_wram(&mut self, _cart: &CartData, _addr: u16, ctx: &CpuBusCtx) -> u8 {
+        ctx.open_bus
+    }
+    fn cpu_write_wram(&mut self, _cart: &mut CartData, _addr: u16, _val: u8, _ctx: &CpuBusCtx) {}
+    /// True when the board samples CPU RAM on a bus read (mapper 292).
+    fn wants_cpu_ram(&self) -> bool {
+        false
+    }
+
+    /// CPU RAM snapshot for boards that latch data from the bus.
+    fn set_cpu_ram(&mut self, _ram: &[u8]) {}
+
+    /// Board-private `$0800-$0FFF` window (mapper 99 and friends).
+    fn cpu_read_ram_window(&mut self, _cart: &CartData, _addr: u16) -> u8 {
+        0xFF
+    }
+    fn cpu_write_ram_window(&mut self, _cart: &mut CartData, _addr: u16, _val: u8) {}
+    /// True when the board replaces the `$4016`/`$4017` controller read path.
+    /// Mapper 476 remaps the player-1 buttons into different readback bits.
+    fn remaps_controller_ports(&self) -> bool {
+        false
+    }
+    /// Board-specific `$4016`/`$4017` read; `pad1` is the live player-1 button
+    /// mask (bit 0 = A ... bit 7 = Right). Only called when
+    /// [`Mapper::remaps_controller_ports`] is true.
+    fn cpu_read_controller(&mut self, _addr: u16, _pad1: u8) -> Option<u8> {
+        None
+    }
+    /// CPU RAM bytes the board installs at power-on (copier trainers that load
+    /// into `$0000-$07FF`). Applied once by `Bus::new`.
+    fn power_on_ram_pokes(&mut self) -> &[(u16, u8)] {
+        &[]
+    }
+    /// Hook for `$4016` writes (VS System DIP latch).
+    fn cpu_write_4016(&mut self, _cart: &mut CartData, _val: u8) {}
+    /// Board view of a `$4000-$401F` write.
+    ///
+    /// Returns the value the stock APU/IO handler must see, or `None` when the
+    /// board consumed the write and the stock handler must be skipped.
+    fn cpu_write_apu_reg(
+        &mut self,
+        _cart: &mut CartData,
+        _addr: u16,
+        val: u8,
+    ) -> Option<u8> {
+        Some(val)
+    }
+    /// Board post-processing of a `$4000-$401F` read result.
+    fn cpu_read_apu_reg(&mut self, _cart: &CartData, _addr: u16, val: u8) -> u8 {
+        val
+    }
+    /// Board view of a `$2010-$201F` write (`$2000-$2007` never reaches it).
+    fn cpu_write_ppu_reg(
+        &mut self,
+        _cart: &mut CartData,
+        _addr: u16,
+        _val: u8,
+        _ctx: &CpuBusCtx,
+    ) {
+    }
+    /// Transform applied to a fetched instruction opcode.
+    fn decrypt_opcode(&mut self, opcode: u8) -> u8 {
+        opcode
+    }
+    /// Next `(base, count, ppu register)` byte-move the bus must perform.
+    fn take_dma_request(&mut self) -> Option<(u16, u16, u8)> {
+        None
+    }
+    /// Next PCM sample the bus must latch into the APU `$4011` register.
+    fn take_pcm_sample(&mut self) -> Option<u8> {
+        None
+    }
+    /// Notifies boards whose IRQ counter clocks on CPU writes.
+    fn cpu_write_clock(&mut self) {}
+    /// Called once per CPU cycle when [`Mapper::wants_cpu_tick`] is true.
+    fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {}
+
+    // ---- PPU bus ----
+    fn ppu_read(&mut self, cart: &CartData, addr: u16, ctx: &PpuBusCtx) -> u8;
+    /// Reads a pattern byte with the shared VT registers and extended CHR context.
+    fn ppu_read_vt(
+        &mut self,
+        cart: &CartData,
+        addr: u16,
+        ctx: &PpuBusCtx,
+        _regs: &VtRegFile,
+    ) -> u8 {
+        self.ppu_read(cart, addr, ctx)
+    }
+    fn ppu_write(&mut self, cart: &mut CartData, addr: u16, val: u8, ctx: &PpuBusCtx);
+    fn ppu_clock(&mut self, _cart: &mut CartData, _addr_bus: u16, _ctx: &PpuBusCtx) {}
+
+    fn ppu_clock_vt(
+        &mut self,
+        cart: &mut CartData,
+        addr_bus: u16,
+        ctx: &PpuBusCtx,
+        _regs: &VtRegFile,
+    ) {
+        self.ppu_clock(cart, addr_bus, ctx);
+    }
+    /// Nametable read through the board's mapping (`$2000-$3EFF`).
+    fn read_nt(&mut self, cart: &CartData, addr: u16, ctx: &PpuBusCtx) -> u8 {
+        self.peek_nt(cart, addr, ctx)
+    }
+    /// Side-effect-free nametable read for debugging.
+    fn peek_nt(&self, _cart: &CartData, _addr: u16, _ctx: &PpuBusCtx) -> u8 {
+        0
+    }
+    fn write_nt(&mut self, _cart: &mut CartData, _addr: u16, _val: u8) {}
+
+    // ---- expansion audio ----
+    /// Clocked once per CPU cycle when [`Mapper::wants_audio_clock`] is true.
+    fn audio_clock(&mut self, _machine: Machine) {}
+    /// APU quarter-frame hook (envelopes).
+    fn audio_quarter_frame(&mut self) {}
+    /// APU half-frame hook (length counters).
+    fn audio_half_frame(&mut self) {}
+    /// Current expansion-audio level added to the APU mix.
+    fn expansion_audio_level(&self, _cart: &CartData) -> f32 {
+        0.0
+    }
+    /// Mixer channel used by this board's expansion audio.
+    fn expansion_audio_channel(&self) -> AudioChannel {
+        AudioChannel::Count
+    }
+    /// Applies the user mixer gain after the board's fixed hardware calibration.
+    fn mix_expansion_audio(&self, cart: &CartData, gains: &[f32]) -> f32 {
+        let ch = self.expansion_audio_channel().index();
+        if ch < gains.len() {
+            self.expansion_audio_level(cart) * gains[ch]
+        } else {
+            0.0
+        }
+    }
+
+    // ---- persistence ----
+    /// Mapper-private battery regions appended to the `.sav` file after WRAM.
+    fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
+    /// Restores the mapper-private battery regions.
+    fn set_battery_blocks(&mut self, _blocks: &[Vec<u8>]) {}
+    fn save_state(&self, _w: &mut StateWriter) {}
+    fn load_state(
+        &mut self,
+        _cart: &mut CartData,
+        _r: &mut StateReader<'_>,
+        _version: i32,
+    ) -> Result<(), EmuError> {
+        Ok(())
+    }
+}

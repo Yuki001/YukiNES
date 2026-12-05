@@ -1,0 +1,291 @@
+use crate::config::{atomic_write, Config};
+use sevenz_rust2::{Archive, BlockDecoder, Password};
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, BufRead, BufReader, Read, Seek};
+use std::path::{Path, PathBuf};
+use yukines_bridge::tools::{self, CheatFile, Palette};
+use yukines_bridge::{BootConfig, FdsStatus, HostSession, LiveConfig, MediaKind};
+
+pub const MEDIA_FILTER: &str = "*.nes;*.unf;*.unif;*.fds;*.nsf;*.nsfe;*.studybox;*.zip;*.7z";
+
+#[derive(Clone, Default)]
+pub struct MediaStatus {
+    pub path: Option<PathBuf>,
+    pub archived: bool,
+    pub patched: bool,
+    pub target_fps: f64,
+    pub region: String,
+    pub fds: Option<FdsStatus>,
+    pub study_box: bool,
+    pub tape: bool,
+    pub song: Option<(i32, i32)>,
+    pub nsf_title: String,
+    pub nsf_artist: String,
+    pub nsf_copyright: String,
+}
+
+pub struct AppSession {
+    pub host: HostSession,
+    pub media: MediaStatus,
+    raw: Vec<u8>,
+}
+
+impl Default for AppSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AppSession {
+    pub fn new() -> Self {
+        Self {
+            host: HostSession::new(),
+            media: MediaStatus::default(),
+            raw: Vec::new(),
+        }
+    }
+
+    pub fn open(
+        &mut self,
+        path: PathBuf,
+        boot: &BootConfig,
+        live: LiveConfig,
+        palette: Palette,
+        require_study_bios: bool,
+    ) -> Result<(), String> {
+        let (raw, archived) = read_media(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if require_study_bios
+            && tools::InesHeader::parse(&raw)
+                .map(|header| header.mapper)
+                .ok()
+                != Some(186)
+        {
+            return Err("The Study Box BIOS must be an iNES ROM using mapper 186.".into());
+        }
+        let patched = (boot.auto_patch && raw.starts_with(b"NES\x1a"))
+            .then(|| tools::try_auto_patch(&raw, &path.to_string_lossy()))
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        self.install(
+            patched.as_deref().unwrap_or(&raw),
+            &path,
+            boot,
+            live,
+            palette,
+        )?;
+        self.media.patched = patched.as_ref().is_some_and(|data| *data != raw);
+        self.media.path = Some(path);
+        self.media.archived = archived;
+        self.raw = raw;
+        self.refresh();
+        Ok(())
+    }
+
+    pub fn patch(&mut self, patch: &Path) -> Result<(), String> {
+        let path = self
+            .media
+            .path
+            .clone()
+            .ok_or("Open a ROM before applying a patch.")?;
+        let format = match patch
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("ips") => 0,
+            Some("ups") => 1,
+            Some("bps") => 2,
+            _ => return Err("Choose an IPS, UPS, or BPS patch.".into()),
+        };
+        let data = fs::read(patch).map_err(|e| format!("{}: {e}", patch.display()))?;
+        let patched = tools::apply_patch(format, &self.raw, &data).map_err(|e| e.to_string())?;
+        self.install(
+            &patched,
+            &path,
+            &self.host.boot_config().clone(),
+            self.host.live_config().clone(),
+            *self.host.palette(),
+        )?;
+        self.media.patched = true;
+        self.refresh();
+        Ok(())
+    }
+
+    fn install(
+        &mut self,
+        data: &[u8],
+        path: &Path,
+        boot: &BootConfig,
+        live: LiveConfig,
+        palette: Palette,
+    ) -> Result<(), String> {
+        if self.host.has_save_ram() {
+            self.host.save_battery_disk().map_err(|e| e.to_string())?;
+        }
+        // Stage the replacement so a bad patch, image or BIOS leaves the current machine playable.
+        let mut next = HostSession::new();
+        next.set_boot_config(boot.clone());
+        next.set_live_config(live).map_err(|e| e.to_string())?;
+        next.set_palette(palette);
+        next.load_bytes(data, &path.to_string_lossy())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut cheat_path = path.as_os_str().to_os_string();
+        cheat_path.push(".cht");
+        let cheat_path = PathBuf::from(cheat_path);
+        match fs::read_to_string(&cheat_path) {
+            Ok(text) => next.set_cheats(text.lines().filter_map(CheatFile::parse_line).collect()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", cheat_path.display())),
+        }
+        self.host = next;
+        Ok(())
+    }
+
+    /// Raw (un-patched) media bytes, used by the header editor.
+    pub fn raw_bytes(&self) -> &[u8] {
+        &self.raw
+    }
+
+    pub fn refresh(&mut self) {
+        self.media.target_fps = if self.host.is_loaded() {
+            self.host.target_fps()
+        } else {
+            0.0
+        };
+        self.media.region = self
+            .host
+            .machine()
+            .map(|machine| format!("{machine:?}"))
+            .unwrap_or_default();
+        self.media.fds = self.host.fds_status();
+        self.media.study_box = self.host.media_kind() == MediaKind::StudyBox;
+        self.media.tape = self.host.has_study_box_tape();
+        let nsf = self.host.nsf_info();
+        self.media.song = nsf
+            .as_ref()
+            .map(|info| (info.current_song, info.total_songs));
+        self.media.nsf_title = nsf.as_ref().map(|info| info.title.clone()).unwrap_or_default();
+        self.media.nsf_artist = nsf.as_ref().map(|info| info.artist.clone()).unwrap_or_default();
+        self.media.nsf_copyright = nsf
+            .as_ref()
+            .map(|info| info.copyright.clone())
+            .unwrap_or_default();
+    }
+
+    pub fn unload(&mut self) {
+        self.host.unload();
+        self.raw.clear();
+        self.media = MediaStatus::default();
+    }
+
+    pub fn state(&mut self, path: Option<PathBuf>, slot: u8, save: bool) -> Result<(), String> {
+        let path = path
+            .or_else(|| {
+                self.media.path.as_ref().map(|media| {
+                    let mut path = OsString::from(media);
+                    path.push(format!(".slot{slot}.state"));
+                    PathBuf::from(path)
+                })
+            })
+            .ok_or("Open a ROM before accessing save states.")?;
+        if save {
+            let bytes = self.host.save_state().map_err(|e| e.to_string())?;
+            atomic_write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))
+        } else {
+            let data = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            self.host.load_state(&data).map_err(|e| e.to_string())?;
+            self.host.rewind_clear();
+            Ok(())
+        }
+    }
+}
+
+pub fn palette(config: &Config) -> Result<Palette, String> {
+    let preset = match config.text("PaletteName", "Default") {
+        "Sony CXA2025AS" => 1,
+        "Firebrandx Nostalgia (FBX)" | "Firebrandx Nostalgia" => 2,
+        "Firebrandx YUV" => 3,
+        "Monochrome" => 4,
+        "Green" => 5,
+        "From File" => {
+            let path = config.text("PaletteFile", "");
+            let data = fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+            return tools::palette_from_pal(&data).map_err(|e| e.to_string());
+        }
+        _ => 0,
+    };
+    Ok(tools::palette_preset(preset).unwrap_or_default())
+}
+
+fn read_media(path: &Path) -> Result<(Vec<u8>, bool), String> {
+    let mut source = BufReader::new(fs::File::open(path).map_err(|e| e.to_string())?);
+    let signature = source.fill_buf().map_err(|e| e.to_string())?;
+    if signature.starts_with(b"PK") {
+        return read_zip(source).map(|bytes| (bytes, true));
+    }
+    if signature.starts_with(b"7z\xbc\xaf\x27\x1c") {
+        return read_7z(source).map(|bytes| (bytes, true));
+    }
+    let mut raw = Vec::new();
+    source.read_to_end(&mut raw).map_err(|e| e.to_string())?;
+    Ok((raw, false))
+}
+
+fn is_rom_entry(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["nes", "unf", "unif", "fds", "nsf", "nsfe", "studybox"]
+                .iter()
+                .any(|kind| ext.eq_ignore_ascii_case(kind))
+        })
+}
+
+fn read_zip(source: impl Read + Seek) -> Result<Vec<u8>, String> {
+    let mut zip = zip::ZipArchive::new(source).map_err(|e| format!("Invalid ZIP: {e}"))?;
+    for index in 0..zip.len() {
+        let entry = zip.by_index_raw(index).map_err(|e| e.to_string())?;
+        if !entry.is_file() || entry.size() == 0 || !is_rom_entry(entry.name()) {
+            continue;
+        }
+        drop(entry);
+        let mut entry = zip.by_index(index).map_err(|e| e.to_string())?;
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        return Ok(bytes);
+    }
+    Err("ZIP contains no supported ROM".into())
+}
+
+fn read_7z(mut source: impl Read + Seek) -> Result<Vec<u8>, String> {
+    let password = Password::empty();
+    let archive = Archive::read(&mut source, &password).map_err(|e| format!("Invalid 7z: {e}"))?;
+    let (index, selected) = archive
+        .files
+        .iter()
+        .enumerate()
+        .find(|(_, entry)| {
+            entry.has_stream && !entry.is_directory && entry.size > 0 && is_rom_entry(&entry.name)
+        })
+        .ok_or("7z contains no supported ROM")?;
+    let block = archive.stream_map.file_block_index[index].ok_or("Invalid 7z ROM entry")?;
+    let mut bytes = Vec::new();
+    BlockDecoder::new(1, block, &archive, &password, &mut source)
+        .for_each_entries(&mut |entry, reader| {
+            if std::ptr::eq(entry, selected) {
+                reader.read_to_end(&mut bytes)?;
+                return Ok(false);
+            }
+            // In a solid archive, decode the earlier entries in this block in order.
+            io::copy(reader, &mut io::sink())?;
+            Ok(true)
+        })
+        .map_err(|e| format!("Cannot read 7z ROM {}: {e}", selected.name))?;
+    if bytes.len() as u64 != selected.size {
+        return Err(format!("Incomplete 7z ROM: {}", selected.name));
+    }
+    Ok(bytes)
+}

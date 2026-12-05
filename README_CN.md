@@ -1,0 +1,214 @@
+# YukiNES
+
+[English](README.md) | **简体中文**
+
+**YukiNES** 是一款使用 **纯 Rust** 打造、注重硬件还原度与日常体验的 FC / NES（红白机）模拟器，提供基于 **wgpu + SDL3 + 原生 Win32** 的 **Windows 原生桌面端（`yukines-desktop`）**（无需 `.NET` 运行时或第三方外置 DLL）以及面向 RetroArch 的 **独立单文件 Libretro 核心**。
+
+YukiNES 通过了 AccuracyCoin（141/141）、`nestest` 及全套 blargg CPU/PPU/APU 精度测试，现已完整覆盖 **600 个 iNES / NES 2.0 卡带 Mapper**（另含 FDS）、**全部 213 个 UNIF 板卡** 以及完整的 **V.R. Technology VT01–VT369（OneBus）整机硬件**（含原生 `512×480` HiRes 动态分辨率），在保证高精度的同时提供流畅低延迟的游玩体验。
+
+> [!WARNING]
+> *本项目大部分代码使用 AI Coding 完成，实际测试尚不充分。如在测试或游玩中发现任何问题，欢迎提交 Issue 反馈。*
+
+<table>
+  <tr>
+    <td align="center" width="46%">
+      <img src="docs/images/desktop-standard-64in1.png" alt="YukiNES Rust 桌面端标准窗口模式运行 64-in-1"><br>
+      <sub><b>标准窗口（无皮肤）</b> — 64-in-1</sub>
+    </td>
+    <td align="center" width="54%">
+      <img src="docs/images/famicom-girl-dreamgear.png" alt="YukiNES Rust 桌面端使用 Famicom Girl 皮肤，运行 dreamGEAR My Arcade DGUN-2561 的游戏选单"><br>
+      <sub><b>桌面皮肤 + VT（OneBus）</b> — dreamGEAR My Arcade DGUN-2561</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 主要特性
+
+### 高精度、多制式与完整硬件覆盖
+- **高精度 Rust 核心**：通过 AccuracyCoin 全项（141/141）、`nestest` 及全套 blargg CPU/PPU/APU 测试验证（可自动化精度 ROM **155/155** 全部通过、0 失败）。
+- **三制式与上电配置**：支持 **NTSC / PAL / Dendy**（默认按文件头自动识别，支持手动强制切换），并提供 CPU/PPU 上电对齐与初始 RAM 填充状态（`0x00` / `0xFF` / 随机）配置。
+- **全量 Mapper 与 UNIF 支持**：覆盖 **600 个 iNES / NES 2.0 卡带 Mapper**（编号 `0–640`，另含 FDS）及 **全部 213 个 UNIF 板卡**（含 9 个纯 UNIF 专属 `NO_INES` 板卡），支持 **OneBus / VT01–VT369 SoC**、**PIC16C54 单片机**、**93Cx6 / 24C04 串行 EEPROM**、**SST 39SF Flash** 与 **Game Doctor** 等特殊硬件。
+
+### V.R. Technology VT 系列主机（VT01–VT369 / OneBus）
+- **全代际主机与 OneBus 板卡覆盖**：完整支持 NES 2.0 Extended Console Type `$05`–`$0A`（**VT01 STN**、**VT02**、**VT03**、**VT09**、**VT32**、**VT369**）及全部 **12 个 OneBus 家族 Mapper**（`256`、`270`、`296`、`407`、`408`、`419`、`423`、`424`、`425`、`426`、`427`、`436`），涵盖连续 4 KiB 内部 RAM（VT09/VT32/VT369）与 GPIO 串行外设（`SerialROM`、`InverterROM`、`24C04` EEPROM）。
+- **增强型 VT 图形与原生 `512×480` HiRes**：内置全部四套硬件调色板（VT01 红青 STN、VT03 4096 色可选风格、VT32 12-bit RGB444 含去偏蓝开关、VT369 15-bit RGB555），支持 4bpp / 256 色模式、3-bit EVA、16 像素宽精灵与 VT369 原生 `512×480` HiRes 渲染；`256×240 ⇄ 512×480` 动态分辨率全链路贯通桌面 wgpu 渲染、过扫描裁剪/截图、自动分卷 AVI 录像与 Libretro（`SET_GEOMETRY`）。
+- **VT 音频、硬件 ALU 与独立声音副 CPU**：支持 OneBus 双 APU 与 Raw PCM（VT02–VT09）、VT32 延迟指令解密、双声道 PCM/IMA-ADPCM 与硬件乘除 ALU，以及 VT369 3× CPU / 半速 PPU-APU 时钟组合、独立 **VT369 Sound CPU**（LLE 含 9 条自定义指令、Timer IRQ、硬件乘加与数据包 ADPCM，及可选 3/4 通道固件 HLE）与确定性 v14 即时存档。
+
+### 视频、WGSL 着色器与透明桌面皮肤
+- **wgpu 硬件渲染（DirectX 12 / Vulkan）**：原生 Windows 硬件加速渲染（含 DX12 低显存/内存调优），支持 1×–6× 整数缩放、窗口自适应与全屏（`Alt+Enter`），支持 1:1 / 8:7 / 5:4 / 11:8 宽高比、0°/90°/180°/270° 旋转与水平翻转、四边独立过扫描裁剪、像素覆盖率锐利缩放或双线性平滑、VSync、背景/精灵图层开关、无限精灵开关与 PPU 超频扫描线。
+- **GPU 像素滤镜与外置 WGSL 着色器**：内置 **Scale2x**、**hq2x** 与 **精确 IEEE-754 `f64` xBRZ**（CPU 精确分类 + GPU 整数 2× 混合——可在**任意**支持 wgpu 的显卡上运行，不再受 `fp64` 显卡扩展限制），以及原创 **CRT** 扫描线/RGB 掩模效果；支持向 `Shaders/` 目录添加自定义单 pass `*.display.wgsl` 屏幕着色器（支持 8 层 `#include` 与无损回退）。
+- **调色板系统**：内置 Default、Sony CXA2025AS、Firebrandx Nostalgia / YUV、单色/绿屏等预设，支持导入导出外部 `.pal` 文件及内置 64 色调色板实时编辑与预览。
+- **透明桌面皮肤**：支持无边框透明电视/角色皮肤（内置 `famicom-girl` 与 `snow-girl`），透明空洞支持跨进程点击穿透，GPU 缩放纹理采样，可自由拖动、35%–150% 缩放预设、独立调节皮肤与视口透明度（100% / 80% / 50% / 30%）、每皮肤独立配置与固定 PAR 锁定、全屏无损往返，并支持按 JSON v1 规范制作自定义皮肤。
+
+### 音频与扩展音源
+- **SDL3 音频管线与 12 声道独立混音**：支持自由选择音频输出设备、采样率（11.025–192 kHz）与缓冲延迟，支持全部 12 个内置与扩展声道的独立音量、静音开关与立体声声像设置，以及占空比交换和 DMC 反转选项。
+- **全扩展音源支持**：完整支持 **VRC6**、**VRC7 (YM2413)**、**Namco 163**、**Sunsoft 5B**、**MMC5**、**FDS** 与 **Study Box** PCM 语音。
+- **NSF / NSFe 音乐播放器**：内置 GPU 渲染的可视化播放界面与实时频谱分析器，支持画面按钮点选控制、曲目列表窗口与快捷切歌。
+
+### 输入与外设
+- **SDL3 手柄与键盘输入**：支持键盘与 SDL3 手柄全键位自定义，基于设备 GUID/路径持久记住手柄身份并支持热插拔自动认领，支持摇杆死区调节、Turbo 连发频率设置及方向键冲突过滤。
+- **多外设与扩展设备**：控制器端口可配置为 **标准手柄**、**Zapper 光枪**（鼠标瞄准射击，自动适配画面旋转与翻转逆变换）、**Arkanoid 旋钮桨**（鼠标控制），支持 **Four Score** 四人联机、**Famicom 麦克风**，以及 NES 2.0 自动识别外设（Oeka Kids 画板、Bandai Hyper Shot、Family Trainer）。
+
+### 原生界面、异步录制与实用工具
+- **原生 Win32 界面**：轻量原生顶栏菜单、puNES 式分段状态栏、支持 PerMonitorV2 高 DPI 自适应的 8 个原生业务窗口（6 页设置、按键配置、金手指、调色板编辑器、12 声道立体声设置、iNES / NES 2.0 文件头编辑器、非模态日志、NSF 曲目列表），以及按游戏独立保存的 Per-Game 配置覆盖。
+- **即时存档与回退**：提供 10 个快速存档槽位（另支持任意文件另存/读取）、按住即用的实时回退（Rewind）、快进（按住或切换，2×–16× 或无上限）、逐帧步进与电池 `.sav` 自动保存。
+- **补丁与金手指**：支持 `.ips` / `.ups` / `.bps` 补丁自动或手动应用；支持 **Game Genie**（含原版 Game Genie BIOS 启动透传）、**Pro Action Replay**、RAM 金手指与 `.cht` 金手指文件。
+- **离屏异步录制与截图**：支持 1× 原始与 2× 滤镜 PNG 截图、单/双声道连续 WAV 录音，以及 **脱离呈现的离屏异步 AVI 录像**（支持 1× 原始与 2× GPU 滤镜，内置 3.8 GiB RIFF 自动分卷，窗口最小化或切换全屏/皮肤模式期间录制不中断）。
+
+---
+
+## 兼容性
+
+- **ROM 与媒体格式**：
+  - 卡带：`.nes`（iNES / NES 2.0）、`.unf` / `.unif`（UNIF）
+  - 磁碟机：`.fds`（带头或无头 Famicom Disk System 镜像，支持手动换面、写入保存与写保护）
+  - 音乐与学习机：`.nsf` / `.nsfe`、`.studybox`（福武书店 Study Box 课程磁带，支持单声道 PCM WAV 音轨）
+  - 压缩包：Rust 桌面端可打开 `.zip` 和 `.7z`，按包内顺序加载第一个受支持的媒体文件
+- **Mapper 与板卡覆盖**：
+  - **600 个 iNES / NES 2.0 卡带 Mapper**（编号 `0–640`，另含 Mapper 20 FDS），涵盖任天堂官方 MMC1–MMC5、Konami VRC1–VRC7、Namco 163、Sunsoft FME-7/5B、Bandai FCG、Tengen RAMBO-1、全部 12 个 OneBus / VT01–VT369 SoC 板卡、Game Doctor 以及海量第三方与多合一卡带。
+  - **全部 213 个 UNIF 板卡**（204 个完整映射 + 9 个纯 UNIF 专属 `NO_INES` 板卡）。
+
+![Rust 核心 Mapper 0–640 支持表，行表头为起始编号，列表头为偏移。绿色数字表示支持，20 为 FDS。](docs/images/mapper-coverage.png)
+
+---
+
+## 使用说明
+
+### Windows 桌面端（`yukines-desktop.exe`）
+
+直接运行 `yukines-desktop.exe`，通过 `File > Open ROM...` 打开游戏，或直接传入 ROM 路径：
+
+```bash
+yukines-desktop.exe "path/to/game.nes"
+```
+
+可选命令行参数：
+- `--studybox <path/to/cassette.studybox>`：启动时直接插入指定 Study Box 磁带
+- `--studybox-bios <path/to/bios.nes>`：临时指定 Study Box Mapper 186 BIOS ROM 路径
+
+> 配置原子保存在 `%APPDATA%\YukiNES\desktop-rust.json`（首次启动若检测到旧版 `config.json`，会自动只读导入既有设置）。
+
+#### 默认按键
+
+| 功能 | 默认按键 |
+|---|---|
+| 方向键 (D-Pad) | `↑` `↓` `←` `→` |
+| A / B | `X` / `Z` |
+| Turbo A / Turbo B | `C` / `V` |
+| Start / Select | `Enter` / `Space` |
+| 暂停 / 逐帧步进 | `P` / `.` |
+| 快进（按住 / 切换） | `Tab` / `` ` `` |
+| 实时回退（按住） | `Backspace` |
+| 软复位 / 硬复位 | `R` / `T` |
+| 保存 / 读取即时存档 | `F5` / `F8` |
+| 切换存档槽位 | `PageUp` / `PageDown` |
+| 截图 | `F9` |
+| Famicom 麦克风 | `M` |
+| 窗口缩放（1×–6×） | `1` – `6` |
+| 全屏切换 | `Alt + Enter` |
+| 打开设置对话框 | `F12` |
+| NSF 切换上一首 / 下一首 | `←` / `→`（播放 NSF 时） |
+
+> 全部手柄按键与快捷键均可在 `Options > Input Settings` 或 `F12` 设置中修改。连接 Zapper 光枪或 Arkanoid 桨时，使用鼠标进行瞄准/移动与点击。
+
+#### BIOS 配置（可选）
+
+YukiNES 不附带任何受版权保护的 BIOS 文件。如需使用以下扩展硬件，请在 `F12 > General` 中指定你自备的 BIOS 路径：
+- **Famicom Disk System (FDS)**：8 KiB 的 `disksys.rom`（未指定时会自动在镜像目录和程序目录查找）；换面操作位于 `Emulation > FDS`。
+- **Study Box**：Mapper 186 BIOS `.nes`；配置后可直接打开 `.studybox` 磁带，换带位于 `Emulation > StudyBox`。
+- **Game Genie**：原版 Game Genie BIOS `.nes`；启用后可先进入 Game Genie 输码界面再透传启动游戏。
+- **VT369**：可选 4 KiB `VT369-00.BIN` 固件（用于未内嵌 4 KiB 固件块的 VT369 镜像）。VT03 调色板风格、VT32 去偏蓝校正与 VT369 声音模式（LLE / 固件 HLE）亦可在 `F12 > General` 中配置。
+
+#### 桌面皮肤
+
+点击顶部菜单 `Skin` 即可切换内置皮肤（`famicom-girl` / `snow-girl`）或通过 `Custom...` 加载自定义皮肤。在皮肤模式下，点击显示器上的电源按钮或在皮肤区域右键可打开完整菜单，按 `Alt + Enter` 可临时切换全屏。
+
+---
+
+### RetroArch（Libretro 核心）
+
+YukiNES 提供独立单文件 Libretro 核心，无需额外运行库：
+
+1. 将 `yukines_libretro.dll` 复制到 RetroArch 的 `cores/` 目录。
+2. 将 `yukines_libretro.info` 复制到 RetroArch 的 `info/` 目录。
+3. （可选）如需运行 FDS、Study Box 或 Game Genie，请将对应 BIOS 放入 RetroArch 的 `system/` 目录：
+   - `disksys.rom`（FDS BIOS）
+   - `studybox.nes`（Study Box BIOS）
+   - `gamegenie.nes`（Game Genie BIOS）
+
+<p align="center">
+  <img src="docs/images/retroarch-thumbsup-240in1.png" width="760" alt="YukiNES Libretro 核心在 RetroArch 中运行 Thumbs-Up! 240-in-1 Mini Arcade Machine">
+</p>
+
+---
+
+## 从源码编译
+
+### 环境要求
+
+- **操作系统**：Windows（需支持 DirectX 12 或 Vulkan 的显卡）
+- **Rust 工具链**：Rust 1.88 或更高版本（MSVC 工具链 + Visual Studio Build Tools）
+- **CMake**：编译 `yukines-desktop` 时用于通过 `sdl3-sys` 静态编入 SDL3
+
+### 1. 编译并运行纯 Rust 桌面端（推荐）
+
+```bash
+cd src
+cargo build --release -p yukines-desktop --locked
+```
+
+编译产物位于 `src/target/release/yukines-desktop.exe`（已静态链接 SDL3），构建脚本会自动将运行必需的外置 `Shaders/` 与 `Skins/` 目录同步至同级输出目录。
+
+如需组装干净的独立便携目录（Standalone，不依赖 `.NET` 或 `SDL3.dll`，可直接拷贝分发）：
+
+```powershell
+$out = "dist/yukines-desktop"
+New-Item -ItemType Directory -Force $out | Out-Null
+Copy-Item "src/target/release/yukines-desktop.exe" $out -Force
+Copy-Item "src/target/release/Shaders" $out -Recurse -Force
+Copy-Item "src/target/release/Skins" $out -Recurse -Force
+```
+
+直接启动运行：
+
+```bash
+dist/yukines-desktop/yukines-desktop.exe "path/to/rom.nes"
+```
+
+### 2. 编译独立 Libretro 核心
+
+```bash
+cd src
+cargo build --release -p yukines-libretro --locked
+```
+
+编译产物位于 `src/target/release/yukines_libretro.dll`，配套信息文件位于 `src/yukines-libretro/info/yukines_libretro.info`。
+
+### 3. 运行测试套件
+
+```bash
+cd src
+cargo test -p yukines-tests --locked
+```
+
+---
+
+## 参考模拟器与致谢
+
+YukiNES 在开发过程中参考了 NESdev 社区硬件资料以及以下开源模拟器与项目：
+
+- **[libretro-fceumm](https://github.com/libretro/libretro-fceumm)** 与 **[libretro-fceumm_next](https://github.com/negativeExponent/libretro-fceumm_next)** — iNES / NES 2.0 卡带 Mapper、UNIF 板卡与硬件行为参考
+- **[puNES](https://github.com/punesemu/puNES)** — PPU 开放总线衰减、APU 时序表、外设（Four Score、Arkanoid 旋钮桨）、调色板预设、过扫描默认值与桌面界面设计灵感
+- **[Mesen](https://github.com/SourMesen/Mesen)** / **[MesenCE](https://github.com/nesdev-org/MesenCE)** — NES 硬件时序与 Study Box 磁带协议参考
+- **[NintendulatorNRS](https://www.qmtpro.com/~nes/nintendulator/)** / **[Furbtendulator](https://github.com/FurblandChannel/Furbtendulator)** — V.R. Technology VT01–VT369（OneBus）SoC 硬件与扩展 Mapper 参考
+- **[AprNes](https://github.com/erspicu/AprNes)** — CPU/PPU/APU 周期精度行为参考
+- **[emu2413](https://github.com/digital-sound-antiques/emu2413)**（Mitsutaka Okazaki）— YM2413（OPLL）/ VRC7 音源合成算法
+- **[xBRZ](https://sourceforge.net/projects/xbrz/)**（Zenju）与 **hq2x**（Maxim Stepin）— 像素缩放滤镜算法
+
+---
+
+## 开源许可
+
+YukiNES 采用 **GNU General Public License v2.0 (GPL-2.0)** 许可协议，详见 [LICENSE](LICENSE)。第三方组件归属与测试 ROM 说明请查阅 [LICENSES.md](LICENSES.md)。

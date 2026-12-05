@@ -1,0 +1,115 @@
+//! Mapper 453 — Realtec 8042 multicart (`latch.c`).
+//!
+//! Split out of `mappers/nes2_latch_w1ba.rs`; the `$E0`-bits-locking data latch
+//! handler and the save-state round-trip are unchanged.
+
+use crate::error::EmuResult;
+use crate::mappers::common::nes2_latch::{chr8_read, chr8_write, PrgMap};
+use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
+use crate::ppu::Mirroring;
+use crate::rom::CartData;
+use crate::savestate::{StateReader, StateWriter};
+
+/// Mapper 453.
+pub struct Mapper453 {
+    /// `latch.data` / `Latch_data` (the address latch is never used).
+    data: u8,
+    prg: PrgMap,
+}
+
+impl Mapper453 {
+    /// Creates the board.
+    pub fn new(cart: &mut CartData) -> Mapper453 {
+        let mut board = Mapper453 {
+            data: 0,
+            prg: PrgMap::EMPTY,
+        };
+        board.sync(cart);
+        board
+    }
+
+    fn sync(&mut self, cart: &mut CartData) {
+        let d = i32::from(self.data);
+        if d & 0x40 != 0 {
+            self.prg.set32(cart, (d >> 3 & 0x18) | (d & 0x07));
+        } else {
+            self.prg.set16(cart, 0x8000, (d >> 2 & 0x38) | (d & 0x07));
+            self.prg.set16(cart, 0xC000, (d >> 2 & 0x38) | 0x07);
+        }
+        cart.mirroring = match ((d >> 5) & 2) + (((d >> 4) & 1) ^ 1) {
+            0 => Mirroring::Horizontal,
+            1 => Mirroring::Vertical,
+            2 => Mirroring::SingleLow,
+            _ => Mirroring::SingleHigh,
+        };
+    }
+
+    fn mapped_read(&self, cart: &CartData, addr: u16) -> u8 {
+        self.prg.read(cart, addr).unwrap_or(0)
+    }
+}
+
+impl Mapper for Mapper453 {
+    fn wram_enabled(&self) -> bool {
+        false
+    }
+
+    fn power_on(&mut self, cart: &mut CartData) {
+        self.data = 0;
+        self.sync(cart);
+    }
+
+    fn reset(&mut self, cart: &mut CartData) {
+        self.data = 0;
+        self.sync(cart);
+    }
+
+    fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+        self.mapped_read(cart, addr)
+    }
+
+    fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+        self.mapped_read(cart, addr)
+    }
+
+    fn cpu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
+        if addr < 0x8000 {
+            return;
+        }
+        self.data = if self.data & 0xE0 != 0 {
+            (self.data & 0xE0) | (value & !0xE0)
+        } else {
+            value
+        };
+        self.sync(cart);
+    }
+
+    fn cpu_read_wram(&mut self, _cart: &CartData, _addr: u16, ctx: &CpuBusCtx) -> u8 {
+        ctx.open_bus
+    }
+
+    fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
+        chr8_read(cart, 0, addr)
+    }
+
+    fn ppu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &PpuBusCtx) {
+        chr8_write(cart, 0, true, addr, value);
+    }
+
+    fn save_state(&self, w: &mut StateWriter) {
+        w.write_u8(self.data);
+        self.prg.save(w);
+    }
+
+    fn load_state(
+        &mut self,
+        cart: &mut CartData,
+        r: &mut StateReader<'_>,
+        _version: i32,
+    ) -> EmuResult<()> {
+        self.data = r.read_u8()?;
+        self.prg.load(r)?;
+        self.sync(cart);
+        Ok(())
+    }
+}

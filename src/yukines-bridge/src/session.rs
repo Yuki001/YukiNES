@@ -1,0 +1,568 @@
+use crate::config::{BatteryMode, BootConfig, LiveConfig};
+use crate::input::FrameInput;
+use crate::media::{CartInfo, FdsStatus, MediaKind, NsfInfo};
+use yukines_core::error::{EmuError, EmuResult};
+use yukines_core::ppu::{Mirroring, Palette};
+use yukines_core::rom::Cheat;
+use yukines_core::{Emulator, FrameView, Machine};
+
+/// Pure Rust host facade. One session owns one independent emulator instance.
+pub struct HostSession {
+    emu: Emulator,
+    boot_cfg: BootConfig,
+    live_cfg: LiveConfig,
+    palette: Palette,
+    battery_mode: BatteryMode,
+    stereo_scratch: Vec<i16>,
+}
+
+impl Default for HostSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HostSession {
+    pub fn new() -> Self {
+        Self {
+            emu: Emulator::new(),
+            boot_cfg: BootConfig::default(),
+            live_cfg: LiveConfig::default(),
+            palette: Palette::default(),
+            battery_mode: BatteryMode::DiskBesideRom,
+            stereo_scratch: Vec::new(),
+        }
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        self.emu.is_loaded()
+    }
+
+    pub fn boot_config(&self) -> &BootConfig {
+        &self.boot_cfg
+    }
+
+    pub fn live_config(&self) -> &LiveConfig {
+        &self.live_cfg
+    }
+
+    pub fn battery_mode(&self) -> BatteryMode {
+        self.battery_mode
+    }
+
+    pub fn set_battery_mode(&mut self, mode: BatteryMode) {
+        self.battery_mode = mode;
+        let host_managed = mode == BatteryMode::HostManaged;
+        self.emu.config.auto_save_battery = !host_managed;
+        self.emu.config.load_battery_from_disk = !host_managed;
+    }
+
+    pub fn set_boot_config(&mut self, config: BootConfig) {
+        self.boot_cfg = config;
+        self.apply_boot_config();
+    }
+
+    fn apply_boot_config(&mut self) {
+        let cfg = &self.boot_cfg;
+        self.emu.config.region_mode = cfg.region_mode;
+        self.emu.config.initial_ram_mode = cfg.initial_ram_mode;
+        self.emu.config.power_up_alignment = cfg.power_up_alignment;
+        self.emu.config.auto_patch = cfg.auto_patch;
+        self.emu.config.enable_game_genie = cfg.enable_game_genie;
+        self.emu.config.fds_bios_path = cfg.bios.resolved_fds_path();
+        self.emu.config.study_box_bios_path = cfg.bios.resolved_study_box_path();
+        self.emu.config.game_genie_bios_path = cfg.bios.resolved_game_genie_path();
+        self.emu.config.port1_device = cfg.port1_device.as_core_name().to_string();
+        self.emu.config.port2_device = cfg.port2_device.as_core_name().to_string();
+        self.emu.config.rewind_interval = cfg.rewind_interval;
+        self.emu.config.rewind_capacity = cfg.rewind_capacity;
+        self.emu.config.vt03_palette_style = self.live_cfg.vt03_palette_style;
+        self.emu.config.vt32_remove_blueish_cast = self.live_cfg.vt32_remove_blueish_cast;
+        self.emu.config.vt369_sound_mode = self.live_cfg.vt369_sound_mode;
+        self.set_battery_mode(self.battery_mode);
+    }
+
+    pub fn set_live_config(&mut self, config: LiveConfig) -> EmuResult<()> {
+        if config.sample_rate <= 0 {
+            return Err(EmuError::Unsupported(
+                "Audio sample rate must be positive.".to_string(),
+            ));
+        }
+        if self.live_cfg.vt369_bios_path != config.vt369_bios_path {
+            let path = config.vt369_bios_path.trim();
+            let bios = if path.is_empty() {
+                None
+            } else {
+                Some(crate::tools::read_vt369_bios(std::path::Path::new(path))?)
+            };
+            self.emu
+                .set_vt369_bios(bios.as_ref().map(|bytes| bytes.as_slice()))?;
+        }
+        self.live_cfg = config;
+        self.apply_vt_config();
+        self.apply_live_state();
+        Ok(())
+    }
+
+    /// Supplies host-owned firmware bytes and clears the configured file path.
+    pub fn set_vt369_bios(&mut self, bios: Option<&[u8]>) -> EmuResult<()> {
+        self.emu.set_vt369_bios(bios)?;
+        self.live_cfg.vt369_bios_path.clear();
+        Ok(())
+    }
+
+    fn apply_vt_config(&mut self) {
+        let cfg = &self.live_cfg;
+        self.emu.set_vt03_palette_style(cfg.vt03_palette_style);
+        self.emu
+            .set_vt32_remove_blueish_cast(cfg.vt32_remove_blueish_cast);
+        self.emu.set_vt369_sound_mode(cfg.vt369_sound_mode);
+    }
+
+    pub fn apply_live_state(&mut self) {
+        if !self.emu.is_loaded() {
+            return;
+        }
+        let cfg = &self.live_cfg;
+        let bus = self.emu.bus_mut();
+        bus.apu.set_sample_rate(cfg.sample_rate);
+        bus.apu.stereo = cfg.stereo;
+        bus.apu.stereo_delay_ms = cfg.stereo_delay_ms;
+        bus.apu.swap_duty_cycles = cfg.swap_duty_cycles;
+        bus.apu.reverse_dmc_bits = cfg.reverse_dmc_bits;
+        bus.apu.enable_pulse1 = cfg.enable_pulse1;
+        bus.apu.enable_pulse2 = cfg.enable_pulse2;
+        bus.apu.enable_triangle = cfg.enable_triangle;
+        bus.apu.enable_noise = cfg.enable_noise;
+        bus.apu.enable_dmc = cfg.enable_dmc;
+        bus.apu.enable_expansion = cfg.enable_expansion;
+        bus.apu.channel_volumes[..cfg.channel_volumes.len()].copy_from_slice(&cfg.channel_volumes);
+        bus.apu.channel_enabled[..cfg.channel_enabled.len()].copy_from_slice(&cfg.channel_enabled);
+        bus.apu.channel_pans[..cfg.channel_pans.len()].copy_from_slice(&cfg.channel_pans);
+        bus.input.controller_mode = cfg.controller_mode;
+        bus.ppu.hide_background = cfg.hide_background;
+        bus.ppu.hide_sprites = cfg.hide_sprites;
+        bus.ppu.unlimited_sprites = cfg.unlimited_sprites;
+        bus.ppu.overclock_extra_lines = cfg.overclock_extra_lines;
+        bus.ppu.set_palette(self.palette);
+        bus.cart
+            .mapper
+            .set_fds_write_protected(cfg.fds_write_protected);
+    }
+
+    pub fn reconnect_devices(&mut self) {
+        self.apply_boot_config();
+        self.emu.reconnect_devices();
+        self.apply_live_state();
+    }
+
+    pub fn load_file(&mut self, path: &str) -> EmuResult<()> {
+        self.apply_boot_config();
+        self.emu.load_rom(path)?;
+        self.apply_live_state();
+        Ok(())
+    }
+
+    pub fn load_bytes(&mut self, data: &[u8], virtual_path: &str) -> EmuResult<()> {
+        self.apply_boot_config();
+        self.emu.load_rom_from_bytes(data, virtual_path)?;
+        self.apply_live_state();
+        Ok(())
+    }
+
+    pub fn unload(&mut self) {
+        self.emu.unload();
+        self.stereo_scratch.clear();
+    }
+
+    pub fn reset(&mut self) -> EmuResult<()> {
+        self.require_loaded()?;
+        self.apply_boot_config();
+        self.emu.reset();
+        self.apply_live_state();
+        Ok(())
+    }
+
+    pub fn soft_reset(&mut self) -> EmuResult<()> {
+        self.require_loaded()?;
+        self.emu.soft_reset();
+        self.apply_live_state();
+        Ok(())
+    }
+
+    pub fn apply_input(&mut self, input: &FrameInput) -> EmuResult<()> {
+        self.require_loaded()?;
+        self.emu.set_buttons1(input.pad[0]);
+        self.emu.set_buttons2(input.pad[1]);
+        let bus = self.emu.bus_mut();
+        bus.input.controller3.set_buttons(input.pad[2]);
+        bus.input.controller4.set_buttons(input.pad[3]);
+        bus.input.mic_active = input.mic_active;
+        if let Some(zapper) = bus.input.zapper.as_mut() {
+            zapper.aim_x = input.pointer_x;
+            zapper.aim_y = input.pointer_y;
+            zapper.trigger = input.pointer_trigger;
+        }
+        for paddle in &mut bus.input.arkanoid {
+            if let Some(paddle) = paddle.as_mut() {
+                paddle.aim_x = input.pointer_x;
+                paddle.button = input.pointer_trigger;
+            }
+        }
+        if let Some(tablet) = bus.input.oeka_tablet.as_mut() {
+            tablet.aim_x = input.pointer_x;
+            tablet.aim_y = input.pointer_y;
+            tablet.click = input.pointer_trigger;
+        }
+        if let Some(trainer) = bus.input.family_trainer.as_mut() {
+            if input.family_trainer_bits != 0xFFFF {
+                trainer.set_buttons(input.family_trainer_bits);
+            }
+        }
+        if let Some(hyper) = bus.input.bandai_hyper_shot.as_mut() {
+            hyper.set_aim_x(input.pointer_x);
+            hyper.set_aim_y(input.pointer_y);
+            hyper.fire = input.pointer_trigger;
+        }
+        Ok(())
+    }
+
+    pub fn step_frame(&mut self) -> EmuResult<()> {
+        self.require_loaded()?;
+        self.emu.step_frame();
+        Ok(())
+    }
+
+    pub fn frame_view(&self) -> EmuResult<FrameView<'_>> {
+        self.require_loaded()?;
+        Ok(self.emu.frame_view())
+    }
+
+    /// Uses the standard frame size before media is loaded.
+    pub fn framebuffer_size(&self) -> (usize, usize) {
+        self.emu.framebuffer_size()
+    }
+
+    pub fn framebuffer(&self) -> EmuResult<&[u32]> {
+        self.require_loaded()?;
+        Ok(self.emu.framebuffer())
+    }
+
+    pub fn frame_count(&self) -> i64 {
+        if self.emu.is_loaded() {
+            self.emu.frame_count()
+        } else {
+            0
+        }
+    }
+
+    pub fn target_fps(&self) -> f64 {
+        match self.machine().unwrap_or(Machine::Ntsc) {
+            Machine::Ntsc => 39_375_000.0 / 655_171.0,
+            Machine::Pal | Machine::Dendy => 50.006_978_908_188_6,
+        }
+    }
+
+    pub fn sample_rate(&self) -> i32 {
+        self.live_cfg.sample_rate
+    }
+
+    pub fn machine(&self) -> Option<Machine> {
+        self.emu.machine.as_ref().map(|core| core.bus.machine)
+    }
+
+    pub fn read_audio_i16(&mut self, out: &mut [i16]) -> EmuResult<usize> {
+        self.require_loaded()?;
+        Ok(self.emu.bus_mut().apu.read_samples(out))
+    }
+
+    pub fn read_audio_stereo_frames(&mut self) -> EmuResult<&[i16]> {
+        self.require_loaded()?;
+        let stereo = self.emu.bus().apu.stereo;
+        let available = self.emu.bus().apu.available();
+        let output_len = if stereo { available } else { available * 2 };
+        self.stereo_scratch.clear();
+        self.stereo_scratch.resize(output_len, 0);
+        if stereo {
+            let read = self
+                .emu
+                .bus_mut()
+                .apu
+                .read_samples(&mut self.stereo_scratch);
+            self.stereo_scratch.truncate(read);
+        } else {
+            let read = self
+                .emu
+                .bus_mut()
+                .apu
+                .read_samples(&mut self.stereo_scratch[..available]);
+            for index in (0..read).rev() {
+                let sample = self.stereo_scratch[index];
+                self.stereo_scratch[index * 2] = sample;
+                self.stereo_scratch[index * 2 + 1] = sample;
+            }
+            self.stereo_scratch.truncate(read * 2);
+        }
+        Ok(&self.stereo_scratch)
+    }
+
+    pub fn save_state(&self) -> EmuResult<Vec<u8>> {
+        self.require_loaded()?;
+        self.emu.save_state()
+    }
+
+    pub fn load_state(&mut self, data: &[u8]) -> EmuResult<()> {
+        self.require_loaded()?;
+        self.emu.load_state(data)?;
+        self.apply_live_state();
+        Ok(())
+    }
+
+    pub fn rewind_update(&mut self) -> EmuResult<()> {
+        self.require_loaded()?;
+        self.emu.update_rewind();
+        Ok(())
+    }
+
+    pub fn rewind_step(&mut self) -> EmuResult<bool> {
+        self.require_loaded()?;
+        let stepped = self.emu.rewind_step();
+        if stepped {
+            self.apply_live_state();
+        }
+        Ok(stepped)
+    }
+
+    pub fn rewind_clear(&mut self) {
+        self.emu.clear_rewind();
+    }
+
+    pub fn rewind_count(&self) -> usize {
+        self.emu.rewind_count()
+    }
+
+    pub fn set_palette(&mut self, palette: Palette) {
+        self.palette = palette;
+        if self.emu.is_loaded() {
+            self.emu.bus_mut().ppu.set_palette(palette);
+        }
+    }
+
+    pub fn palette(&self) -> &Palette {
+        &self.palette
+    }
+
+    pub fn media_kind(&self) -> MediaKind {
+        if !self.emu.is_loaded() {
+            MediaKind::None
+        } else if self.emu.is_nsf() {
+            MediaKind::Nsf
+        } else if self.emu.is_fds() {
+            MediaKind::Fds
+        } else if self.emu.is_study_box() {
+            MediaKind::StudyBox
+        } else {
+            MediaKind::Cartridge
+        }
+    }
+
+    pub fn cart_info(&self) -> Option<CartInfo> {
+        let machine = self.emu.machine.as_ref()?;
+        let data = &machine.bus.cart.data;
+        Some(CartInfo {
+            prg_len: data.prg.len(),
+            chr_len: data.chr.len(),
+            mapper_number: data.mapper_number,
+            submapper: data.submapper,
+            mirroring: match data.mirroring {
+                Mirroring::Horizontal => 0,
+                Mirroring::Vertical => 1,
+                Mirroring::FourScreen => 2,
+                Mirroring::SingleLow => 3,
+                Mirroring::SingleHigh => 4,
+            },
+            chr_is_ram: data.chr_is_ram,
+            battery: data.battery,
+            trainer: data.trainer,
+            nes2: data.nes2,
+            input_device: data.input_device,
+            console_type: data.console_type,
+            machine_kind: machine.bus.machine,
+            media_kind: self.media_kind(),
+            rom_crc32: data.rom_crc32,
+            rom_path: data.rom_path.clone(),
+        })
+    }
+
+    pub fn rom_path(&self) -> Option<&str> {
+        self.emu
+            .machine
+            .as_ref()
+            .map(|machine| machine.bus.cart.data.rom_path.as_str())
+    }
+
+    pub fn fds_status(&self) -> Option<FdsStatus> {
+        self.emu.fds_info().map(
+            |(side_count, current_side, pending_side, write_protected)| FdsStatus {
+                side_count,
+                current_side,
+                pending_side,
+                write_protected,
+            },
+        )
+    }
+
+    pub fn fds_change_disk(&mut self, side: i32) -> EmuResult<()> {
+        self.require_loaded()?;
+        self.emu.change_fds_disk(side)
+    }
+
+    pub fn fds_insert_disk(&mut self, side: i32) -> EmuResult<()> {
+        self.require_loaded()?;
+        self.emu.insert_fds_disk(side)
+    }
+
+    pub fn fds_eject_disk(&mut self) -> EmuResult<()> {
+        self.require_loaded()?;
+        self.emu.eject_fds_disk();
+        Ok(())
+    }
+
+    pub fn has_study_box_tape(&self) -> bool {
+        self.emu.has_study_box_tape()
+    }
+
+    pub fn study_box_load_tape(&mut self, path: &str) -> EmuResult<()> {
+        self.require_loaded()?;
+        self.emu.load_study_box_tape(path)?;
+        self.apply_live_state();
+        Ok(())
+    }
+
+    pub fn study_box_eject_tape(&mut self) -> EmuResult<()> {
+        self.require_loaded()?;
+        self.emu.eject_study_box_tape();
+        self.apply_live_state();
+        Ok(())
+    }
+
+    pub fn nsf_info(&self) -> Option<NsfInfo> {
+        self.emu.nsf.as_ref().map(|nsf| NsfInfo {
+            total_songs: nsf.header.total_songs,
+            current_song: nsf.current_song,
+            expansion_flags: nsf.header.chips,
+            title: nsf.header.title.clone(),
+            artist: nsf.header.artist.clone(),
+            copyright: nsf.header.copyright.clone(),
+        })
+    }
+
+    pub fn nsf_select_song(&mut self, song: i32) -> EmuResult<()> {
+        let total = self
+            .nsf_info()
+            .ok_or_else(|| EmuError::Unsupported("Open an NSF/NSFE image first.".to_string()))?
+            .total_songs;
+        if !(1..=total).contains(&song) {
+            return Err(EmuError::Unsupported(format!(
+                "NSF song must be in 1..={total}."
+            )));
+        }
+        self.emu.nsf_select_song(song);
+        Ok(())
+    }
+
+    pub fn set_cheats(&mut self, cheats: Vec<Cheat>) {
+        self.emu.set_cheats(cheats);
+    }
+
+    pub fn save_battery_disk(&self) -> EmuResult<()> {
+        self.require_loaded()?;
+        let _ = self.emu.bus().cart.save_battery();
+        Ok(())
+    }
+
+    pub fn has_save_ram(&self) -> bool {
+        self.emu.machine.as_ref().is_some_and(|machine| {
+            machine.bus.cart.data.battery
+                || !machine.bus.cart.mapper.get_battery_blocks().is_empty()
+        })
+    }
+
+    pub fn has_direct_save_ram(&self) -> bool {
+        self.emu.machine.as_ref().is_some_and(|machine| {
+            machine.bus.cart.data.battery && machine.bus.cart.mapper.get_battery_blocks().is_empty()
+        })
+    }
+
+    pub fn direct_save_ram(&self) -> Option<&[u8]> {
+        let machine = self.emu.machine.as_ref()?;
+        if !machine.bus.cart.data.battery
+            || !machine.bus.cart.mapper.get_battery_blocks().is_empty()
+        {
+            return None;
+        }
+        Some(&machine.bus.cart.data.wram)
+    }
+
+    pub fn direct_save_ram_mut(&mut self) -> Option<&mut [u8]> {
+        let machine = self.emu.machine.as_mut()?;
+        if !machine.bus.cart.data.battery
+            || !machine.bus.cart.mapper.get_battery_blocks().is_empty()
+        {
+            return None;
+        }
+        Some(&mut machine.bus.cart.data.wram)
+    }
+
+    pub fn export_battery_bytes(&self) -> EmuResult<Vec<u8>> {
+        self.require_loaded()?;
+        if !self.has_save_ram() {
+            return Ok(Vec::new());
+        }
+        Ok(self.emu.bus().cart.battery_bytes())
+    }
+
+    pub fn import_battery_bytes(&mut self, data: &[u8]) -> EmuResult<()> {
+        self.require_loaded()?;
+        self.emu.bus_mut().cart.load_battery_bytes(data)
+    }
+
+    pub fn system_ram(&self) -> EmuResult<&[u8; 0x800]> {
+        self.require_loaded()?;
+        Ok(self.emu.bus().ram.first_chunk().unwrap())
+    }
+
+    pub fn system_ram_mut(&mut self) -> EmuResult<&mut [u8; 0x800]> {
+        self.require_loaded()?;
+        Ok(self.emu.bus_mut().ram.first_chunk_mut().unwrap())
+    }
+
+    /// Contiguous CPU RAM, or an empty slice when no media is loaded.
+    pub fn system_ram_slice(&self) -> &[u8] {
+        if self.emu.is_loaded() {
+            let bus = self.emu.bus();
+            &bus.ram[..bus.ram_len()]
+        } else {
+            &[]
+        }
+    }
+
+    /// Mutable view of the CPU RAM exposed by [`Self::system_ram_slice`].
+    pub fn system_ram_slice_mut(&mut self) -> &mut [u8] {
+        if self.emu.is_loaded() {
+            let bus = self.emu.bus_mut();
+            let len = bus.ram_len();
+            &mut bus.ram[..len]
+        } else {
+            &mut []
+        }
+    }
+
+    fn require_loaded(&self) -> EmuResult<()> {
+        if self.emu.is_loaded() {
+            Ok(())
+        } else {
+            Err(EmuError::Unsupported("No media loaded.".to_string()))
+        }
+    }
+}

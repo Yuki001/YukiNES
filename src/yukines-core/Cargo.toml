@@ -1,0 +1,11 @@
+[package]
+name = "yukines-core"
+description = "NES/FC emulator core: cycle-accurate CPU/APU, dot-accurate PPU, 236 mappers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+zip = { workspace = true }
+sha2 = { workspace = true }

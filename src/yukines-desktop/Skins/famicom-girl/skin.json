@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "yukines.famicom-girl",
+  "name": "Famicom Girl",
+  "image": "skin.png",
+  "designSize": { "width": 1536, "height": 1052 },
+  "viewport": { "x": 442, "y": 106, "width": 856, "height": 642, "opacity": 1.0, "fit": "aspect" },
+  "aspectRatio": 2,
+  "menuButton": { "x": 1387, "y": 546, "width": 57, "height": 60 },
+  "scale": { "default": 0.8, "min": 0.35, "max": 1.5 },
+  "defaultShader": "crt",
+  "dragRegions": [
+    { "x": 20, "y": 404, "width": 449, "height": 601 },
+    { "x": 337, "y": 29, "width": 1164, "height": 61 },
+    { "x": 469, "y": 764, "width": 1032, "height": 122 },
+    { "x": 1025, "y": 816, "width": 350, "height": 196 }
+  ]
+}

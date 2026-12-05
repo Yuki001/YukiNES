@@ -1,0 +1,214 @@
+# YukiNES
+
+**English** | [简体中文](README_CN.md)
+
+**YukiNES** is a high-accuracy Nintendo Entertainment System / Famicom (NES / FC) emulator written in **pure Rust**, built for both hardware fidelity and everyday usability. It ships as a **native Windows desktop application (`yukines-desktop`)** powered by **wgpu + SDL3 + native Win32** (zero `.NET` or external third-party DLL runtime dependencies) and as a **standalone single-file Libretro core** for RetroArch.
+
+Passing AccuracyCoin (141/141), `nestest`, and the full blargg CPU/PPU/APU suites, YukiNES covers **600 iNES / NES 2.0 cartridge mappers** (plus FDS), **all 213 UNIF boards**, and full **V.R. Technology VT01–VT369 (OneBus) SoC** hardware (including native `512×480` HiRes dynamic resolution) while delivering smooth, low-latency gameplay.
+
+> [!WARNING]
+> *Most of this project was developed with AI-assisted coding, and real-world testing is not yet exhaustive. If you encounter any bugs or compatibility issues during testing, please open an issue.*
+
+<table>
+  <tr>
+    <td align="center" width="46%">
+      <img src="docs/images/desktop-standard-64in1.png" alt="YukiNES Rust desktop in standard window mode running 64-in-1"><br>
+      <sub><b>Standard Window (No Skin)</b> — 64-in-1</sub>
+    </td>
+    <td align="center" width="54%">
+      <img src="docs/images/famicom-girl-dreamgear.png" alt="YukiNES Rust desktop running the dreamGEAR My Arcade DGUN-2561 game menu in the Famicom Girl skin"><br>
+      <sub><b>Desktop Skin + VT (OneBus)</b> — dreamGEAR My Arcade DGUN-2561</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Features
+
+### Accuracy, Regions & Hardware Coverage
+- **High-Accuracy Rust Core**: Passes all 141 automated checks in AccuracyCoin, `nestest`, and the full blargg CPU/PPU/APU test suites (**155/155** automatable accuracy ROMs passing, 0 failed).
+- **Multi-Region & Power-On Options**: Supports **NTSC**, **PAL**, and **Dendy** timing (auto-detected from headers or selectable manually), plus configurable CPU/PPU power-on alignment and initial RAM state (`0x00`, `0xFF`, or random).
+- **Full Mapper & UNIF Compatibility**: Covers **600 iNES / NES 2.0 cartridge mappers** (IDs `0–640`, plus FDS) and **all 213 UNIF boards** (including 9 dedicated pure-UNIF `NO_INES` boards), with support for specialized hardware such as **OneBus / VT01–VT369 SoC**, **PIC16C54 MCU**, **93Cx6 / 24C04 EEPROM**, **SST 39SF Flash**, and **Game Doctor**.
+
+### V.R. Technology VT Series (VT01–VT369 / OneBus)
+- **Full Console & OneBus Mapper Coverage**: Supports NES 2.0 Extended Console Types `$05`–`$0A` (**VT01 STN**, **VT02**, **VT03**, **VT09**, **VT32**, **VT369**) and all **12 OneBus mappers** (`256`, `270`, `296`, `407`, `408`, `419`, `423`, `424`, `425`, `426`, `427`, `436`), including continuous 4 KiB internal RAM (VT09/VT32/VT369) and GPIO serial peripherals (`SerialROM`, `InverterROM`, `24C04` EEPROM).
+- **Enhanced VT Graphics & Native `512×480` HiRes**: Implements all four hardware palettes (VT01 red/cyan STN, VT03 4096-color Y/C with selectable styles, VT32 12-bit RGB444 with optional blueish-cast removal, VT369 15-bit RGB555), 4bpp / 256-color modes, 3-bit EVA, 16px wide sprites, and native `512×480` VT369 HiRes rendering with seamless `256×240 ⇄ 512×480` dynamic resolution across the wgpu desktop renderer, overscan/screenshots, auto-splitting AVI recorder, and Libretro (`SET_GEOMETRY`).
+- **VT Audio, ALU & Sound CPU**: Includes OneBus dual APU & Raw PCM (VT02–VT09), VT32 delayed opcode decryption, dual-channel PCM/IMA-ADPCM & hardware multiply/divide ALU, and VT369 3× CPU / half-speed PPU-APU clock modes plus a dedicated **VT369 Sound CPU** (LLE with 9 custom opcodes, timer IRQ, hardware MAC & packet ADPCM, plus optional 3/4-channel firmware HLE) and deterministic v14 save states.
+
+### Video, WGSL Shaders & Desktop Skins
+- **wgpu Hardware Rendering (DirectX 12 / Vulkan)**: Native Windows rendering with low DX12 memory footprint, 1×–6× integer scaling, resizable window, fullscreen (`Alt+Enter`), selectable aspect ratios (`1:1` / `8:7` / `5:4` / `11:8`), 0°/90°/180°/270° rotation & horizontal flip, independent per-edge overscan cropping, pixel-coverage sharp scaling or bilinear smoothing, VSync, background/sprite layer toggles, unlimited sprites toggle, and PPU overclock scanlines.
+- **GPU Pixel Filters & External WGSL Shaders**: Built-in **Scale2x**, **hq2x**, and **exact IEEE-754 `f64` xBRZ** (hybrid CPU classification + GPU integer 2× blend — runs on **any** wgpu-capable GPU without requiring `fp64` shader extensions) plus a custom **CRT** scanline/mask effect. Drop custom single-pass `*.display.wgsl` shaders into `Shaders/` (supports `#include` up to 8 levels with non-destructive fallback).
+- **Palette System**: Built-in presets (Default, Sony CXA2025AS, Firebrandx Nostalgia / YUV, Monochrome, Green), external `.pal` import/export, and an interactive 64-color palette editor with live preview.
+- **Transparent Desktop Skins**: Borderless transparent desktop/TV-frame skins (bundled with `famicom-girl` and `snow-girl`) featuring cross-process click-through on transparent holes, GPU-scaled texture sampling, free dragging, 35%–150% scale presets, independent skin/viewport opacity (100% / 80% / 50% / 30%), per-skin settings & fixed PAR support, fullscreen round-trip, and custom JSON v1 skin packs.
+
+### Audio & Expansion Sound
+- **SDL3 Audio Pipeline & 12-Channel Mixer**: Selectable output playback device, configurable sample rate (11.025–192 kHz) and buffer latency, independent volume, mute toggles, and stereo panning for all 12 internal and expansion channels, plus duty-cycle swap and reverse DMC options.
+- **Full Expansion Audio**: Supports **VRC6**, **VRC7 (YM2413)**, **Namco 163**, **Sunsoft 5B**, **MMC5**, **FDS**, and **Study Box** PCM voice playback.
+- **NSF / NSFe Music Player**: Built-in GPU-rendered player with real-time spectrum analyzer, clickable transport controls, tracklist window, and quick track switching.
+
+### Input & Peripherals
+- **SDL3 Gamepad & Keyboard Input**: Fully remappable keyboard and SDL3 gamepad/joystick bindings with persistent device GUID/path identity and hot-plug recognition, adjustable analog dead-zone, configurable Turbo auto-fire rate, and D-pad opposite-direction filtering.
+- **Peripherals & Expansion Devices**: Configurable controller ports for **Standard Pad**, **Zapper Light Gun** (mouse aim & click with rotation/flip-aware coordinate mapping), and **Arkanoid Vaus Paddle** (mouse control), plus **Four Score** 4-player support, **Famicom Microphone**, and NES 2.0 auto-detected devices (Oeka Kids Tablet, Bandai Hyper Shot, Family Trainer).
+
+### Native UI, Recording & Quality-of-Life Tools
+- **Native Win32 Interface**: Lightweight native menu bar, puNES-style segmented status bar, PerMonitorV2 DPI-aware dialogs (6-tab Settings, Input Config, Cheats, Palette Editor, Stereo Setup, iNES / NES 2.0 Header Editor, modeless Log, NSF Tracklist), and per-game configuration overrides.
+- **Save States & Rewind**: 10 quick-save slots (plus Save/Load State As), hold-to-rewind, fast-forward (hold or toggle, 2×–16× or unlimited), frame advance, and automatic battery `.sav` persistence.
+- **Patching & Cheats**: Automatic or manual **IPS / UPS / BPS** patching; **Game Genie** (including real Game Genie BIOS boot & passthrough), **Pro Action Replay**, RAM cheats, and `.cht` cheat files.
+- **Offscreen Async Recording & Screenshots**: Raw 1× and 2× filtered PNG screenshots, continuous mono/stereo WAV audio recording, and **asynchronous offscreen AVI video recording** (1× raw or 2× GPU-filtered, with automatic 3.8 GiB RIFF volume splitting that keeps recording smoothly even while minimized or switching between normal, fullscreen, and skin modes).
+
+---
+
+## Compatibility
+
+- **Supported Formats**:
+  - Cartridges: `.nes` (iNES / NES 2.0), `.unf` / `.unif` (UNIF)
+  - Disk System: `.fds` (headered or headerless Famicom Disk System images, with disk flipping, save persistence, and write-protection)
+  - Music & Educational Media: `.nsf` / `.nsfe`, `.studybox` (Fukutake Study Box cassettes with mono PCM WAV audio)
+  - Archives: The Rust desktop app loads the first supported media file in archive order from `.zip` and `.7z`
+- **Mapper & Board Coverage**:
+  - **600 iNES / NES 2.0 cartridge mappers** across IDs `0–640` (plus Mapper 20 FDS), covering official Nintendo MMC1–MMC5, Konami VRC1–VRC7, Namco 163, Sunsoft FME-7/5B, Bandai FCG, Tengen RAMBO-1, all 12 OneBus / VT01–VT369 SoC boards, Game Doctor, and extensive third-party/multicart boards.
+  - **All 213 UNIF boards** (204 mapped + 9 dedicated pure-UNIF `NO_INES` boards).
+
+![Rust core mapper coverage for IDs 0–640, with row bases and column offsets. Green numbered cells show supported mappers, including FDS at ID 20.](docs/images/mapper-coverage.png)
+
+---
+
+## Usage
+
+### Windows Desktop (`yukines-desktop.exe`)
+
+Launch `yukines-desktop.exe` and open a game via `File > Open ROM...`, or pass a ROM path on the command line:
+
+```bash
+yukines-desktop.exe "path/to/game.nes"
+```
+
+Optional command-line flags:
+- `--studybox <path/to/cassette.studybox>` — Insert a Study Box cassette at startup
+- `--studybox-bios <path/to/bios.nes>` — Override the Study Box Mapper 186 BIOS ROM path
+
+> Configuration is stored atomically in `%APPDATA%\YukiNES\desktop-rust.json` (on first launch, an existing legacy `config.json` is automatically imported read-only).
+
+#### Default Controls
+
+| Action | Default Key |
+|---|---|
+| D-Pad | `↑` `↓` `←` `→` |
+| A / B | `X` / `Z` |
+| Turbo A / Turbo B | `C` / `V` |
+| Start / Select | `Enter` / `Space` |
+| Pause / Frame Advance | `P` / `.` |
+| Fast-Forward (Hold / Toggle) | `Tab` / `` ` `` |
+| Rewind (Hold) | `Backspace` |
+| Soft Reset / Hard Reset | `R` / `T` |
+| Save / Load State | `F5` / `F8` |
+| Next / Previous State Slot | `PageUp` / `PageDown` |
+| Screenshot | `F9` |
+| Famicom Microphone | `M` |
+| Window Scale (1×–6×) | `1` – `6` |
+| Toggle Fullscreen | `Alt + Enter` |
+| Open Settings | `F12` |
+| NSF Previous / Next Track | `←` / `→` (while playing NSF) |
+
+> All controller bindings and shortcuts can be customized in `Options > Input Settings` or via `F12`. When a Zapper or Arkanoid paddle is connected, use your mouse to aim/move and fire.
+
+#### Optional BIOS Setup
+
+YukiNES does not bundle any copyrighted BIOS files. To use the following hardware add-ons, configure your own BIOS paths under `F12 > General`:
+- **Famicom Disk System (FDS)**: 8 KiB `disksys.rom` (also auto-detected in the ROM directory or application folder if left blank). Switch disk sides via `Emulation > FDS`.
+- **Study Box**: Mapper 186 BIOS `.nes`. Once configured, `.studybox` cassettes can be opened directly; manage cassettes under `Emulation > StudyBox`.
+- **Game Genie**: Original Game Genie BIOS `.nes`. When enabled, games boot through the Game Genie code entry screen before launching.
+- **VT369**: Optional 4 KiB `VT369-00.BIN` firmware for VT369 ROMs that do not embed a 4 KiB firmware block. VT03 palette style, VT32 blueish-cast removal, and VT369 sound mode (LLE / firmware HLE) are also configurable under `F12 > General`.
+
+#### Desktop Skins
+
+Open the `Skin` menu to switch between bundled skins (`famicom-girl`, `snow-girl`) or load a custom skin via `Custom...`. While using a skin, click the monitor's power button or right-click any draggable area of the skin to open the menu, and press `Alt + Enter` to temporarily enter fullscreen.
+
+---
+
+### RetroArch (Libretro Core)
+
+YukiNES ships as a standalone single-file Libretro core with no external DLL dependencies:
+
+1. Copy `yukines_libretro.dll` into RetroArch's `cores/` directory.
+2. Copy `yukines_libretro.info` into RetroArch's `info/` directory.
+3. *(Optional)* For FDS, Study Box, or Game Genie support, place the corresponding BIOS files in RetroArch's `system/` directory:
+   - `disksys.rom` (FDS BIOS)
+   - `studybox.nes` (Study Box BIOS)
+   - `gamegenie.nes` (Game Genie BIOS)
+
+<p align="center">
+  <img src="docs/images/retroarch-thumbsup-240in1.png" width="760" alt="YukiNES Libretro core running Thumbs-Up! 240-in-1 Mini Arcade Machine in RetroArch">
+</p>
+
+---
+
+## Building from Source
+
+### Prerequisites
+
+- **OS**: Windows (DirectX 12 or Vulkan capable GPU)
+- **Rust Toolchain**: Rust 1.88 or newer (MSVC toolchain + Visual Studio Build Tools)
+- **CMake**: Required when building `yukines-desktop` (statically compiles SDL3 via `sdl3-sys`)
+
+### 1. Build & Run the Pure Rust Desktop App (Recommended)
+
+```bash
+cd src
+cargo build --release -p yukines-desktop --locked
+```
+
+This builds `src/target/release/yukines-desktop.exe` (with SDL3 statically linked) and automatically copies the required external `Shaders/` and `Skins/` folders beside the binary.
+
+To assemble a clean standalone portable directory (copyable anywhere without `.NET` or `SDL3.dll`):
+
+```powershell
+$out = "dist/yukines-desktop"
+New-Item -ItemType Directory -Force $out | Out-Null
+Copy-Item "src/target/release/yukines-desktop.exe" $out -Force
+Copy-Item "src/target/release/Shaders" $out -Recurse -Force
+Copy-Item "src/target/release/Skins" $out -Recurse -Force
+```
+
+Run it directly:
+
+```bash
+dist/yukines-desktop/yukines-desktop.exe "path/to/rom.nes"
+```
+
+### 2. Build the Standalone Libretro Core
+
+```bash
+cd src
+cargo build --release -p yukines-libretro --locked
+```
+
+The compiled core is output to `src/target/release/yukines_libretro.dll`, with its info file at `src/yukines-libretro/info/yukines_libretro.info`.
+
+### 3. Run the Test Suite
+
+```bash
+cd src
+cargo test -p yukines-tests --locked
+```
+
+---
+
+## Reference Emulators & Acknowledgements
+
+YukiNES is developed with reference to hardware documentation from the NESdev community as well as the following open-source emulators and projects:
+
+- **[libretro-fceumm](https://github.com/libretro/libretro-fceumm)** & **[libretro-fceumm_next](https://github.com/negativeExponent/libretro-fceumm_next)** — Reference for iNES / NES 2.0 cartridge mappers, UNIF boards, and hardware behavior
+- **[puNES](https://github.com/punesemu/puNES)** — Reference for PPU open-bus decay, APU timing tables, peripherals (Four Score, Arkanoid Vaus), palette presets, overscan defaults, and desktop UI inspiration
+- **[Mesen](https://github.com/SourMesen/Mesen)** / **[MesenCE](https://github.com/nesdev-org/MesenCE)** — Reference for NES hardware timing and Study Box cassette protocol
+- **[NintendulatorNRS](https://www.qmtpro.com/~nes/nintendulator/)** / **[Furbtendulator](https://github.com/FurblandChannel/Furbtendulator)** — Reference for V.R. Technology VT01–VT369 (OneBus) SoC hardware and extended mappers
+- **[AprNes](https://github.com/erspicu/AprNes)** — Reference for cycle-accurate CPU/PPU/APU behavior
+- **[emu2413](https://github.com/digital-sound-antiques/emu2413)** (Mitsutaka Okazaki) — YM2413 (OPLL) / VRC7 audio synthesis algorithm
+- **[xBRZ](https://sourceforge.net/projects/xbrz/)** (Zenju) & **hq2x** (Maxim Stepin) — Pixel-art scaling filter algorithms
+
+---
+
+## License
+
+YukiNES is licensed under the **GNU General Public License v2.0 (GPL-2.0)** — see [LICENSE](LICENSE). Additional third-party attributions and test ROM notices are listed in [LICENSES.md](LICENSES.md).

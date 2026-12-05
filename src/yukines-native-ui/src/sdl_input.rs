@@ -1,0 +1,320 @@
+use sdl3_sys::gamepad::*;
+use sdl3_sys::init::{SDL_InitSubSystem, SDL_QuitSubSystem, SDL_INIT_GAMEPAD};
+use sdl3_sys::joystick::SDL_JoystickID;
+use sdl3_sys::keycode::SDL_Keycode as Key;
+use sdl3_sys::stdinc::SDL_free;
+use std::collections::BTreeMap;
+use std::ffi::CStr;
+use std::fmt::Write;
+use std::ptr::NonNull;
+
+pub fn winforms_key(name: &str) -> Option<u32> {
+    let n = name.trim().to_ascii_lowercase();
+    let key = match n.as_str() {
+        "back" | "backspace" => Key::BACKSPACE,
+        "return" | "enter" => Key::RETURN,
+        "space" => Key::SPACE,
+        "tab" => Key::TAB,
+        "escape" => Key::ESCAPE,
+        "up" => Key::UP,
+        "down" => Key::DOWN,
+        "left" => Key::LEFT,
+        "right" => Key::RIGHT,
+        "prior" | "pageup" => Key::PAGEUP,
+        "next" | "pagedown" => Key::PAGEDOWN,
+        "home" => Key::HOME,
+        "end" => Key::END,
+        "insert" => Key::INSERT,
+        "delete" => Key::DELETE,
+        "capslock" | "capital" => Key::CAPSLOCK,
+        "numlock" => Key::NUMLOCKCLEAR,
+        "scroll" => Key::SCROLLLOCK,
+        "pause" => Key::PAUSE,
+        "snapshot" | "printscreen" => Key::PRINTSCREEN,
+        "shiftkey" | "lshiftkey" => Key::LSHIFT,
+        "rshiftkey" => Key::RSHIFT,
+        "controlkey" | "lcontrolkey" => Key::LCTRL,
+        "rcontrolkey" => Key::RCTRL,
+        "menu" | "lmenu" => Key::LALT,
+        "rmenu" => Key::RALT,
+        "lwin" => Key::LGUI,
+        "rwin" => Key::RGUI,
+        "apps" => Key::APPLICATION,
+        "oem1" | "oemsemicolon" => Key::SEMICOLON,
+        "oemplus" => Key::EQUALS,
+        "oemcomma" => Key::COMMA,
+        "oemminus" => Key::MINUS,
+        "oemperiod" => Key::PERIOD,
+        "oem2" | "oemquestion" => Key::SLASH,
+        "oem3" | "oemtilde" => Key::GRAVE,
+        "oem4" | "oemopenbrackets" => Key::LEFTBRACKET,
+        "oem5" | "oempipe" => Key::BACKSLASH,
+        "oem6" | "oemclosebrackets" => Key::RIGHTBRACKET,
+        "oem7" | "oemquotes" => Key::APOSTROPHE,
+        "oem102" | "oembackslash" => {
+            Key(sdl3_sys::scancode::SDL_Scancode::NONUSBACKSLASH.0 as u32 | (1 << 30))
+        }
+        "multiply" => Key::KP_MULTIPLY,
+        "add" => Key::KP_PLUS,
+        "separator" => Key::KP_ENTER,
+        "subtract" => Key::KP_MINUS,
+        "decimal" => Key::KP_PERIOD,
+        "divide" => Key::KP_DIVIDE,
+        other => {
+            if let [c] = other.as_bytes() {
+                return c.is_ascii_lowercase().then_some(u32::from(*c));
+            }
+            if let [b'd', c] = other.as_bytes() {
+                return c.is_ascii_digit().then_some(u32::from(*c));
+            }
+            if let Some(digit) = other
+                .strip_prefix("numpad")
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                return [
+                    Key::KP_0,
+                    Key::KP_1,
+                    Key::KP_2,
+                    Key::KP_3,
+                    Key::KP_4,
+                    Key::KP_5,
+                    Key::KP_6,
+                    Key::KP_7,
+                    Key::KP_8,
+                    Key::KP_9,
+                ]
+                .get(digit)
+                .map(|key| key.0);
+            }
+            let index = other
+                .strip_prefix('f')?
+                .parse::<usize>()
+                .ok()?
+                .checked_sub(1)?;
+            return [
+                Key::F1,
+                Key::F2,
+                Key::F3,
+                Key::F4,
+                Key::F5,
+                Key::F6,
+                Key::F7,
+                Key::F8,
+                Key::F9,
+                Key::F10,
+                Key::F11,
+                Key::F12,
+                Key::F13,
+                Key::F14,
+                Key::F15,
+                Key::F16,
+                Key::F17,
+                Key::F18,
+                Key::F19,
+                Key::F20,
+                Key::F21,
+                Key::F22,
+                Key::F23,
+                Key::F24,
+            ]
+            .get(index)
+            .map(|key| key.0);
+        }
+    };
+    Some(key.0)
+}
+
+#[derive(Clone, Debug)]
+pub struct GamepadState {
+    pub id: u32,
+    pub guid: String,
+    pub path: String,
+    /// A, B, Select, Start, Up, Down, Left, Right, TurboA, TurboB.
+    pub nes_buttons: u16,
+    pub sdl_buttons: u32,
+}
+
+pub struct Gamepads(BTreeMap<u32, Pad>);
+
+struct Pad {
+    handle: NonNull<SDL_Gamepad>,
+    guid: String,
+    path: String,
+}
+
+impl Gamepads {
+    pub fn open() -> Result<Self, String> {
+        if !unsafe { SDL_InitSubSystem(SDL_INIT_GAMEPAD) } {
+            return Err("SDL gamepad initialization failed".into());
+        }
+        Ok(Self(BTreeMap::new()))
+    }
+
+    pub fn sample(&mut self, dead_zone: f64) -> Vec<GamepadState> {
+        unsafe {
+            self.0
+                .retain(|_, pad| SDL_GamepadConnected(pad.handle.as_ptr()));
+            let mut count = 0;
+            let ids = SDL_GetGamepads(&mut count);
+            if !ids.is_null() {
+                for &id in std::slice::from_raw_parts(ids, count.max(0) as usize) {
+                    if let std::collections::btree_map::Entry::Vacant(entry) = self.0.entry(id.0) {
+                        if let Some(pad) = Pad::open(id) {
+                            entry.insert(pad);
+                        }
+                    }
+                }
+                SDL_free(ids.cast());
+            }
+            self.0
+                .iter()
+                .map(|(&id, pad)| pad.sample(id, dead_zone))
+                .collect()
+        }
+    }
+}
+
+impl Drop for Gamepads {
+    fn drop(&mut self) {
+        self.0.clear();
+        unsafe { SDL_QuitSubSystem(SDL_INIT_GAMEPAD) };
+    }
+}
+
+impl Pad {
+    unsafe fn open(id: SDL_JoystickID) -> Option<Self> {
+        let handle = NonNull::new(SDL_OpenGamepad(id))?;
+        let guid = SDL_GetGamepadGUIDForID(id).data.iter().fold(
+            String::with_capacity(32),
+            |mut guid, byte| {
+                let _ = write!(guid, "{byte:02x}");
+                guid
+            },
+        );
+        let path = SDL_GetGamepadPath(handle.as_ptr());
+        let path = if path.is_null() {
+            String::new()
+        } else {
+            CStr::from_ptr(path).to_string_lossy().into_owned()
+        };
+        Some(Self { handle, guid, path })
+    }
+
+    unsafe fn sample(&self, id: u32, dead_zone: f64) -> GamepadState {
+        use SDL_GamepadButton as Button;
+        let handle = self.handle.as_ptr();
+        let mut buttons = 0;
+        for i in 0..Button::COUNT.0.min(32) {
+            if SDL_GetGamepadButton(handle, Button(i)) {
+                buttons |= 1u32 << i;
+            }
+        }
+        let standard = [
+            Button::EAST,
+            Button::SOUTH,
+            Button::BACK,
+            Button::START,
+            Button::DPAD_UP,
+            Button::DPAD_DOWN,
+            Button::DPAD_LEFT,
+            Button::DPAD_RIGHT,
+            Button::NORTH,
+            Button::WEST,
+        ];
+        let mut nes_buttons = 0;
+        for (i, button) in standard.into_iter().enumerate() {
+            if buttons & (1 << button.0) != 0 {
+                nes_buttons |= 1 << i;
+            }
+        }
+        let x = SDL_GetGamepadAxis(handle, SDL_GamepadAxis::LEFTX);
+        let y = SDL_GetGamepadAxis(handle, SDL_GamepadAxis::LEFTY);
+        let cutoff = (dead_zone.clamp(0.0, 0.9) * 32767.0) as i16;
+        nes_buttons |= u16::from(y < -cutoff) << 4
+            | u16::from(y > cutoff) << 5
+            | u16::from(x < -cutoff) << 6
+            | u16::from(x > cutoff) << 7;
+        GamepadState {
+            id,
+            guid: self.guid.clone(),
+            path: self.path.clone(),
+            nes_buttons,
+            sdl_buttons: buttons,
+        }
+    }
+}
+
+impl Drop for Pad {
+    fn drop(&mut self) {
+        unsafe { SDL_CloseGamepad(self.handle.as_ptr()) };
+    }
+}
+pub fn winforms_vk_name(vk: u32) -> Option<String> {
+    let key = match vk & 0xffff {
+        0x41..=0x5a => return char::from_u32(vk & 0xffff).map(|c| c.to_string()),
+        0x30..=0x39 => return Some(format!("D{}", (vk & 0xffff) - 0x30)),
+        0x60..=0x69 => return Some(format!("NumPad{}", (vk & 0xffff) - 0x60)),
+        0x70..=0x87 => return Some(format!("F{}", (vk & 0xffff) - 0x6f)),
+        0x08 => "Back",
+        0x09 => "Tab",
+        0x0d => "Enter",
+        0x10 => "ShiftKey",
+        0x11 => "ControlKey",
+        0x12 => "Menu",
+        0x13 => "Pause",
+        0x14 => "Capital",
+        0x1b => "Escape",
+        0x20 => "Space",
+        0x21 => "Prior",
+        0x22 => "Next",
+        0x23 => "End",
+        0x24 => "Home",
+        0x25 => "Left",
+        0x26 => "Up",
+        0x27 => "Right",
+        0x28 => "Down",
+        0x2c => "Snapshot",
+        0x2d => "Insert",
+        0x2e => "Delete",
+        0x5b => "LWin",
+        0x5c => "RWin",
+        0x5d => "Apps",
+        0x6a => "Multiply",
+        0x6b => "Add",
+        0x6c => "Separator",
+        0x6d => "Subtract",
+        0x6e => "Decimal",
+        0x6f => "Divide",
+        0x90 => "NumLock",
+        0x91 => "Scroll",
+        0xa0 => "LShiftKey",
+        0xa1 => "RShiftKey",
+        0xa2 => "LControlKey",
+        0xa3 => "RControlKey",
+        0xa4 => "LMenu",
+        0xa5 => "RMenu",
+        0xba => "Oem1",
+        0xbb => "Oemplus",
+        0xbc => "Oemcomma",
+        0xbd => "OemMinus",
+        0xbe => "OemPeriod",
+        0xbf => "Oem2",
+        0xc0 => "Oem3",
+        0xdb => "Oem4",
+        0xdc => "Oem5",
+        0xdd => "Oem6",
+        0xde => "Oem7",
+        0xe2 => "Oem102",
+        _ => return None,
+    };
+    Some(key.to_owned())
+}
+
+pub fn key_modifier_group(keycode: u32) -> u8 {
+    match Key(keycode) {
+        Key::LSHIFT | Key::RSHIFT => 1,
+        Key::LCTRL | Key::RCTRL => 2,
+        Key::LALT | Key::RALT => 4,
+        _ => 0,
+    }
+}

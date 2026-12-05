@@ -1,0 +1,1318 @@
+use crate::win32::{to_wide_null, window_dpi};
+use crate::{RectI32, SkinGeometrySpec, SkinHitResult, SkinHostMode, UiEvent};
+use std::ptr::null_mut;
+use std::sync::mpsc::Sender;
+use std::sync::Once;
+use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC, DeleteObject,
+    ExtCreateRegion, GetDC, ReleaseDC, ScreenToClient, SelectObject, SetWindowRgn, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HRGN, RGNDATA, RGNDATAHEADER,
+    AC_SRC_ALPHA, AC_SRC_OVER, RDH_RECTANGLES,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    BeginDeferWindowPos, CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyWindow,
+    DispatchMessageW, EndDeferWindowPos, GetMessageW, GetWindowLongPtrW, GetWindowRect,
+    LoadCursorW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow,
+    CREATESTRUCTW, CS_DBLCLKS, GWLP_USERDATA, HTCAPTION, HTCLIENT, HTTRANSPARENT, IDC_ARROW,
+    LWA_ALPHA, MINMAXINFO, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNA,
+    ULW_ALPHA, WM_CANCELMODE, WM_CLOSE, WM_CONTEXTMENU, WM_CREATE, WM_ERASEBKGND, WM_GETMINMAXINFO,
+    WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOVING, WM_NCDESTROY, WM_NCHITTEST, WM_NCRBUTTONUP, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETFOCUS, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+};
+
+static REGISTER_SKIN_CLASSES: Once = Once::new();
+static REGISTER_TARGET_CLASS: Once = Once::new();
+
+fn ensure_skin_classes(hinst: HINSTANCE) {
+    REGISTER_SKIN_CLASSES.call_once(|| unsafe {
+        let art_cls = to_wide_null("YukiNES_SkinHost");
+        let wc_art = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(skin_art_wndproc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: null_mut(),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: null_mut(),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: art_cls.as_ptr(),
+            hIconSm: null_mut(),
+        };
+        RegisterClassExW(&wc_art);
+
+        let vp_cls = to_wide_null("YukiNES_SkinViewport");
+        let wc_vp = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(skin_vp_wndproc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: null_mut(),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: null_mut(),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: vp_cls.as_ptr(),
+            hIconSm: null_mut(),
+        };
+        RegisterClassExW(&wc_vp);
+    });
+}
+
+#[derive(Default)]
+pub struct SkinClickStats {
+    pub artwork_clicks: u32,
+    pub menu_button_clicks: u32,
+    pub right_clicks: u32,
+    pub viewport_clicks: u32,
+}
+
+struct SkinArtState {
+    mode: SkinHostMode,
+    geometry: SkinGeometrySpec,
+    skin_scale: f64,
+    max_scale: f64,
+    viewport_opacity: f64,
+    skin_opacity: f64,
+    artwork_w: i32,
+    artwork_h: i32,
+    viewport_hwnd: HWND,
+    moving_guard: bool,
+    menu_button_pressed: bool,
+    rbutton_pressed: bool,
+    layered_initialized: bool,
+    last_layered_w: i32,
+    last_layered_h: i32,
+    last_layered_opacity_byte: u8,
+    last_vp_rect: Option<RectI32>,
+    last_vp_alpha: Option<u8>,
+    last_vp_visible: Option<bool>,
+    layered_updates: u64,
+    event_tx: Sender<UiEvent>,
+    clicks: std::sync::Arc<std::sync::Mutex<SkinClickStats>>,
+}
+
+struct SkinVpState {
+    event_tx: Sender<UiEvent>,
+    owner_hwnd: HWND,
+    rbutton_pressed: bool,
+    clicks: std::sync::Arc<std::sync::Mutex<SkinClickStats>>,
+}
+
+impl SkinArtState {
+    fn scaled_rect(&self, r: RectI32) -> RectI32 {
+        let sx = self.artwork_w as f64 / self.geometry.design_w as f64;
+        let sy = self.artwork_h as f64 / self.geometry.design_h as f64;
+        let l = (r.x as f64 * sx).round() as i32;
+        let t = (r.y as f64 * sy).round() as i32;
+        let rr = ((r.x + r.w) as f64 * sx).round() as i32;
+        let b = ((r.y + r.h) as f64 * sy).round() as i32;
+        RectI32 {
+            x: l,
+            y: t,
+            w: (rr - l).max(0),
+            h: (b - t).max(0),
+        }
+    }
+}
+
+unsafe extern "system" fn skin_art_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_CREATE => {
+            let cs = &*(lparam as *const CREATESTRUCTW);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+            0
+        }
+        WM_CLOSE | WM_SETFOCUS | WM_KILLFOCUS | WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SkinArtState;
+            if let Some(state) = ptr.as_mut() {
+                if msg == WM_KILLFOCUS {
+                    state.menu_button_pressed = false;
+                    state.rbutton_pressed = false;
+                }
+                let event = match msg {
+                    WM_CLOSE => Some(UiEvent::CloseRequested),
+                    WM_SETFOCUS => Some(UiEvent::FocusGained),
+                    WM_KILLFOCUS => Some(UiEvent::FocusLost),
+                    _ => skin_logical_key(msg, wparam, lparam),
+                };
+                if let Some(event) = event { let _ = state.event_tx.send(event); }
+            }
+            if msg == WM_CLOSE { 0 } else { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_CANCELMODE => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SkinArtState;
+            if let Some(state) = ptr.as_mut() {
+                state.menu_button_pressed = false;
+                state.rbutton_pressed = false;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_CONTEXTMENU => 0,
+        WM_ERASEBKGND => 1,
+        WM_GETMINMAXINFO => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SkinArtState;
+            let res = DefWindowProcW(hwnd, msg, wparam, lparam);
+            if !ptr.is_null() && lparam != 0 {
+                let s = &*ptr;
+                let dpi = window_dpi(hwnd as isize) as f64 / 96.0;
+                let max_w = (s.geometry.design_w as f64 * s.max_scale * dpi).ceil() as i32;
+                let max_h = (s.geometry.design_h as f64 * s.max_scale * dpi).ceil() as i32;
+                let mmi = &mut *(lparam as *mut MINMAXINFO);
+                mmi.ptMaxTrackSize.x = mmi.ptMaxTrackSize.x.max(max_w);
+                mmi.ptMaxTrackSize.y = mmi.ptMaxTrackSize.y.max(max_h);
+            }
+            res
+        }
+        WM_NCHITTEST => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SkinArtState;
+            if !ptr.is_null() {
+                let s = &*ptr;
+                let mut pt = POINT {
+                    x: (lparam & 0xFFFF) as i16 as i32,
+                    y: ((lparam >> 16) & 0xFFFF) as i16 as i32,
+                };
+                ScreenToClient(hwnd, &mut pt);
+                return match s.geometry.hit_test(
+                    pt.x,
+                    pt.y,
+                    s.artwork_w,
+                    s.artwork_h,
+                    s.viewport_opacity,
+                ) {
+                    SkinHitResult::Drag => HTCAPTION as isize,
+                    SkinHitResult::Client => HTCLIENT as isize,
+                    SkinHitResult::Transparent => HTTRANSPARENT as isize,
+                };
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_NCRBUTTONUP => {
+            if wparam as u32 == HTCAPTION {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SkinArtState;
+                if !ptr.is_null() {
+                    let s = &*ptr;
+                    if let Ok(mut c) = s.clicks.lock() {
+                        c.right_clicks += 1;
+                    }
+                    let mut pt = POINT {
+                        x: (lparam & 0xFFFF) as i16 as i32,
+                        y: ((lparam >> 16) & 0xFFFF) as i16 as i32,
+                    };
+                    ScreenToClient(hwnd, &mut pt);
+                    let _ = s.event_tx.send(UiEvent::SkinMenuRequested {
+                        client_x: pt.x,
+                        client_y: pt.y,
+                    });
+                    return 0;
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_RBUTTONDOWN => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SkinArtState;
+            if let Some(s) = ptr.as_mut() {
+                // Defer opening TrackPopupMenuEx until WM_RBUTTONUP so releasing the mouse
+                // button never immediately dismisses the freshly opened popup menu.
+                s.rbutton_pressed = true;
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_RBUTTONUP => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SkinArtState;
+            if let Some(s) = ptr.as_mut() {
+                if s.rbutton_pressed {
+                    s.rbutton_pressed = false;
+                    if let Ok(mut c) = s.clicks.lock() {
+                        c.right_clicks += 1;
+                    }
+                    let x = (lparam & 0xFFFF) as i16 as i32;
+                    let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                    let _ = s.event_tx.send(UiEvent::SkinMenuRequested {
+                        client_x: x,
+                        client_y: y,
+                    });
+                }
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_LBUTTONDOWN => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SkinArtState;
+            if let Some(s) = ptr.as_mut() {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                let on_menu_btn = s.scaled_rect(s.geometry.menu_button_design).contains(x, y);
+                s.menu_button_pressed = on_menu_btn;
+                if let Ok(mut c) = s.clicks.lock() {
+                    if on_menu_btn {
+                        c.menu_button_clicks += 1;
+                    } else if s.viewport_opacity > 0.0
+                        && s.scaled_rect(s.geometry.viewport_design).contains(x, y)
+                    {
+                        c.viewport_clicks += 1;
+                    } else {
+                        c.artwork_clicks += 1;
+                    }
+                }
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SkinArtState;
+            if let Some(s) = ptr.as_mut() {
+                let was_menu_btn = s.menu_button_pressed;
+                s.menu_button_pressed = false;
+                if was_menu_btn {
+                    let x = (lparam & 0xFFFF) as i16 as i32;
+                    let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                    let mb = s.scaled_rect(s.geometry.menu_button_design);
+                    if mb.contains(x, y) {
+                        // Anchor directly below the menu button.
+                        let _ = s.event_tx.send(UiEvent::SkinMenuRequested {
+                            client_x: mb.x,
+                            client_y: mb.bottom(),
+                        });
+                    }
+                }
+            }
+            0
+        }
+        WM_MOVING => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SkinArtState;
+            if !ptr.is_null() && lparam != 0 {
+                let s = &mut *ptr;
+                let proposed = &*(lparam as *const RECT);
+                if apply_move_batch(s, hwnd, proposed.left, proposed.top) {
+                    let _ = s.event_tx.send(UiEvent::SkinMoved {
+                        x: proposed.left,
+                        y: proposed.top,
+                    });
+                    return 1;
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_NCDESTROY => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SkinArtState;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            if !ptr.is_null() {
+                drop(Box::from_raw(ptr));
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Batches the artwork + owned viewport move into a single `DeferWindowPos` commit so the two
+/// layered windows can never be observed at different positions (§desktop-skins-and-shaders).
+fn apply_move_batch(state: &mut SkinArtState, artwork: HWND, x: i32, y: i32) -> bool {
+    if state.mode != SkinHostMode::OptionBDualHostLayered
+        || state.viewport_hwnd.is_null()
+        || state.moving_guard
+    {
+        return false;
+    }
+    let vp = state.scaled_rect(state.geometry.viewport_design);
+    const FLAGS: u32 = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+    state.moving_guard = true;
+    unsafe {
+        let batch = BeginDeferWindowPos(2);
+        if !batch.is_null() {
+            let b1 = DeferWindowPos(batch, artwork, null_mut(), x, y, 0, 0, FLAGS);
+            let b2 = if !b1.is_null() {
+                DeferWindowPos(
+                    b1,
+                    state.viewport_hwnd,
+                    null_mut(),
+                    x + vp.x,
+                    y + vp.y,
+                    0,
+                    0,
+                    FLAGS,
+                )
+            } else {
+                null_mut()
+            };
+            if !b2.is_null() {
+                EndDeferWindowPos(b2);
+            }
+        }
+    }
+    state.moving_guard = false;
+    state.last_vp_rect = Some(RectI32 {
+        x: x + vp.x,
+        y: y + vp.y,
+        w: vp.w.max(1),
+        h: vp.h.max(1),
+    });
+    true
+}
+
+unsafe extern "system" fn skin_vp_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_CREATE => {
+            let cs = &*(lparam as *const CREATESTRUCTW);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_MOUSEACTIVATE => 3, // MA_NOACTIVATE
+        WM_CONTEXTMENU => 0,
+        WM_CANCELMODE => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SkinVpState;
+            if let Some(state) = ptr.as_mut() {
+                state.rbutton_pressed = false;
+            }
+            0
+        }
+        WM_RBUTTONDOWN => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SkinVpState;
+            if let Some(state) = ptr.as_mut() {
+                state.rbutton_pressed = true;
+            }
+            0
+        }
+        WM_RBUTTONUP => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SkinVpState;
+            if let Some(state) = ptr.as_mut() {
+                if state.rbutton_pressed {
+                    state.rbutton_pressed = false;
+                    if let Ok(mut c) = state.clicks.lock() {
+                        c.right_clicks += 1;
+                    }
+                    let mut pt = POINT {
+                        x: lparam as i16 as i32,
+                        y: (lparam >> 16) as i16 as i32,
+                    };
+                    if !state.owner_hwnd.is_null() {
+                        ClientToScreen(hwnd, &mut pt);
+                        ScreenToClient(state.owner_hwnd, &mut pt);
+                    }
+                    let _ = state.event_tx.send(UiEvent::SkinMenuRequested {
+                        client_x: pt.x,
+                        client_y: pt.y,
+                    });
+                }
+            }
+            0
+        }
+        WM_MOUSEMOVE | WM_LBUTTONUP | WM_LBUTTONDOWN => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SkinVpState;
+            if let Some(state) = ptr.as_ref() {
+                let x = lparam as i16 as i32;
+                let y = (lparam >> 16) as i16 as i32;
+                let button = crate::MouseBtn::Left;
+                let event = match msg {
+                    WM_MOUSEMOVE => UiEvent::GameMouseMove { x, y },
+                    WM_LBUTTONUP => UiEvent::GameMouseUp { button, x, y },
+                    _ => {
+                        if let Ok(mut c) = state.clicks.lock() { c.viewport_clicks += 1; }
+                        if !state.owner_hwnd.is_null() { SetForegroundWindow(state.owner_hwnd); }
+                        UiEvent::GameMouseDown { button, x, y }
+                    }
+                };
+                let _ = state.event_tx.send(event);
+            }
+            0
+        }
+        WM_NCDESTROY => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SkinVpState;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            if !ptr.is_null() {
+                drop(Box::from_raw(ptr));
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+pub struct SkinHostWindow {
+    mode: SkinHostMode,
+    artwork_hwnd: HWND,
+    viewport_hwnd: HWND,
+    clicks: std::sync::Arc<std::sync::Mutex<SkinClickStats>>,
+    scale: f64,
+    viewport_opacity: f64,
+    skin_opacity: f64,
+    max_texture_dim: u32,
+    visible: bool,
+    viewport_window_alpha: u8,
+    design_w: u32,
+    design_h: u32,
+    viewport_design: RectI32,
+}
+
+pub struct SkinCreateParams {
+    pub mode: SkinHostMode,
+    pub geometry: SkinGeometrySpec,
+    pub skin_scale: f64,
+    pub max_scale: f64,
+    pub viewport_opacity: f64,
+    pub skin_opacity: f64,
+    pub pos_x: i32,
+    pub pos_y: i32,
+    /// Adapter `max_texture_dimension_2d` (or an injected test limit). The scaled skin canvas and
+    /// its viewport must both fit, otherwise the caller falls back to the normal window.
+    pub max_texture_dim: u32,
+}
+
+impl SkinHostWindow {
+    pub fn create(params: SkinCreateParams, event_tx: Sender<UiEvent>) -> Result<Self, String> {
+        let SkinCreateParams {
+            mode,
+            geometry,
+            skin_scale,
+            max_scale,
+            viewport_opacity,
+            skin_opacity,
+            pos_x,
+            pos_y,
+            max_texture_dim,
+        } = params;
+        let limit = if max_texture_dim == 0 {
+            u32::MAX
+        } else {
+            max_texture_dim
+        };
+        let dpi_scale = 1.0;
+        let layout_scale = skin_scale * dpi_scale;
+        let canvas_w = (geometry.design_w as f64 * layout_scale).round().max(1.0);
+        let canvas_h = (geometry.design_h as f64 * layout_scale).round().max(1.0);
+        let vp_w = (geometry.viewport_design.w as f64 * layout_scale).round().max(1.0);
+        let vp_h = (geometry.viewport_design.h as f64 * layout_scale).round().max(1.0);
+        for (label, w, h) in [
+            ("skin canvas", canvas_w, canvas_h),
+            ("skin viewport", vp_w, vp_h),
+        ] {
+            if w > f64::from(limit) || h > f64::from(limit) {
+                return Err(format!(
+                    "{label} {w:.0}x{h:.0} exceeds the GPU texture limit of {limit}px; \
+                     open the normal window instead"
+                ));
+            }
+        }
+        let hinst = unsafe { GetModuleHandleW(std::ptr::null()) };
+        ensure_skin_classes(hinst);
+
+        let clicks = std::sync::Arc::new(std::sync::Mutex::new(SkinClickStats::default()));
+        let art_cls = to_wide_null("YukiNES_SkinHost");
+        let title_w = to_wide_null("YukiNES Skin");
+
+        let ex_style = match mode {
+            SkinHostMode::OptionASingleHwndDcompRgn => WS_EX_NOREDIRECTIONBITMAP,
+            SkinHostMode::OptionBDualHostLayered => WS_EX_LAYERED,
+        };
+
+        let init_w = (geometry.design_w as f64 * skin_scale).round() as i32;
+        let init_h = (geometry.design_h as f64 * skin_scale).round() as i32;
+        let design_w = geometry.design_w;
+        let design_h = geometry.design_h;
+        let viewport_design = geometry.viewport_design;
+
+        let art_state = Box::into_raw(Box::new(SkinArtState {
+            mode,
+            geometry,
+            skin_scale,
+            max_scale,
+            viewport_opacity,
+            skin_opacity,
+            artwork_w: init_w,
+            artwork_h: init_h,
+            viewport_hwnd: null_mut(),
+            moving_guard: false,
+            menu_button_pressed: false,
+            rbutton_pressed: false,
+            layered_initialized: false,
+            last_layered_w: 0,
+            last_layered_h: 0,
+            last_layered_opacity_byte: 0,
+            last_vp_rect: None,
+            last_vp_alpha: None,
+            last_vp_visible: None,
+            layered_updates: 0,
+            event_tx: event_tx.clone(),
+            clicks: std::sync::Arc::clone(&clicks),
+        }));
+
+        let artwork_hwnd = unsafe {
+            CreateWindowExW(
+                ex_style,
+                art_cls.as_ptr(),
+                title_w.as_ptr(),
+                WS_POPUP | WS_VISIBLE,
+                pos_x,
+                pos_y,
+                init_w,
+                init_h,
+                null_mut(),
+                null_mut(),
+                hinst,
+                art_state.cast(),
+            )
+        };
+        if artwork_hwnd.is_null() {
+            unsafe { drop(Box::from_raw(art_state)) };
+            return Err("Failed to create skin artwork HWND".to_string());
+        }
+
+        let viewport_hwnd = if mode == SkinHostMode::OptionBDualHostLayered {
+            let vp_cls = to_wide_null("YukiNES_SkinViewport");
+            let vp_state = Box::into_raw(Box::new(SkinVpState {
+                owner_hwnd: artwork_hwnd,
+                rbutton_pressed: false,
+                event_tx,
+                clicks: std::sync::Arc::clone(&clicks),
+            }));
+            let vp_h = unsafe {
+                CreateWindowExW(
+                    WS_EX_LAYERED | WS_EX_NOACTIVATE,
+                    vp_cls.as_ptr(),
+                    std::ptr::null(),
+                    WS_POPUP,
+                    pos_x,
+                    pos_y,
+                    100,
+                    100,
+                    artwork_hwnd,
+                    null_mut(),
+                    hinst,
+                    vp_state.cast(),
+                )
+            };
+            if vp_h.is_null() {
+                unsafe {
+                    drop(Box::from_raw(vp_state));
+                    DestroyWindow(artwork_hwnd);
+                }
+                return Err("Failed to create owned skin viewport HWND".to_string());
+            }
+            unsafe {
+                (*art_state).viewport_hwnd = vp_h;
+            }
+            vp_h
+        } else {
+            null_mut()
+        };
+
+        let mut host = Self {
+            mode,
+            artwork_hwnd,
+            viewport_hwnd,
+            clicks,
+            scale: skin_scale,
+            viewport_opacity,
+            skin_opacity,
+            max_texture_dim: limit,
+            visible: true,
+            viewport_window_alpha: 255,
+            design_w,
+            design_h,
+            viewport_design,
+        };
+        host.apply_visual_and_region(skin_scale, viewport_opacity, skin_opacity)?;
+        Ok(host)
+    }
+
+    /// Shows/hides both hosts together (fullscreen round-trip and skin suspend).
+    pub fn set_visible(&mut self, visible: bool) {
+        if self.visible == visible {
+            return;
+        }
+        self.visible = visible;
+        let show_vp = visible && self.viewport_opacity > 0.0;
+        unsafe {
+            let ptr = GetWindowLongPtrW(self.artwork_hwnd, GWLP_USERDATA) as *mut SkinArtState;
+            if let Some(state) = ptr.as_mut() {
+                state.last_vp_visible = Some(show_vp);
+            }
+            if !self.viewport_hwnd.is_null() {
+                ShowWindow(
+                    self.viewport_hwnd,
+                    if show_vp { SW_SHOWNA } else { SW_HIDE },
+                );
+            }
+            ShowWindow(
+                self.artwork_hwnd,
+                if visible { SW_SHOWNA } else { SW_HIDE },
+            );
+            if visible {
+                SetForegroundWindow(self.artwork_hwnd);
+            }
+        }
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    pub fn scale(&self) -> f64 {
+        self.scale
+    }
+
+    pub fn viewport_opacity(&self) -> f64 {
+        self.viewport_opacity
+    }
+
+    pub fn skin_opacity(&self) -> f64 {
+        self.skin_opacity
+    }
+
+    pub fn set_scale(&mut self, scale: f64) -> Result<(), String> {
+        self.apply_visual_and_region(scale, self.viewport_opacity, self.skin_opacity)
+    }
+
+    pub fn set_opacities(&mut self, viewport: f64, skin: f64) -> Result<(), String> {
+        self.apply_visual_and_region(self.scale, viewport, skin)
+    }
+
+    /// Constant alpha applied by the layered-window compositor. `255` means the GPU viewport
+    /// layer performs the single `viewportOpacity` multiply instead (premultiplied swapchain).
+    pub fn set_viewport_window_alpha(&mut self, alpha: u8) -> Result<(), String> {
+        self.viewport_window_alpha = alpha;
+        let viewport = self.viewport_opacity;
+        let skin = self.skin_opacity;
+        self.apply_visual_and_region(self.scale, viewport, skin)
+    }
+
+    /// Applies scale, viewport/skin opacity, and layered viewport alpha in a single pass.
+    pub fn set_visuals(
+        &mut self,
+        scale: f64,
+        viewport: f64,
+        skin: f64,
+        viewport_window_alpha: u8,
+    ) -> Result<(), String> {
+        self.viewport_window_alpha = viewport_window_alpha;
+        self.apply_visual_and_region(scale, viewport, skin)
+    }
+
+    pub fn layered_update_count(&self) -> u64 {
+        unsafe {
+            let ptr = GetWindowLongPtrW(self.artwork_hwnd, GWLP_USERDATA) as *const SkinArtState;
+            if ptr.is_null() {
+                0
+            } else {
+                (*ptr).layered_updates
+            }
+        }
+    }
+
+    pub fn viewport_window_alpha(&self) -> u8 {
+        self.viewport_window_alpha
+    }
+
+    /// Moves both hosts through the same batched path used by native dragging (`WM_MOVING`).
+    pub fn move_to(&self, x: i32, y: i32) -> bool {
+        unsafe {
+            let ptr = GetWindowLongPtrW(self.artwork_hwnd, GWLP_USERDATA) as *mut SkinArtState;
+            if ptr.is_null() {
+                return false;
+            }
+            apply_move_batch(&mut *ptr, self.artwork_hwnd, x, y)
+        }
+    }
+
+    pub fn viewport_position(&self) -> (i32, i32) {
+        if self.viewport_hwnd.is_null() {
+            return (0, 0);
+        }
+        unsafe {
+            let mut wr = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            GetWindowRect(self.viewport_hwnd, &mut wr);
+            (wr.left, wr.top)
+        }
+    }
+
+    pub fn artwork_position(&self) -> (i32, i32) {
+        unsafe {
+            let mut wr = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            GetWindowRect(self.artwork_hwnd, &mut wr);
+            (wr.left, wr.top)
+        }
+    }
+
+    pub fn mode(&self) -> SkinHostMode {
+        self.mode
+    }
+
+    pub fn artwork_hwnd(&self) -> isize {
+        self.artwork_hwnd as isize
+    }
+
+    pub fn render_surface_hwnd(&self) -> isize {
+        match self.mode {
+            SkinHostMode::OptionASingleHwndDcompRgn => self.artwork_hwnd as isize,
+            SkinHostMode::OptionBDualHostLayered => self.viewport_hwnd as isize,
+        }
+    }
+
+    pub fn viewport_rect_client(&self) -> RectI32 {
+        unsafe {
+            let ptr = GetWindowLongPtrW(self.artwork_hwnd, GWLP_USERDATA) as *const SkinArtState;
+            let s = &*ptr;
+            s.scaled_rect(s.geometry.viewport_design)
+        }
+    }
+
+    pub fn menu_button_rect_client(&self) -> RectI32 {
+        unsafe {
+            let ptr = GetWindowLongPtrW(self.artwork_hwnd, GWLP_USERDATA) as *const SkinArtState;
+            let s = &*ptr;
+            s.scaled_rect(s.geometry.menu_button_design)
+        }
+    }
+
+    pub fn artwork_size(&self) -> (i32, i32) {
+        unsafe {
+            let ptr = GetWindowLongPtrW(self.artwork_hwnd, GWLP_USERDATA) as *const SkinArtState;
+            let s = &*ptr;
+            (s.artwork_w, s.artwork_h)
+        }
+    }
+
+    pub fn click_stats(&self) -> (u32, u32, u32, u32) {
+        self.clicks
+            .lock()
+            .map(|c| {
+                (
+                    c.artwork_clicks,
+                    c.menu_button_clicks,
+                    c.right_clicks,
+                    c.viewport_clicks,
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn apply_visual_and_region(
+        &mut self,
+        skin_scale: f64,
+        viewport_opacity: f64,
+        skin_opacity: f64,
+    ) -> Result<(), String> {
+        let dpi_scale = window_dpi(self.artwork_hwnd as isize) as f64 / 96.0;
+        let layout_scale = skin_scale * dpi_scale;
+        let wanted_w = (f64::from(self.design_w) * layout_scale)
+            .round()
+            .max(1.0);
+        let wanted_h = (f64::from(self.design_h) * layout_scale)
+            .round()
+            .max(1.0);
+        let wanted_vp_w = (f64::from(self.viewport_design.w) * layout_scale)
+            .round()
+            .max(1.0);
+        let wanted_vp_h = (f64::from(self.viewport_design.h) * layout_scale)
+            .round()
+            .max(1.0);
+        for (label, w, h) in [
+            ("skin canvas", wanted_w, wanted_h),
+            ("skin viewport", wanted_vp_w, wanted_vp_h),
+        ] {
+            if w > f64::from(self.max_texture_dim) || h > f64::from(self.max_texture_dim) {
+                return Err(format!(
+                    "{label} {w:.0}x{h:.0} at {:.0}% exceeds the GPU texture limit of {}px",
+                    skin_scale * 100.0,
+                    self.max_texture_dim
+                ));
+            }
+        }
+        self.scale = skin_scale;
+        self.viewport_opacity = viewport_opacity.clamp(0.0, 1.0);
+        self.skin_opacity = skin_opacity.clamp(0.3, 1.0);
+        let state = unsafe {
+            let ptr = GetWindowLongPtrW(self.artwork_hwnd, GWLP_USERDATA) as *mut SkinArtState;
+            if ptr.is_null() {
+                return Err("skin state missing".to_string());
+            }
+            &mut *ptr
+        };
+        state.skin_scale = skin_scale;
+        state.viewport_opacity = viewport_opacity.clamp(0.0, 1.0);
+        state.skin_opacity = skin_opacity.clamp(0.3, 1.0);
+        state.artwork_w = (state.geometry.design_w as f64 * layout_scale)
+            .round()
+            .max(1.0) as i32;
+        state.artwork_h = (state.geometry.design_h as f64 * layout_scale)
+            .round()
+            .max(1.0) as i32;
+
+        let mut wr = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        unsafe {
+            GetWindowRect(self.artwork_hwnd, &mut wr);
+            let cur_w = wr.right - wr.left;
+            let cur_h = wr.bottom - wr.top;
+            if cur_w != state.artwork_w || cur_h != state.artwork_h {
+                SetWindowPos(
+                    self.artwork_hwnd,
+                    null_mut(),
+                    wr.left,
+                    wr.top,
+                    state.artwork_w,
+                    state.artwork_h,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
+                );
+            }
+        }
+
+        match self.mode {
+            SkinHostMode::OptionASingleHwndDcompRgn => {
+                let rgn = build_skin_hit_rgn(state);
+                unsafe {
+                    if SetWindowRgn(self.artwork_hwnd, rgn, 1) == 0 {
+                        DeleteObject(rgn);
+                        return Err("SetWindowRgn failed for Option A".to_string());
+                    }
+                }
+            }
+            SkinHostMode::OptionBDualHostLayered => {
+                let opacity_byte = (state.skin_opacity * 255.0).round().clamp(0.0, 255.0) as u8;
+                let need_artwork = !state.layered_initialized
+                    || state.last_layered_w != state.artwork_w
+                    || state.last_layered_h != state.artwork_h
+                    || state.last_layered_opacity_byte != opacity_byte;
+                if need_artwork {
+                    update_layered_artwork(self.artwork_hwnd, state, wr.left, wr.top)?;
+                    state.layered_initialized = true;
+                    state.last_layered_w = state.artwork_w;
+                    state.last_layered_h = state.artwork_h;
+                    state.last_layered_opacity_byte = opacity_byte;
+                    state.layered_updates += 1;
+                }
+                let vp = state.scaled_rect(state.geometry.viewport_design);
+                let target_vp = RectI32 {
+                    x: wr.left + vp.x,
+                    y: wr.top + vp.y,
+                    w: vp.w.max(1),
+                    h: vp.h.max(1),
+                };
+                let vp_alpha = self.viewport_window_alpha;
+                let want_visible = state.viewport_opacity > 0.0 && self.visible;
+                unsafe {
+                    if state.last_vp_rect != Some(target_vp) {
+                        SetWindowPos(
+                            self.viewport_hwnd,
+                            null_mut(),
+                            target_vp.x,
+                            target_vp.y,
+                            target_vp.w,
+                            target_vp.h,
+                            SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                        state.last_vp_rect = Some(target_vp);
+                    }
+                    if state.last_vp_alpha != Some(vp_alpha) {
+                        SetLayeredWindowAttributes(self.viewport_hwnd, 0, vp_alpha, LWA_ALPHA);
+                        state.last_vp_alpha = Some(vp_alpha);
+                    }
+                    if state.last_vp_visible != Some(want_visible) {
+                        ShowWindow(
+                            self.viewport_hwnd,
+                            if want_visible { SW_SHOWNA } else { SW_HIDE },
+                        );
+                        state.last_vp_visible = Some(want_visible);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SkinHostWindow {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.viewport_hwnd.is_null() {
+                DestroyWindow(self.viewport_hwnd);
+                self.viewport_hwnd = null_mut();
+            }
+            if !self.artwork_hwnd.is_null() {
+                DestroyWindow(self.artwork_hwnd);
+                self.artwork_hwnd = null_mut();
+            }
+        }
+    }
+}
+
+fn build_skin_hit_rgn(state: &SkinArtState) -> HRGN {
+    let w = state.artwork_w.max(1);
+    let h = state.artwork_h.max(1);
+    let sx = w as f64 / state.geometry.design_w as f64;
+    let sy = h as f64 / state.geometry.design_h as f64;
+    let vp = state.scaled_rect(state.geometry.viewport_design);
+    let mb = state.scaled_rect(state.geometry.menu_button_design);
+
+    let mut rects: Vec<RECT> = Vec::with_capacity(h as usize * 2);
+    for y in 0..h {
+        let src_y = ((y as f64 / sy).floor() as i32).clamp(0, state.geometry.design_h as i32 - 1)
+            as usize;
+        let mut run_start: Option<i32> = None;
+        for x in 0..w {
+            let src_x = ((x as f64 / sx).floor() as i32)
+                .clamp(0, state.geometry.design_w as i32 - 1) as usize;
+            let alpha =
+                state.geometry.rgba[(src_y * state.geometry.design_w as usize + src_x) * 4 + 3];
+            let opaque_hit = alpha > 0
+                || mb.contains(x, y)
+                || (state.viewport_opacity > 0.0 && vp.contains(x, y));
+            match (run_start, opaque_hit) {
+                (None, true) => run_start = Some(x),
+                (Some(s), false) => {
+                    rects.push(RECT {
+                        left: s,
+                        top: y,
+                        right: x,
+                        bottom: y + 1,
+                    });
+                    run_start = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(s) = run_start {
+            rects.push(RECT {
+                left: s,
+                top: y,
+                right: w,
+                bottom: y + 1,
+            });
+        }
+    }
+
+    let hdr_size = std::mem::size_of::<RGNDATAHEADER>();
+    let rects_size = rects.len() * std::mem::size_of::<RECT>();
+    let mut buf = vec![0u8; hdr_size + rects_size];
+    let rgn_data = buf.as_mut_ptr() as *mut RGNDATA;
+    unsafe {
+        (*rgn_data).rdh = RGNDATAHEADER {
+            dwSize: hdr_size as u32,
+            iType: RDH_RECTANGLES,
+            nCount: rects.len() as u32,
+            nRgnSize: rects_size as u32,
+            rcBound: RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            },
+        };
+        if !rects.is_empty() {
+            std::ptr::copy_nonoverlapping(
+                rects.as_ptr(),
+                (*rgn_data).Buffer.as_mut_ptr() as *mut RECT,
+                rects.len(),
+            );
+        }
+        ExtCreateRegion(std::ptr::null(), buf.len() as u32, rgn_data)
+    }
+}
+
+fn update_layered_artwork(
+    hwnd: HWND,
+    state: &SkinArtState,
+    dst_x: i32,
+    dst_y: i32,
+) -> Result<(), String> {
+    let w = state.artwork_w.max(1);
+    let h = state.artwork_h.max(1);
+    let src_w = state.geometry.design_w as i32;
+    let src_h = state.geometry.design_h as i32;
+    let vp = state.scaled_rect(state.geometry.viewport_design);
+
+    unsafe {
+        let screen_dc = GetDC(null_mut());
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                biSizeImage: 0,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            },
+            bmiColors: [std::mem::zeroed(); 1],
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if dib.is_null() || bits.is_null() {
+            if !dib.is_null() {
+                DeleteObject(dib);
+            }
+            DeleteDC(mem_dc);
+            ReleaseDC(null_mut(), screen_dc);
+            return Err("CreateDIBSection failed".to_string());
+        }
+
+        let px_slice = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
+        let outer = RectI32 {
+            x: vp.x - 2,
+            y: vp.y - 2,
+            w: vp.w + 4,
+            h: vp.h + 4,
+        };
+        let inner = RectI32 {
+            x: vp.x + 2,
+            y: vp.y + 2,
+            w: (vp.w - 4).max(0),
+            h: (vp.h - 4).max(0),
+        };
+
+        let sx = src_w as f64 / w as f64;
+        let sy = src_h as f64 / h as f64;
+        for y in 0..h {
+            let fy = ((y as f64 + 0.5) * sy - 0.5).clamp(0.0, (src_h - 1) as f64);
+            let y0 = fy.floor() as i32;
+            let y1 = (y0 + 1).min(src_h - 1);
+            let wy = fy - y0 as f64;
+            for x in 0..w {
+                let fx = ((x as f64 + 0.5) * sx - 0.5).clamp(0.0, (src_w - 1) as f64);
+                let x0 = fx.floor() as i32;
+                let x1 = (x0 + 1).min(src_w - 1);
+                let wx = fx - x0 as f64;
+
+                let sample = |px: i32, py: i32| -> [f64; 4] {
+                    let i = (py as usize * src_w as usize + px as usize) * 4;
+                    let a = state.geometry.rgba[i + 3] as f64;
+                    let af = a / 255.0;
+                    [
+                        state.geometry.rgba[i] as f64 * af,
+                        state.geometry.rgba[i + 1] as f64 * af,
+                        state.geometry.rgba[i + 2] as f64 * af,
+                        a,
+                    ]
+                };
+                let c00 = sample(x0, y0);
+                let c10 = sample(x1, y0);
+                let c01 = sample(x0, y1);
+                let c11 = sample(x1, y1);
+
+                let mut pr = 0.0f64;
+                let mut pg = 0.0f64;
+                let mut pb = 0.0f64;
+                let mut pa = 0.0f64;
+                for c_idx in 0..4 {
+                    let top = c00[c_idx] * (1.0 - wx) + c10[c_idx] * wx;
+                    let bot = c01[c_idx] * (1.0 - wx) + c11[c_idx] * wx;
+                    let val = top * (1.0 - wy) + bot * wy;
+                    match c_idx {
+                        0 => pr = val,
+                        1 => pg = val,
+                        2 => pb = val,
+                        _ => pa = val,
+                    }
+                }
+
+                let in_ring = outer.contains(x, y)
+                    && !(inner.w > 0 && inner.h > 0 && inner.contains(x, y));
+                if in_ring {
+                    let inv_a = 1.0 - (pa / 255.0);
+                    pa += 255.0 * inv_a;
+                }
+
+                let dst_i = (y as usize * w as usize + x as usize) * 4;
+                px_slice[dst_i] = pb.round().clamp(0.0, 255.0) as u8;
+                px_slice[dst_i + 1] = pg.round().clamp(0.0, 255.0) as u8;
+                px_slice[dst_i + 2] = pr.round().clamp(0.0, 255.0) as u8;
+                px_slice[dst_i + 3] = pa.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+
+        let old = SelectObject(mem_dc, dib);
+        let pt_src = POINT { x: 0, y: 0 };
+        let pt_dst = POINT { x: dst_x, y: dst_y };
+        let size = SIZE { cx: w, cy: h };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: (state.skin_opacity * 255.0).round() as u8,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let ok = UpdateLayeredWindow(
+            hwnd,
+            screen_dc,
+            &pt_dst,
+            &size,
+            mem_dc,
+            &pt_src,
+            0,
+            &blend,
+            ULW_ALPHA,
+        );
+        SelectObject(mem_dc, old);
+        DeleteObject(dib);
+        DeleteDC(mem_dc);
+        ReleaseDC(null_mut(), screen_dc);
+        if ok == 0 {
+            return Err("UpdateLayeredWindow failed".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// Helper used by the separate child process in M0 Gate 3 to verify real OS cross-process click-through.
+pub fn run_click_target_window(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    out_file: &std::path::Path,
+) -> Result<(), String> {
+    struct TargetState {
+        clicks: Vec<(i32, i32)>,
+        out_path: std::path::PathBuf,
+    }
+
+    unsafe extern "system" fn target_wndproc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_CREATE => {
+                let cs = &*(lparam as *const CREATESTRUCTW);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+                0
+            }
+            WM_LBUTTONDOWN => {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TargetState;
+                if !ptr.is_null() {
+                    let cx = (lparam & 0xFFFF) as i16 as i32;
+                    let cy = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                    (*ptr).clicks.push((cx, cy));
+                    let content = (*ptr)
+                        .clicks
+                        .iter()
+                        .map(|(a, b)| format!("{a},{b}\n"))
+                        .collect::<String>();
+                    let _ = std::fs::write(&(*ptr).out_path, content);
+                }
+                0
+            }
+            WM_NCDESTROY => {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TargetState;
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                if !ptr.is_null() {
+                    drop(Box::from_raw(ptr));
+                }
+                PostQuitMessage(0);
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    let hinst = unsafe { GetModuleHandleW(std::ptr::null()) };
+    REGISTER_TARGET_CLASS.call_once(|| unsafe {
+        let cls = to_wide_null("YukiNES_ClickTarget");
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: 0,
+            lpfnWndProc: Some(target_wndproc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: null_mut(),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: CreateSolidBrush(0x0044_8822),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: cls.as_ptr(),
+            hIconSm: null_mut(),
+        };
+        RegisterClassExW(&wc);
+    });
+
+    let _ = std::fs::write(out_file, "READY\n");
+    let state_ptr = Box::into_raw(Box::new(TargetState {
+        clicks: Vec::new(),
+        out_path: out_file.to_path_buf(),
+    }));
+    let cls = to_wide_null("YukiNES_ClickTarget");
+    let title = to_wide_null("YukiNES_M0_ClickTarget");
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            cls.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP | WS_VISIBLE,
+            x,
+            y,
+            w,
+            h,
+            null_mut(),
+            null_mut(),
+            hinst,
+            state_ptr.cast(),
+        )
+    };
+    if hwnd.is_null() {
+        unsafe { drop(Box::from_raw(state_ptr)) };
+        return Err("Failed to create target window".to_string());
+    }
+    unsafe {
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    Ok(())
+}
+
+unsafe fn skin_logical_key(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<UiEvent> {
+    use crate::sdl_input::{winforms_key, winforms_vk_name};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+    let extended = lparam & (1 << 24) != 0;
+    let vk = match wparam as u32 {
+        0x10 if (lparam >> 16) & 0xff == 0x36 => 0xa1,
+        0x11 if extended => 0xa3,
+        0x12 if extended => 0xa5,
+        vk => vk,
+    };
+    let keycode = if vk == 0x0d && extended { winforms_key("Separator")? } else { winforms_key(&winforms_vk_name(vk)?)? };
+    let mask = [(0xa0, 0x1), (0xa1, 0x2), (0xa2, 0x40), (0xa3, 0x80), (0xa4, 0x100), (0xa5, 0x200)];
+    let modifiers = mask.into_iter().filter(|(key, _)| GetKeyState(*key) < 0).map(|(_, bit)| bit).fold(0, |a, b| a | b);
+    Some(UiEvent::LogicalKey { keycode, modifiers, down: msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN, repeat: lparam & (1 << 30) != 0 })
+}
