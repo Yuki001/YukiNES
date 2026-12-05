@@ -9,6 +9,7 @@ use yukines_bridge::{BiosConfig, BootConfig, LiveConfig, PortDevice};
 
 const JOYSTICK_DEFAULT: [i32; 10] = [0, 1, 4, 5, -4, -5, -2, -3, 2, 3];
 const RETRY_MS: [u64; 6] = [0, 10, 20, 40, 80, 160];
+const CONFIG_FILE: &str = "config.json";
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -27,7 +28,6 @@ pub struct ConfigStore {
     dir: PathBuf,
     pub values: Config,
     blocked: Option<String>,
-    notice: Option<String>,
 }
 
 impl ConfigStore {
@@ -36,37 +36,16 @@ impl ConfigStore {
             dir,
             values: Config::default(),
             blocked: None,
-            notice: None,
         };
         result.load();
         result
     }
 
     fn load(&mut self) {
-        let rust = self.dir.join("desktop-rust.json");
-        let baseline = self.dir.join("config.json");
+        let rust = self.dir.join(CONFIG_FILE);
         self.blocked = None;
-        self.notice = None;
         match read_config(&rust) {
-            Ok(Some(values)) => self.values = values,
-            Ok(None) => match read_config(&baseline) {
-                Ok(values) => {
-                    if let Some(values) = values {
-                        self.values = values;
-                        if self.values.flag("EnableJoystick", false)
-                            || self.values.flag("EnableJoystick2", false)
-                        {
-                            self.notice = Some("SDL gamepad slots use the standard layout. Rebind any custom WinMM buttons or shortcuts.".into());
-                        }
-                    }
-                    if let Err(error) = self.save() {
-                        self.notice = Some(format!("Could not write {}: {error}", rust.display()));
-                    }
-                }
-                Err(error) => {
-                    self.blocked = Some(format!("Could not import {} after retrying: {error}. Retry import or confirm creating a new Rust config.", baseline.display()));
-                }
-            },
+            Ok(values) => self.values = values.unwrap_or_default(),
             Err(error) => {
                 self.blocked = Some(format!("Could not read {} after retrying: {error}. Retry or confirm replacing the Rust config.", rust.display()));
             }
@@ -75,7 +54,7 @@ impl ConfigStore {
     }
 
     pub fn issue(&self) -> Option<&str> {
-        self.blocked.as_deref().or(self.notice.as_deref())
+        self.blocked.as_deref()
     }
 
     pub fn retry(&mut self) {
@@ -85,7 +64,6 @@ impl ConfigStore {
     pub fn confirm_new(&mut self) -> io::Result<()> {
         self.write()?;
         self.blocked = None;
-        self.notice = None;
         Ok(())
     }
 
@@ -101,7 +79,7 @@ impl ConfigStore {
         values.normalize();
         fs::create_dir_all(&self.dir)?;
         atomic_write(
-            &self.dir.join("desktop-rust.json"),
+            &self.dir.join(CONFIG_FILE),
             &serde_json::to_vec_pretty(&values)?,
         )
     }

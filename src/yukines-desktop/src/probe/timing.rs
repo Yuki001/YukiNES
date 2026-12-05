@@ -1,4 +1,4 @@
-use crate::desktop_view::{load_skin, DesktopView};
+use crate::desktop_view::DesktopView;
 use crate::emu_thread::session_worker::{Engine, SessionWorker};
 use crate::input::InputState;
 use crate::recording;
@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use yukines_bridge::tools::Palette;
 use yukines_bridge::{BootConfig, LiveConfig};
 use yukines_desktop::config::Config;
+use yukines_desktop::skin::{definition::LoadedSkin, manager};
 use yukines_native_ui::sdl_host::{SdlApp, SdlWindow, SdlWindowOptions};
 use yukines_native_ui::win32::menu::MenuBarHost;
 use yukines_native_ui::win32::pump::pump_once;
@@ -458,7 +459,7 @@ impl Harness<'_> {
             hz: 60,
         };
         self.open(case)?;
-        let skin = load_skin("famicom-girl")?;
+        let skin = LoadedSkin::load(&manager::skins_dir().join("famicom-girl/skin.json"))?;
         let mut cfg = Config::default();
         cfg.set("Scale", 0.65);
         self.view

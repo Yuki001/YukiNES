@@ -88,7 +88,7 @@ Optional command-line flags:
 - `--studybox <path/to/cassette.studybox>` — Insert a Study Box cassette at startup
 - `--studybox-bios <path/to/bios.nes>` — Override the Study Box Mapper 186 BIOS ROM path
 
-> Configuration is stored atomically in `%APPDATA%\YukiNES\desktop-rust.json` (on first launch, an existing legacy `config.json` is automatically imported read-only).
+> YukiNES reads `config.json` beside `yukines-desktop.exe` and uses defaults if the file is missing. Configuration changes are saved atomically to that file.
 
 #### Default Controls
 

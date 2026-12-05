@@ -5,7 +5,7 @@
 //! config, so switching skins, disabling a skin or changing ROMs always restores the baseline and
 //! never pollutes global preferences.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use yukines_desktop::config::Config;
 use yukines_desktop::ui::menus::SkinEntry;
 
@@ -15,6 +15,53 @@ pub fn skins_dir() -> PathBuf {
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from("."))
         .join("Skins")
+}
+
+/// Resolves saved skin paths against the executable directory.
+pub fn resolve_path(dir: &Path, saved: &Path) -> PathBuf {
+    let path = dir.join(saved);
+    if path.is_file() {
+        return path;
+    }
+
+    let skins = dir.join("Skins");
+    if saved.is_relative() {
+        let bundled = skins.join(saved);
+        if bundled.is_dir() {
+            return bundled.join("skin.json");
+        }
+        if bundled.is_file() {
+            return bundled;
+        }
+    } else if let Some(root) = saved.parent().and_then(Path::parent).filter(|root| {
+        root.file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("Skins"))
+    }) {
+        // Recover an old bundled skin selection after moving the application.
+        let relocated = skins.join(saved.strip_prefix(root).unwrap_or(saved));
+        if relocated.is_file() {
+            return relocated;
+        }
+    }
+    path
+}
+
+/// Keeps skin files in the executable directory tree portable.
+pub fn config_path(dir: &Path, path: &Path) -> PathBuf {
+    if let Ok(relative) = path.strip_prefix(dir) {
+        if !relative
+            .components()
+            .any(|part| part == Component::ParentDir)
+        {
+            return relative.to_owned();
+        }
+    }
+    if let (Ok(dir), Ok(canonical_path)) = (dir.canonicalize(), path.canonicalize()) {
+        if let Ok(relative) = canonical_path.strip_prefix(dir) {
+            return relative.to_owned();
+        }
+    }
+    path.to_owned()
 }
 
 /// Lists `Skins/<name>/skin.json` folders, ordered case-insensitively by folder name.

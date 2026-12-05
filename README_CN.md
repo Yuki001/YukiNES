@@ -88,7 +88,7 @@ yukines-desktop.exe "path/to/game.nes"
 - `--studybox <path/to/cassette.studybox>`：启动时直接插入指定 Study Box 磁带
 - `--studybox-bios <path/to/bios.nes>`：临时指定 Study Box Mapper 186 BIOS ROM 路径
 
-> 配置原子保存在 `%APPDATA%\YukiNES\desktop-rust.json`（首次启动若检测到旧版 `config.json`，会自动只读导入既有设置）。
+> Rust 桌面端读取 `yukines-desktop.exe` 同目录的 `config.json`。文件缺失时使用默认设置，配置变更时原子写入该文件。
 
 #### 默认按键
 

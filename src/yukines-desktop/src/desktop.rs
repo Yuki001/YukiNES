@@ -1,5 +1,5 @@
 use crate::app_session::{palette, MediaStatus, MEDIA_FILTER};
-use crate::desktop_view::{filter, load_skin, DesktopView};
+use crate::desktop_view::{filter, DesktopView};
 use crate::emu_thread::session_worker::{Engine, SessionWorker};
 use crate::input::{claim_gamepads, InputRouter};
 use crate::recording;
@@ -79,11 +79,11 @@ struct Desktop {
     worker: SessionWorker,
     store: ConfigStore,
     dir: PathBuf,
+    bios_dir: PathBuf,
     sdl_window: SdlWindow,
     hwnd: isize,
     tx: Sender<UiEvent>,
     skin: Option<LoadedSkin>,
-    skin_path: String,
     router: InputRouter,
     status: String,
     recorder: Option<OffscreenRecorder>,
@@ -237,10 +237,14 @@ impl BusinessWindow {
 }
 
 pub fn run(start: Startup) -> Result<(), String> {
-    let dir = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .ok_or("APPDATA is unavailable")?
-        .join("YukiNES");
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let dir = exe
+        .parent()
+        .ok_or("Executable has no parent directory")?
+        .to_owned();
+    let bios_dir = std::env::var_os("APPDATA")
+        .filter(|path| !path.is_empty())
+        .map_or_else(|| dir.clone(), |path| PathBuf::from(path).join("YukiNES"));
     let store = ConfigStore::open(dir.clone());
     let sdl = SdlApp::init()?;
     let mut gamepads = Gamepads::open().ok();
@@ -308,11 +312,11 @@ pub fn run(start: Startup) -> Result<(), String> {
         worker,
         store,
         dir,
+        bios_dir,
         sdl_window: window,
         hwnd,
         tx,
         skin: None,
-        skin_path: String::new(),
         router: InputRouter::default(),
         status: String::new(),
         recorder: None,
@@ -342,7 +346,7 @@ pub fn run(start: Startup) -> Result<(), String> {
     }
     let skin = app.store.values.text("SkinPath", "").to_owned();
     if !skin.is_empty() {
-        if let Err(error) = app.show_skin(&skin) {
+        if let Err(error) = app.show_skin(Path::new(&skin)) {
             app.status = error;
         }
     }
@@ -1776,25 +1780,18 @@ impl Desktop {
             ids::SKIN_NONE | ids::SKIN_RETURN_NORMAL => {
                 self.show_normal()?;
                 self.store.values.set("SkinPath", "");
-                self.skin_path.clear();
                 self.save_preferences();
             }
             ids::SKIN_ITEM..=ids::SKIN_ITEM_END => {
                 let index = (id - ids::SKIN_ITEM) as usize;
                 let skins = manager::discover(&manager::skins_dir());
                 if let Some(entry) = skins.get(index) {
-                    let path = entry.path.clone();
-                    self.show_skin(&path)?;
-                    self.store.values.set("SkinPath", &path);
-                    self.save_preferences();
+                    self.show_skin(Path::new(&entry.path))?;
                 }
             }
             ids::SKIN_CUSTOM => {
                 if let Some(path) = self.pick("Open Skin", "Skin definition", "*.json", false)? {
-                    let path = path.to_string_lossy().into_owned();
                     self.show_skin(&path)?;
-                    self.store.values.set("SkinPath", &path);
-                    self.save_preferences();
                 }
             }
             ids::SKIN_OPACITY_ITEM..=ids::SKIN_OPACITY_ITEM_END => {
@@ -1921,7 +1918,7 @@ impl Desktop {
         let path = std::path::absolute(path).map_err(|e| e.to_string())?;
         let media = path.clone();
         let config = self.effective(Some(&path));
-        let mut boot = config.boot(&self.dir);
+        let mut boot = config.boot(&self.bios_dir);
         if let Some(bios) = &self.study_bios_override {
             boot.bios.study_box_bios_path = bios.to_string_lossy().into_owned();
         }
@@ -2035,8 +2032,9 @@ impl Desktop {
         })
     }
 
-    fn show_skin(&mut self, path: &str) -> Result<(), String> {
-        let skin = load_skin(path)?;
+    fn show_skin(&mut self, saved: &Path) -> Result<(), String> {
+        let path = manager::resolve_path(&self.dir, saved);
+        let skin = LoadedSkin::load(&path)?;
         let cfg = self.store.values.effective(
             self.media().path.as_deref(),
             Some((&skin.definition.id, skin.definition.aspect_ratio)),
@@ -2056,14 +2054,18 @@ impl Desktop {
                 // §4.2: report clearly and fall back to the normal window without crashing.
                 self.show_normal()?;
                 self.skin = None;
-                self.skin_path.clear();
                 self.store.values.set("SkinPath", "");
                 self.save_preferences();
                 return Err(error);
             }
         }
         self.skin = Some(skin);
-        self.skin_path = path.to_string();
+        let saved = manager::config_path(&self.dir, &path);
+        let saved = saved.to_string_lossy();
+        if self.store.values.text("SkinPath", "") != saved {
+            self.store.values.set("SkinPath", &saved);
+            self.save_preferences();
+        }
         self.sdl_window.hide();
         self.fullscreen = false;
         self.apply_video();
@@ -2118,7 +2120,6 @@ impl Desktop {
         {
             self.show_normal()?;
             self.skin = None;
-            self.skin_path.clear();
             self.store.values.set("SkinPath", "");
             self.save_preferences();
             return Err(error);

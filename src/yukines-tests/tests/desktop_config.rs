@@ -1,10 +1,14 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs;
+#[cfg(windows)]
+use std::fs::OpenOptions;
+#[cfg(windows)]
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc, Barrier};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use yukines_desktop::config::{Config, ConfigStore, GamepadIdentity};
+use yukines_desktop::skin::manager;
 
 struct TempDir(PathBuf);
 
@@ -28,10 +32,11 @@ impl Drop for TempDir {
 }
 
 #[test]
-fn initial_import_retries_a_concurrent_partial_write() {
+fn local_config_read_retries_a_concurrent_partial_write() {
     let temp = TempDir::new();
-    let baseline = temp.0.join("config.json");
-    fs::write(&baseline, r#"{"SampleRate":"#).unwrap();
+    let path = temp.0.join("config.json");
+    let partial = br#"{"SampleRate":"#;
+    fs::write(&path, partial).unwrap();
     let (ready, begin) = mpsc::channel();
     let dir = temp.0.clone();
     let read = thread::spawn(move || {
@@ -40,9 +45,9 @@ fn initial_import_retries_a_concurrent_partial_write() {
     });
     begin.recv().unwrap();
     thread::sleep(Duration::from_millis(50));
-    assert!(!temp.0.join("desktop-rust.json").exists());
+    assert_eq!(fs::read(&path).unwrap(), partial);
     let complete = br#"{"SampleRate":22050,"PresentationShader":"crt.display.frag","JoystickMap":[7],"JoystickMap2":null,"ChannelVolumes":[201,-2],"ChannelEnabled":[false],"ChannelPans":[-150],"SkinOverrides":null}"#;
-    fs::write(&baseline, complete).unwrap();
+    fs::write(&path, complete).unwrap();
     let imported = read.join().unwrap();
     assert_eq!(imported.issue(), None);
     assert_eq!(imported.values.live().sample_rate, 22050);
@@ -74,24 +79,20 @@ fn initial_import_retries_a_concurrent_partial_write() {
         .as_object()
         .unwrap()
         .is_empty());
-    assert_eq!(fs::read(baseline).unwrap(), complete);
-    assert_eq!(
-        ConfigStore::open(temp.0.clone()).values.live().sample_rate,
-        22050
-    );
+    assert_eq!(fs::read(path).unwrap(), complete);
 }
 
 #[cfg(windows)]
 #[test]
-fn initial_import_waits_out_windows_sharing_lock() {
+fn local_config_read_waits_out_windows_sharing_lock() {
     use std::os::windows::fs::OpenOptionsExt;
     let temp = TempDir::new();
-    let baseline = temp.0.join("config.json");
+    let path = temp.0.join("config.json");
     let mut writer = OpenOptions::new()
         .create_new(true)
         .write(true)
         .share_mode(0)
-        .open(&baseline)
+        .open(&path)
         .unwrap();
     writer.write_all(br#"{"SampleRate":44100}"#).unwrap();
     let (ready, begin) = mpsc::channel();
@@ -102,7 +103,6 @@ fn initial_import_waits_out_windows_sharing_lock() {
     });
     begin.recv().unwrap();
     thread::sleep(Duration::from_millis(60));
-    assert!(!temp.0.join("desktop-rust.json").exists());
     drop(writer);
     let imported = read.join().unwrap();
     assert_eq!(imported.issue(), None);
@@ -110,31 +110,32 @@ fn initial_import_waits_out_windows_sharing_lock() {
 }
 
 #[test]
-fn corrupt_baseline_is_never_silently_committed_and_can_be_retried() {
+fn corrupt_local_config_is_preserved_and_can_be_retried() {
     let temp = TempDir::new();
-    let baseline = temp.0.join("config.json");
-    fs::write(&baseline, b"{").unwrap();
+    let path = temp.0.join("config.json");
+    fs::write(&path, b"{").unwrap();
     let mut store = ConfigStore::open(temp.0.clone());
     assert_eq!(store.values.live().sample_rate, 48000);
-    assert!(store.issue().unwrap().contains("Retry import"));
+    assert!(store.issue().unwrap().contains("Could not read"));
     assert!(store.save().is_err());
-    assert!(!temp.0.join("desktop-rust.json").exists());
-    assert_eq!(fs::read(&baseline).unwrap(), b"{");
-    fs::write(&baseline, br#"{"SampleRate":22050}"#).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"{");
+    fs::write(&path, br#"{"SampleRate":22050}"#).unwrap();
     store.retry();
     assert_eq!(store.issue(), None);
     assert_eq!(store.values.live().sample_rate, 22050);
-    assert!(temp.0.join("desktop-rust.json").exists());
 }
 
 #[test]
-fn csharp_overwrites_cannot_replace_rust_preferences_on_restart() {
+fn settings_are_local_to_each_directory() {
     let temp = TempDir::new();
-    let baseline = temp.0.join("config.json");
-    fs::write(&baseline, br#"{"SampleRate":22050,"OutputDeviceId":2}"#).unwrap();
+    let previous = temp.0.join("desktop-rust.json");
+    let previous_settings = br#"{"SampleRate":22050,"OutputDeviceName":"USB Audio"}"#;
+    fs::write(&previous, previous_settings).unwrap();
     let mut store = ConfigStore::open(temp.0.clone());
-    assert_eq!(store.values.live().sample_rate, 22050);
-    store.values.set("SampleRate", 48000);
+    assert_eq!(store.issue(), None);
+    assert_eq!(store.values.live().sample_rate, 48000);
+    assert!(!temp.0.join("config.json").exists());
+    store.values.set("SampleRate", 96000);
     store.values.set("OutputDeviceName", "USB Audio");
     store.values.set("CustomShaderPath", "custom.wgsl");
     store.values.set(
@@ -161,44 +162,55 @@ fn csharp_overwrites_cannot_replace_rust_preferences_on_restart() {
         ],
     );
     store.save().unwrap();
-    let original = fs::read(temp.0.join("desktop-rust.json")).unwrap();
+    let restarted = ConfigStore::open(temp.0.clone());
+    assert_eq!(restarted.issue(), None);
+    assert_eq!(restarted.values.live().sample_rate, 96000);
+    assert_eq!(restarted.values.text("OutputDeviceName", ""), "USB Audio");
+    assert_eq!(restarted.values.text("CustomShaderPath", ""), "custom.wgsl");
+    assert_eq!(
+        restarted
+            .values
+            .decode::<[GamepadIdentity; 4]>("SdlGamepads")[0]
+            .path,
+        "device-path"
+    );
+    assert_eq!(
+        restarted.values.value("PerGameSettings")["one"],
+        "10,1,3,4,Green"
+    );
+    assert_eq!(fs::read(previous).unwrap(), previous_settings);
 
-    let barrier = Arc::new(Barrier::new(2));
-    let started = Arc::clone(&barrier);
-    let writer = thread::spawn(move || {
-        for _ in 0..8 {
-            let mut file = File::create(&baseline).unwrap();
-            file.write_all(b"{").unwrap();
-            started.wait();
-            started.wait();
-            file.write_all(br#""SampleRate":44100}"#).unwrap();
-        }
-    });
-    for _ in 0..8 {
-        barrier.wait();
-        let restarted = ConfigStore::open(temp.0.clone());
-        barrier.wait();
-        assert_eq!(restarted.issue(), None);
-        assert_eq!(restarted.values.live().sample_rate, 48000);
-        assert_eq!(restarted.values.text("OutputDeviceName", ""), "USB Audio");
-        assert_eq!(restarted.values.text("CustomShaderPath", ""), "custom.wgsl");
-        assert_eq!(
-            restarted
-                .values
-                .decode::<[GamepadIdentity; 4]>("SdlGamepads")[0]
-                .path,
-            "device-path"
-        );
-        assert_eq!(
-            restarted.values.value("PerGameSettings")["one"],
-            "10,1,3,4,Green"
-        );
-        assert_eq!(
-            fs::read(temp.0.join("desktop-rust.json")).unwrap(),
-            original
-        );
-    }
-    writer.join().unwrap();
+    let other = TempDir::new();
+    let other_store = ConfigStore::open(other.0.clone());
+    assert_eq!(other_store.values.live().sample_rate, 48000);
+    assert!(!other.0.join("config.json").exists());
+}
+
+#[test]
+fn saved_skin_reference_follows_the_executable_directory() {
+    let original = TempDir::new();
+    let moved = TempDir::new();
+    let relative = PathBuf::from("Skins").join("sample").join("skin.json");
+    let old_skin = original.0.join(&relative);
+    let new_skin = moved.0.join(&relative);
+    fs::create_dir_all(old_skin.parent().unwrap()).unwrap();
+    fs::write(&old_skin, b"{}").unwrap();
+    assert_eq!(manager::config_path(&original.0, &old_skin), relative);
+
+    fs::create_dir_all(new_skin.parent().unwrap()).unwrap();
+    fs::rename(&old_skin, &new_skin).unwrap();
+    assert_eq!(manager::resolve_path(&moved.0, &relative), new_skin);
+    assert_eq!(manager::resolve_path(&moved.0, &old_skin), new_skin);
+    assert_eq!(
+        manager::resolve_path(&moved.0, Path::new("sample")),
+        new_skin
+    );
+    assert_eq!(manager::config_path(&moved.0, &new_skin), relative);
+
+    let external = original.0.join("custom.json");
+    fs::write(&external, b"{}").unwrap();
+    assert_eq!(manager::config_path(&moved.0, &external), external);
+    assert_eq!(manager::resolve_path(&moved.0, &external), external);
 }
 
 #[test]

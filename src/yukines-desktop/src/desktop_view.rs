@@ -3,7 +3,6 @@ use crate::video::live_display::{DisplayCounts, LiveDisplay, Overlay};
 use crate::video::readback::{DisplayParams, FilterMode};
 use crate::video::wgpu_renderer::{ActiveSurface, PresentContext};
 use crate::video::VideoLayout;
-use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use yukines_desktop::config::Config;
@@ -458,22 +457,4 @@ pub fn filter(cfg: &Config) -> FilterMode {
         3 => FilterMode::Xbrz,
         _ => FilterMode::None,
     }
-}
-
-pub fn load_skin(path: &str) -> Result<LoadedSkin, String> {
-    let mut path = PathBuf::from(path);
-    if !path.is_file() {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let loose = exe
-            .parent()
-            .unwrap_or(Path::new("."))
-            .join("Skins")
-            .join(&path);
-        path = if loose.is_dir() {
-            loose.join("skin.json")
-        } else {
-            loose
-        };
-    }
-    LoadedSkin::load(&path)
 }

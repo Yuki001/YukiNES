@@ -257,7 +257,6 @@ fn vt_palette_settings_apply_to_loaded_and_future_cartridges() {
 fn settings_persist_and_switch_external_bios_and_sound_mode_live() {
     let dir = TestDir::new("settings");
     let config_path = dir.0.join("config.json");
-    std::fs::write(&config_path, "{}").unwrap();
     let bios_path = dir.0.join("VT369-00.BIN");
     let mut bios = [0xBA; 4096];
     bios[16..24].copy_from_slice(&[0xA9, 0x57, 0x8D, 0x20, 0x18, 0x4C, 0x15, 0x40]);
@@ -276,7 +275,7 @@ fn settings_persist_and_switch_external_bios_and_sound_mode_live() {
     let mut store = ConfigStore::open(dir.0.clone());
     store.values = settings.config;
     store.save().unwrap();
-    assert_eq!(std::fs::read(&config_path).unwrap(), b"{}");
+    assert!(config_path.is_file());
     let mut config = ConfigStore::open(dir.0.clone()).values.live();
     assert_eq!(config.vt03_palette_style, Vt03PaletteStyle::EmuVt);
     assert!(!config.vt32_remove_blueish_cast);
