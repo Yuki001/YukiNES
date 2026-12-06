@@ -19,6 +19,9 @@ use crate::ppu::Mirroring;
 use crate::rom::CartData;
 use crate::savestate::{StateReader, StateWriter};
 
+const MMC24_STATE_FLAG: u16 = 0x8000;
+const MMC24_RESET_REGS: [u8; 6] = [0, 0, 2, 0, 0, 0];
+
 /// Serial-EEPROM lookup table used by the Legendary Games 509-in-1 menu.
 const LUT509: [u16; 512] = [
     7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
@@ -67,6 +70,9 @@ pub struct Mapper468 {
     mmc3: AsicMmC3,
     /// `boards/asic_mmc1.c`.
     mmc1: Mmc1,
+    /// MMC2/MMC4 PRG, CHR and mirroring registers, and one CHR latch per 4 KiB half.
+    mmc24_regs: [u8; 6],
+    mmc24_latches: [u8; 2],
     /// `boards/asic_latch.c`.
     latch: Latch,
     /// `boards/asic_vrc2and4.c`.
@@ -122,6 +128,8 @@ impl Mapper468 {
             active: Asic::Mmc1,
             mmc3: AsicMmC3::new(),
             mmc1: Mmc1::new(),
+            mmc24_regs: MMC24_RESET_REGS,
+            mmc24_latches: [0; 2],
             latch: Latch::new(),
             vrc24: Vrc24::new(),
             vrc6: Vrc6::new(),
@@ -225,9 +233,10 @@ impl Mapper468 {
                 self.sync_persona = key;
             }
             0x008 | 0x00A => {
-                // MMC2/MMC4 (FxROM/PNROM) are not reachable from any W5B case.
                 self.active = Asic::Custom;
-                self.sync_persona = 0xFFFF;
+                self.mmc24_regs = MMC24_RESET_REGS;
+                self.mmc24_latches = [0; 2];
+                self.sync_persona = key;
             }
             0x100 | 0x101 => {
                 self.active = Asic::Mmc3Asic;
@@ -302,7 +311,9 @@ impl Mapper468 {
 
     /// `468.c` `sync`: `REG[1..3]` feed the personality bank callbacks.
     fn sync(&mut self, cart: &mut CartData) {
-        let prg_or = ((i32::from(self.sup[3]) << 9) & 0x2000)
+        // PRG A26 comes from $5702 on submapper 1 and $5601 on other boards.
+        let high_bank = self.sup[if self.submapper == 1 { 2 } else { 3 }];
+        let prg_or = ((i32::from(high_bank) << 9) & 0x2000)
             | ((i32::from(self.sup[1]) << 5) & 0x1FE0)
             | ((i32::from(self.sup[0]) << 4) & 0x0010);
         let sup0 = self.sup[0];
@@ -385,6 +396,28 @@ impl Mapper468 {
                 self.sp8(0xE000, 0x07 | or);
                 self.sc8(0);
                 self.set_mirror(cart, mirror_hv4(sup0));
+            }
+            0x008 | 0x00A => {
+                if !self.wram.is_empty() {
+                    self.map_wram(0);
+                }
+                let bank = i32::from(self.mmc24_regs[0]);
+                if self.sync_persona == 0x008 {
+                    let mask = if sup0 & 0x02 != 0 { 0x07 } else { 0x0F };
+                    let outer = (prg_or >> 1) & !mask;
+                    self.sp16(0x8000, (bank & mask) | outer);
+                    self.sp16(0xC000, mask | outer);
+                } else {
+                    let outer = prg_or & !0x0F;
+                    self.prg8 = [
+                        (bank & 0x0F) | outer,
+                        outer | 0x0D,
+                        outer | 0x0E,
+                        outer | 0x0F,
+                    ];
+                }
+                self.sync_mmc24_chr();
+                self.set_mirror(cart, mirror_from_a000(self.mmc24_regs[5]));
             }
             0x009 | 0x107 | 0x307 => {
                 if (sup0 & 0x08) != 0 {
@@ -578,6 +611,17 @@ impl Mapper468 {
         }
     }
 
+    fn sync_mmc24_chr(&mut self) {
+        self.sc4(
+            0x0000,
+            i32::from(self.mmc24_regs[1 + usize::from(self.mmc24_latches[0])]),
+        );
+        self.sc4(
+            0x1000,
+            i32::from(self.mmc24_regs[3 + usize::from(self.mmc24_latches[1])]),
+        );
+    }
+
     // ---- window setters ----
 
     fn sp8(&mut self, addr: u16, bank: i32) {
@@ -746,6 +790,12 @@ impl Mapper468 {
             }
             0x005 | 0x105 => self.write_misc(cart, addr, value),
             0x007 => self.write_lf36(cart, addr, value),
+            0x008 | 0x00A => {
+                if addr >= 0xA000 {
+                    self.mmc24_regs[usize::from((addr >> 12) - 0xA)] = value;
+                    self.sync(cart);
+                }
+            }
             0x00E | 0x10E => self.wram_write(addr, value),
             0x100..=0x102 => {
                 self.mmc3_reg_state(addr, value);
@@ -966,8 +1016,9 @@ impl Mapper468 {
                 if (self.eep_command & 0xF0) == 0xA0 {
                     self.eeprom[address] =
                         (self.eeprom[address] & !mask) | if new_data { mask } else { 0 };
-                    let index =
-                        (u16::from(self.eeprom[0]) | (u16::from(self.eeprom[1]) << 8)) & 0x1FF;
+                    // The menu splits the low address byte across the first two latches.
+                    let index = u16::from(self.eeprom[0] | self.eeprom[1])
+                        | (u16::from(self.eeprom[2] & 1) << 8);
                     let value = LUT509[usize::from(index)];
                     let shift = if (address & 1) != 0 { 0 } else { 8 };
                     self.eep_output = u8::from(((value >> shift) & u16::from(mask)) != 0);
@@ -1277,7 +1328,15 @@ impl Mapper for Mapper468 {
         self.write_chr(cart, addr, value);
     }
 
-    fn ppu_clock(&mut self, _cart: &mut CartData, _addr_bus: u16, ctx: &PpuBusCtx) {
+    fn ppu_clock(&mut self, _cart: &mut CartData, addr_bus: u16, ctx: &PpuBusCtx) {
+        if matches!(self.persona, 0x008 | 0x00A) && matches!(addr_bus & 0x2FF0, 0x0FD0 | 0x0FE0) {
+            let latch = &mut self.mmc24_latches[usize::from((addr_bus >> 12) & 1)];
+            let value = ((addr_bus >> 5) & 1) as u8;
+            if *latch != value {
+                *latch = value;
+                self.sync_mmc24_chr();
+            }
+        }
         if ctx.rendered_hblank() && self.active == Asic::Mmc3Asic {
             self.mmc3.clock(true);
         }
@@ -1290,7 +1349,7 @@ impl Mapper for Mapper468 {
     fn save_state(&self, w: &mut StateWriter) {
         w.write_bytes(&self.sup);
         w.write_bytes(&self.custom);
-        w.write_u16(self.persona);
+        w.write_u16(self.persona | MMC24_STATE_FLAG);
         w.write_u16(self.sync_persona);
         w.write_u8(asic_code(self.active));
         w.write_i32(self.nanjing_line);
@@ -1382,6 +1441,8 @@ impl Mapper for Mapper468 {
         w.write_u8(self.eep_command);
         w.write_u8(self.eep_output);
         w.write_bool(self.custom_irq_asserted);
+        w.write_bytes(&self.mmc24_regs);
+        w.write_bytes(&self.mmc24_latches);
     }
 
     fn load_state(
@@ -1392,7 +1453,9 @@ impl Mapper for Mapper468 {
     ) -> EmuResult<()> {
         r.read_into(&mut self.sup)?;
         r.read_into(&mut self.custom)?;
-        self.persona = r.read_u16()?;
+        // Bit 15 flags the extra registers without changing the global state format.
+        let persona = r.read_u16()?;
+        self.persona = persona & !MMC24_STATE_FLAG;
         self.sync_persona = r.read_u16()?;
         self.active = asic_from(r.read_u8()?);
         self.nanjing_line = r.read_i32()?;
@@ -1489,6 +1552,15 @@ impl Mapper for Mapper468 {
         self.eep_command = r.read_u8()?;
         self.eep_output = r.read_u8()?;
         self.custom_irq_asserted = r.read_bool()?;
+        if persona & MMC24_STATE_FLAG != 0 {
+            r.read_into(&mut self.mmc24_regs)?;
+            r.read_into(&mut self.mmc24_latches)?;
+            self.mmc24_latches[0] &= 1;
+            self.mmc24_latches[1] &= 1;
+        } else {
+            self.mmc24_regs = MMC24_RESET_REGS;
+            self.mmc24_latches = [0; 2];
+        }
         Ok(())
     }
 }

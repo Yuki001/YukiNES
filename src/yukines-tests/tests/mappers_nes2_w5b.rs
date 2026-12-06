@@ -1,4 +1,4 @@
-//! NES 2.0 mapper batch `W5B` — 87 cases across the second group of 36
+//! NES 2.0 mapper batch `W5B` — 90 cases across the second group of 36
 //! MMC3-derivative boards.
 //!
 //! Every case is the exact declarative case that passes on the real
@@ -14,7 +14,7 @@ use yukines_tests::nes2_spec;
 const CASES: &str = "w5b.json";
 
 /// Case names in `w5b.json`, in file order.
-const W5B_CASES: [&str; 87] = [
+const W5B_CASES: [&str; 90] = [
     "m372_four_write_sequence_mixed_chr_and_lock",
     "m372_chr_ram_header_and_prg_a21",
     "m376_even_odd_outer_nrom_modes_and_reset_dip",
@@ -87,6 +87,9 @@ const W5B_CASES: [&str; 87] = [
     "m468_sub4_supervisor_and_personality",
     "m468_sub5_supervisor_and_personality",
     "m468_sub0_nanjing_scanline_chr_switch",
+    "m468_sub0_mmc2_and_mmc4_modes",
+    "m468_sub1_prg_a26",
+    "m468_sub1_serial_game_index",
     "m473_four_expansion_ports_disable_mmc3_writes",
     "m474_extension_a8_nrom_modes_and_chr_outer_bit",
     "m475_reset_toggles_data_and_address_modes",
@@ -196,6 +199,9 @@ nes2_cases! {
     m468_sub4_supervisor_and_personality,
     m468_sub5_supervisor_and_personality,
     m468_sub0_nanjing_scanline_chr_switch,
+    m468_sub0_mmc2_and_mmc4_modes,
+    m468_sub1_prg_a26,
+    m468_sub1_serial_game_index,
     m473_four_expansion_ports_disable_mmc3_writes,
     m474_extension_a8_nrom_modes_and_chr_outer_bit,
     m475_reset_toggles_data_and_address_modes,
