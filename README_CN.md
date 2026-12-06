@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-**YukiNES** 是一款使用 **纯 Rust** 打造、注重硬件还原度与日常体验的 FC / NES（红白机）模拟器，提供基于 **wgpu + SDL3 + 原生 Win32** 的 **Windows 原生桌面端（`yukines-desktop`）**（无需 `.NET` 运行时或第三方外置 DLL）以及面向 RetroArch 的 **独立单文件 Libretro 核心**。
+**YukiNES** 是一款使用 **纯 Rust** 打造、注重硬件还原度与日常体验的 FC / NES（红白机）模拟器，提供基于 **wgpu + SDL3 + 原生 Win32** 的 **Windows 原生桌面端（`yukines-desktop`）**（无需 `.NET` 运行时或第三方外置 DLL）以及面向 RetroArch 的 **独立单文件 Libretro 核心**（**首个支持 V.R. Technology VT / OneBus ROM 的 NES Libretro 核心**）。
 
 YukiNES 通过了 AccuracyCoin（141/141）、`nestest` 及全套 blargg CPU/PPU/APU 精度测试，现已完整覆盖 **600 个 iNES / NES 2.0 卡带 Mapper**（另含 FDS）、**全部 213 个 UNIF 板卡** 以及完整的 **V.R. Technology VT01–VT369（OneBus）整机硬件**（含原生 `512×480` HiRes 动态分辨率），在保证高精度的同时提供流畅低延迟的游玩体验。
 
@@ -11,13 +11,17 @@ YukiNES 通过了 AccuracyCoin（141/141）、`nestest` 及全套 blargg CPU/PPU
 
 <table>
   <tr>
-    <td align="center" width="46%">
+    <td align="center" width="31%">
       <img src="docs/images/desktop-standard-64in1.png" alt="YukiNES Rust 桌面端标准窗口模式运行 64-in-1"><br>
       <sub><b>标准窗口（无皮肤）</b> — 64-in-1</sub>
     </td>
-    <td align="center" width="54%">
+    <td align="center" width="37%">
       <img src="docs/images/famicom-girl-dreamgear.png" alt="YukiNES Rust 桌面端使用 Famicom Girl 皮肤，运行 dreamGEAR My Arcade DGUN-2561 的游戏选单"><br>
       <sub><b>桌面皮肤 + VT（OneBus）</b> — dreamGEAR My Arcade DGUN-2561</sub>
+    </td>
+    <td align="center" width="32%">
+      <img src="docs/images/retroarch-thumbsup-240in1.png" alt="YukiNES Libretro 核心在 RetroArch 中运行 Thumbs-Up! 240-in-1 Mini Arcade Machine"><br>
+      <sub><b>Libretro 核心 + VT（RetroArch）</b> — Thumbs-Up! 240-in-1 Mini Arcade Machine</sub>
     </td>
   </tr>
 </table>
@@ -129,7 +133,7 @@ YukiNES 不附带任何受版权保护的 BIOS 文件。如需使用以下扩展
 
 ### RetroArch（Libretro 核心）
 
-YukiNES 提供独立单文件 Libretro 核心，无需额外运行库：
+YukiNES 提供独立单文件 Libretro 核心，无需额外运行库，也是**首个支持 V.R. Technology VT（OneBus）ROM 的 NES Libretro 核心**：
 
 1. 将 `yukines_libretro.dll` 复制到 RetroArch 的 `cores/` 目录。
 2. 将 `yukines_libretro.info` 复制到 RetroArch 的 `info/` 目录。
@@ -137,10 +141,6 @@ YukiNES 提供独立单文件 Libretro 核心，无需额外运行库：
    - `disksys.rom`（FDS BIOS）
    - `studybox.nes`（Study Box BIOS）
    - `gamegenie.nes`（Game Genie BIOS）
-
-<p align="center">
-  <img src="docs/images/retroarch-thumbsup-240in1.png" width="760" alt="YukiNES Libretro 核心在 RetroArch 中运行 Thumbs-Up! 240-in-1 Mini Arcade Machine">
-</p>
 
 ---
 

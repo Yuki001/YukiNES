@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README_CN.md)
 
-**YukiNES** is a high-accuracy Nintendo Entertainment System / Famicom (NES / FC) emulator written in **pure Rust**, built for both hardware fidelity and everyday usability. It ships as a **native Windows desktop application (`yukines-desktop`)** powered by **wgpu + SDL3 + native Win32** (zero `.NET` or external third-party DLL runtime dependencies) and as a **standalone single-file Libretro core** for RetroArch.
+**YukiNES** is a high-accuracy Nintendo Entertainment System / Famicom (NES / FC) emulator written in **pure Rust**, built for both hardware fidelity and everyday usability. It ships as a **native Windows desktop application (`yukines-desktop`)** powered by **wgpu + SDL3 + native Win32** (zero `.NET` or external third-party DLL runtime dependencies) and as a **standalone single-file Libretro core** for RetroArch — the **first NES Libretro core to support V.R. Technology VT (OneBus) ROMs**.
 
 Passing AccuracyCoin (141/141), `nestest`, and the full blargg CPU/PPU/APU suites, YukiNES covers **600 iNES / NES 2.0 cartridge mappers** (plus FDS), **all 213 UNIF boards**, and full **V.R. Technology VT01–VT369 (OneBus) SoC** hardware (including native `512×480` HiRes dynamic resolution) while delivering smooth, low-latency gameplay.
 
@@ -11,13 +11,17 @@ Passing AccuracyCoin (141/141), `nestest`, and the full blargg CPU/PPU/APU suite
 
 <table>
   <tr>
-    <td align="center" width="46%">
+    <td align="center" width="31%">
       <img src="docs/images/desktop-standard-64in1.png" alt="YukiNES Rust desktop in standard window mode running 64-in-1"><br>
       <sub><b>Standard Window (No Skin)</b> — 64-in-1</sub>
     </td>
-    <td align="center" width="54%">
+    <td align="center" width="37%">
       <img src="docs/images/famicom-girl-dreamgear.png" alt="YukiNES Rust desktop running the dreamGEAR My Arcade DGUN-2561 game menu in the Famicom Girl skin"><br>
       <sub><b>Desktop Skin + VT (OneBus)</b> — dreamGEAR My Arcade DGUN-2561</sub>
+    </td>
+    <td align="center" width="32%">
+      <img src="docs/images/retroarch-thumbsup-240in1.png" alt="YukiNES Libretro core running Thumbs-Up! 240-in-1 Mini Arcade Machine in RetroArch"><br>
+      <sub><b>Libretro Core + VT (RetroArch)</b> — Thumbs-Up! 240-in-1 Mini Arcade Machine</sub>
     </td>
   </tr>
 </table>
@@ -129,7 +133,7 @@ Open the `Skin` menu to switch between bundled skins (`famicom-girl`, `snow-girl
 
 ### RetroArch (Libretro Core)
 
-YukiNES ships as a standalone single-file Libretro core with no external DLL dependencies:
+YukiNES ships as a standalone single-file Libretro core with no external DLL dependencies — and is the **first NES Libretro core with support for V.R. Technology VT (OneBus) ROMs**:
 
 1. Copy `yukines_libretro.dll` into RetroArch's `cores/` directory.
 2. Copy `yukines_libretro.info` into RetroArch's `info/` directory.
@@ -137,10 +141,6 @@ YukiNES ships as a standalone single-file Libretro core with no external DLL dep
    - `disksys.rom` (FDS BIOS)
    - `studybox.nes` (Study Box BIOS)
    - `gamegenie.nes` (Game Genie BIOS)
-
-<p align="center">
-  <img src="docs/images/retroarch-thumbsup-240in1.png" width="760" alt="YukiNES Libretro core running Thumbs-Up! 240-in-1 Mini Arcade Machine in RetroArch">
-</p>
 
 ---
 
