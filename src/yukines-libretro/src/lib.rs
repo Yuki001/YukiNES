@@ -243,6 +243,8 @@ pub extern "C" fn retro_load_game(info: *const retro_game_info) -> bool {
         let info = unsafe { &*info };
         with_core(false, |core| {
             core.loaded = false;
+            core.serialize_size = 0;
+            core.serialize_scratch = Vec::new();
             core.session = HostSession::new();
             core.session.set_battery_mode(BatteryMode::HostManaged);
             core.options = options::CoreOptions::read(core.callbacks.environment);
@@ -363,6 +365,7 @@ pub extern "C" fn retro_unload_game() {
             core.session.unload();
             core.loaded = false;
             core.serialize_size = 0;
+            core.serialize_scratch = Vec::new();
             core.sram_shadow.clear();
             core.sram_hash = 0;
         });
@@ -489,9 +492,14 @@ pub extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool {
             if !core.loaded || core.serialize_size == 0 || size < core.serialize_size {
                 return false;
             }
-            let Ok(state) = core.session.save_state() else {
+            if core
+                .session
+                .save_state_into(&mut core.serialize_scratch)
+                .is_err()
+            {
                 return false;
-            };
+            }
+            let state = &core.serialize_scratch;
             if size < state.len() {
                 return false;
             }

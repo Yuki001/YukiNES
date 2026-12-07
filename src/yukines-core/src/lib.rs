@@ -26,6 +26,7 @@ pub mod machine_core;
 pub mod mappers;
 pub mod media;
 pub mod ppu;
+pub mod rewind;
 pub mod rom;
 pub mod savestate;
 pub mod vt;

@@ -311,6 +311,11 @@ impl HostSession {
         self.emu.save_state()
     }
 
+    pub fn save_state_into(&self, dst: &mut Vec<u8>) -> EmuResult<()> {
+        self.require_loaded()?;
+        self.emu.save_state_into(dst)
+    }
+
     pub fn load_state(&mut self, data: &[u8]) -> EmuResult<()> {
         self.require_loaded()?;
         self.emu.load_state(data)?;

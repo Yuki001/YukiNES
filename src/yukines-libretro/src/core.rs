@@ -28,6 +28,7 @@ pub struct LibretroCore {
     pub cheats: BTreeMap<u32, Vec<Cheat>>,
     pub loaded: bool,
     pub serialize_size: usize,
+    pub serialize_scratch: Vec<u8>,
     pub sram_shadow: Vec<u8>,
     pub sram_hash: u64,
     pub selected_disk: Option<u32>,
@@ -48,6 +49,7 @@ impl Default for LibretroCore {
             cheats: BTreeMap::new(),
             loaded: false,
             serialize_size: 0,
+            serialize_scratch: Vec::new(),
             sram_shadow: Vec::new(),
             sram_hash: 0,
             selected_disk: Some(0),
@@ -147,12 +149,14 @@ impl LibretroCore {
 
     pub fn initialize_after_load(&mut self) {
         self.reported_geometry = self.geometry();
+        self.serialize_scratch = Vec::new();
         self.serialize_size = if self.session.media_kind() == yukines_bridge::MediaKind::Nsf {
             0
         } else {
             self.session
-                .save_state()
-                .map(|state| (state.len() + 4096 + 15) & !15)
+                .save_state_into(&mut self.serialize_scratch)
+                .ok()
+                .map(|()| (self.serialize_scratch.len() + 4096 + 15) & !15)
                 .unwrap_or(0)
         };
         self.sram_shadow = if self.session.has_save_ram() && !self.session.has_direct_save_ram() {

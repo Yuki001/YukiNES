@@ -115,6 +115,12 @@ impl StateWriter {
         }
     }
 
+    /// Reuses an existing buffer, clearing any prior contents while keeping its allocation.
+    pub fn from_vec(mut buf: Vec<u8>) -> Self {
+        buf.clear();
+        StateWriter { buf }
+    }
+
     /// Consumes the writer and returns the encoded bytes.
     pub fn into_bytes(self) -> Vec<u8> {
         self.buf

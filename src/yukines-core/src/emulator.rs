@@ -7,6 +7,7 @@ use crate::machine::Machine;
 use crate::machine_core::MachineCore;
 use crate::media::nsf::NsfPlayer;
 use crate::ppu::{FB_HEIGHT, FB_WIDTH};
+use crate::rewind::RewindBuffer;
 use crate::rom::loader;
 use crate::rom::{Cartridge, GameGenieBios};
 use crate::savestate::{
@@ -118,7 +119,7 @@ pub struct Emulator {
     pub machine: Option<MachineCore>,
     /// NSF/NSFE playback state, present only for music files.
     pub nsf: Option<NsfPlayer>,
-    rewind: Vec<(i64, Vec<u8>)>,
+    rewind: RewindBuffer,
     buttons1: u8,
     buttons2: u8,
     vs_coin_frames: i32,
@@ -140,7 +141,7 @@ impl Emulator {
             config: EmulatorConfig::default(),
             machine: None,
             nsf: None,
-            rewind: Vec::new(),
+            rewind: RewindBuffer::new(),
             buttons1: 0,
             buttons2: 0,
             vs_coin_frames: 0,
@@ -892,6 +893,13 @@ impl Emulator {
 
     /// Serializes the full machine state.
     pub fn save_state(&self) -> EmuResult<Vec<u8>> {
+        let mut dst = Vec::with_capacity(16 * 1024);
+        self.save_state_into(&mut dst)?;
+        Ok(dst)
+    }
+
+    /// Serializes the full machine state into `dst`, reusing its allocation.
+    pub fn save_state_into(&self, dst: &mut Vec<u8>) -> EmuResult<()> {
         if self.nsf.is_some() {
             return Err(EmuError::Unsupported(
                 "Save states are not available during NSF playback.".to_string(),
@@ -899,7 +907,7 @@ impl Emulator {
         }
         let core = self.core();
         let kind = core.bus.cart.data.console_kind;
-        let mut w = StateWriter::with_capacity(64 * 1024);
+        let mut w = StateWriter::from_vec(std::mem::take(dst));
         w.write_bytes(STATE_MAGIC);
         w.write_i32(if kind.is_vt() {
             VT_STATE_VERSION
@@ -946,7 +954,8 @@ impl Emulator {
                 core.bus.vt_regs.as_deref(),
             );
         }
-        Ok(w.into_bytes())
+        *dst = w.into_bytes();
+        Ok(())
     }
 
     /// Restores a state previously produced by [`Emulator::save_state`].
@@ -1090,31 +1099,43 @@ impl Emulator {
         self.rewind.len()
     }
 
+    /// Approximate heap bytes currently held by the rewind buffer.
+    pub fn rewind_bytes(&self) -> usize {
+        self.rewind.memory_bytes()
+    }
+
     /// Call once per completed frame; captures a snapshot when due.
     pub fn update_rewind(&mut self) {
+        if self.nsf.is_some() || self.machine.is_none() {
+            return;
+        }
+        let capacity = self.config.rewind_capacity;
+        if capacity == 0 {
+            self.rewind.clear();
+            return;
+        }
         let interval = self.config.rewind_interval.max(1) as i64;
         if self.frame_count() % interval != 0 {
             return;
         }
         let frame = self.frame_count();
-        if let Ok(state) = self.save_state() {
-            self.rewind.push((frame, state));
-            if self.rewind.len() > self.config.rewind_capacity {
-                self.rewind.remove(0);
-            }
+        let mut scratch = self.rewind.take_scratch();
+        if self.save_state_into(&mut scratch).is_ok() {
+            self.rewind.push(frame, scratch, capacity);
+        } else {
+            self.rewind.recycle_scratch(scratch);
         }
     }
 
     /// Steps one rewind tick back. Returns false when the buffer is empty.
     pub fn rewind_step(&mut self) -> bool {
         let now = self.frame_count();
-        while self.rewind.last().is_some_and(|(frame, _)| *frame >= now) {
-            self.rewind.pop();
-        }
-        let Some((_, snapshot)) = self.rewind.pop() else {
+        let Some(snapshot) = self.rewind.pop_before(now) else {
             return false;
         };
-        self.load_state(&snapshot).is_ok()
+        let ok = self.load_state(&snapshot).is_ok();
+        self.rewind.recycle_scratch(snapshot);
+        ok
     }
 
     /// Clears the rewind buffer.
