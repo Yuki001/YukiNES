@@ -83,7 +83,7 @@ YukiNES 通过了 AccuracyCoin（141/141）、`nestest` 及全套 blargg CPU/PPU
 
 ### Windows 桌面端（`yukines-desktop-dx.exe` / `yukines-desktop-gl.exe`）
 
-两个桌面版本均需标准 **Microsoft Visual C++ 2015–2022 Redistributable（x64）**，包含 `VCRUNTIME140.dll`、`VCRUNTIME140_1.dll` 和 `MSVCP140.dll`。
+全部三个 Windows x64 产物（`yukines-desktop-dx.exe`、`yukines-desktop-gl.exe` 与 `yukines_libretro.dll`）均已静态链接 MSVC CRT/C++ 运行库（`+crt-static`），仅依赖 Windows 系统内置 DLL，无需额外安装 Visual C++ Redistributable。
 
 直接运行 `yukines-desktop-dx.exe`（DirectX 12）或 `yukines-desktop-gl.exe`（OpenGL），通过 `File > Open ROM...` 打开游戏，或直接传入 ROM 路径：
 

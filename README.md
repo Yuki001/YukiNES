@@ -83,7 +83,7 @@ Passing AccuracyCoin (141/141), `nestest`, and the full blargg CPU/PPU/APU suite
 
 ### Windows Desktop (`yukines-desktop-dx.exe` / `yukines-desktop-gl.exe`)
 
-Both desktop builds require the standard **Microsoft Visual C++ 2015–2022 Redistributable (x64)**, which provides `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`, and `MSVCP140.dll`.
+All Windows x64 builds (`yukines-desktop-dx.exe`, `yukines-desktop-gl.exe`, and `yukines_libretro.dll`) statically link the MSVC CRT/C++ runtime (`+crt-static`) and depend only on built-in Windows system DLLs — no separate Visual C++ Redistributable installation is required.
 
 Launch `yukines-desktop-dx.exe` (DirectX 12) or `yukines-desktop-gl.exe` (OpenGL) and open a game via `File > Open ROM...`, or pass a ROM path on the command line:
 
