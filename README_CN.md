@@ -222,4 +222,4 @@ YukiNES 在开发过程中参考了 NESdev 社区硬件资料以及以下开源�
 
 ## 开源许可
 
-YukiNES 采用 **GNU General Public License v2.0 (GPL-2.0)** 许可协议，详见 [LICENSE](LICENSE)。第三方组件归属与测试 ROM 说明请查阅 [LICENSES.md](LICENSES.md)。
+YukiNES 采用 **GNU General Public License v2.0 或更高版本 (GPL-2.0-or-later)** 许可协议，详见 [LICENSE](LICENSE)。第三方组件归属与测试 ROM 说明请查阅 [LICENSES.md](LICENSES.md)。
