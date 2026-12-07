@@ -4,7 +4,10 @@ use crate::output::avi_recorder::{
 use crate::video::shader_lib::{
     compile_wgsl_validated, load_display_shader_with_fallback, locate_shaders_dir, read_shader,
 };
-use crate::video::wgpu_renderer::{block_on, frame_texture, low_memory_hints, low_memory_limits};
+use crate::video::wgpu_renderer::{
+    block_on, capture_device_errors, configure_instance_desc, device_limits_for,
+    device_memory_hints, frame_texture,
+};
 use crate::video::xbrz_cpu::{XbrzClassifier, XbrzClassifyStats};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -208,8 +211,7 @@ pub struct FrameGpu {
 
 impl OffscreenGpu {
     pub fn new() -> Result<Self, String> {
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::DX12;
+        let desc = configure_instance_desc(false)?;
         let instance = wgpu::Instance::new(desc);
         let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -222,9 +224,9 @@ impl OffscreenGpu {
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("yukines_offscreen_device"),
             required_features: wgpu::Features::empty(),
-            required_limits: low_memory_limits(),
+            required_limits: device_limits_for(&adapter),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: low_memory_hints(),
+            memory_hints: device_memory_hints(),
             trace: wgpu::Trace::Off,
         }))
         .map_err(|e| format!("offscreen request_device failed: {e:?}"))?;
@@ -512,6 +514,19 @@ impl FrameGpu {
         Ok(())
     }
 
+    pub(super) fn create_display_pipeline_checked(
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        module: &wgpu::ShaderModule,
+        format: wgpu::TextureFormat,
+        name: &str,
+    ) -> Result<wgpu::RenderPipeline, String> {
+        capture_device_errors(device, || {
+            Self::create_display_pipeline_from_module(device, layout, module, format)
+        })
+        .map_err(|error| format!("WGSL display ABI for {name}: {error}"))
+    }
+
     pub(super) fn create_display_pipeline_from_module(
         device: &wgpu::Device,
         layout: &wgpu::PipelineLayout,
@@ -674,9 +689,16 @@ impl FrameGpu {
 
     fn readback_texture_rgba(&self, tex: &wgpu::Texture, w: u32, h: u32) -> Result<Vec<u8>, String> {
         let stride = padded_row_bytes(w);
+        let byte_size = u64::from(stride) * u64::from(h);
+        let max_buf = self.device.limits().max_buffer_size;
+        if byte_size > max_buf {
+            return Err(format!(
+                "Readback target {w}x{h} ({byte_size} bytes) exceeds GPU max_buffer_size ({max_buf} bytes)"
+            ));
+        }
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("m1_sync_readback"),
-            size: (stride * h) as u64,
+            size: byte_size,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -772,9 +794,37 @@ impl FrameGpu {
         shader_name: &str,
         params: DisplayParams,
     ) -> Result<(Vec<u8>, bool, Option<String>), String> {
-        let (module, used_fallback, fallback_err) =
+        let (module, mut used_fallback, mut fallback_err) =
             load_display_shader_with_fallback(&self.shaders_dir, &self.device, shader_name)?;
-        let pipe = Self::create_display_pipeline_from_module(&self.device, &self.display_pl, &module, wgpu::TextureFormat::Rgba8Unorm);
+        let pipe = match Self::create_display_pipeline_checked(
+            &self.device,
+            &self.display_pl,
+            &module,
+            wgpu::TextureFormat::Rgba8Unorm,
+            shader_name,
+        ) {
+            Ok(pipe) => pipe,
+            Err(error) => {
+                if shader_name == "display.wgsl" {
+                    return Err(error);
+                }
+                let (fb_mod, _, _) = load_display_shader_with_fallback(
+                    &self.shaders_dir,
+                    &self.device,
+                    "display.wgsl",
+                )?;
+                let fb_pipe = Self::create_display_pipeline_checked(
+                    &self.device,
+                    &self.display_pl,
+                    &fb_mod,
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    "display.wgsl",
+                )?;
+                used_fallback = true;
+                fallback_err = Some(error);
+                fb_pipe
+            }
+        };
 
         let src_tex_owned;
         let bound_view: wgpu::TextureView = if let Some(filter) = pre_filter {
@@ -1419,16 +1469,19 @@ impl FrameGpu {
         &self.nearest_sampler
     }
 
-    /// Reads back a Bgra8Unorm render target as straight RGBA8 (used for screenshots).
+    /// Reads back a `Bgra8Unorm` or `Rgba8Unorm` render target as straight RGBA8 (used for screenshots).
     pub(super) fn read_texture_rgba(
         &self,
         tex: &wgpu::Texture,
         w: u32,
         h: u32,
+        format: wgpu::TextureFormat,
     ) -> Result<(u32, u32, Vec<u8>), String> {
         let mut rgba = self.readback_texture_rgba(tex, w, h)?;
-        for px in rgba.chunks_exact_mut(4) {
-            px.swap(0, 2);
+        if format == wgpu::TextureFormat::Bgra8Unorm {
+            for px in rgba.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
         }
         Ok((w, h, rgba))
     }

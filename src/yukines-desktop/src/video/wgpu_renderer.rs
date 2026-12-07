@@ -26,22 +26,97 @@ pub(super) fn frame_texture(
     (texture, view)
 }
 
-pub fn low_memory_limits() -> wgpu::Limits {
-    wgpu::Limits {
-        // wgpu-hal DX12 allocates `max_non_sampler_bindings * 32B` upfront as a shader-visible
-        // CBV/SRV/UAV descriptor heap (default 1_000_000 = 30.56 MB). Desktop only uses a few
-        // dozen descriptors at once; 4096 takes 128 KB with ample headroom.
-        max_non_sampler_bindings: 4096,
-        ..wgpu::Limits::default()
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuBackend {
+    Dx12,
+    Gl,
+}
+
+pub fn active_gpu_backend() -> GpuBackend {
+    #[cfg(all(feature = "dx12", feature = "gl"))]
+    {
+        if matches!(option_env!("CARGO_BIN_NAME"), Some("yukines-desktop-gl")) {
+            GpuBackend::Gl
+        } else {
+            GpuBackend::Dx12
+        }
+    }
+    #[cfg(all(feature = "dx12", not(feature = "gl")))]
+    {
+        GpuBackend::Dx12
+    }
+    #[cfg(all(feature = "gl", not(feature = "dx12")))]
+    {
+        GpuBackend::Gl
+    }
+    #[cfg(not(any(feature = "dx12", feature = "gl")))]
+    {
+        compile_error!("yukines-desktop requires either the `dx12` or `gl` feature")
     }
 }
 
-pub fn low_memory_hints() -> wgpu::MemoryHints {
-    // Cuts DX12 gpu-allocator initial UPLOAD block from 64 MB -> 4 MB and DEFAULT block
-    // from 128 MB -> 4 MB.
-    const MB: u64 = 1024 * 1024;
-    wgpu::MemoryHints::Manual {
-        suballocated_device_memory_block_size: (4 * MB)..(16 * MB),
+pub fn preferred_surface_format() -> wgpu::TextureFormat {
+    match active_gpu_backend() {
+        GpuBackend::Dx12 => wgpu::TextureFormat::Bgra8Unorm,
+        GpuBackend::Gl => wgpu::TextureFormat::Rgba8Unorm,
+    }
+}
+
+pub fn configure_instance_desc(visual_swapchain: bool) -> Result<wgpu::InstanceDescriptor, String> {
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    match active_gpu_backend() {
+        GpuBackend::Dx12 => {
+            desc.backends = wgpu::Backends::DX12;
+            desc.backend_options.dx12.presentation_system = if visual_swapchain {
+                wgpu::Dx12SwapchainKind::DxgiFromVisual
+            } else {
+                wgpu::Dx12SwapchainKind::DxgiFromHwnd
+            };
+        }
+        GpuBackend::Gl => {
+            if visual_swapchain {
+                return Err(
+                    "DirectComposition visual swapchain is unsupported on the OpenGL backend"
+                        .to_string(),
+                );
+            }
+            desc.backends = wgpu::Backends::GL;
+        }
+    }
+    Ok(desc)
+}
+
+pub fn device_limits_for(adapter: &wgpu::Adapter) -> wgpu::Limits {
+    match active_gpu_backend() {
+        GpuBackend::Dx12 => wgpu::Limits {
+            // wgpu-hal DX12 allocates `max_non_sampler_bindings * 32B` upfront as a shader-visible
+            // CBV/SRV/UAV descriptor heap (default 1_000_000 = 30.56 MB). Desktop only uses a few
+            // dozen descriptors at once; 4096 takes 128 KB with ample headroom.
+            max_non_sampler_bindings: 4096,
+            ..wgpu::Limits::default()
+        },
+        GpuBackend::Gl => {
+            // OpenGL 3.3 / GLES3 drivers may not expose compute/storage shader limits required by
+            // `wgpu::Limits::default()`. Desktop rendering only needs graphics pipelines plus
+            // standard 2D textures (`Rgba8Unorm` / `R16Uint`), so downlevel defaults with the
+            // adapter's texture resolution work across older GL drivers too.
+            wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits())
+        }
+    }
+}
+
+pub fn device_memory_hints() -> wgpu::MemoryHints {
+    match active_gpu_backend() {
+        GpuBackend::Dx12 => {
+            // Cuts DX12 gpu-allocator initial UPLOAD block from 64 MB -> 4 MB and DEFAULT block
+            // from 128 MB -> 4 MB.
+            const MB: u64 = 1024 * 1024;
+            wgpu::MemoryHints::Manual {
+                suballocated_device_memory_block_size: (4 * MB)..(16 * MB),
+            }
+        }
+        GpuBackend::Gl => wgpu::MemoryHints::MemoryUsage,
     }
 }
 
@@ -54,6 +129,23 @@ impl Wake for ThreadWaker {
     fn wake_by_ref(self: &Arc<Self>) {
         self.0.unpark();
     }
+}
+
+pub fn capture_device_errors<T>(
+    device: &wgpu::Device,
+    op: impl FnOnce() -> T,
+) -> Result<T, String> {
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let value = op();
+    let err_val = block_on(validation.pop());
+    let err_int = block_on(internal.pop());
+    let err_oom = block_on(oom.pop());
+    if let Some(error) = err_val.or(err_int).or(err_oom) {
+        return Err(error.to_string());
+    }
+    Ok(value)
 }
 
 pub fn block_on<F: std::future::Future>(fut: F) -> F::Output {
@@ -164,18 +256,12 @@ pub struct ActiveSurface {
     pub height: u32,
     pub alpha_mode: wgpu::CompositeAlphaMode,
     pub present_mode: wgpu::PresentMode,
+    pub configured: bool,
 }
 
 impl PresentContext {
     pub fn new(visual_swapchain: bool) -> Result<Self, String> {
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::DX12;
-        desc.backend_options.dx12.presentation_system = if visual_swapchain {
-            wgpu::Dx12SwapchainKind::DxgiFromVisual
-        } else {
-            wgpu::Dx12SwapchainKind::DxgiFromHwnd
-        };
-
+        let desc = configure_instance_desc(visual_swapchain)?;
         let instance = wgpu::Instance::new(desc);
         let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -189,9 +275,9 @@ impl PresentContext {
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("yukines_present_device"),
             required_features: wgpu::Features::empty(),
-            required_limits: low_memory_limits(),
+            required_limits: device_limits_for(&adapter),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: low_memory_hints(),
+            memory_hints: device_memory_hints(),
             trace: wgpu::Trace::Off,
         }))
         .map_err(|e| format!("request_device failed: {e:?}"))?;
@@ -203,9 +289,13 @@ impl PresentContext {
             backend_name: format!("{:?}", info.backend),
             device,
             queue,
-            surface_format: wgpu::TextureFormat::Bgra8Unorm,
+            surface_format: preferred_surface_format(),
             m0_probe: OnceLock::new(),
         })
+    }
+
+    pub fn surface_format(&self) -> wgpu::TextureFormat {
+        self.surface_format
     }
 
     fn m0_resources(&self) -> &M0ProbeResources {
@@ -368,6 +458,7 @@ impl PresentContext {
             height: height.max(1),
             alpha_mode: wgpu::CompositeAlphaMode::Opaque,
             present_mode: wgpu::PresentMode::Fifo,
+            configured: false,
         };
         self.configure_surface(&mut active, width, height, prefer_premul, vsync)?;
         Ok(active)
@@ -382,6 +473,12 @@ impl PresentContext {
         vsync: bool,
     ) -> Result<(), String> {
         let caps = active.surface.get_capabilities(&self.adapter);
+        if !caps.formats.contains(&self.surface_format) {
+            return Err(format!(
+                "Surface does not support required format {:?} (available: {:?})",
+                self.surface_format, caps.formats
+            ));
+        }
         let alpha_mode = if prefer_premul
             && caps
                 .alpha_modes
@@ -407,23 +504,32 @@ impl PresentContext {
             wgpu::PresentMode::Fifo
         };
 
-        active.width = width.max(1);
-        active.height = height.max(1);
-        active.alpha_mode = alpha_mode;
-        active.present_mode = present_mode;
-
+        let config_w = width.max(1);
+        let config_h = height.max(1);
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: self.surface_format,
             color_space: wgpu::SurfaceColorSpace::Auto,
-            width: active.width,
-            height: active.height,
+            width: config_w,
+            height: config_h,
             present_mode,
             desired_maximum_frame_latency: 2,
             alpha_mode,
             view_formats: vec![],
         };
-        active.surface.configure(&self.device, &config);
+        // `Surface::configure` tears down any prior swapchain state before invoking the backend,
+        // so mark the surface unconfigured until the call succeeds.
+        active.configured = false;
+        capture_device_errors(&self.device, || {
+            active.surface.configure(&self.device, &config);
+        })
+        .map_err(|e| format!("surface.configure failed: {e}"))?;
+
+        active.width = config_w;
+        active.height = config_h;
+        active.alpha_mode = alpha_mode;
+        active.present_mode = present_mode;
+        active.configured = true;
         Ok(())
     }
 
@@ -459,6 +565,9 @@ impl PresentContext {
         viewport_opacity: f32,
         skin_overlay: Option<(u32, u32, &[u8], f32)>,
     ) -> Result<(), String> {
+        if !active.configured {
+            return Ok(());
+        }
         let frame = match active.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f)
             | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,

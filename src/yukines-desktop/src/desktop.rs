@@ -2156,49 +2156,100 @@ impl Desktop {
 
     fn toggle_fullscreen(&mut self) -> Result<(), String> {
         self.clear_input();
+        let vsync = self.store.values.flag("VideoVSync", false);
         if self.skin.is_some() {
+            let skin_cfg = self.store.values.effective(
+                self.media().path.as_deref(),
+                self.skin
+                    .as_ref()
+                    .map(|skin| (skin.definition.id.as_str(), skin.definition.aspect_ratio)),
+            );
             if !self.fullscreen {
                 // Skin -> Fullscreen: keep skin state, show the ordinary fullscreen host.
-                self.fullscreen = true;
                 self.view.set_skin_visible(false);
                 self.sdl_window.show();
-                self.sdl_window.set_fullscreen(true)?;
-                self.normal.set_fullscreen(true, &self.menu);
-                let (rect, _) = self.normal.sync_layout();
-                self.view.attach_normal_surface(
-                    self.normal.game_hwnd(),
-                    rect.w as u32,
-                    rect.h as u32,
-                    self.store.values.flag("VideoVSync", false),
-                )?;
+                let res = self.sdl_window.set_fullscreen(true).and_then(|()| {
+                    self.normal.set_fullscreen(true, &self.menu);
+                    let (rect, _) = self.normal.sync_layout();
+                    self.view.attach_normal_surface(
+                        self.normal.game_hwnd(),
+                        rect.w as u32,
+                        rect.h as u32,
+                        vsync,
+                    )
+                });
+                if let Err(err) = res {
+                    let _ = self.sdl_window.set_fullscreen(false);
+                    self.normal.set_fullscreen(false, &self.menu);
+                    self.sdl_window.hide();
+                    self.view.set_skin_visible(true);
+                    let rollback = self.view.restore_skin_surface(&skin_cfg);
+                    self.apply_video();
+                    return match rollback {
+                        Ok(()) => Err(err),
+                        Err(rb) => Err(format!("{err}; skin surface rollback also failed: {rb}")),
+                    };
+                }
+                self.fullscreen = true;
                 self.apply_video();
             } else {
                 // Fullscreen -> Skin: restore the skin host and its own swapchain.
+                let res = self.sdl_window.set_fullscreen(false).and_then(|()| {
+                    self.normal.set_fullscreen(false, &self.menu);
+                    self.sdl_window.hide();
+                    self.view.set_skin_visible(true);
+                    self.view.restore_skin_surface(&skin_cfg)
+                });
+                if let Err(err) = res {
+                    self.view.set_skin_visible(false);
+                    self.sdl_window.show();
+                    let _ = self.sdl_window.set_fullscreen(true);
+                    self.normal.set_fullscreen(true, &self.menu);
+                    let (rect, _) = self.normal.sync_layout();
+                    let rollback = self.view.attach_normal_surface(
+                        self.normal.game_hwnd(),
+                        rect.w as u32,
+                        rect.h as u32,
+                        vsync,
+                    );
+                    self.apply_video();
+                    return match rollback {
+                        Ok(()) => Err(err),
+                        Err(rb) => {
+                            Err(format!("{err}; fullscreen surface rollback also failed: {rb}"))
+                        }
+                    };
+                }
                 self.fullscreen = false;
-                self.sdl_window.set_fullscreen(false)?;
-                self.normal.set_fullscreen(false, &self.menu);
-                self.sdl_window.hide();
-                self.view.set_skin_visible(true);
-                let cfg = self.store.values.effective(
-                    self.media().path.as_deref(),
-                    self.skin
-                        .as_ref()
-                        .map(|skin| (skin.definition.id.as_str(), skin.definition.aspect_ratio)),
-                );
-                self.view.restore_skin_surface(&cfg)?;
                 self.apply_video();
             }
             return Ok(());
         }
-        self.fullscreen = !self.fullscreen;
-        self.sdl_window.set_fullscreen(self.fullscreen)?;
-        self.normal.set_fullscreen(self.fullscreen, &self.menu);
-        let (rect, _) = self.normal.sync_layout();
-        self.view.resize(
-            rect.w as u32,
-            rect.h as u32,
-            self.store.values.flag("VideoVSync", false),
-        )?;
+        let target = !self.fullscreen;
+        let res = self.sdl_window.set_fullscreen(target).and_then(|()| {
+            self.normal.set_fullscreen(target, &self.menu);
+            let (rect, _) = self.normal.sync_layout();
+            self.view.resize(rect.w as u32, rect.h as u32, vsync)
+        });
+        if let Err(err) = res {
+            let _ = self.sdl_window.set_fullscreen(self.fullscreen);
+            self.normal.set_fullscreen(self.fullscreen, &self.menu);
+            let (rect, _) = self.normal.sync_layout();
+            let rollback = self.view.resize(rect.w as u32, rect.h as u32, vsync).or_else(|_| {
+                self.view.attach_normal_surface(
+                    self.normal.game_hwnd(),
+                    rect.w as u32,
+                    rect.h as u32,
+                    vsync,
+                )
+            });
+            self.apply_video();
+            return match rollback {
+                Ok(()) => Err(err),
+                Err(rb) => Err(format!("{err}; surface rollback also failed: {rb}")),
+            };
+        }
+        self.fullscreen = target;
         self.apply_video();
         Ok(())
     }

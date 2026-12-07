@@ -41,7 +41,7 @@ YukiNES 通过了 AccuracyCoin（141/141）、`nestest` 及全套 blargg CPU/PPU
 - **VT 音频、硬件 ALU 与独立声音副 CPU**：支持 OneBus 双 APU 与 Raw PCM（VT02–VT09）、VT32 延迟指令解密、双声道 PCM/IMA-ADPCM 与硬件乘除 ALU，以及 VT369 3× CPU / 半速 PPU-APU 时钟组合、独立 **VT369 Sound CPU**（LLE 含 9 条自定义指令、Timer IRQ、硬件乘加与数据包 ADPCM，及可选 3/4 通道固件 HLE）与确定性 v14 即时存档。
 
 ### 视频、WGSL 着色器与透明桌面皮肤
-- **wgpu 硬件渲染（DirectX 12 / Vulkan）**：原生 Windows 硬件加速渲染（含 DX12 低显存/内存调优），支持 1×–6× 整数缩放、窗口自适应与全屏（`Alt+Enter`），支持 1:1 / 8:7 / 5:4 / 11:8 宽高比、0°/90°/180°/270° 旋转与水平翻转、四边独立过扫描裁剪、像素覆盖率锐利缩放或双线性平滑、VSync、背景/精灵图层开关、无限精灵开关与 PPU 超频扫描线。
+- **wgpu 硬件渲染（DirectX 12 / OpenGL）**：原生 Windows 硬件加速渲染，分别提供纯 DX12（`yukines-desktop-dx.exe`）与纯 OpenGL/WGL（`yukines-desktop-gl.exe`）独立构建（含 DX12 低显存/内存调优），支持 1×–6× 整数缩放、窗口自适应与全屏（`Alt+Enter`），支持 1:1 / 8:7 / 5:4 / 11:8 宽高比、0°/90°/180°/270° 旋转与水平翻转、四边独立过扫描裁剪、像素覆盖率锐利缩放或双线性平滑、VSync、背景/精灵图层开关、无限精灵开关与 PPU 超频扫描线。
 - **GPU 像素滤镜与外置 WGSL 着色器**：内置 **Scale2x**、**hq2x** 与 **精确 IEEE-754 `f64` xBRZ**（CPU 精确分类 + GPU 整数 2× 混合——可在**任意**支持 wgpu 的显卡上运行，不再受 `fp64` 显卡扩展限制），以及原创 **CRT** 扫描线/RGB 掩模效果；支持向 `Shaders/` 目录添加自定义单 pass `*.display.wgsl` 屏幕着色器（支持 8 层 `#include` 与无损回退）。
 - **调色板系统**：内置 Default、Sony CXA2025AS、Firebrandx Nostalgia / YUV、单色/绿屏等预设，支持导入导出外部 `.pal` 文件及内置 64 色调色板实时编辑与预览。
 - **透明桌面皮肤**：支持无边框透明电视/角色皮肤（内置 `famicom-girl` 与 `snow-girl`），透明空洞支持跨进程点击穿透，GPU 缩放纹理采样，可自由拖动、35%–150% 缩放预设、独立调节皮肤与视口透明度（100% / 80% / 50% / 30%）、每皮肤独立配置与固定 PAR 锁定、全屏无损往返，并支持按 JSON v1 规范制作自定义皮肤。
@@ -80,19 +80,21 @@ YukiNES 通过了 AccuracyCoin（141/141）、`nestest` 及全套 blargg CPU/PPU
 
 ## 使用说明
 
-### Windows 桌面端（`yukines-desktop.exe`）
+### Windows 桌面端（`yukines-desktop-dx.exe` / `yukines-desktop-gl.exe`）
 
-直接运行 `yukines-desktop.exe`，通过 `File > Open ROM...` 打开游戏，或直接传入 ROM 路径：
+直接运行 `yukines-desktop-dx.exe`（DirectX 12）或 `yukines-desktop-gl.exe`（OpenGL），通过 `File > Open ROM...` 打开游戏，或直接传入 ROM 路径：
 
 ```bash
-yukines-desktop.exe "path/to/game.nes"
+yukines-desktop-dx.exe "path/to/game.nes"
+# 或 OpenGL 版：
+yukines-desktop-gl.exe "path/to/game.nes"
 ```
 
 可选命令行参数：
 - `--studybox <path/to/cassette.studybox>`：启动时直接插入指定 Study Box 磁带
 - `--studybox-bios <path/to/bios.nes>`：临时指定 Study Box Mapper 186 BIOS ROM 路径
 
-> Rust 桌面端读取 `yukines-desktop.exe` 同目录的 `config.json`。文件缺失时使用默认设置，配置变更时原子写入该文件。
+> Rust 桌面端读取可执行文件（`yukines-desktop-dx.exe` / `yukines-desktop-gl.exe`）同目录的 `config.json`。文件缺失时使用默认设置，配置变更时原子写入该文件。
 
 #### 默认按键
 
@@ -148,33 +150,42 @@ YukiNES 提供独立单文件 Libretro 核心，无需额外运行库，也是**
 
 ### 环境要求
 
-- **操作系统**：Windows（需支持 DirectX 12 或 Vulkan 的显卡）
+- **操作系统**：Windows（需支持 DirectX 12 或 OpenGL 3.3+ 的显卡）
 - **Rust 工具链**：Rust 1.88 或更高版本（MSVC 工具链 + Visual Studio Build Tools）
 - **CMake**：编译 `yukines-desktop` 时用于通过 `sdl3-sys` 静态编入 SDL3
 
 ### 1. 编译并运行纯 Rust 桌面端（推荐）
 
-```bash
-cd src
-cargo build --release -p yukines-desktop --locked
+```powershell
+# 在仓库根目录执行
+Push-Location src
+cargo build --release -p yukines-desktop --locked                                   # DirectX 12 -> yukines-desktop-dx.exe
+cargo build --release -p yukines-desktop --no-default-features --features gl --locked # OpenGL     -> yukines-desktop-gl.exe
+Pop-Location
 ```
 
-编译产物位于 `src/target/release/yukines-desktop.exe`（已静态链接 SDL3），构建脚本会自动将运行必需的外置 `Shaders/` 与 `Skins/` 目录同步至同级输出目录。
+按上述两条命令分别构建时，每个目标仅编入各自的图形后端（均静态链接 SDL3；注意 `--all-features` 或混合工作区构建会触发 Cargo feature 合并），构建脚本会自动将运行必需的外置 `Shaders/` 与 `Skins/` 目录同步至 `src/target/release/`。
 
-如需组装干净的独立便携目录（Standalone，不依赖 `.NET` 或 `SDL3.dll`，可直接拷贝分发）：
+如需在仓库根目录分别组装 2 份干净的独立便携目录（先清理旧目录再拷贝，不依赖 `.NET` 或 `SDL3.dll`，可按后端单独分发）：
 
 ```powershell
-$out = "dist/yukines-desktop"
-New-Item -ItemType Directory -Force $out | Out-Null
-Copy-Item "src/target/release/yukines-desktop.exe" $out -Force
-Copy-Item "src/target/release/Shaders" $out -Recurse -Force
-Copy-Item "src/target/release/Skins" $out -Recurse -Force
+Remove-Item "dist/yukines-desktop-dx", "dist/yukines-desktop-gl" -Recurse -Force -ErrorAction SilentlyContinue
+foreach ($variant in @(
+    @{ Dir = "dist/yukines-desktop-dx"; Exe = "yukines-desktop-dx.exe" },
+    @{ Dir = "dist/yukines-desktop-gl"; Exe = "yukines-desktop-gl.exe" }
+)) {
+    New-Item -ItemType Directory -Force $variant.Dir | Out-Null
+    Copy-Item "src/target/release/$($variant.Exe)" $variant.Dir -Force
+    Copy-Item "src/target/release/Shaders" $variant.Dir -Recurse -Force
+    Copy-Item "src/target/release/Skins" $variant.Dir -Recurse -Force
+}
 ```
 
 直接启动运行：
 
 ```bash
-dist/yukines-desktop/yukines-desktop.exe "path/to/rom.nes"
+dist/yukines-desktop-dx/yukines-desktop-dx.exe "path/to/rom.nes"
+dist/yukines-desktop-gl/yukines-desktop-gl.exe "path/to/rom.nes"
 ```
 
 ### 2. 编译独立 Libretro 核心

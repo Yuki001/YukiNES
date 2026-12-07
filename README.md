@@ -41,7 +41,7 @@ Passing AccuracyCoin (141/141), `nestest`, and the full blargg CPU/PPU/APU suite
 - **VT Audio, ALU & Sound CPU**: Includes OneBus dual APU & Raw PCM (VT02–VT09), VT32 delayed opcode decryption, dual-channel PCM/IMA-ADPCM & hardware multiply/divide ALU, and VT369 3× CPU / half-speed PPU-APU clock modes plus a dedicated **VT369 Sound CPU** (LLE with 9 custom opcodes, timer IRQ, hardware MAC & packet ADPCM, plus optional 3/4-channel firmware HLE) and deterministic v14 save states.
 
 ### Video, WGSL Shaders & Desktop Skins
-- **wgpu Hardware Rendering (DirectX 12 / Vulkan)**: Native Windows rendering with low DX12 memory footprint, 1×–6× integer scaling, resizable window, fullscreen (`Alt+Enter`), selectable aspect ratios (`1:1` / `8:7` / `5:4` / `11:8`), 0°/90°/180°/270° rotation & horizontal flip, independent per-edge overscan cropping, pixel-coverage sharp scaling or bilinear smoothing, VSync, background/sprite layer toggles, unlimited sprites toggle, and PPU overclock scanlines.
+- **wgpu Hardware Rendering (DirectX 12 / OpenGL)**: Separate pure-DX12 (`yukines-desktop-dx.exe`) and pure-OpenGL/WGL (`yukines-desktop-gl.exe`) Windows builds with low DX12 memory footprint, 1×–6× integer scaling, resizable window, fullscreen (`Alt+Enter`), selectable aspect ratios (`1:1` / `8:7` / `5:4` / `11:8`), 0°/90°/180°/270° rotation & horizontal flip, independent per-edge overscan cropping, pixel-coverage sharp scaling or bilinear smoothing, VSync, background/sprite layer toggles, unlimited sprites toggle, and PPU overclock scanlines.
 - **GPU Pixel Filters & External WGSL Shaders**: Built-in **Scale2x**, **hq2x**, and **exact IEEE-754 `f64` xBRZ** (hybrid CPU classification + GPU integer 2× blend — runs on **any** wgpu-capable GPU without requiring `fp64` shader extensions) plus a custom **CRT** scanline/mask effect. Drop custom single-pass `*.display.wgsl` shaders into `Shaders/` (supports `#include` up to 8 levels with non-destructive fallback).
 - **Palette System**: Built-in presets (Default, Sony CXA2025AS, Firebrandx Nostalgia / YUV, Monochrome, Green), external `.pal` import/export, and an interactive 64-color palette editor with live preview.
 - **Transparent Desktop Skins**: Borderless transparent desktop/TV-frame skins (bundled with `famicom-girl` and `snow-girl`) featuring cross-process click-through on transparent holes, GPU-scaled texture sampling, free dragging, 35%–150% scale presets, independent skin/viewport opacity (100% / 80% / 50% / 30%), per-skin settings & fixed PAR support, fullscreen round-trip, and custom JSON v1 skin packs.
@@ -80,19 +80,21 @@ Passing AccuracyCoin (141/141), `nestest`, and the full blargg CPU/PPU/APU suite
 
 ## Usage
 
-### Windows Desktop (`yukines-desktop.exe`)
+### Windows Desktop (`yukines-desktop-dx.exe` / `yukines-desktop-gl.exe`)
 
-Launch `yukines-desktop.exe` and open a game via `File > Open ROM...`, or pass a ROM path on the command line:
+Launch `yukines-desktop-dx.exe` (DirectX 12) or `yukines-desktop-gl.exe` (OpenGL) and open a game via `File > Open ROM...`, or pass a ROM path on the command line:
 
 ```bash
-yukines-desktop.exe "path/to/game.nes"
+yukines-desktop-dx.exe "path/to/game.nes"
+# or OpenGL build:
+yukines-desktop-gl.exe "path/to/game.nes"
 ```
 
 Optional command-line flags:
 - `--studybox <path/to/cassette.studybox>` — Insert a Study Box cassette at startup
 - `--studybox-bios <path/to/bios.nes>` — Override the Study Box Mapper 186 BIOS ROM path
 
-> YukiNES reads `config.json` beside `yukines-desktop.exe` and uses defaults if the file is missing. Configuration changes are saved atomically to that file.
+> YukiNES reads `config.json` beside the executable (`yukines-desktop-dx.exe` / `yukines-desktop-gl.exe`) and uses defaults if the file is missing. Configuration changes are saved atomically to that file.
 
 #### Default Controls
 
@@ -148,33 +150,42 @@ YukiNES ships as a standalone single-file Libretro core with no external DLL dep
 
 ### Prerequisites
 
-- **OS**: Windows (DirectX 12 or Vulkan capable GPU)
+- **OS**: Windows (DirectX 12 or OpenGL 3.3+ capable GPU)
 - **Rust Toolchain**: Rust 1.88 or newer (MSVC toolchain + Visual Studio Build Tools)
 - **CMake**: Required when building `yukines-desktop` (statically compiles SDL3 via `sdl3-sys`)
 
 ### 1. Build & Run the Pure Rust Desktop App (Recommended)
 
-```bash
-cd src
-cargo build --release -p yukines-desktop --locked
+```powershell
+# Run from the repository root
+Push-Location src
+cargo build --release -p yukines-desktop --locked                                   # DirectX 12 -> yukines-desktop-dx.exe
+cargo build --release -p yukines-desktop --no-default-features --features gl --locked # OpenGL     -> yukines-desktop-gl.exe
+Pop-Location
 ```
 
-This builds `src/target/release/yukines-desktop.exe` (with SDL3 statically linked) and automatically copies the required external `Shaders/` and `Skins/` folders beside the binary.
+When built separately with the two commands above, each target compiles only its own graphics backend (with SDL3 statically linked; note that `--all-features` or combined workspace builds unify features) and automatically copies the required external `Shaders/` and `Skins/` folders beside the binary in `src/target/release/`.
 
-To assemble a clean standalone portable directory (copyable anywhere without `.NET` or `SDL3.dll`):
+To assemble two clean standalone portable directories from the repository root (clearing any stale output first, copyable anywhere without `.NET` or `SDL3.dll`):
 
 ```powershell
-$out = "dist/yukines-desktop"
-New-Item -ItemType Directory -Force $out | Out-Null
-Copy-Item "src/target/release/yukines-desktop.exe" $out -Force
-Copy-Item "src/target/release/Shaders" $out -Recurse -Force
-Copy-Item "src/target/release/Skins" $out -Recurse -Force
+Remove-Item "dist/yukines-desktop-dx", "dist/yukines-desktop-gl" -Recurse -Force -ErrorAction SilentlyContinue
+foreach ($variant in @(
+    @{ Dir = "dist/yukines-desktop-dx"; Exe = "yukines-desktop-dx.exe" },
+    @{ Dir = "dist/yukines-desktop-gl"; Exe = "yukines-desktop-gl.exe" }
+)) {
+    New-Item -ItemType Directory -Force $variant.Dir | Out-Null
+    Copy-Item "src/target/release/$($variant.Exe)" $variant.Dir -Force
+    Copy-Item "src/target/release/Shaders" $variant.Dir -Recurse -Force
+    Copy-Item "src/target/release/Skins" $variant.Dir -Recurse -Force
+}
 ```
 
-Run it directly:
+Run either build directly:
 
 ```bash
-dist/yukines-desktop/yukines-desktop.exe "path/to/rom.nes"
+dist/yukines-desktop-dx/yukines-desktop-dx.exe "path/to/rom.nes"
+dist/yukines-desktop-gl/yukines-desktop-gl.exe "path/to/rom.nes"
 ```
 
 ### 2. Build the Standalone Libretro Core

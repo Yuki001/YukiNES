@@ -1,6 +1,6 @@
 use super::readback::{DisplayParams, FilterMode, FrameGpu};
 use super::shader_lib::{compile_wgsl_validated, read_shader};
-use super::wgpu_renderer::{block_on, ActiveSurface, PresentContext};
+use super::wgpu_renderer::{ActiveSurface, PresentContext};
 use super::VideoLayout;
 use std::path::Path;
 use yukines_desktop::nsf_screen::SPECTRUM_BAR_COUNT;
@@ -80,6 +80,7 @@ pub struct LiveDisplay {
     overlay_gpu: Option<OverlayGpu>,
     layer_tex: wgpu::Texture,
     layer_view: wgpu::TextureView,
+    layer_format: wgpu::TextureFormat,
     layer_w: u32,
     layer_h: u32,
     present_pipe: wgpu::RenderPipeline,
@@ -106,7 +107,8 @@ struct PresentUniform {
 impl LiveDisplay {
     pub fn new(context: &PresentContext) -> Result<Self, String> {
         let gpu = FrameGpu::on_device(context.device.clone(), context.queue.clone())?;
-        let pipeline = compile(&gpu, &gpu.shaders_dir, "display.wgsl")?;
+        let layer_format = context.surface_format();
+        let pipeline = compile(&gpu, &gpu.shaders_dir, "display.wgsl", layer_format)?;
         let uniform = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("display parameters"),
             size: 48,
@@ -159,7 +161,7 @@ impl LiveDisplay {
             &present_pl,
             &gpu.shaders_dir,
             "present.wgsl",
-            wgpu::TextureFormat::Bgra8Unorm,
+            layer_format,
         )?;
         let present_uniform = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("viewport present uniform"),
@@ -173,7 +175,7 @@ impl LiveDisplay {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let (layer_tex, layer_view) = create_layer_texture(&gpu.device, 1, 1);
+        let (layer_tex, layer_view) = create_layer_texture(&gpu.device, 1, 1, layer_format);
         let present_bind = make_present_bind(
             &gpu.device,
             &present_bgl,
@@ -193,6 +195,7 @@ impl LiveDisplay {
             overlay_gpu: None,
             layer_tex,
             layer_view,
+            layer_format,
             layer_w: 1,
             layer_h: 1,
             present_pipe,
@@ -291,7 +294,7 @@ impl LiveDisplay {
                 &overlay_pl,
                 &self.gpu.shaders_dir,
                 "osd.wgsl",
-                wgpu::TextureFormat::Bgra8Unorm,
+                self.layer_format,
             )?;
             let nsf_pipe = compile_pipeline(
                 device,
@@ -307,7 +310,7 @@ impl LiveDisplay {
                 mapped_at_creation: false,
             });
             let (composite_tex, composite_view) =
-                create_layer_texture(device, self.layer_w, self.layer_h);
+                create_layer_texture(device, self.layer_w, self.layer_h, self.layer_format);
             let present_bind_composite = make_present_bind(
                 device,
                 &self.present_bgl,
@@ -342,21 +345,26 @@ impl LiveDisplay {
         }
         self.shader_key = (preset.into(), custom.into());
         let result = if custom.is_empty() {
-            compile(&self.gpu, &self.gpu.shaders_dir, preset)
+            compile(&self.gpu, &self.gpu.shaders_dir, preset, self.layer_format)
         } else {
             let path = Path::new(custom);
             match (
                 path.parent(),
                 path.file_name().and_then(|name| name.to_str()),
             ) {
-                (Some(dir), Some(name)) => compile(&self.gpu, dir, name),
+                (Some(dir), Some(name)) => compile(&self.gpu, dir, name, self.layer_format),
                 _ => Err(format!("Invalid custom WGSL path {custom}")),
             }
         };
         match result {
             Ok(pipe) => self.pipeline = pipe,
             Err(error) => {
-                self.pipeline = compile(&self.gpu, &self.gpu.shaders_dir, "display.wgsl")?;
+                self.pipeline = compile(
+                    &self.gpu,
+                    &self.gpu.shaders_dir,
+                    "display.wgsl",
+                    self.layer_format,
+                )?;
                 return Err(format!("{error}. Using display.wgsl for this session."));
             }
         }
@@ -416,9 +424,10 @@ impl LiveDisplay {
             OverlayMode::Osd => (layer_w, layer_h),
         };
         let _ = self.ensure_overlay_gpu()?;
+        let layer_format = self.layer_format;
         let og = self.overlay_gpu.as_mut().expect("overlay_gpu");
         if og.composite_w != layer_w || og.composite_h != layer_h {
-            let (ctex, cview) = create_layer_texture(&self.gpu.device, layer_w, layer_h);
+            let (ctex, cview) = create_layer_texture(&self.gpu.device, layer_w, layer_h, layer_format);
             og.composite_tex = ctex;
             og.composite_view = cview;
             og.composite_w = layer_w;
@@ -516,6 +525,9 @@ impl LiveDisplay {
         viewport_opacity: f32,
         premultiplied: bool,
     ) -> Result<bool, String> {
+        if !active.configured {
+            return Ok(false);
+        }
         let frame = match active.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -525,7 +537,8 @@ impl LiveDisplay {
             _ => return Ok(false),
         };
         if self.layer_w != active.width || self.layer_h != active.height {
-            let (tex, view) = create_layer_texture(&self.gpu.device, active.width, active.height);
+            let (tex, view) =
+                create_layer_texture(&self.gpu.device, active.width, active.height, self.layer_format);
             self.layer_tex = tex;
             self.layer_view = view;
             self.layer_w = active.width;
@@ -779,8 +792,12 @@ impl LiveDisplay {
         } else {
             &self.layer_tex
         };
-        self.gpu
-            .read_texture_rgba(texture, self.layer_w, self.layer_h)
+        self.gpu.read_texture_rgba(
+            texture,
+            self.layer_w,
+            self.layer_h,
+            self.layer_format,
+        )
     }
 }
 
@@ -811,7 +828,12 @@ fn make_present_bind(
     })
 }
 
-fn create_layer_texture(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
+fn create_layer_texture(
+    device: &wgpu::Device,
+    w: u32,
+    h: u32,
+    format: wgpu::TextureFormat,
+) -> (wgpu::Texture, wgpu::TextureView) {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("viewport layer"),
         size: wgpu::Extent3d {
@@ -822,7 +844,7 @@ fn create_layer_texture(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Bgra8Unorm,
+        format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_SRC,
@@ -832,14 +854,13 @@ fn create_layer_texture(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture
     (tex, view)
 }
 
-fn compile(gpu: &FrameGpu, dir: &Path, name: &str) -> Result<wgpu::RenderPipeline, String> {
-    compile_pipeline(
-        &gpu.device,
-        &gpu.display_pl,
-        dir,
-        name,
-        wgpu::TextureFormat::Bgra8Unorm,
-    )
+fn compile(
+    gpu: &FrameGpu,
+    dir: &Path,
+    name: &str,
+    format: wgpu::TextureFormat,
+) -> Result<wgpu::RenderPipeline, String> {
+    compile_pipeline(&gpu.device, &gpu.display_pl, dir, name, format)
 }
 
 fn compile_pipeline(
@@ -851,10 +872,5 @@ fn compile_pipeline(
 ) -> Result<wgpu::RenderPipeline, String> {
     let source = read_shader(dir, name)?;
     let module = compile_wgsl_validated(device, name, &source)?;
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let pipe = FrameGpu::create_display_pipeline_from_module(device, layout, &module, format);
-    if let Some(error) = block_on(scope.pop()) {
-        return Err(format!("WGSL display ABI for {name}: {error}"));
-    }
-    Ok(pipe)
+    FrameGpu::create_display_pipeline_checked(device, layout, &module, format, name)
 }

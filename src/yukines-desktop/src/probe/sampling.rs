@@ -380,9 +380,12 @@ pub fn run_sampling_probe(out_dir: &Path) -> Result<(), String> {
     report.push_str("[PASS] crt.display.wgsl scanlines, triad local viewport_origin invariance, and opacity verified\n");
 
     // 6. Custom temporary *.display.wgsl using @binding(2) nearest_sampler vs @binding(1) linear_sampler
-    let tmp_custom = gpu.shaders_dir.join("_m1_custom_nearest.display.wgsl");
-    let custom_src = r#"
-struct DisplayParams {
+    // Use separate shaders for linear vs nearest so the test stays valid on OpenGL (which allows
+    // at most one sampler statically paired with a texture per shader) as well as DX12.
+    let mk_sampler_shader = |sampler_name: &str| {
+        format!(
+            r#"
+struct DisplayParams {{
     source_rect: vec4<f32>,
     viewport_origin: vec2<f32>,
     output_size: vec2<f32>,
@@ -390,47 +393,52 @@ struct DisplayParams {
     flip_horizontal: u32,
     smooth_sampling: u32,
     opacity: f32,
-};
+}};
 
 @group(0) @binding(0) var source_frame: texture_2d<f32>;
 @group(0) @binding(1) var linear_sampler: sampler;
 @group(0) @binding(2) var nearest_sampler: sampler;
 @group(0) @binding(3) var<uniform> params: DisplayParams;
 
-struct VsOut {
+struct VsOut {{
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
-};
+}};
 
 @vertex
-fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
+fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {{
     var out: VsOut;
-    if (idx == 0u) {
+    if (idx == 0u) {{
         out.position = vec4<f32>(-1.0, 1.0, 0.0, 1.0);
         out.uv = vec2<f32>(0.0, 0.0);
-    } else if (idx == 1u) {
+    }} else if (idx == 1u) {{
         out.position = vec4<f32>(3.0, 1.0, 0.0, 1.0);
         out.uv = vec2<f32>(2.0, 0.0);
-    } else {
+    }} else {{
         out.position = vec4<f32>(-1.0, -3.0, 0.0, 1.0);
         out.uv = vec2<f32>(0.0, 2.0);
-    }
+    }}
     return out;
-}
-
-#include "pixel-sampling.wgsl"
+}}
 
 @fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let _p = sample_pixels(in.uv);
-    let c_lin = textureSampleLevel(source_frame, linear_sampler, in.uv, 0.0);
-    let c_near = textureSampleLevel(source_frame, nearest_sampler, in.uv, 0.0);
-    return vec4<f32>(abs(c_lin.rgb - c_near.rgb), params.opacity);
-}
-"#;
-    fs::write(&tmp_custom, custom_src).map_err(|e| e.to_string())?;
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {{
+    let c = textureSampleLevel(source_frame, {sampler_name}, in.uv, 0.0);
+    return vec4<f32>(c.rgb, params.opacity);
+}}
+"#
+        )
+    };
+    let tmp_nearest = gpu.shaders_dir.join("_m1_custom_nearest.display.wgsl");
+    let tmp_linear = gpu.shaders_dir.join("_m1_custom_linear.display.wgsl");
+    fs::write(&tmp_nearest, mk_sampler_shader("nearest_sampler")).map_err(|e| e.to_string())?;
+    fs::write(&tmp_linear, mk_sampler_shader("linear_sampler")).map_err(|e| e.to_string())?;
     let discovered_with_custom = discover_display_presets(&gpu.shaders_dir);
-    let custom_res = gpu.render_display_once(
+    let custom_params = DisplayParams {
+        output_size: [512.0, 480.0],
+        ..Default::default()
+    };
+    let nearest_res = gpu.render_display_once(
         &quad,
         SRC_W as u32,
         SRC_H as u32,
@@ -438,22 +446,44 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         512,
         480,
         "_m1_custom_nearest.display.wgsl",
-        DisplayParams {
-            output_size: [512.0, 480.0],
-            ..Default::default()
-        },
+        custom_params,
     );
-    let _ = fs::remove_file(&tmp_custom);
-    let (custom_out, custom_fb, custom_fb_msg) = custom_res?;
-    if custom_fb || !discovered_with_custom.iter().any(|p| p == "_m1_custom_nearest.display.wgsl") {
+    let linear_res = gpu.render_display_once(
+        &quad,
+        SRC_W as u32,
+        SRC_H as u32,
+        None,
+        512,
+        480,
+        "_m1_custom_linear.display.wgsl",
+        custom_params,
+    );
+    let _ = fs::remove_file(&tmp_nearest);
+    let _ = fs::remove_file(&tmp_linear);
+    let (near_out, near_fb, near_fb_msg) = nearest_res?;
+    let (lin_out, lin_fb, lin_fb_msg) = linear_res?;
+    if near_fb
+        || lin_fb
+        || !discovered_with_custom
+            .iter()
+            .any(|p| p == "_m1_custom_nearest.display.wgsl")
+    {
         return Err(format!(
-            "Custom *.display.wgsl failed discovery or fell back (fb={custom_fb}, msg={custom_fb_msg:?})!"
+            "Custom *.display.wgsl failed discovery or fell back (near_fb={near_fb} {near_fb_msg:?}, lin_fb={lin_fb} {lin_fb_msg:?})!"
         ));
     }
-    // Near the vertical boundary x=255..257 (between Red and Green quadrants), linear != nearest so RGB > 0
-    let boundary_diff = sample_rgba_at(&custom_out, 512, 255, 100);
+    // Near the vertical boundary x=255..257 (between Red and Green quadrants), linear != nearest so RGB diff > 0
+    let p_near = sample_rgba_at(&near_out, 512, 255, 100);
+    let p_lin = sample_rgba_at(&lin_out, 512, 255, 100);
+    let boundary_diff = [
+        p_lin[0].abs_diff(p_near[0]),
+        p_lin[1].abs_diff(p_near[1]),
+        p_lin[2].abs_diff(p_near[2]),
+    ];
     if boundary_diff[0] == 0 && boundary_diff[1] == 0 {
-        return Err(format!("Expected linear_sampler != nearest_sampler at quadrant edge, got {boundary_diff:?}"));
+        return Err(format!(
+            "Expected linear_sampler != nearest_sampler at quadrant edge, got near={p_near:?} lin={p_lin:?}"
+        ));
     }
     report.push_str(&format!(
         "[PASS] Custom *.display.wgsl verified distinct @binding(1) linear vs @binding(2) nearest (edge diff={boundary_diff:?})\n"
@@ -491,6 +521,81 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         "[PASS] Broken WGSL fell back cleanly to display.wgsl (configured preset unchanged; reason={})\n",
         fb_msg.unwrap_or_default()
     ));
+
+    // 8. Valid WGSL module that fails backend pipeline creation (e.g. two samplers on one texture
+    // under OpenGL) must fall back cleanly without panicking.
+    let multi_path = gpu.shaders_dir.join("_m1_multi_sampler.display.wgsl");
+    let multi_src = r#"
+struct DisplayParams {
+    source_rect: vec4<f32>,
+    viewport_origin: vec2<f32>,
+    output_size: vec2<f32>,
+    rotation: u32,
+    flip_horizontal: u32,
+    smooth_sampling: u32,
+    opacity: f32,
+};
+@group(0) @binding(0) var source_frame: texture_2d<f32>;
+@group(0) @binding(1) var linear_sampler: sampler;
+@group(0) @binding(2) var nearest_sampler: sampler;
+@group(0) @binding(3) var<uniform> params: DisplayParams;
+struct VsOut { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex
+fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
+    var out: VsOut;
+    if (idx == 0u) { out.position = vec4<f32>(-1.0, 1.0, 0.0, 1.0); out.uv = vec2<f32>(0.0, 0.0); }
+    else if (idx == 1u) { out.position = vec4<f32>(3.0, 1.0, 0.0, 1.0); out.uv = vec2<f32>(2.0, 0.0); }
+    else { out.position = vec4<f32>(-1.0, -3.0, 0.0, 1.0); out.uv = vec2<f32>(0.0, 2.0); }
+    return out;
+}
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let a = textureSampleLevel(source_frame, linear_sampler, in.uv, 0.0);
+    let b = textureSampleLevel(source_frame, nearest_sampler, in.uv, 0.0);
+    return vec4<f32>(0.5 * (a.rgb + b.rgb), params.opacity);
+}
+"#;
+    compile_wgsl_validated(&gpu.device, "_m1_multi_sampler.display.wgsl", multi_src)
+        .map_err(|e| format!("Expected multi-sampler WGSL module to validate cleanly: {e}"))?;
+    fs::write(&multi_path, multi_src).map_err(|e| e.to_string())?;
+    let multi_res = gpu.render_display_once(
+        &quad,
+        SRC_W as u32,
+        SRC_H as u32,
+        None,
+        256,
+        240,
+        "_m1_multi_sampler.display.wgsl",
+        DisplayParams {
+            output_size: [256.0, 240.0],
+            ..Default::default()
+        },
+    );
+    let _ = fs::remove_file(&multi_path);
+    let (multi_out, multi_fb, multi_msg) = multi_res?;
+    assert_near_rgb(
+        sample_rgba_at(&multi_out, 256, 30, 30),
+        [240, 20, 20],
+        "multi-sampler shader TL",
+    )?;
+    if crate::video::wgpu_renderer::active_gpu_backend() == crate::video::wgpu_renderer::GpuBackend::Gl {
+        let reason = multi_msg.as_deref().unwrap_or_default();
+        if !multi_fb || !reason.contains("WGSL display ABI") {
+            return Err(format!(
+                "Expected OpenGL backend to fall back during pipeline creation on multi-sampler shader (fb={multi_fb}, reason={reason:?})"
+            ));
+        }
+        report.push_str(&format!(
+            "[PASS] Valid WGSL failing GL backend pipeline creation fell back cleanly to display.wgsl (reason={reason})\n"
+        ));
+    } else {
+        if multi_fb {
+            return Err(format!(
+                "Expected DX12 backend to render multi-sampler DisplayAbiV1 shader directly without fallback (reason={multi_msg:?})"
+            ));
+        }
+        report.push_str("[PASS] Multi-sampler DisplayAbiV1 shader rendered directly on DX12\n");
+    }
 
     let report_path = out_dir.join("sampling_report.txt");
     fs::write(&report_path, &report).map_err(|e| format!("write {report_path:?}: {e}"))?;

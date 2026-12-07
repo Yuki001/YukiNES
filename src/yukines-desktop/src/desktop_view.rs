@@ -101,6 +101,8 @@ impl DesktopView {
         height: u32,
         vsync: bool,
     ) -> Result<(), String> {
+        // Release the surface before destroying the skin viewport HWND it references.
+        self.surface = None;
         self.skin = None;
         self.plan = None;
         self.attach_normal_surface(hwnd, width, height, vsync)
@@ -229,11 +231,30 @@ impl DesktopView {
             if let Some(surface) = &mut self.surface {
                 self.context.configure_surface(
                     surface,
-                    rect.w as u32,
-                    rect.h as u32,
+                    rect.w.max(1) as u32,
+                    rect.h.max(1) as u32,
                     true,
                     false,
                 )?;
+            } else {
+                let surface = self.context.create_surface_for_hwnd(
+                    host.render_surface_hwnd(),
+                    rect.w.max(1) as u32,
+                    rect.h.max(1) as u32,
+                    true,
+                    false,
+                )?;
+                self.premultiplied =
+                    surface.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
+                let new_alpha = if self.premultiplied {
+                    255
+                } else {
+                    (self.opacity.max(0.01) * 255.0).round() as u8
+                };
+                if new_alpha != alpha {
+                    host.set_viewport_window_alpha(new_alpha)?;
+                }
+                self.surface = Some(surface);
             }
             self.last_revision = None;
         }
@@ -277,12 +298,15 @@ impl DesktopView {
     }
 
     pub fn resize(&mut self, width: u32, height: u32, vsync: bool) -> Result<(), String> {
-        if let Some(surface) = &mut self.surface {
-            self.context
-                .configure_surface(surface, width, height, self.skin.is_some(), vsync)?;
-            self.last_revision = None;
-            self.update_layout();
-        }
+        let Some(surface) = &mut self.surface else {
+            return Err("display surface is not attached".to_string());
+        };
+        // Keep `surface` in place (marked `configured = false` on error) so `present()` skips
+        // rendering while subsequent `resize()` / rollback calls can still reconfigure it.
+        self.context
+            .configure_surface(surface, width, height, self.skin.is_some(), vsync)?;
+        self.last_revision = None;
+        self.update_layout();
         Ok(())
     }
 

@@ -1003,7 +1003,13 @@ impl SkinHostWindow {
                     }
                     let state = &mut *ptr;
                     if state.last_vp_alpha != Some(vp_alpha) {
-                        SetLayeredWindowAttributes(self.viewport_hwnd, 0, vp_alpha, LWA_ALPHA);
+                        if SetLayeredWindowAttributes(self.viewport_hwnd, 0, vp_alpha, LWA_ALPHA)
+                            == 0
+                        {
+                            return Err(
+                                "SetLayeredWindowAttributes failed for skin viewport".to_string(),
+                            );
+                        }
                         state.last_vp_alpha = Some(vp_alpha);
                     }
                     if state.last_vp_visible != Some(want_visible) {
