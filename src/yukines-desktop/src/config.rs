@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -10,6 +11,75 @@ use yukines_bridge::{BiosConfig, BootConfig, LiveConfig, PortDevice};
 const JOYSTICK_DEFAULT: [i32; 10] = [0, 1, 4, 5, -4, -5, -2, -3, 2, 3];
 const RETRY_MS: [u64; 6] = [0, 10, 20, 40, 80, 160];
 const CONFIG_FILE: &str = "config.json";
+pub const RECENT_PRESET_LIMIT: usize = 10;
+pub const DEFAULT_SHADER: &str = "display.wgsl";
+pub const CRT_SHADER: &str = "crt.display.wgsl";
+const SHADER_PARAMETER_OVERRIDES: &str = "ShaderParameterOverrides";
+
+pub type ParameterValues = BTreeMap<String, f32>;
+
+pub fn preset_parameter_key(dir: &Path, path: &Path) -> String {
+    let path = if path.is_relative() && !path.starts_with(dir) {
+        dir.join(path)
+    } else {
+        path.to_owned()
+    };
+    let portable = crate::skin::manager::config_path(dir, &path);
+    let key = portable.components().collect::<PathBuf>();
+    if cfg!(windows) {
+        key.to_string_lossy().replace('\\', "/").to_lowercase()
+    } else {
+        key.to_string_lossy().into_owned()
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "Kind", content = "Value", rename_all = "PascalCase")]
+pub enum ShaderSource {
+    #[default]
+    Inherit,
+    None,
+    BuiltIn(String),
+    CustomWgsl(PathBuf),
+    RetroArch(PathBuf),
+}
+
+impl ShaderSource {
+    pub fn built_in(name: &str) -> Self {
+        match shader_name(name).as_str() {
+            "" | DEFAULT_SHADER => Self::None,
+            name => Self::BuiltIn(name.to_owned()),
+        }
+    }
+
+    pub fn builtin_name(&self) -> Option<&str> {
+        match self {
+            Self::BuiltIn(name) => Some(name),
+            Self::None => Some(DEFAULT_SHADER),
+            _ => None,
+        }
+    }
+
+    fn from_layer(layer: &Map<String, Value>) -> Self {
+        if let Some(source) = layer.get("ShaderSource") {
+            return serde_json::from_value(source.clone()).unwrap_or_default();
+        }
+        if let Some(path) = layer.get("CustomShaderPath").and_then(Value::as_str) {
+            if !path.trim().is_empty() {
+                return Self::CustomWgsl(path.into());
+            }
+        }
+        layer.get("PresentationShader")
+            .and_then(Value::as_str)
+            .map_or(Self::Inherit, Self::built_in)
+    }
+
+    fn write(&self, layer: &mut Map<String, Value>) {
+        layer.remove("PresentationShader");
+        layer.remove("CustomShaderPath");
+        layer.insert("ShaderSource".into(), json!(self));
+    }
+}
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -145,7 +215,124 @@ impl Config {
     }
 
     pub fn text<'a>(&'a self, name: &str, default: &'a str) -> &'a str {
-        self.value(name).as_str().unwrap_or(default)
+        self.value(name).as_str().unwrap_or_else(|| {
+            // Keep the old built-in field readable to callers after a unified write.
+            if name == "PresentationShader" {
+                let source = self.value("ShaderSource");
+                match source["Kind"].as_str() {
+                    Some("BuiltIn") => return source["Value"].as_str().unwrap_or(default),
+                    Some("None") => return DEFAULT_SHADER,
+                    _ => {}
+                }
+            }
+            default
+        })
+    }
+
+    pub fn shader_source(&self) -> ShaderSource {
+        ShaderSource::from_layer(&self.0)
+    }
+
+    pub fn skin_shader_source(&self, id: &str) -> ShaderSource {
+        self.value("SkinOverrides")[id].as_object()
+            .map_or(ShaderSource::Inherit, ShaderSource::from_layer)
+    }
+
+    pub fn set_shader_source(&mut self, skin: Option<&str>, source: &ShaderSource) {
+        if let Some(id) = skin {
+            let mut skins: Map<String, Value> = self.decode("SkinOverrides");
+            let mut layer = skins.remove(id).and_then(|value| value.as_object().cloned())
+                .unwrap_or_default();
+            source.write(&mut layer);
+            skins.insert(id.to_owned(), Value::Object(layer));
+            self.set("SkinOverrides", skins);
+        } else {
+            source.write(&mut self.0);
+        }
+    }
+
+    pub fn effective_shader(&self, skin: Option<(&str, ShaderSource)>) -> ShaderSource {
+        let global = self.shader_source();
+        if let Some((id, default)) = skin {
+            let source = self.skin_shader_source(id);
+            if source != ShaderSource::Inherit {
+                return source;
+            }
+            // Older configs gave a global custom WGSL path precedence over the skin default.
+            if default != ShaderSource::Inherit
+                && (self.0.contains_key("ShaderSource") || !matches!(global, ShaderSource::CustomWgsl(_)))
+            {
+                return default;
+            }
+        }
+        if global == ShaderSource::Inherit { ShaderSource::None } else { global }
+    }
+
+    pub fn recent_presets(&self) -> Vec<PathBuf> {
+        self.value("RecentShaderPresets").as_array().into_iter().flatten()
+            .filter_map(Value::as_str)
+            .filter(|path| !path.is_empty())
+            .take(RECENT_PRESET_LIMIT)
+            .map(PathBuf::from)
+            .collect()
+    }
+
+    pub fn record_preset_activation(&mut self, dir: &Path, path: &Path) {
+        let path = crate::skin::manager::config_path(dir, path);
+        let mut recent = self.recent_presets();
+        recent.retain(|entry| {
+            let entry = crate::skin::manager::config_path(dir, &dir.join(entry));
+            !entry.as_os_str().eq_ignore_ascii_case(path.as_os_str())
+        });
+        recent.insert(0, path);
+        recent.truncate(RECENT_PRESET_LIMIT);
+        self.set("RecentShaderPresets", recent);
+    }
+
+    pub fn clear_recent_presets(&mut self) {
+        self.set("RecentShaderPresets", Vec::<PathBuf>::new());
+    }
+
+    pub fn preset_parameters(&self, dir: &Path, path: &Path) -> ParameterValues {
+        self.preset_parameter_overrides()
+            .remove(&preset_parameter_key(dir, path))
+            .unwrap_or_default()
+    }
+
+    pub fn preset_parameter_overrides(&self) -> BTreeMap<String, ParameterValues> {
+        self.value(SHADER_PARAMETER_OVERRIDES).as_object().into_iter().flatten()
+            .filter_map(|(path, values)| Some((path.clone(), values.as_object()?)))
+            .map(|(path, values)| {
+                let values = values.iter().filter_map(|(name, value)| {
+                    let value = value.as_f64()? as f32;
+                    value.is_finite().then(|| (name.clone(), value))
+                }).collect();
+                (path, values)
+            })
+            .collect()
+    }
+
+    pub fn set_preset_parameters(&mut self, dir: &Path, path: &Path, values: &ParameterValues) {
+        let key = preset_parameter_key(dir, path);
+        let mut presets = self.preset_parameter_overrides();
+        if values.is_empty() {
+            presets.remove(&key);
+        } else {
+            presets.insert(key, values.clone());
+        }
+        if presets.is_empty() {
+            self.0.remove(SHADER_PARAMETER_OVERRIDES);
+        } else {
+            self.set(SHADER_PARAMETER_OVERRIDES, presets);
+        }
+    }
+
+    pub fn retain_preset_preferences_from(&mut self, current: &Self) {
+        self.set("RecentShaderPresets", current.recent_presets());
+        self.0.remove(SHADER_PARAMETER_OVERRIDES);
+        if let Some(overrides) = current.0.get(SHADER_PARAMETER_OVERRIDES) {
+            self.0.insert(SHADER_PARAMETER_OVERRIDES.into(), overrides.clone());
+        }
     }
 
     pub fn flag(&self, name: &str, default: bool) -> bool {
@@ -198,10 +385,9 @@ impl Config {
             "ChannelPans",
             self.array("ChannelPans", pans).map(|v| v.clamp(-100, 100)),
         );
-        self.set(
-            "PresentationShader",
-            shader_name(self.text("PresentationShader", "display.wgsl")),
-        );
+        if let Some(name) = self.value("PresentationShader").as_str() {
+            self.set("PresentationShader", shader_name(name));
+        }
         for name in [
             "SkinOverrides",
             "PerGameSettings",
@@ -377,18 +563,15 @@ impl Config {
                 "SkinOpacity",
                 "FilterMode",
                 "AspectRatio",
-                "PresentationShader",
             ] {
                 if !overrides[name].is_null() {
                     result.set(name, &overrides[name]);
-                    if name == "PresentationShader" {
-                        result.set("CustomShaderPath", "");
-                    }
                 }
             }
             if let Some(aspect) = fixed_aspect {
                 result.set("AspectRatio", aspect);
             }
+            result.set_shader_source(None, &self.effective_shader(Some((id, ShaderSource::Inherit))));
         }
         result
     }

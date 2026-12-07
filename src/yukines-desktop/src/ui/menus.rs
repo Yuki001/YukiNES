@@ -5,7 +5,8 @@
 //! snapshot to an existing native menu from `WM_INITMENUPOPUP`.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use crate::config::{ShaderSource, DEFAULT_SHADER, RECENT_PRESET_LIMIT};
 use yukines_native_ui::win32::menu::{MenuHandle, MenuRegistry};
 pub use yukines_native_ui::MenuItemSpec;
 use yukines_native_ui::MenuSpec;
@@ -70,6 +71,12 @@ pub mod ids {
     pub const PALETTE_EDITOR: u16 = 1461;
     pub const SHADER: u16 = 1405;
     pub const SHADER_ITEM: u16 = 1470;
+    pub const LOAD_SLANG: u16 = 1482;
+    pub const RECENT_PRESETS: u16 = 1483;
+    pub const RELOAD_SLANG: u16 = 1484;
+    pub const CLEAR_PRESETS: u16 = 1485;
+    pub const SHADER_PARAMETERS: u16 = 1486;
+    pub const RECENT_PRESET_ITEM: u16 = 1490;
     pub const SHOW_FPS: u16 = 1406;
     pub const SHOW_INPUT: u16 = 1407;
     pub const VSYNC: u16 = 1408;
@@ -105,6 +112,7 @@ pub mod ids {
     pub const ASPECT_ITEM_END: u16 = ASPECT_ITEM + 3;
     pub const PALETTE_ITEM_END: u16 = PALETTE_ITEM + 5;
     pub const SHADER_ITEM_END: u16 = SHADER_ITEM + 11;
+    pub const RECENT_PRESET_ITEM_END: u16 = RECENT_PRESET_ITEM + crate::config::RECENT_PRESET_LIMIT as u16 - 1;
     pub const SKIN_ITEM_END: u16 = SKIN_ITEM + 15;
     pub const SKIN_OPACITY_ITEM_END: u16 = SKIN_OPACITY_ITEM + 3;
     pub const VIEWPORT_OPACITY_ITEM_END: u16 = VIEWPORT_OPACITY_ITEM + 3;
@@ -168,6 +176,10 @@ pub struct MenuSnapshot {
     pub skin_scale_max: f64,
     pub shader_presets: Vec<String>,
     pub shader: String,
+    pub active_preset: Option<PathBuf>,
+    pub recent_presets: Vec<PathBuf>,
+    pub can_reload_preset: bool,
+    pub can_edit_shader_parameters: bool,
     pub config_blocked: bool,
     pub config_notice: Option<String>,
 }
@@ -332,29 +344,54 @@ fn skin_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
     items
 }
 
-fn shader_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
-    if snapshot.shader_presets.is_empty() {
-        return vec![radio(
-            ids::SHADER_ITEM,
-            "display",
-            true,
-            true,
-        )];
+impl MenuSnapshot {
+    pub fn shader_selection(&self, id: u16) -> Option<ShaderSource> {
+        match id {
+            ids::SHADER_ITEM if self.shader_presets.is_empty() => Some(ShaderSource::None),
+            ids::SHADER_ITEM..=ids::SHADER_ITEM_END => self.shader_presets
+                .get(usize::from(id - ids::SHADER_ITEM))
+                .map(|name| ShaderSource::built_in(name)),
+            ids::RECENT_PRESET_ITEM..=ids::RECENT_PRESET_ITEM_END => self.recent_presets
+                .get(usize::from(id - ids::RECENT_PRESET_ITEM))
+                .cloned().map(ShaderSource::RetroArch),
+            _ => None,
+        }
     }
-    snapshot
-        .shader_presets
-        .iter()
+}
+
+fn shader_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
+    let mut items: Vec<_> = snapshot.shader_presets.iter().map(String::as_str)
+        .chain(snapshot.shader_presets.is_empty().then_some(DEFAULT_SHADER))
         .take(ids::MAX_SHADERS)
         .enumerate()
         .map(|(index, name)| {
             radio(
                 ids::SHADER_ITEM + index as u16,
-                escape(name.trim_end_matches(".display.wgsl").trim_end_matches(".wgsl")),
-                snapshot.shader == *name,
+                escape(&super::settings::shader_label(name)),
+                snapshot.shader == name,
                 true,
             )
         })
-        .collect()
+        .collect();
+    let mut recent: Vec<_> = snapshot.recent_presets.iter().take(RECENT_PRESET_LIMIT)
+        .enumerate().map(|(index, path)| {
+            radio(
+                ids::RECENT_PRESET_ITEM + index as u16,
+                escape(&path.to_string_lossy()),
+                snapshot.active_preset.as_ref() == Some(path),
+                true,
+            )
+        }).collect();
+    recent.push(SEPARATOR);
+    recent.push(action(ids::CLEAR_PRESETS, "Clear Recent Presets", !snapshot.recent_presets.is_empty()));
+    items.extend([
+        SEPARATOR,
+        action(ids::LOAD_SLANG, "Load RetroArch Preset (.slangp)...", true),
+        submenu(ids::RECENT_PRESETS, "Recent Presets", recent),
+        action(ids::SHADER_PARAMETERS, "Shader Parameters...", snapshot.can_edit_shader_parameters),
+        action(ids::RELOAD_SLANG, "Reload Preset", snapshot.can_reload_preset),
+    ]);
+    items
 }
 
 fn opacity_items(base: u16, current: f64) -> Vec<MenuItemSpec> {
@@ -767,7 +804,7 @@ pub fn fixed_states(snapshot: &MenuSnapshot) -> Vec<(u16, String, Option<bool>, 
     for (index, name) in snapshot.shader_presets.iter().take(ids::MAX_SHADERS).enumerate() {
         out.push((
             ids::SHADER_ITEM + index as u16,
-            escape(name.trim_end_matches(".display.wgsl").trim_end_matches(".wgsl")),
+            escape(&super::settings::shader_label(name)),
             Some(snapshot.shader == *name),
             true,
         ));

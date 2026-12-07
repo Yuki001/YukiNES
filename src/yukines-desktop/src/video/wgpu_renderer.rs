@@ -2,7 +2,7 @@ use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, Wake, Waker};
 use yukines_native_ui::win32::SurfaceHostHandle;
 
-pub(super) fn frame_texture(
+pub(crate) fn frame_texture(
     device: &wgpu::Device,
     label: &str,
     (width, height): (u32, u32),
@@ -88,22 +88,25 @@ pub fn configure_instance_desc(visual_swapchain: bool) -> Result<wgpu::InstanceD
 }
 
 pub fn device_limits_for(adapter: &wgpu::Adapter) -> wgpu::Limits {
+    let supported = adapter.limits();
     match active_gpu_backend() {
         GpuBackend::Dx12 => wgpu::Limits {
-            // wgpu-hal DX12 allocates `max_non_sampler_bindings * 32B` upfront as a shader-visible
-            // CBV/SRV/UAV descriptor heap (default 1_000_000 = 30.56 MB). Desktop only uses a few
-            // dozen descriptors at once; 4096 takes 128 KB with ample headroom.
-            max_non_sampler_bindings: 4096,
+            // wgpu-hal allocates this shader-visible CBV/SRV/UAV heap up front.
+            // Keep 4096 slots until the Slang probe can measure workload headroom.
+            max_non_sampler_bindings: supported.max_non_sampler_bindings.min(4096),
             ..wgpu::Limits::default()
         },
-        GpuBackend::Gl => {
-            // OpenGL 3.3 / GLES3 drivers may not expose compute/storage shader limits required by
-            // `wgpu::Limits::default()`. Desktop rendering only needs graphics pipelines plus
-            // standard 2D textures (`Rgba8Unorm` / `R16Uint`), so downlevel defaults with the
-            // adapter's texture resolution work across older GL drivers too.
-            wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits())
-        }
+        // GL reports downlevel or zero limits for features absent on older drivers.
+        GpuBackend::Gl => supported,
     }
+}
+
+fn device_features_for(adapter: &wgpu::Adapter) -> wgpu::Features {
+    adapter.features()
+        & (wgpu::Features::FLOAT32_FILTERABLE
+            | wgpu::Features::CLEAR_TEXTURE
+            | wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER
+            | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
 }
 
 pub fn device_memory_hints() -> wgpu::MemoryHints {
@@ -252,6 +255,7 @@ pub struct PresentContext {
 
 pub struct ActiveSurface {
     pub surface: wgpu::Surface<'static>,
+    pub hwnd: isize,
     pub width: u32,
     pub height: u32,
     pub alpha_mode: wgpu::CompositeAlphaMode,
@@ -274,7 +278,7 @@ impl PresentContext {
         let info = adapter.get_info();
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("yukines_present_device"),
-            required_features: wgpu::Features::empty(),
+            required_features: device_features_for(&adapter),
             required_limits: device_limits_for(&adapter),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: device_memory_hints(),
@@ -296,6 +300,10 @@ impl PresentContext {
 
     pub fn surface_format(&self) -> wgpu::TextureFormat {
         self.surface_format
+    }
+
+    pub fn adapter(&self) -> &wgpu::Adapter {
+        &self.adapter
     }
 
     fn m0_resources(&self) -> &M0ProbeResources {
@@ -454,6 +462,7 @@ impl PresentContext {
 
         let mut active = ActiveSurface {
             surface,
+            hwnd,
             width: width.max(1),
             height: height.max(1),
             alpha_mode: wgpu::CompositeAlphaMode::Opaque,

@@ -77,6 +77,7 @@ const SIF_RANGE: u32 = 0x0001;
 const SIF_PAGE: u32 = 0x0002;
 const SIF_POS: u32 = 0x0004;
 const SIF_DISABLENOSCROLL: u32 = 0x0008;
+const SIF_TRACKPOS: u32 = 0x0010;
 const SW_SCROLLCHILDREN: u32 = 0x0001;
 const SW_INVALIDATE: u32 = 0x0002;
 const SW_ERASE: u32 = 0x0004;
@@ -751,7 +752,7 @@ fn update_scroll_info(hwnd: HWND) {
                 as u32,
             fMask: SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL,
             nMin: 0,
-            nMax: (*state).content_h.max(1),
+            nMax: (*state).content_h.max(1) - 1,
             nPage: height.max(1) as u32,
             nPos: (*state).offset,
             nTrackPos: 0,
@@ -894,14 +895,28 @@ unsafe extern "system" fn scroll_pane_wndproc(
             let (_, height) = pane_metrics(hwnd);
             let offset = unsafe { (*state).offset };
             let code = (wparam & 0xFFFF) as i32;
-            let thumb = (((wparam >> 16) & 0xFFFF) as i16 as i32).max(0);
             let max_scroll = (unsafe { (*state).content_h } - height).max(0);
             let next = match code {
                 SB_LINEUP => offset - 24,
                 SB_LINEDOWN => offset + 24,
                 SB_PAGEUP => offset - height,
                 SB_PAGEDOWN => offset + height,
-                SB_THUMBTRACK => thumb * max_scroll / 0xFFFF,
+                SB_THUMBTRACK => {
+                    let mut info = windows_sys::Win32::UI::WindowsAndMessaging::SCROLLINFO {
+                        cbSize: std::mem::size_of::<windows_sys::Win32::UI::WindowsAndMessaging::SCROLLINFO>() as u32,
+                        fMask: SIF_TRACKPOS,
+                        nMin: 0,
+                        nMax: 0,
+                        nPage: 0,
+                        nPos: 0,
+                        nTrackPos: 0,
+                    };
+                    if GetScrollInfo(hwnd, SB_VERT, &mut info) != 0 {
+                        info.nTrackPos
+                    } else {
+                        ((wparam >> 16) & 0xFFFF) as i32
+                    }
+                }
                 SB_TOP => 0,
                 SB_BOTTOM => max_scroll,
                 SB_ENDSCROLL => offset,

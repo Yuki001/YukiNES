@@ -6,7 +6,7 @@
 //! never pollutes global preferences.
 
 use std::path::{Component, Path, PathBuf};
-use yukines_desktop::config::Config;
+use yukines_desktop::config::{Config, ShaderSource, CRT_SHADER};
 use yukines_desktop::ui::menus::SkinEntry;
 
 pub fn skins_dir() -> PathBuf {
@@ -15,6 +15,14 @@ pub fn skins_dir() -> PathBuf {
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from("."))
         .join("Skins")
+}
+
+pub fn default_shader(name: Option<&str>) -> ShaderSource {
+    match name {
+        Some("crt") => ShaderSource::built_in(CRT_SHADER),
+        Some("none") => ShaderSource::None,
+        _ => ShaderSource::Inherit,
+    }
 }
 
 /// Resolves saved skin paths against the executable directory.

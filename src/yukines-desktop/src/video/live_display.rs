@@ -1,9 +1,14 @@
 use super::readback::{DisplayParams, FilterMode, FrameGpu};
 use super::shader_lib::{compile_wgsl_validated, read_shader};
-use super::wgpu_renderer::{ActiveSurface, PresentContext};
+use super::slang_chain::{FrameStep, OutputRect};
+use super::slang_display::{SlangDisplay, SlangNotice};
+use super::wgpu_renderer::{frame_texture, ActiveSurface, PresentContext};
 use super::VideoLayout;
 use std::path::Path;
+use yukines_desktop::config::{Config, ShaderSource, DEFAULT_SHADER};
+use yukines_desktop::ui::shader_parameters::ShaderParameterState;
 use yukines_desktop::nsf_screen::SPECTRUM_BAR_COUNT;
+use yukines_desktop::video_frame::RgbaFrame;
 
 pub const LAYER_W: u32 = 256;
 pub const LAYER_H: u32 = 240;
@@ -60,7 +65,7 @@ struct OverlayGpu {
     osd_layer_pipe: wgpu::RenderPipeline,
     nsf_pipe: wgpu::RenderPipeline,
     osd_uniform: wgpu::Buffer,
-    _composed_tex: wgpu::Texture,
+    composed_tex: wgpu::Texture,
     composed_view: wgpu::TextureView,
     composite_tex: wgpu::Texture,
     composite_view: wgpu::TextureView,
@@ -72,9 +77,16 @@ struct OverlayGpu {
 pub struct LiveDisplay {
     pub gpu: FrameGpu,
     pipeline: wgpu::RenderPipeline,
+    default_pipeline: wgpu::RenderPipeline,
+    slang_geometry_pipe: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
-    shader_key: (String, String),
-    last_filter: FilterMode,
+    shader_source: ShaderSource,
+    wgsl_source: ShaderSource,
+    slang: SlangDisplay,
+    slang_input: Option<wgpu::Texture>,
+    slang_geometry: Option<InputGeometry>,
+    last_filter: Option<FilterMode>,
+    source_frame: Option<RgbaFrame>,
     overlay: Option<Overlay>,
     overlay_dirty: bool,
     overlay_gpu: Option<OverlayGpu>,
@@ -89,6 +101,15 @@ pub struct LiveDisplay {
     present_bind: wgpu::BindGroup,
     present_uniform: wgpu::Buffer,
     capture_composite: bool,
+}
+
+#[derive(PartialEq)]
+struct InputGeometry {
+    size: (u32, u32),
+    source_rect: [f32; 4],
+    rotation: u32,
+    flip: bool,
+    nsf: bool,
 }
 
 #[derive(Default, Debug)]
@@ -108,7 +129,11 @@ impl LiveDisplay {
     pub fn new(context: &PresentContext) -> Result<Self, String> {
         let gpu = FrameGpu::on_device(context.device.clone(), context.queue.clone())?;
         let layer_format = context.surface_format();
-        let pipeline = compile(&gpu, &gpu.shaders_dir, "display.wgsl", layer_format)?;
+        let pipeline = compile(&gpu, &gpu.shaders_dir, DEFAULT_SHADER, layer_format)?;
+        let slang_geometry_pipe = compile(
+            &gpu, &gpu.shaders_dir, DEFAULT_SHADER, wgpu::TextureFormat::Rgba8Unorm,
+        )?;
+        let slang = SlangDisplay::new(context, &gpu.shaders_dir);
         let uniform = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("display parameters"),
             size: 48,
@@ -186,10 +211,17 @@ impl LiveDisplay {
 
         Ok(Self {
             gpu,
+            default_pipeline: pipeline.clone(),
             pipeline,
+            slang_geometry_pipe,
             uniform,
-            shader_key: ("display.wgsl".into(), String::new()),
-            last_filter: FilterMode::None,
+            shader_source: ShaderSource::None,
+            wgsl_source: ShaderSource::None,
+            slang,
+            slang_input: None,
+            slang_geometry: None,
+            last_filter: None,
+            source_frame: None,
             overlay: None,
             overlay_dirty: false,
             overlay_gpu: None,
@@ -327,7 +359,7 @@ impl LiveDisplay {
                 osd_layer_pipe,
                 nsf_pipe,
                 osd_uniform,
-                _composed_tex: composed_tex,
+                composed_tex,
                 composed_view,
                 composite_tex,
                 composite_view,
@@ -339,36 +371,107 @@ impl LiveDisplay {
         Ok(self.overlay_gpu.as_mut().expect("overlay_gpu initialized"))
     }
 
-    pub fn shader(&mut self, preset: &str, custom: &str) -> Result<(), String> {
-        if self.shader_key.0 == preset && self.shader_key.1 == custom {
+    pub fn shader(&mut self, source: ShaderSource, dir: &Path) -> Result<(), String> {
+        let source = match source {
+            ShaderSource::RetroArch(path) => ShaderSource::RetroArch(dir.join(path)),
+            ShaderSource::CustomWgsl(path) => {
+                let portable = dir.join(&path);
+                let path = if path.is_relative() && !portable.is_file() && path.is_file() {
+                    std::path::absolute(path).map_err(|error| error.to_string())?
+                } else {
+                    portable
+                };
+                ShaderSource::CustomWgsl(path)
+            }
+            ShaderSource::Inherit => ShaderSource::None,
+            source => source,
+        };
+        if self.shader_source == source {
             return Ok(());
         }
-        self.shader_key = (preset.into(), custom.into());
-        let result = if custom.is_empty() {
-            compile(&self.gpu, &self.gpu.shaders_dir, preset, self.layer_format)
-        } else {
-            let path = Path::new(custom);
-            match (
-                path.parent(),
-                path.file_name().and_then(|name| name.to_str()),
-            ) {
+        self.slang.gpu.check_device()?;
+        self.shader_source = source.clone();
+        if let ShaderSource::RetroArch(path) = source {
+            return self.slang.select(path);
+        }
+        self.slang.disable();
+        let result = match &source {
+            ShaderSource::BuiltIn(name) => compile(&self.gpu, &self.gpu.shaders_dir, name, self.layer_format),
+            ShaderSource::CustomWgsl(path) => match (path.parent(), path.file_name().and_then(|name| name.to_str())) {
                 (Some(dir), Some(name)) => compile(&self.gpu, dir, name, self.layer_format),
-                _ => Err(format!("Invalid custom WGSL path {custom}")),
-            }
+                _ => Err(format!("Invalid custom WGSL path {}", path.display())),
+            },
+            _ => Ok(self.default_pipeline.clone()),
         };
+        self.slang.gpu.check_device()?;
         match result {
-            Ok(pipe) => self.pipeline = pipe,
+            Ok(pipe) => {
+                self.pipeline = pipe;
+                self.wgsl_source = source;
+            }
             Err(error) => {
-                self.pipeline = compile(
-                    &self.gpu,
-                    &self.gpu.shaders_dir,
-                    "display.wgsl",
-                    self.layer_format,
-                )?;
+                self.pipeline = self.default_pipeline.clone();
+                self.wgsl_source = ShaderSource::None;
                 return Err(format!("{error}. Using display.wgsl for this session."));
             }
         }
         Ok(())
+    }
+
+    pub fn active_shader(&self) -> ShaderSource {
+        self.slang.active_path().map_or_else(
+            || self.wgsl_source.clone(),
+            |path| ShaderSource::RetroArch(path.to_owned()),
+        )
+    }
+
+    pub fn shader_generation(&self) -> Option<u64> {
+        self.slang.generation()
+    }
+
+    pub fn has_shader_parameters(&self) -> bool {
+        self.slang.has_parameters()
+    }
+
+    pub fn shader_parameter_editor(&self) -> Option<ShaderParameterState> {
+        self.slang.parameter_editor()
+    }
+
+    pub fn preview_shader_parameters(&self, state: &ShaderParameterState) -> bool {
+        self.slang.preview_parameters(state)
+    }
+
+    pub fn shader_parameter_config(&mut self, config: &Config, dir: &Path) {
+        self.slang.parameter_config(config, dir);
+    }
+
+    pub fn reload_path(&self) -> Option<&Path> {
+        self.slang.failed.as_deref().or_else(|| self.slang.active_path()).or({
+            if let ShaderSource::RetroArch(path) = &self.shader_source {
+                Some(path.as_path())
+            } else {
+                None
+            }
+        })
+    }
+
+    pub fn reload_shader(&mut self) -> Result<(), String> {
+        if let Some(path) = self.reload_path().map(Path::to_owned) {
+            self.slang.select(path)?;
+        }
+        Ok(())
+    }
+
+    pub fn reset_history(&mut self) -> Result<(), String> {
+        self.slang.reset_history()
+    }
+
+    pub fn poll_shader(&mut self) -> Result<bool, String> {
+        self.slang.poll()
+    }
+
+    pub fn take_shader_notice(&mut self) -> Option<SlangNotice> {
+        self.slang.take_notice()
     }
 
     /// Registers (or clears) the externally rasterized OSD / NSF overlay layer.
@@ -520,11 +623,17 @@ impl LiveDisplay {
         layout: &VideoLayout,
         params: DisplayParams,
         filter: FilterMode,
-        frame_pixels: Option<((u32, u32), &[u8])>,
+        frame_pixels: Option<&RgbaFrame>,
+        step: FrameStep,
+        seed: FrameStep,
         counts: &mut DisplayCounts,
         viewport_opacity: f32,
         premultiplied: bool,
     ) -> Result<bool, String> {
+        self.slang.gpu.check_device()?;
+        if let Some(error) = self.slang.gpu.take_owner_error() {
+            return Err(format!("Display GPU error: {error}"));
+        }
         if !active.configured {
             return Ok(false);
         }
@@ -536,9 +645,22 @@ impl LiveDisplay {
             }
             _ => return Ok(false),
         };
+        let geometry = InputGeometry {
+            size: frame_pixels.or(self.source_frame.as_ref())
+                .map_or((LAYER_W, LAYER_H), |frame| frame.size),
+            source_rect: params.source_rect,
+            rotation: layout.rotation,
+            flip: layout.flip_horizontal,
+            nsf: self.overlay_mode() == OverlayMode::Nsf,
+        };
+        if self.slang_geometry.as_ref() != Some(&geometry) {
+            self.reset_history()?;
+        }
+        self.slang_geometry = Some(geometry);
         if self.layer_w != active.width || self.layer_h != active.height {
-            let (tex, view) =
-                create_layer_texture(&self.gpu.device, active.width, active.height, self.layer_format);
+            let (tex, view) = self.slang.gpu.checked("viewport resize", || Ok(
+                create_layer_texture(&self.gpu.device, active.width, active.height, self.layer_format)
+            ))?;
             self.layer_tex = tex;
             self.layer_view = view;
             self.layer_w = active.width;
@@ -563,68 +685,53 @@ impl LiveDisplay {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("desktop display"),
             });
-        if let Some((size, pixels)) = frame_pixels {
-            self.gpu
-                .upload_source_and_optional_xbrz(pixels, size, filter)?;
-            if filter != FilterMode::None {
-                let _ = self.gpu.encode_filter_pass(&mut encoder, filter, 2)?;
-            }
-            self.last_filter = filter;
-        }
-
-        let mut display_params = params;
-        // §4.3: the display shader never applies viewport opacity; the layer pass does.
-        display_params.opacity = 1.0;
-        self.gpu
-            .queue
-            .write_buffer(&self.uniform, 0, &display_params.to_le_bytes());
-
-        let filtered = self.last_filter != FilterMode::None;
         let overlay_mode = self.overlay.as_ref().map(|overlay| overlay.mode);
-        // NSF player screen is a 256x240 frame: compose before the display pass so aspect ratio,
-        // crop, rotation and 2x filters behave exactly like a game frame.
-        let source_view = if overlay_mode == Some(OverlayMode::Nsf) {
-            let og = self.overlay_gpu.as_ref().expect("overlay_gpu");
-            self.encode_overlay_pass(&mut encoder, filtered, og, &og.composed_view, &og.nsf_pipe)?;
-            og.composed_view.clone()
-        } else if filtered {
-            self.gpu.filtered_view()
-        } else {
-            self.gpu.src_view()
+        let rect = OutputRect {
+            origin: (layout.output_rect.x as u32, layout.output_rect.y as u32),
+            size: (layout.output_rect.w as u32, layout.output_rect.h as u32),
         };
-
-        let display_bind = self
-            .gpu
-            .display_bind_group_for(&source_view, &self.uniform);
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("desktop viewport layer"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.layer_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                timestamp_writes: None,
-                multiview_mask: None,
-            });
-            let rect = layout.output_rect;
-            pass.set_viewport(
-                rect.x as f32,
-                rect.y as f32,
-                rect.w as f32,
-                rect.h as f32,
-                0.0,
-                1.0,
-            );
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &display_bind, &[]);
-            pass.draw(0..3, 0..1);
+        let try_slang = self.slang.active_path().is_some() || self.slang.has_ready_load();
+        if let Some(frame) = frame_pixels {
+            self.source_frame = Some(frame.clone());
+            let filter = if try_slang { FilterMode::None } else { filter };
+            self.upload_frame(&mut encoder, filter)?;
+        }
+        let nsf = overlay_mode == Some(OverlayMode::Nsf);
+        let slang_rendered = if try_slang {
+            let input = if self.slang.needs_input(step) {
+                self.prepare_slang_input(layout, params, nsf)
+            } else {
+                Ok(self.gpu.src_texture().clone())
+            };
+            match input {
+                Ok(input) => self.slang.render(&input, &self.layer_tex, rect, step, seed)?,
+                Err(error) => {
+                    self.slang.input_failed(error)?;
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        if slang_rendered && self.wgsl_source != ShaderSource::None {
+            self.pipeline = self.default_pipeline.clone();
+            self.wgsl_source = ShaderSource::None;
+        }
+        if !slang_rendered {
+            if self.last_filter != Some(filter) {
+                self.upload_frame(&mut encoder, filter)?;
+            }
+            let filtered = filter != FilterMode::None && self.last_filter == Some(filter);
+            let source_view = if nsf {
+                let og = self.overlay_gpu.as_ref().expect("NSF overlay GPU");
+                self.encode_overlay_pass(&mut encoder, filtered, og, &og.composed_view, &og.nsf_pipe)?;
+                og.composed_view.clone()
+            } else if filtered {
+                self.gpu.filtered_view()
+            } else {
+                self.gpu.src_view()
+            };
+            self.encode_display_pass(&mut encoder, &self.pipeline, &source_view, &self.layer_view, params);
         }
 
         // OSD (FPS + controller input) is composited onto the finished viewport layer, after the
@@ -683,6 +790,98 @@ impl LiveDisplay {
         self.gpu.queue.present(frame);
         counts.present_returns += 1;
         Ok(true)
+    }
+
+    fn upload_frame(
+        &mut self, encoder: &mut wgpu::CommandEncoder, filter: FilterMode,
+    ) -> Result<(), String> {
+        let Some(frame) = &self.source_frame else { return Ok(()) };
+        self.gpu.upload_source_and_optional_xbrz(&frame.pixels, frame.size, filter)?;
+        if filter != FilterMode::None {
+            self.gpu.encode_filter_pass(encoder, filter, 2)?;
+        }
+        self.last_filter = Some(filter);
+        Ok(())
+    }
+
+    fn prepare_slang_input(
+        &mut self, layout: &VideoLayout, mut params: DisplayParams, nsf: bool,
+    ) -> Result<wgpu::Texture, String> {
+        let transform = params.source_rect != [0.0, 0.0, 1.0, 1.0]
+            || layout.rotation != 0 || layout.flip_horizontal;
+        if !transform && !nsf {
+            return Ok(self.gpu.src_texture().clone());
+        }
+        let mut size = (layout.source_w, layout.source_h);
+        if layout.rotation & 1 != 0 {
+            size = (size.1, size.0);
+        }
+        let gpu = self.slang.gpu.clone();
+        gpu.checked("Slang input preparation", || {
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Slang native input"),
+            });
+            let source = if nsf {
+                let og = self.overlay_gpu.as_ref().expect("NSF overlay GPU");
+                self.encode_overlay_pass(&mut encoder, false, og, &og.composed_view, &og.nsf_pipe)?;
+                og.composed_tex.clone()
+            } else {
+                self.gpu.src_texture().clone()
+            };
+            let input = if transform {
+                if self.slang_input.as_ref().is_none_or(|tex| (tex.width(), tex.height()) != size) {
+                    self.slang_input = Some(frame_texture(
+                        &gpu.device, "Slang cropped and oriented input", size,
+                        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+                            | wgpu::TextureUsages::COPY_SRC,
+                    ).0);
+                }
+                let input = self.slang_input.as_ref().expect("Slang input");
+                params.viewport_origin = [0.0, 0.0];
+                params.output_size = [size.0 as f32, size.1 as f32];
+                params.smooth_sampling = 0;
+                // The shared display transform pairs with VideoLayout's pointer inverse.
+                // Slang sees the oriented pixel grid and applies no host rotation.
+                self.encode_display_pass(
+                    &mut encoder, &self.slang_geometry_pipe,
+                    &source.create_view(&Default::default()), &input.create_view(&Default::default()),
+                    params,
+                );
+                input.clone()
+            } else {
+                source
+            };
+            gpu.queue.submit([encoder.finish()]);
+            Ok(input)
+        })
+    }
+
+    fn encode_display_pass(
+        &self, encoder: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline,
+        source: &wgpu::TextureView, target: &wgpu::TextureView, mut params: DisplayParams,
+    ) {
+        params.opacity = 1.0;
+        self.gpu.queue.write_buffer(&self.uniform, 0, &params.to_le_bytes());
+        let bind = self.gpu.display_bind_group_for(source, &self.uniform);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("desktop viewport layer"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        let [x, y] = params.viewport_origin;
+        let [width, height] = params.output_size;
+        pass.set_viewport(x, y, width, height, 0.0, 1.0);
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.draw(0..3, 0..1);
     }
 
     /// Composites the 256x240 NSF overlay over the (optionally filtered) frame.

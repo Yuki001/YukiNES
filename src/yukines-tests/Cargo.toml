@@ -13,6 +13,7 @@ yukines-bridge = { path = "../yukines-bridge" }
 yukines-libretro = { path = "../yukines-libretro" }
 
 [dev-dependencies]
+librashader = { version = "=0.12.1", default-features = false, features = ["runtime-wgpu", "presets"] }
 zip = { workspace = true }
 yukines-desktop = { path = "../yukines-desktop" }
 sevenz-rust2 = { version = "0.20.2", default-features = false, features = ["compress"] }

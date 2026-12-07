@@ -10,6 +10,7 @@ use crate::ui::input_dialog::InputState;
 use crate::ui::log_dialog::{LogState, NsfState};
 use crate::ui::palette_dialog::PaletteState;
 use crate::ui::settings::SettingsState;
+use crate::ui::shader_parameters::{ParameterSpec, ShaderParameterState};
 use crate::ui::stereo_dialog::StereoState;
 use std::path::Path;
 use yukines_bridge::tools::palette_preset;
@@ -81,4 +82,21 @@ pub fn all_specs(dir: &Path) -> Vec<(&'static str, DialogSpec)> {
 /// Same as [`all_specs`] but with a fixed-aspect (skin-locked) settings dialog.
 pub fn settings_spec_locked(dir: &Path) -> DialogSpec {
     SettingsState::new(&Config::default(), true, None, dir).spec()
+}
+
+pub fn shader_parameter_demo(count: usize) -> ShaderParameterState {
+    ShaderParameterState::new(
+        "demo.slangp".into(),
+        1,
+        false,
+        (0..count).map(|index| ParameterSpec {
+            name: format!("GAIN_{index}"),
+            description: format!("Gain for pass {}", index + 1),
+            minimum: -1.0,
+            maximum: 1.0,
+            step: 0.025,
+            preset_default: 0.125,
+        }),
+        &Default::default(),
+    )
 }

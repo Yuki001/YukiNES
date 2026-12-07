@@ -188,6 +188,7 @@ pub enum DialogControlKind {
         value: i64,
         min: i64,
         max: i64,
+        show_readout: bool,
     },
     ListView {
         items: Vec<String>,
@@ -304,11 +305,18 @@ impl DialogControlSpec {
         Self {
             id,
             text: String::new(),
-            kind: DialogControlKind::TrackBar { value, min, max },
+            kind: DialogControlKind::TrackBar { value, min, max, show_readout: true },
             pref_w_dip: 170,
             pref_h_dip: 28,
             expand_x: false,
         }
+    }
+
+    /// Trackbar with a caller-supplied readout, such as a fractional value.
+    pub fn trackbar_without_readout(id: u16, value: i64, min: i64, max: i64) -> Self {
+        let mut spec = Self::trackbar(id, value, min, max);
+        spec.kind = DialogControlKind::TrackBar { value, min, max, show_readout: false };
+        spec
     }
 
     /// Trackbar whose live readout carries a unit suffix (e.g. `120%`).

@@ -24,6 +24,22 @@ fn main() {
         yukines_native_ui::win32::platform::attach_parent_console_if_needed();
     }
 
+    if let Some(pos) = args.iter().position(|arg| arg == "--probe-slang-poc") {
+        if let Err(error) = probe::slang_poc::run(&args[pos + 1..]) {
+            eprintln!("SLANG POC FAILED: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if let Some(pos) = args.iter().position(|arg| arg == "--probe-slang") {
+        if let Err(error) = probe::slang::run(&args[pos + 1..]) {
+            eprintln!("SLANG DESKTOP PROBE FAILED: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if let Some(pos) = args.iter().position(|a| a == "--probe-m0-target-window") {
         let x: i32 = args
             .get(pos + 1)

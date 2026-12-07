@@ -4,7 +4,7 @@
 //! [`DialogModel`]: `Apply` commits, `Cancel` returns to the last applied state.
 
 use crate::app_session::palette;
-use crate::config::Config;
+use crate::config::{Config, ShaderSource};
 use crate::ui::dialogs::{footer, index_of, nearest_index, SessionAction};
 use std::path::{Path, PathBuf};
 use yukines_bridge::tools::Palette;
@@ -116,6 +116,8 @@ pub mod ids {
     pub const SCALE: u16 = 1130;
     pub const CUSTOM_SHADER: u16 = 1131;
     pub const PRESENTATION_SHADER: u16 = 1132;
+    pub const SHADER_BROWSE: u16 = 1133;
+    pub const SHADER_CLEAR: u16 = 1134;
 
     pub const ENABLE_AUDIO: u16 = 1201;
     pub const SAMPLE_RATE: u16 = 1202;
@@ -186,8 +188,7 @@ pub const SHORTCUT_ACTIONS: [(&str, &str); 13] = [
 
 
 /// Built-in screen-effect presets (mirrors `Shaders/*.display.wgsl`).
-pub const DEFAULT_SHADER: &str = "display.wgsl";
-pub const CRT_SHADER: &str = "crt.display.wgsl";
+pub use crate::config::{CRT_SHADER, DEFAULT_SHADER};
 
 /// Shortcut defaults, matching `MainForm.DefaultShortcuts` / `input.rs`.
 pub const SHORTCUT_DEFAULTS: [(&str, &str); 13] = [
@@ -314,6 +315,7 @@ pub struct SettingsState {
     pub devices: Vec<String>,
     /// Discovered `*.display.wgsl` presets for the `Screen effect` combo.
     pub shader_presets: Vec<String>,
+    shader_skin: Option<String>,
     /// Shortcut overrides staged until `Apply`/`OK` (Cancel restores them).
     pub pending_shortcuts: std::collections::BTreeMap<String, String>,
     pub pending_joy: std::collections::BTreeMap<String, i32>,
@@ -392,19 +394,7 @@ impl SettingsState {
             nearest_index(&[0, 1, 2, 3], int("FilterMode", 0)),
         );
         let mut shader_presets = discover_shader_presets();
-        let configured_shader = config.text("PresentationShader", DEFAULT_SHADER).to_string();
-        if !configured_shader.is_empty()
-            && !shader_presets.iter().any(|name| name == &configured_shader)
-        {
-            // Keep a shader that lives outside the discovered folder selectable
-            // so re-applying settings can never silently reset the effect.
-            shader_presets.push(configured_shader.clone());
-        }
-        let shader_index = shader_presets
-            .iter()
-            .position(|name| name == &configured_shader)
-            .unwrap_or(0);
-        model.define_index(ids::PRESENTATION_SHADER, shader_index);
+        define_shader_controls(&mut model, &mut shader_presets, config.effective_shader(None));
         model.define_bool(ids::SMOOTH, flag("SmoothFilter", false));
         model.define_bool(ids::INTEGER_PIXEL, flag("IntegerPixelSize", false));
         model.define_index(
@@ -446,7 +436,6 @@ impl SettingsState {
             ids::SCALE,
             nearest_index(&[1, 2, 3, 4, 5, 6], int("Scale", 3)),
         );
-        model.define_text(ids::CUSTOM_SHADER, config.text("CustomShaderPath", ""));
 
         // --- Audio -------------------------------------------------------
         model.define_bool(ids::ENABLE_AUDIO, flag("EnableAudio", true));
@@ -541,6 +530,7 @@ impl SettingsState {
             dir: dir.into(),
             devices,
             shader_presets,
+            shader_skin: None,
             pending_shortcuts: std::collections::BTreeMap::new(),
             pending_joy: std::collections::BTreeMap::new(),
         };
@@ -555,7 +545,30 @@ impl SettingsState {
         self.shader_presets
             .iter()
             .map(|name| shader_label(name))
+            .chain(["Custom WGSL", "RetroArch (.slangp)"].map(str::to_owned))
+            .chain(self.shader_skin.as_ref().map(|_| "Inherit".to_owned()))
             .collect()
+    }
+
+    pub fn edit_shader_file(&mut self, path: Option<&Path>, slang: bool) {
+        let index = path.map_or(0, |_| self.shader_presets.len() + usize::from(slang));
+        let text = path.map_or_else(String::new, |path| {
+            crate::skin::manager::config_path(&self.dir, &self.dir.join(path))
+                .to_string_lossy().into_owned()
+        });
+        self.model.set(ids::PRESENTATION_SHADER, DialogValue::Index(index));
+        self.model.set(ids::CUSTOM_SHADER, DialogValue::Text(text));
+    }
+
+    pub fn browsing_slang(&self) -> bool {
+        self.model.index_at(ids::PRESENTATION_SHADER, 0) != self.shader_presets.len()
+    }
+
+    pub fn edit_skin_shader(&mut self, id: String) {
+        define_shader_controls(
+            &mut self.model, &mut self.shader_presets, self.config.skin_shader_source(&id),
+        );
+        self.shader_skin = Some(id);
     }
 
     /// Combo entries: `"Default"` followed by the enumerated playback devices.
@@ -981,7 +994,7 @@ impl SettingsState {
                             ),
                         ),
                         labels.row(
-                            "Screen effect",
+                            if self.shader_skin.is_some() { "Skin shader override" } else { "Global shader" },
                             DialogControlSpec::combo(
                                 ids::PRESENTATION_SHADER,
                                 shader_items,
@@ -989,6 +1002,17 @@ impl SettingsState {
                                 170,
                             ),
                         ),
+                        DialogLayoutSpec::hstack(6, vec![
+                            DialogLayoutSpec::Control(DialogControlSpec::edit(
+                                ids::CUSTOM_SHADER, m.text_at(ids::CUSTOM_SHADER),
+                            ).fixed().with_width(170)),
+                            DialogLayoutSpec::Control(DialogControlSpec::button(
+                                ids::SHADER_BROWSE, "Browse...", false,
+                            )),
+                            DialogLayoutSpec::Control(DialogControlSpec::button(
+                                ids::SHADER_CLEAR, "Clear", false,
+                            )),
+                        ]),
                         DialogLayoutSpec::Control(DialogControlSpec::check(
                             ids::SMOOTH,
                             "Smooth filtering (bilinear)",
@@ -1242,13 +1266,6 @@ impl SettingsState {
                                     .collect(),
                                 m.index_at(ids::SCALE, 2),
                                 110,
-                            ),
-                        ),
-                        labels.row(
-                            "Custom shader",
-                            DialogControlSpec::edit(
-                                ids::CUSTOM_SHADER,
-                                m.text_at(ids::CUSTOM_SHADER),
                             ),
                         ),
                         DialogLayoutSpec::Control(DialogControlSpec::hint(
@@ -1810,19 +1827,26 @@ impl SettingsState {
             m.bool_at(ids::FDS_WRITE_PROTECT, false),
         );
 
-        let shader_changed = self
-            .model
-            .dirty_controls()
-            .contains(&ids::PRESENTATION_SHADER);
-        let shader = self
-            .shader_presets
-            .get(m.index_at(ids::PRESENTATION_SHADER, 0))
-            .cloned()
-            .unwrap_or_else(|| DEFAULT_SHADER.to_string());
-        config.set("PresentationShader", shader);
-        if shader_changed {
-            // An explicit preset selection overrides a custom shader path.
-            config.set("CustomShaderPath", "");
+        let dirty = m.dirty_controls();
+        if dirty.contains(&ids::PRESENTATION_SHADER) || dirty.contains(&ids::CUSTOM_SHADER) {
+            let index = m.index_at(ids::PRESENTATION_SHADER, 0);
+            let path = m.text_at(ids::CUSTOM_SHADER).trim();
+            let count = self.shader_presets.len();
+            let source = if let Some(name) = self.shader_presets.get(index) {
+                ShaderSource::built_in(name)
+            } else if index == count + 2 && self.shader_skin.is_some() {
+                ShaderSource::Inherit
+            } else if index > count + 1 || path.is_empty() {
+                ShaderSource::None
+            } else {
+                let path = crate::skin::manager::config_path(&self.dir, &self.dir.join(path));
+                if index == count {
+                    ShaderSource::CustomWgsl(path)
+                } else {
+                    ShaderSource::RetroArch(path)
+                }
+            };
+            config.set_shader_source(self.shader_skin.as_deref(), &source);
         }
         config.set("FilterMode", m.index_at(ids::FILTER, 0) as i32);
         config.set("SmoothFilter", m.bool_at(ids::SMOOTH, false));
@@ -1871,10 +1895,6 @@ impl SettingsState {
         config.set(
             "Scale",
             [1, 2, 3, 4, 5, 6][m.index_at(ids::SCALE, 2).min(5)],
-        );
-        config.set(
-            "CustomShaderPath",
-            m.text_at(ids::CUSTOM_SHADER).to_string(),
         );
 
         config.set("EnableAudio", m.bool_at(ids::ENABLE_AUDIO, true));
@@ -2009,4 +2029,26 @@ impl SettingsState {
     pub fn setting_count(&self) -> usize {
         self.model.len()
     }
+}
+
+fn define_shader_controls(
+    model: &mut DialogModel, presets: &mut Vec<String>, source: ShaderSource,
+) {
+    let index = match &source {
+        ShaderSource::CustomWgsl(_) => presets.len(),
+        ShaderSource::RetroArch(_) => presets.len() + 1,
+        ShaderSource::Inherit => presets.len() + 2,
+        ShaderSource::None => 0,
+        ShaderSource::BuiltIn(name) => presets.iter().position(|item| item == name)
+            .unwrap_or_else(|| {
+                presets.push(name.clone());
+                presets.len() - 1
+            }),
+    };
+    let path = match &source {
+        ShaderSource::CustomWgsl(path) | ShaderSource::RetroArch(path) => path.to_string_lossy(),
+        _ => "".into(),
+    };
+    model.define_index(ids::PRESENTATION_SHADER, index);
+    model.define_text(ids::CUSTOM_SHADER, path);
 }

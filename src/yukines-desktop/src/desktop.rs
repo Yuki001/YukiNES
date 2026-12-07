@@ -1,15 +1,19 @@
 use crate::app_session::{palette, MediaStatus, MEDIA_FILTER};
+
+#[path = "probe/slang.rs"]
+pub(crate) mod slang_probe;
 use crate::desktop_view::{filter, DesktopView};
 use crate::emu_thread::session_worker::{Engine, SessionWorker};
 use crate::input::{claim_gamepads, InputRouter};
 use crate::recording;
 use crate::video::live_display::{Overlay, OverlayMode, SpectrumBars};
 use crate::video::readback::OffscreenRecorder;
+use crate::video::slang_display::SlangNotice;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use yukines_desktop::config::{Config, ConfigStore};
+use yukines_desktop::config::{Config, ConfigStore, ShaderSource};
 use yukines_desktop::osd::{self, OsdState};
 use yukines_desktop::skin::definition::LoadedSkin;
 use yukines_desktop::skin::manager;
@@ -20,6 +24,7 @@ use yukines_desktop::ui::input_dialog::{self, InputState};
 use yukines_desktop::ui::log_dialog::{LogState, NsfState};
 use yukines_desktop::ui::menus::{self, ids, MenuSnapshot, SkinEntry};
 use yukines_desktop::ui::palette_dialog::PaletteState;
+use yukines_desktop::ui::shader_parameters::ShaderParameterState;
 use yukines_desktop::ui::settings::{self, SettingsState};
 use yukines_desktop::ui::stereo_dialog::StereoState;
 use yukines_native_ui::sdl_host::{SdlApp, SdlWindow, SdlWindowOptions};
@@ -76,6 +81,7 @@ struct Desktop {
     normal: NormalHost,
     menu: MenuBarHost,
     snapshot: Arc<Mutex<MenuSnapshot>>,
+    shader_popup_snapshot: Arc<Mutex<MenuSnapshot>>,
     worker: SessionWorker,
     store: ConfigStore,
     dir: PathBuf,
@@ -116,7 +122,7 @@ struct OpenWindow {
     native: Option<PseudoModalDialog>,
 }
 
-/// All 8 business windows share the same lifecycle contract.
+/// Native business windows share the same lifecycle contract.
 #[allow(clippy::large_enum_variant)]
 enum BusinessWindow {
     Settings(SettingsState),
@@ -128,6 +134,7 @@ enum BusinessWindow {
     Header(HeaderState),
     Log(LogState),
     Nsf(NsfState),
+    ShaderParameters(ShaderParameterState),
 }
 
 impl BusinessWindow {
@@ -142,6 +149,7 @@ impl BusinessWindow {
             Self::Header(state) => state.spec(),
             Self::Log(state) => state.spec(),
             Self::Nsf(state) => state.spec(),
+            Self::ShaderParameters(state) => state.spec(),
         }
     }
 
@@ -156,6 +164,7 @@ impl BusinessWindow {
             Self::Header(state) => &state.model,
             Self::Log(state) => &state.model,
             Self::Nsf(state) => &state.model,
+            Self::ShaderParameters(state) => &state.model,
         }
     }
 
@@ -177,6 +186,7 @@ impl BusinessWindow {
             Self::Header(state) => state.apply_value(id, value),
             Self::Log(state) => state.apply_value(id, value),
             Self::Nsf(state) => state.apply_value(id, value),
+            Self::ShaderParameters(_) => Vec::new(),
         }
     }
 
@@ -191,6 +201,7 @@ impl BusinessWindow {
             Self::Header(state) => state.apply(),
             Self::Log(_) => Ok(Vec::new()),
             Self::Nsf(state) => state.select(),
+            Self::ShaderParameters(_) => Ok(Vec::new()),
         }
     }
 
@@ -205,6 +216,7 @@ impl BusinessWindow {
             Self::Header(state) => state.cancel(),
             Self::Log(_) => Vec::new(),
             Self::Nsf(state) => state.cancel(),
+            Self::ShaderParameters(_) => Vec::new(),
         }
     }
 
@@ -232,6 +244,7 @@ impl BusinessWindow {
             Self::Header(_) => "HeaderEditor",
             Self::Log(_) => "Log",
             Self::Nsf(_) => "NsfTrackList",
+            Self::ShaderParameters(_) => "Shader Parameters",
         }
     }
 }
@@ -245,11 +258,115 @@ pub fn run(start: Startup) -> Result<(), String> {
     let bios_dir = std::env::var_os("APPDATA")
         .filter(|path| !path.is_empty())
         .map_or_else(|| dir.clone(), |path| PathBuf::from(path).join("YukiNES"));
-    let store = ConfigStore::open(dir.clone());
     let sdl = SdlApp::init()?;
     let mut gamepads = Gamepads::open().ok();
+    let (mut app, rx) = create_desktop(&sdl, start, dir, bios_dir)?;
+    let mut events = Vec::new();
+    let mut running = true;
+    while running {
+        if app.menu_dirty || app.last_snapshot_refresh.elapsed() >= Duration::from_millis(250) {
+            app.refresh_menu_snapshot(false);
+        }
+        events.clear();
+        let active_dialog = app
+            .dialogs
+            .last()
+            .and_then(|window| window.native.as_ref())
+            .map(PseudoModalDialog::hwnd);
+        pump_once(&sdl, active_dialog, &mut events);
+        events.extend(rx.try_iter());
+        let mut audio_device_changed = false;
+        let mut handled_skin_menu = false;
+        for event in events.drain(..) {
+            if event == UiEvent::AudioDeviceChanged {
+                audio_device_changed = true;
+                continue;
+            }
+            if matches!(event, UiEvent::SkinMenuRequested { .. }) {
+                if handled_skin_menu {
+                    continue;
+                }
+                handled_skin_menu = true;
+            }
+            match app.event(event) {
+                Ok(false) => running = false,
+                Ok(true) => {}
+                Err(error) => app.status = error,
+            }
+        }
+        if !running {
+            break;
+        }
+        if audio_device_changed
+            && app.store.values.flag("EnableAudio", true)
+            && app.media().path.is_some()
+        {
+            if let Err(error) = app.worker.call(Engine::restart_audio) {
+                app.status = error;
+            }
+        }
+        let pads = gamepads.as_mut().map_or_else(Vec::new, |devices| {
+            devices.sample(app.store.values.number("JoystickDeadZone", 0.35))
+        });
+        app.capture_gamepad(&pads);
+        let (pads, changed) = claim_gamepads(&mut app.store.values, &pads);
+        if changed {
+            app.save_preferences();
+        }
+        let focused = if app.fullscreen {
+            app.sdl_window.has_keyboard_focus()
+        } else {
+            app.view.skin.as_ref().map_or_else(
+                || app.sdl_window.has_keyboard_focus(),
+                |skin| has_foreground(skin.artwork_hwnd()),
+            )
+        };
+        if !focused {
+            app.router.clear();
+        } else if let Some(target) = app.view.target_hwnd() {
+            if let Some(((x, y), down)) = pointer_client(target) {
+                app.router.pointer = app.view.pointer(x, y);
+                app.router.click &= down;
+            }
+        }
+        let (input, actions) = app.router.update(
+            &app.store.values,
+            pads,
+            focused
+                && app.worker.pause.load()
+                    & (pause_bits::MENU | pause_bits::MODAL | pause_bits::SIZEMOVE)
+                    == 0,
+        );
+        *app.worker.input.lock().expect("input poisoned") = input;
+        for action in actions {
+            if let Err(error) = app.shortcut(action) {
+                app.status = error;
+            }
+        }
+        if let Some(recorder) = &mut app.recorder {
+            if let Err(error) = recording::pump(&app.worker, recorder) {
+                let _ = app.stop_avi();
+                app.status = error;
+            }
+        }
+        if let Err(error) = app.update_overlay() {
+            app.status = error;
+        }
+        if let Err(error) = app.present(false) {
+            app.status = error;
+        }
+        app.update_status();
+        sdl.delay_precise(2_000_000);
+    }
+    app.stop_recordings()
+}
+
+fn create_desktop(
+    sdl: &SdlApp, start: Startup, dir: PathBuf, bios_dir: PathBuf,
+) -> Result<(Desktop, mpsc::Receiver<UiEvent>), String> {
+    let store = ConfigStore::open(dir.clone());
     let window = SdlWindow::create(
-        &sdl,
+        sdl,
         SdlWindowOptions {
             title: "YukiNES",
             width: 720,
@@ -276,8 +393,10 @@ pub fn run(start: Startup) -> Result<(), String> {
         *guard = menu_snapshot.clone();
     }
     let menu = MenuBarHost::build(&menus::build_menu(&menu_snapshot, false))?;
+    let shader_popup_snapshot = Arc::new(Mutex::new(menu_snapshot));
     let callback_handle = menu.handle();
     let callback_snapshot = Arc::clone(&snapshot);
+    let callback_shader_popup = Arc::clone(&shader_popup_snapshot);
     let parent_subclass = ParentSubclassGuard::install(
         hwnd,
         pause.clone(),
@@ -299,7 +418,11 @@ pub fn run(start: Startup) -> Result<(), String> {
                 }
                 _ => {}
             }
-            let _ = menus::apply_snapshot(&snapshot, &callback_handle, hmenu);
+            if menus::apply_snapshot(&snapshot, &callback_handle, hmenu).is_ok()
+                && callback_handle.popup_id(hmenu) == Some(ids::SHADER)
+            {
+                *callback_shader_popup.lock().expect("shader popup snapshot") = snapshot.clone();
+            }
         })),
     )?;
     let normal = NormalHost::create(hwnd, &menu, tx.clone())?;
@@ -309,6 +432,7 @@ pub fn run(start: Startup) -> Result<(), String> {
         normal,
         menu,
         snapshot,
+        shader_popup_snapshot,
         worker,
         store,
         dir,
@@ -364,110 +488,7 @@ pub fn run(start: Startup) -> Result<(), String> {
         app.status = error;
     }
 
-    let mut events = Vec::new();
-    let mut running = true;
-    while running {
-        if app.menu_dirty || app.last_snapshot_refresh.elapsed() >= Duration::from_millis(250) {
-            app.refresh_menu_snapshot(false);
-        }
-        events.clear();
-        let active_dialog = app
-            .dialogs
-            .last()
-            .and_then(|window| window.native.as_ref())
-            .map(PseudoModalDialog::hwnd);
-        pump_once(&sdl, active_dialog, &mut events);
-        events.extend(rx.try_iter());
-        let mut audio_device_changed = false;
-        let mut handled_skin_menu = false;
-        for event in events.drain(..) {
-            if event == UiEvent::AudioDeviceChanged {
-                audio_device_changed = true;
-                continue;
-            }
-            if matches!(event, UiEvent::SkinMenuRequested { .. }) {
-                if handled_skin_menu {
-                    continue;
-                }
-                handled_skin_menu = true;
-            }
-            match app.event(event) {
-                Ok(false) => running = false,
-                Ok(true) => {}
-                Err(error) => app.status = error,
-            }
-        }
-        if !running {
-            break;
-        }
-        if audio_device_changed
-            && app.store.values.flag("EnableAudio", true)
-            && app.media().path.is_some()
-        {
-            if let Err(error) = app.worker.call(Engine::restart_audio) {
-                app.status = error;
-            }
-        }
-        let pads = gamepads.as_mut().map_or_else(Vec::new, |devices| {
-            devices.sample(app.store.values.number("JoystickDeadZone", 0.35))
-        });
-        app.capture_gamepad(&pads);
-        let (pads, changed) = claim_gamepads(&mut app.store.values, &pads);
-        if changed {
-            app.save_preferences();
-        }
-        let focused = app.view.skin.as_ref().map_or_else(
-            || app.sdl_window.has_keyboard_focus(),
-            |skin| has_foreground(skin.artwork_hwnd()),
-        );
-        if !focused {
-            app.router.clear();
-        } else {
-            let target = app
-                .view
-                .skin
-                .as_ref()
-                .map_or(app.normal.game_hwnd(), |skin| skin.render_surface_hwnd());
-            if let Some(((x, y), down)) = pointer_client(target) {
-                app.router.pointer = app.view.pointer(x, y);
-                app.router.click &= down;
-            }
-        }
-        let (input, actions) = app.router.update(
-            &app.store.values,
-            pads,
-            focused
-                && app.worker.pause.load()
-                    & (pause_bits::MENU | pause_bits::MODAL | pause_bits::SIZEMOVE)
-                    == 0,
-        );
-        *app.worker.input.lock().expect("input poisoned") = input;
-        for action in actions {
-            if let Err(error) = app.shortcut(action) {
-                app.status = error;
-            }
-        }
-        if let Some(recorder) = &mut app.recorder {
-            if let Err(error) = recording::pump(&app.worker, recorder) {
-                let _ = app.stop_avi();
-                app.status = error;
-            }
-        }
-        if let Err(error) = app.update_overlay() {
-            app.status = error;
-        }
-        if let Err(error) = app.view.present(&app.worker, false).and_then(|changed| {
-            if changed {
-                app.resize_normal_client(None)?;
-            }
-            Ok(())
-        }) {
-            app.status = error;
-        }
-        app.update_status();
-        sdl.delay_precise(2_000_000);
-    }
-    app.stop_recordings()
+    Ok((app, rx))
 }
 
 fn fill_config_snapshot(
@@ -486,7 +507,8 @@ fn fill_config_snapshot(
     snapshot.slot = cfg.int("StateSlot", 0).clamp(0, 9) as u8;
     snapshot.skins = skins.to_vec();
     snapshot.shader_presets = shaders.to_vec();
-    snapshot.shader = cfg.text("PresentationShader", "display.wgsl").to_string();
+    snapshot.shader = cfg.effective_shader(None).builtin_name().unwrap_or_default().to_owned();
+    snapshot.recent_presets = cfg.recent_presets();
     snapshot.palette = cfg.text("PaletteName", "Default").to_string();
 }
 
@@ -495,6 +517,16 @@ fn shader_dir_or_default() -> PathBuf {
 }
 
 impl Desktop {
+    fn present(&mut self, repeat: bool) -> Result<(), String> {
+        let previous = self.view.display().shader_generation();
+        if self.view.present(&self.worker, repeat)? {
+            self.resize_normal_client(None)?;
+        }
+        self.sync_shader_activation(previous);
+        self.handle_shader_notice();
+        Ok(())
+    }
+
     fn event(&mut self, event: UiEvent) -> Result<bool, String> {
         match event {
             UiEvent::QuitRequested | UiEvent::CloseRequested | UiEvent::MenuCommand(ids::EXIT) => {
@@ -504,7 +536,9 @@ impl Desktop {
                 if id == ids::SKIN_EXIT {
                     return Ok(false);
                 }
-                self.command(id)?;
+                let selection = self.shader_popup_snapshot.lock()
+                    .expect("shader popup snapshot").shader_selection(id);
+                self.dispatch_menu(id, selection)?;
                 self.menu_dirty = true;
             }
             UiEvent::SkinMenuRequested { client_x, client_y } => {
@@ -517,7 +551,7 @@ impl Desktop {
                     if id == ids::EXIT || id == ids::SKIN_EXIT {
                         return Ok(false);
                     }
-                    self.command(id)?;
+                    self.dispatch_menu(id, snapshot.shader_selection(id))?;
                     self.menu_dirty = true;
                 }
             }
@@ -666,6 +700,9 @@ impl Desktop {
         self.next_dialog_id += 1;
         let spec = window.spec();
         let name = window.name();
+        // Keep the simulation running while adjusting temporal presets.
+        let pause = (!matches!(window, BusinessWindow::ShaderParameters(_)))
+            .then(|| self.worker.pause.clone());
         let owner = parent
             .and_then(|parent_id| self.native_hwnd(parent_id))
             .unwrap_or_else(|| self.owner());
@@ -688,7 +725,7 @@ impl Desktop {
                 owner,
                 &extra,
                 &spec,
-                Some(self.worker.pause.clone()),
+                pause,
                 parent.is_none(),
                 self.tx.clone(),
             )?
@@ -722,12 +759,15 @@ impl Desktop {
             .and_then(Path::file_stem)
             .and_then(|stem| stem.to_str())
             .map(str::to_owned);
-        let state = SettingsState::new(
+        let mut state = SettingsState::new(
             &self.store.values,
             self.aspect_locked(),
             stem,
             &self.dir,
         );
+        if let Some(id) = self.skin_id() {
+            state.edit_skin_shader(id);
+        }
         let locked = state.aspect_locked;
         let id = self.open_window(BusinessWindow::Settings(state), None, false)?;
         if let Some(native) = self
@@ -896,6 +936,20 @@ impl Desktop {
         let Some(index) = self.window_index(dialog_id) else {
             return Ok(());
         };
+        let window = &mut self.dialogs[index];
+        if let BusinessWindow::ShaderParameters(state) = &mut window.window {
+            if let DialogValue::Int(position) = value {
+                if state.adjust(control, position) {
+                    self.view.preview_shader_parameters(state);
+                    if let Some(native) = &window.native {
+                        let readout = ShaderParameterState::readout_id(control);
+                        native.set_control_text(readout, state.model.text_at(readout));
+                        native.set_apply_enabled(state.model.is_dirty());
+                    }
+                }
+            }
+            return Ok(());
+        }
         let actions = self.dialogs[index].window.apply_value(control, value);
         let dirty = self.dialogs[index].window.is_dirty();
         // Dialogs whose edits derive other control values (palette swatch ->
@@ -939,6 +993,16 @@ impl Desktop {
         let Some(name) = self.window_of(dialog_id).map(|window| window.window.name()) else {
             return Ok(());
         };
+        if let Some(index) = self.window_index(dialog_id) {
+            if let BusinessWindow::ShaderParameters(state) = &mut self.dialogs[index].window {
+                if control == yukines_native_ui::dialog_ids::APPLY {
+                    self.commit_shader_parameters(dialog_id);
+                } else if state.reset(control) {
+                    self.view.preview_shader_parameters(state);
+                }
+                return self.sync_native(dialog_id);
+            }
+        }
         // `Apply` commits without closing; the dialog stays open and the apply
         // button goes back to disabled until the next edit.
         if control == yukines_native_ui::dialog_ids::APPLY {
@@ -947,7 +1011,7 @@ impl Desktop {
                 None => return Ok(()),
             };
             if let Some(config) = self.window_of(dialog_id).and_then(|w| w.window.config()) {
-                self.store.values = config.clone();
+                self.store.values = self.with_current_presets(config.clone());
                 self.save_preferences();
             }
             if name == "InputConfig" {
@@ -1072,6 +1136,34 @@ impl Desktop {
                         settings::ids::VT369_BIOS,
                         DialogValue::Text(path.to_string_lossy().into_owned()),
                     );
+                }
+            }
+            ("Settings", settings::ids::SHADER_BROWSE | settings::ids::SHADER_CLEAR) => {
+                let Some(BusinessWindow::Settings(settings)) =
+                    self.window_of(dialog_id).map(|window| &window.window)
+                else {
+                    return Ok(());
+                };
+                let slang = settings.browsing_slang();
+                let clear = control == settings::ids::SHADER_CLEAR;
+                let path = if clear {
+                    None
+                } else {
+                    let (title, label, pattern) = if slang {
+                        ("Load RetroArch Preset", "RetroArch preset", "*.slangp")
+                    } else {
+                        ("Select Custom WGSL", "WGSL shader", "*.wgsl")
+                    };
+                    let owner = self.native_hwnd(dialog_id).unwrap_or_else(|| self.owner());
+                    choose_file(owner, title, label, pattern, false)?
+                };
+                if path.is_some() || clear {
+                    if let Some(BusinessWindow::Settings(state)) =
+                        self.window_mut(dialog_id).map(|window| &mut window.window)
+                    {
+                        state.edit_shader_file(path.as_deref(), slang);
+                    }
+                    self.sync_native(dialog_id)?;
                 }
             }
             ("Settings", settings::ids::PALETTE_BROWSE) => {
@@ -1296,6 +1388,11 @@ impl Desktop {
             native.write_values(self.dialogs[index].window.model());
             native.set_apply_enabled(dirty);
             match &self.dialogs[index].window {
+                BusinessWindow::ShaderParameters(state) => {
+                    for (id, text) in state.readouts() {
+                        native.set_control_text(id, text);
+                    }
+                }
                 BusinessWindow::Palette(state) => native.set_grid_colors(
                     yukines_desktop::ui::palette_dialog::ids::GRID,
                     state.colors(),
@@ -1325,6 +1422,19 @@ impl Desktop {
         let Some(index) = self.window_index(dialog_id) else {
             return Ok(());
         };
+        if matches!(self.dialogs[index].window, BusinessWindow::ShaderParameters(_)) {
+            if accepted && !self.commit_shader_parameters(dialog_id) {
+                return Ok(());
+            }
+            let mut window = self.dialogs.remove(index);
+            if let BusinessWindow::ShaderParameters(state) = &mut window.window {
+                if !accepted {
+                    state.cancel();
+                    self.view.preview_shader_parameters(state);
+                }
+            }
+            return Ok(());
+        }
         // Close nested windows first (they hold the same modal stack level).
         while let Some(child) = self
             .dialogs
@@ -1359,7 +1469,7 @@ impl Desktop {
             window.window.cancel()
         };
         if let Some(config) = window.window.config() {
-            self.store.values = config.clone();
+            self.store.values = self.with_current_presets(config.clone());
             self.save_preferences();
         }
         if accepted && matches!(window.window, BusinessWindow::Input(_)) {
@@ -1463,6 +1573,76 @@ impl Desktop {
                 }
                 let _ = self.sync_native(log_id);
             }
+        }
+    }
+
+    fn dispatch_menu(&mut self, id: u16, selection: Option<ShaderSource>) -> Result<(), String> {
+        if let Some(source) = selection {
+            self.select_shader(source);
+            Ok(())
+        } else {
+            self.command(id)
+        }
+    }
+
+    fn select_shader(&mut self, source: ShaderSource) {
+        self.cancel_shader_parameter_editor();
+        let skin = self.skin_id();
+        self.store.values.set_shader_source(skin.as_deref(), &source);
+        self.save_preferences();
+        self.apply_video();
+    }
+
+    fn with_current_presets(&self, mut config: Config) -> Config {
+        config.retain_preset_preferences_from(&self.store.values);
+        config
+    }
+
+    fn commit_shader_parameters(&mut self, id: u32) -> bool {
+        let Some(index) = self.window_index(id) else { return false };
+        let BusinessWindow::ShaderParameters(state) = &mut self.dialogs[index].window else {
+            return false;
+        };
+        if !state.is_bound_to(self.view.display().shader_generation()) {
+            return false;
+        }
+        let previous = self.store.values.clone();
+        self.store.values.set_preset_parameters(&self.dir, &state.path, &state.overrides());
+        if let Err(error) = self.store.save() {
+            self.store.values = previous;
+            self.log(format!("Could not save shader parameters: {error}"));
+            return false;
+        }
+        state.apply();
+        self.view.shader_parameter_config(&self.store.values, &self.dir);
+        true
+    }
+
+    fn cancel_shader_parameter_editor(&mut self) {
+        if let Some(id) = self.window_of_kind("Shader Parameters") {
+            let _ = self.close_dialog(id, false);
+        }
+    }
+
+    fn sync_shader_activation(&mut self, previous: Option<u64>) {
+        if self.view.display().shader_generation() != previous {
+            self.cancel_shader_parameter_editor();
+            self.menu_dirty = true;
+        }
+    }
+
+    fn handle_shader_notice(&mut self) {
+        match self.view.take_shader_notice() {
+            Some(SlangNotice::Activated(path)) => {
+                self.store.values.record_preset_activation(&self.dir, &path);
+                self.save_preferences();
+                self.log(format!("RetroArch preset active: {}", path.display()));
+            }
+            Some(SlangNotice::Failed(error)) => {
+                self.menu_dirty = true;
+                self.log(format!("RetroArch preset failed: {error}"));
+            }
+            None => {}
         }
     }
 
@@ -1615,17 +1795,14 @@ impl Desktop {
             }
             ids::SCREENSHOT => {
                 if let Some(path) = self.pick("Save Screenshot", "PNG image", "*.png", true)? {
-                    match self.view.capture() {
-                        Ok((w, h, rgba)) => crate::probe::save_rgba_png(&path, w, h, &rgba)?,
-                        Err(_) => self.worker.frame().save_png(&path)?,
-                    }
+                    self.save_screenshot(&path, false)?;
                 }
             }
             ids::SCREENSHOT_1X => {
                 if let Some(path) =
                     self.pick("Save Unaltered Screenshot", "PNG image", "*.png", true)?
                 {
-                    self.worker.frame().save_png(&path)?;
+                    self.save_screenshot(&path, true)?;
                 }
             }
             ids::RECORD_AVI => {
@@ -1636,14 +1813,7 @@ impl Desktop {
                         return Err("Open media before recording AVI.".into());
                     }
                     if let Some(path) = self.pick("Record AVI", "AVI video", "*.avi", true)? {
-                        let cfg = self.effective(self.media().path.as_deref());
-                        self.recorder = Some(recording::start(
-                            &self.worker,
-                            path,
-                            filter(&cfg),
-                            cfg.int("RecordResolution", 1).clamp(1, 2) as u32,
-                            Duration::ZERO,
-                        )?);
+                        self.start_avi(path)?;
                     }
                 }
             }
@@ -1733,22 +1903,25 @@ impl Desktop {
                 }
             }
             ids::PALETTE_EDITOR => self.open_palette(None)?,
-            ids::SHADER_ITEM..=ids::SHADER_ITEM_END => {
-                let presets = crate::video::shader_lib::discover_display_presets(&shader_dir_or_default());
-                if let Some(name) = presets.get((id - ids::SHADER_ITEM) as usize).cloned() {
-                    if let Some(skin) = self.skin_id() {
-                        manager::set_skin_override(
-                            &mut self.store.values,
-                            &skin,
-                            "PresentationShader",
-                            &name,
-                        );
-                    } else {
-                        self.store.values.set("PresentationShader", name);
-                    }
-                    self.save_preferences();
-                    self.apply_video();
+            ids::LOAD_SLANG => {
+                if let Some(path) = self.pick("Load RetroArch Preset", "RetroArch preset", "*.slangp", false)? {
+                    self.select_shader(ShaderSource::RetroArch(manager::config_path(&self.dir, &path)));
                 }
+            }
+            ids::CLEAR_PRESETS => {
+                self.store.values.clear_recent_presets();
+                self.save_preferences();
+            }
+            ids::SHADER_PARAMETERS => {
+                if self.window_of_kind("Shader Parameters").is_none() {
+                    if let Some(state) = self.view.display().shader_parameter_editor() {
+                        self.open_window(BusinessWindow::ShaderParameters(state), None, false)?;
+                    }
+                }
+            }
+            ids::RELOAD_SLANG => {
+                self.cancel_shader_parameter_editor();
+                self.view.reload_shader()?;
             }
             ids::SHOW_FPS => {
                 let value = !self.store.values.flag("ShowFpsOsd", false);
@@ -1990,14 +2163,10 @@ impl Desktop {
             rom,
             Some((&def.id, def.aspect_ratio)),
         );
-        let override_shader =
-            self.store.values.value("SkinOverrides")[&def.id]["PresentationShader"].as_str();
-        if override_shader.is_none()
-            && result.text("CustomShaderPath", "").is_empty()
-            && def.default_shader.as_deref() == Some("crt")
-        {
-            result.set("PresentationShader", "crt.display.wgsl");
-        }
+        let source = self.store.values.effective_shader(Some((
+            &def.id, manager::default_shader(def.default_shader.as_deref()),
+        )));
+        result.set_shader_source(None, &source);
         result
     }
 
@@ -2007,7 +2176,9 @@ impl Desktop {
             .skin
             .as_ref()
             .is_some_and(|s| s.definition.viewport.fit == "stretch");
-        let settings = self.view.settings(&config, stretch);
+        let previous = self.view.display().shader_generation();
+        let settings = self.view.settings_at(&config, stretch, &self.dir);
+        self.sync_shader_activation(previous);
         let resize = self.resize_normal_client(None);
         if let Err(error) = settings.and(resize) {
             self.status = error;
@@ -2300,7 +2471,8 @@ impl Desktop {
                 .host
                 .nsf_select_song(next)
                 .map_err(|e| e.to_string())?;
-            engine.clear_audio()
+            engine.app.refresh();
+            engine.after_media_change()
         })?;
         self.nsf_frames = 0;
         self.overlay_key = None;
@@ -2321,7 +2493,8 @@ impl Desktop {
                 .host
                 .nsf_select_song(next)
                 .map_err(|e| e.to_string())?;
-            engine.clear_audio()
+            engine.app.refresh();
+            engine.after_media_change()
         })?;
         self.nsf_frames = 0;
         self.overlay_key = None;
@@ -2392,12 +2565,14 @@ impl Desktop {
             &self.cached_skins,
             &self.cached_shaders,
         );
-        if self.skin.is_some() {
-            snapshot.shader = self
-                .effective(media.path.as_deref())
-                .text("PresentationShader", "display.wgsl")
-                .to_owned();
-        }
+        let source = self.view.display().active_shader();
+        snapshot.shader = source.builtin_name().unwrap_or_default().to_owned();
+        snapshot.active_preset = match source {
+            ShaderSource::RetroArch(path) => Some(manager::config_path(&self.dir, &path)),
+            _ => None,
+        };
+        snapshot.can_reload_preset = self.view.display().reload_path().is_some();
+        snapshot.can_edit_shader_parameters = self.view.display().has_shader_parameters();
         snapshot.recent = cfg.recent();
         snapshot.has_media = media.path.is_some();
         snapshot.patched = media.patched;
@@ -2584,6 +2759,24 @@ impl Desktop {
             }))?;
             self.overlay_key = Some(key);
         }
+        Ok(())
+    }
+
+    fn save_screenshot(&self, path: &Path, raw: bool) -> Result<(), String> {
+        if !raw {
+            if let Ok((w, h, rgba)) = self.view.capture() {
+                return crate::probe::save_rgba_png(path, w, h, &rgba);
+            }
+        }
+        self.worker.frame().save_png(path)
+    }
+
+    fn start_avi(&mut self, path: PathBuf) -> Result<(), String> {
+        let cfg = self.effective(self.media().path.as_deref());
+        self.recorder = Some(recording::start(
+            &self.worker, path, filter(&cfg),
+            cfg.int("RecordResolution", 1).clamp(1, 2) as u32, Duration::ZERO,
+        )?);
         Ok(())
     }
 

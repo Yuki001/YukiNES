@@ -862,31 +862,15 @@ pub fn focus_hwnd() -> isize {
 /// returns physical pixels for the given DPI).
 pub fn measure_text_width(text: &str, dpi: u32) -> i32 {
     use windows_sys::Win32::Graphics::Gdi::{
-        CreateFontIndirectW, CreateCompatibleDC, DeleteDC, DeleteObject, GetTextExtentPoint32W,
+        CreateCompatibleDC, DeleteDC, DeleteObject, GetTextExtentPoint32W,
         SelectObject,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SystemParametersInfoW, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS,
     };
     unsafe {
         let dc = CreateCompatibleDC(std::ptr::null_mut());
         if dc.is_null() {
             return 0;
         }
-        let mut ncm: NONCLIENTMETRICSW = std::mem::zeroed();
-        ncm.cbSize = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
-        let mut font = std::ptr::null_mut();
-        if SystemParametersInfoW(
-            SPI_GETNONCLIENTMETRICS,
-            ncm.cbSize,
-            (&mut ncm as *mut NONCLIENTMETRICSW).cast(),
-            0,
-        ) != 0
-        {
-            let mut lf = ncm.lfMessageFont;
-            lf.lfHeight = ((lf.lfHeight as f64) * (dpi as f64 / 96.0)).round() as i32;
-            font = CreateFontIndirectW(&lf);
-        }
+        let font = dialog::create_message_font_for_dpi(dpi);
         let previous = if font.is_null() {
             std::ptr::null_mut()
         } else {

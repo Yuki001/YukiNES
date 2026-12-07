@@ -1,0 +1,581 @@
+use super::{create_desktop, ids, manager, pump_once, recording, ConfigStore, Desktop, ShaderSource, Startup};
+use crate::probe::slang_fixtures as fixtures;
+use crate::video::live_display::OverlayMode;
+use crate::video::readback::{FilterMode, OffscreenGpu};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use yukines_desktop::avi_recorder::strict_verify_avi_riff;
+use yukines_desktop::config::ParameterValues;
+use yukines_desktop::nsf_screen;
+use yukines_desktop::skin::definition::LoadedSkin;
+use yukines_desktop::ui::shader_parameters::{ShaderParameterState, RESET_ALL};
+use yukines_desktop::video_frame::{RgbaFrame, NES_SIZE};
+use yukines_desktop::video_layout::FrameCrop;
+use yukines_native_ui::{dialog_ids, pause_bits, sdl_host::SdlApp, DialogValue, MouseBtn, UiEvent};
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    let out = match args {
+        [] => PathBuf::from("target/slang-probe"),
+        [flag, path] if flag == "--out-dir" => path.into(),
+        _ => return Err("Usage: --probe-slang [--out-dir <dir>]".into()),
+    };
+    let out = std::path::absolute(out).map_err(|error| error.to_string())?;
+    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?.as_millis();
+    let dir = out.join(format!("run-{}-{timestamp}", std::process::id()));
+    fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let mut report = vec![format!("YukiNES desktop Slang probe ({})", env!("CARGO_BIN_NAME"))];
+    let result = run_cases(&dir, &mut report);
+    report.push(match &result {
+        Ok(()) => "PASS".into(),
+        Err(error) => format!("FAIL: {error}"),
+    });
+    let report = report.join("\n");
+    println!("{report}");
+    let report_path = out.join("report.txt");
+    write(&report_path, report)?;
+    result.map_err(|error| format!("{error}. See {}", report_path.display()))
+}
+
+fn run_cases(dir: &Path, report: &mut Vec<String>) -> Result<(), String> {
+    let presets = dir.join("Presets 预设");
+    fixtures::write_desktop_cases(&presets)?;
+    let rom = dir.join("hires.nes");
+    write(&rom, fixtures::vt_rom())?;
+    let nsf = dir.join("transport.nsf");
+    write(&nsf, fixtures::nsf_file())?;
+
+    let missing = ShaderSource::RetroArch("missing.slangp".into());
+    let mut config = ConfigStore::open(dir.to_owned());
+    config.values.set_shader_source(None, &missing);
+    config.values.set("EnableAudio", false);
+    config.values.set("FilterMode", 1);
+    config.values.set("RecordResolution", 2);
+    config.save().map_err(|error| error.to_string())?;
+
+    let sdl = SdlApp::init()?;
+    let (app, events) = create_desktop(
+        &sdl, Startup { rom: Some(rom), ..Startup::default() }, dir.to_owned(), dir.to_owned(),
+    )?;
+    let mut probe = Probe { app, sdl: &sdl, events, dir, presets };
+    probe.app.worker.pause.set_bits(pause_bits::USER);
+    probe.app.worker.call(|_| Ok(()))?;
+    require(probe.app.media().path.is_some(), &probe.app.status)?;
+
+    probe.wait("startup fallback", |p| p.app.status.contains("RetroArch preset failed"))?;
+    require(probe.app.view.display().active_shader() == ShaderSource::None, "startup fallback did not use display.wgsl")?;
+    let saved = ConfigStore::open(dir.to_owned()).values;
+    require(saved.shader_source() == missing && saved.recent_presets().is_empty(), "failed startup altered config or recent presets")?;
+    probe.app.save_screenshot(&dir.join("startup-fallback.png"), false)?;
+    report.push("Startup failure fell back to display.wgsl and preserved the saved selection.".into());
+
+    probe.outputs(report)?;
+    probe.parameters(report)?;
+    probe.skin(report)?;
+    probe.scissor(report)?;
+    probe.timeline(report)?;
+    probe.geometry_and_nsf(nsf, report)?;
+    probe.app.command(ids::TURN_OFF)?;
+    probe.tick()?;
+    Ok(())
+}
+
+struct Probe<'a> {
+    app: Desktop,
+    sdl: &'a SdlApp,
+    events: Receiver<UiEvent>,
+    dir: &'a Path,
+    presets: PathBuf,
+}
+
+impl Probe<'_> {
+    fn tick(&mut self) -> Result<(), String> {
+        let mut events = Vec::new();
+        let dialog = self.app.dialogs.last().and_then(|window| self.app.native_hwnd(window.id));
+        pump_once(self.sdl, dialog, &mut events);
+        events.extend(self.events.try_iter());
+        for event in events {
+            if !self.app.event(event)? {
+                return Err("Desktop window closed during the probe".into());
+            }
+        }
+        if let Some(recorder) = &mut self.app.recorder {
+            recording::pump(&self.app.worker, recorder)?;
+        }
+        self.app.update_overlay()?;
+        self.app.present(true)?;
+        self.app.update_status();
+        self.sdl.delay_precise(2_000_000);
+        Ok(())
+    }
+
+    fn wait(&mut self, what: &str, done: impl Fn(&Self) -> bool) -> Result<(), String> {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(30) {
+            self.tick()?;
+            if done(self) {
+                return Ok(());
+            }
+        }
+        let viewport = self.app.view.layout.output_rect;
+        Err(format!(
+            "{what} timed out (status={:?}, active_shader={:?}, viewport={}x{})",
+            self.app.status, self.app.view.display().active_shader(), viewport.w, viewport.h,
+        ))
+    }
+
+    fn select(&mut self, name: &str) {
+        self.app.select_shader(ShaderSource::RetroArch(manager::config_path(
+            self.dir, &self.presets.join(name),
+        )));
+    }
+
+    fn is_active(&self, name: &str) -> bool {
+        self.app.view.display().active_shader() == ShaderSource::RetroArch(self.presets.join(name))
+    }
+
+    fn activate(&mut self, name: &str) -> Result<(), String> {
+        self.select(name);
+        self.wait(name, |p| p.is_active(name))
+    }
+
+    fn step(&mut self) -> Result<RgbaFrame, String> {
+        let expected = self.video().0 + 1;
+        self.app.command(ids::FRAME_ADVANCE)?;
+        // tick() consumes shader notices after present(). A worker publication
+        // during its final delay still needs a subsequent present().
+        self.wait("single frame presentation", |p| p.app.view.presented_video_sequence() >= expected)?;
+        require(self.video().0 == expected, "single-frame step advanced more than once")?;
+        Ok(self.app.worker.frame())
+    }
+
+    fn video(&self) -> (u64, u64, usize) {
+        let frame = self.app.worker.published.lock().expect("published frame");
+        (frame.video_sequence, frame.video_epoch, frame.video_count)
+    }
+
+    fn center_pixel(&self) -> Result<[u8; 4], String> {
+        let rect = self.app.view.layout.output_rect;
+        let (width, _, rgba) = self.app.view.capture()?;
+        let pixel = ((rect.y + rect.h / 2) as usize * width as usize + (rect.x + rect.w / 2) as usize) * 4;
+        rgba.get(pixel..pixel + 4).and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(|| "Viewport has not rendered its current size".into())
+    }
+
+    fn outputs(&mut self, report: &mut Vec<String>) -> Result<(), String> {
+        // A newer request must supersede any pending result from a broken preset.
+        let logs = self.app.log.len();
+        self.select(fixtures::BAD_SHADER);
+        self.activate(fixtures::REFERENCE)?;
+        require(!self.app.log[logs..].iter().any(|line| line.contains(fixtures::BAD_SHADER)), "superseded result reached the desktop")?;
+        require(self.center_pixel()? == fixtures::LUT_RGBA, "LUT RGB or forced alpha mismatch")?;
+
+        let avi = self.dir.join("shader-switch.avi");
+        self.app.start_avi(avi.clone())?;
+        let mut frames = vec![self.step()?];
+        self.app.save_screenshot(&self.dir.join("lut-viewport.png"), false)?;
+        let raw_path = self.dir.join("unaltered.png");
+        self.app.save_screenshot(&raw_path, true)?;
+        check_png(&raw_path, frames[0].size, &frames[0].pixels)?;
+        let (w, h, pixels) = self.app.view.capture()?;
+        check_png(&self.dir.join("lut-viewport.png"), (w, h), &pixels)?;
+
+        self.select(fixtures::PARAMETER);
+        require(self.is_active(fixtures::REFERENCE), "shader changed before first frame validation")?;
+        frames.push(self.step()?);
+        self.wait("asynchronous switch during AVI", |p| p.is_active(fixtures::PARAMETER))?;
+        frames.push(self.step()?);
+        let file = self.presets.join(fixtures::PARAMETER);
+        let original = fs::read_to_string(&file).map_err(|error| error.to_string())?;
+        write(&file, original.replace("POC_GAIN = 0.5", "POC_GAIN = 0.0"))?;
+        let log_index = self.app.log.len();
+        self.app.command(ids::RELOAD_SLANG)?;
+        frames.push(self.step()?);
+        self.wait("hot reload", |p| p.app.log.len() > log_index)?;
+        require(self.is_active(fixtures::PARAMETER) && self.center_pixel()? == [0, 0, 0, 255], "hot reload did not apply the new parameter default")?;
+        self.app.save_screenshot(&self.dir.join("reloaded-viewport.png"), false)?;
+
+        write(&file, "shaders = 1\nshader0 = missing.slang\n")?;
+        let log_index = self.app.log.len();
+        self.app.command(ids::RELOAD_SLANG)?;
+        self.wait("failed hot reload", |p| p.app.log.len() > log_index)?;
+        require(self.app.status.contains("failed") && self.is_active(fixtures::PARAMETER)
+            && self.center_pixel()? == [0, 0, 0, 255], "failed hot reload replaced the active chain")?;
+        write(&file, original)?;
+        self.app.stop_avi()?;
+        check_avi(&avi, &frames)?;
+        require(self.app.store.values.int("FilterMode", 0) == 1, "the live Slang path changed FilterMode")?;
+        report.push("Async supersession, successful and failed hot reload, Slang screenshot, raw PNG and ordered 2× AVI pixels passed.".into());
+        Ok(())
+    }
+
+    fn open_parameters(&mut self) -> Result<u32, String> {
+        self.app.command(ids::SHADER_PARAMETERS)?;
+        self.app.window_of_kind("Shader Parameters").ok_or_else(|| "Shader Parameters did not open".into())
+    }
+
+    fn move_slider(&mut self, dialog: u32, row: usize, index: i64) -> Result<(), String> {
+        let moved = self.app.window_of(dialog).and_then(|window| window.native.as_ref())
+            .is_some_and(|native| native.move_trackbar(ShaderParameterState::slider_id(row), index));
+        require(moved, "parameter TrackBar is missing")?;
+        self.tick()
+    }
+
+    fn click_parameter_button(&mut self, dialog: u32, control: u16) -> Result<(), String> {
+        let clicked = self.app.window_of(dialog).and_then(|window| window.native.as_ref())
+            .is_some_and(|native| native.click_control(control));
+        require(clicked, "parameter dialog button is missing")?;
+        self.tick()
+    }
+
+    fn parameter_pixel(&self, upper: u8, lower: u8) -> Result<(), String> {
+        let pixel = self.center_pixel()?;
+        require(pixel[0].abs_diff(upper) <= 1 && pixel[1].abs_diff(lower) <= 1 && pixel[2..] == [0, 255],
+            &format!("expected parameter channels [{upper}, {lower}, 0, 255], got {pixel:?}"))
+    }
+
+    fn reload_parameters(&mut self) -> Result<(), String> {
+        let previous = self.app.view.display().shader_generation();
+        self.app.command(ids::RELOAD_SLANG)?;
+        self.wait("parameter reload", |p| {
+            let current = p.app.view.display().shader_generation();
+            current.is_some() && current != previous
+        })
+    }
+
+    fn parameters(&mut self, report: &mut Vec<String>) -> Result<(), String> {
+        let name = fixtures::PARAMETER_REFERENCE;
+        let path = self.presets.join(name);
+        let original = fs::read(&path).map_err(|error| error.to_string())?;
+        let dir = self.dir;
+        let saved = || ConfigStore::open(dir.to_owned()).values.preset_parameters(dir, &path);
+        self.activate(name)?;
+        require(self.app.build_snapshot(false).can_edit_shader_parameters, "parameter action is disabled for active preset")?;
+        self.parameter_pixel(128, 64)?;
+
+        let id = self.open_parameters()?;
+        self.move_slider(id, 0, 4)?;
+        // The lower-case parameter is declared in an include before BLOOM.
+        self.parameter_pixel(128, 255)?;
+        self.click_parameter_button(id, dialog_ids::CANCEL)?;
+        self.parameter_pixel(128, 64)?;
+        require(saved().is_empty(), "Cancel wrote an override")?;
+
+        let id = self.open_parameters()?;
+        self.move_slider(id, 0, 3)?;
+        self.move_slider(id, 1, 4)?;
+        self.click_parameter_button(id, dialog_ids::APPLY)?;
+        let applied = ParameterValues::from([("bloom".into(), 0.75), ("BLOOM".into(), 1.0)]);
+        require(self.app.window_of(id).is_some() && saved() == applied, "Apply did not save both cases and keep the editor open")?;
+        self.move_slider(id, 1, 0)?;
+        self.parameter_pixel(0, 191)?;
+        self.click_parameter_button(id, dialog_ids::CANCEL)?;
+        self.parameter_pixel(255, 191)?;
+        self.reload_parameters()?;
+        self.parameter_pixel(255, 191)?;
+
+        let id = self.open_parameters()?;
+        self.click_parameter_button(id, ShaderParameterState::reset_id(1))?;
+        self.parameter_pixel(128, 191)?;
+        self.click_parameter_button(id, dialog_ids::OK)?;
+        let accepted = ParameterValues::from([("bloom".into(), 0.75)]);
+        require(self.app.window_of(id).is_none() && saved() == accepted, "OK did not persist only the remaining non-default value")?;
+        self.reload_parameters()?;
+        self.parameter_pixel(128, 191)?;
+
+        // Open an editor on the old chain after reload starts, then let the
+        // candidate replace it while a trial value is live.
+        let previous = self.app.view.display().shader_generation();
+        self.app.command(ids::RELOAD_SLANG)?;
+        let stale = self.open_parameters()?;
+        let slider = ShaderParameterState::slider_id(0);
+        self.app.on_dialog_value(stale, slider, DialogValue::Int(0))?;
+        self.wait("reload invalidates the old editor", |p| p.app.view.display().shader_generation() != previous)?;
+        require(self.app.window_of(stale).is_none(), "reload kept an obsolete parameter window")?;
+        self.app.on_dialog_button(stale, dialog_ids::APPLY)?;
+        self.app.close_dialog(stale, true)?;
+        self.parameter_pixel(128, 191)?;
+        require(saved() == accepted, "a stale Apply or OK changed the overrides")?;
+
+        let stale = self.open_parameters()?;
+        self.app.on_dialog_value(stale, slider, DialogValue::Int(4))?;
+        self.select(fixtures::BAD_SHADER);
+        self.select(fixtures::REFERENCE);
+        self.select(name);
+        self.reload_parameters()?;
+        self.app.on_dialog_value(stale, slider, DialogValue::Int(0))?;
+        self.app.close_dialog(stale, true)?;
+        require(self.is_active(name) && saved() == accepted, "rapid switch/reload accepted a stale edit")?;
+        self.parameter_pixel(128, 191)?;
+
+        let id = self.open_parameters()?;
+        self.click_parameter_button(id, RESET_ALL)?;
+        self.parameter_pixel(128, 64)?;
+        self.click_parameter_button(id, dialog_ids::OK)?;
+        self.reload_parameters()?;
+        self.parameter_pixel(128, 64)?;
+        require(saved().is_empty() && fs::read(&path).map_err(|error| error.to_string())? == original,
+            "reset did not remove overrides or changed the original preset")?;
+
+        let stale = self.open_parameters()?;
+        self.app.select_shader(ShaderSource::None);
+        require(self.app.window_of(stale).is_none() && !self.app.build_snapshot(false).can_edit_shader_parameters,
+            "disabling the chain kept its parameter editor or menu action")?;
+        self.activate(fixtures::REFERENCE)?;
+        require(!self.app.build_snapshot(false).can_edit_shader_parameters, "parameterless Slang preset enabled the editor")?;
+        report.push("Shader parameter preview, Cancel, Apply, OK, reference defaults, case-sensitive overrides and reload/switch races passed.".into());
+        Ok(())
+    }
+
+    fn skin(&mut self, report: &mut Vec<String>) -> Result<(), String> {
+        self.activate(fixtures::REFERENCE)?;
+        let skin_path = manager::skins_dir().join("famicom-girl/skin.json");
+        let skin_id = LoadedSkin::load(&skin_path)?.definition.id;
+        let source = self.app.store.values.shader_source();
+        self.app.store.values.set_shader_source(Some(&skin_id), &source);
+        manager::set_skin_override(&mut self.app.store.values, &skin_id, "Opacity", 0.5);
+        let log_index = self.app.log.len();
+        self.app.show_skin(&skin_path)?;
+        self.tick()?;
+        require(self.app.view.skin.is_some() && self.is_active(fixtures::REFERENCE), "skin surface lost the compiled preset")?;
+        require(self.center_pixel()? == fixtures::LUT_RGBA, "skin layer is not opaque straight RGBA")?;
+        let host = self.app.view.skin.as_ref().expect("skin installed");
+        require((host.viewport_opacity() - 0.5).abs() < 0.01, "skin did not apply viewport opacity")?;
+        require(!self.app.view.premultiplied() || (self.app.view.last_present_opacity() - 0.5).abs() < 0.01,
+            "premultiplied skin did not apply opacity in Present")?;
+        self.app.command(ids::SHOW_INPUT)?;
+        self.tick()?;
+        require(self.center_pixel()? == fixtures::LUT_RGBA, "OSD changed the game's straight RGBA")?;
+        self.app.save_screenshot(&self.dir.join("skin-viewport.png"), false)?;
+        self.app.toggle_fullscreen()?;
+        self.tick()?;
+        require(self.app.view.target_hwnd() == Some(self.app.normal.game_hwnd()), "fullscreen pointer target is still the skin HWND")?;
+        self.app.toggle_fullscreen()?;
+        self.app.command(ids::SKIN_NONE)?;
+        self.app.command(ids::SHOW_INPUT)?;
+        self.tick()?;
+        require(self.app.view.skin.is_none() && self.is_active(fixtures::REFERENCE) && self.app.log.len() == log_index,
+            "fullscreen or skin unload reloaded the same active shader")?;
+        report.push("Skin, OSD, viewport opacity, fullscreen target and surface reuse passed.".into());
+        Ok(())
+    }
+
+    fn scissor(&mut self, report: &mut Vec<String>) -> Result<(), String> {
+        self.app.resize_normal_client(Some(2))?;
+        self.tick()?;
+        let log_index = self.app.log.len();
+        self.select(fixtures::RESIZE_SCISSOR);
+        self.wait("first-frame validation failure", |p| p.app.log.len() > log_index)?;
+        require(
+            self.app.status.contains("first Slang frame") && self.is_active(fixtures::REFERENCE),
+            &format!(
+                "first-frame validation failure did not retain the previous preset (status={:?}, active_shader={:?})",
+                self.app.status, self.app.view.display().active_shader(),
+            ),
+        )?;
+        self.app.resize_normal_client(Some(1))?;
+        self.app.command(ids::RELOAD_SLANG)?;
+        self.wait("scissor fixture at 1x", |p| p.is_active(fixtures::RESIZE_SCISSOR))?;
+        let presents = self.app.view.counters.present_returns;
+        self.app.resize_normal_client(Some(2))?;
+        self.wait("2x viewport exceeding the fixture's 320px feedback target", |p| {
+            let viewport = p.app.view.layout.output_rect;
+            p.app.view.counters.present_returns > presents && viewport.w.max(viewport.h) > 320
+        })?;
+        require(
+            self.is_active(fixtures::RESIZE_SCISSOR),
+            &format!(
+                "paused resize ran the temporal shader (status={:?}, active_shader={:?})",
+                self.app.status, self.app.view.display().active_shader(),
+            ),
+        )?;
+        self.step()?;
+        let active_shader = self.app.view.display().active_shader();
+        let viewport = self.app.view.layout.output_rect;
+        require(
+            self.app.status.contains("after resize") && active_shader == ShaderSource::None,
+            &format!(
+                "resize validation failure did not fall back cleanly (status={:?}, active_shader={active_shader:?}, viewport={}x{})",
+                self.app.status, viewport.w, viewport.h,
+            ),
+        )?;
+        report.push("First-frame and post-resize scissor validation failures were caught on the live device.".into());
+        Ok(())
+    }
+
+    fn timeline(&mut self, report: &mut Vec<String>) -> Result<(), String> {
+        self.activate(fixtures::TEMPORAL)?;
+        let paused = self.app.view.capture()?;
+        for _ in 0..3 {
+            self.tick()?;
+        }
+        require(self.app.view.capture()? == paused, "paused redraw advanced the temporal chain")?;
+        let state = self.dir.join("temporal.state");
+        self.app.state(Some(state.clone()), true)?;
+        for _ in 0..13 {
+            self.step()?;
+        }
+        require(self.app.view.capture()? != paused, "single-frame steps did not change the temporal effect")?;
+        self.app.save_screenshot(&self.dir.join("temporal-advanced.png"), false)?;
+
+        let (_, epoch, count) = self.video();
+        self.app.worker.input.lock().expect("input").rewind = true;
+        self.step()?;
+        require(self.video().1 > epoch && self.video().2 < count, "entering rewind did not move back on a new video epoch")?;
+        let epoch = self.video().1;
+        self.app.worker.input.lock().expect("input").rewind = false;
+        self.step()?;
+        require(self.video().1 > epoch, "exiting rewind did not start a new video epoch")?;
+
+        let epoch = self.video().1;
+        self.app.state(Some(state), false)?;
+        self.wait("temporal after read-state", |p| p.is_active(fixtures::TEMPORAL))?;
+        require(self.video().1 > epoch, "load state did not invalidate the timeline")?;
+        require(self.app.view.capture()? == paused, "load state retained temporal feedback from later frames")?;
+        let epoch = self.video().1;
+        self.app.command(ids::SOFT_RESET)?;
+        self.wait("temporal after reset", |p| p.is_active(fixtures::TEMPORAL))?;
+        require(self.video().1 > epoch, "reset did not invalidate the timeline")?;
+        let id = self.open_parameters()?;
+        self.move_slider(id, 0, 4)?;
+        self.click_parameter_button(id, dialog_ids::OK)?;
+        let previous = self.app.view.display().shader_generation();
+        self.app.command(ids::SOFT_RESET)?;
+        self.wait("temporal rebuild with a saved parameter", |p| {
+            p.is_active(fixtures::TEMPORAL) && p.app.view.display().shader_generation() != previous
+        })?;
+        let restored = self.app.view.display().shader_parameter_editor()
+            .ok_or("temporal preset lost its parameter editor")?;
+        require(restored.values().get("POC_FEEDBACK_GAIN") == Some(&1.0),
+            "temporal chain rebuild lost its saved parameter override")?;
+        report.push("Temporal pause, single step, rewind entry/exit, load state and reset passed.".into());
+        Ok(())
+    }
+
+    fn geometry_and_nsf(&mut self, nsf: PathBuf, report: &mut Vec<String>) -> Result<(), String> {
+        self.activate(fixtures::CASE_SENSITIVE)?;
+        let [upper, lower, _, _] = self.center_pixel()?;
+        require(upper.abs_diff(64) <= 1 && lower.abs_diff(191) <= 1, "BLOOM and bloom did not stay independent")?;
+        self.app.store.values.set("OverscanCrop", true);
+        self.app.store.values.set("FlipHorizontal", true);
+        self.app.store.values.set("Rotation", 90);
+        self.activate(fixtures::SOURCE_SIZE)?;
+        // The reset vector runs ROM initialization, which clears $0FFF.
+        self.step()?;
+        self.check_input_size(NES_SIZE)?;
+        for (register, size) in [(4, (512, 480)), (0, NES_SIZE)] {
+            self.app.worker.call(move |engine| {
+                engine.app.host.system_ram_slice_mut()[0xFFF] = register;
+                Ok(())
+            })?;
+            self.step()?;
+            let actual = self.step()?.size;
+            require(
+                actual == size,
+                &format!("VT369 did not publish the expected native size ($0FFF={register}, expected={size:?}, actual={actual:?})"),
+            )?;
+            self.check_input_size(size)?;
+            self.app.save_screenshot(&self.dir.join(format!("vt369-{}.png", size.0)), false)?;
+        }
+
+        let crop = FrameCrop::from_overscan(NES_SIZE, [8, 8, 8, 9]);
+        let (x, y) = self.client_point(&crop, (42, 73), 1);
+        self.app.event(UiEvent::GameMouseDown { button: MouseBtn::Left, x, y })?;
+        let (input, _) = self.app.router.update(&self.app.store.values, [None; 4], true);
+        require(input.pointer == Some((42, 73)) && input.click, "transformed game pointer missed the requested NES pixel")?;
+        self.app.event(UiEvent::GameMouseUp { button: MouseBtn::Left, x, y })?;
+
+        self.app.open(nsf, false)?;
+        self.app.worker.pause.set_bits(pause_bits::USER);
+        self.app.worker.call(|_| Ok(()))?;
+        self.tick()?;
+        self.check_input_size(NES_SIZE)?;
+        require(self.app.view.display().overlay_mode() == OverlayMode::Nsf, "NSF screen was not composed before Slang")?;
+        self.app.worker.pause.clear_bits(pause_bits::USER);
+        self.wait("NSF spectrum", |p| {
+            p.app.worker.published.lock().expect("published frame").spectrum.iter()
+                .any(|level| *level > 0.02)
+        })?;
+        self.app.save_screenshot(&self.dir.join("nsf-transformed.png"), false)?;
+        self.app.worker.pause.set_bits(pause_bits::USER);
+        self.app.worker.call(|_| Ok(()))?;
+        for (degrees, rotation) in [(90, 1), (180, 2), (270, 3)] {
+            self.app.store.values.set("Rotation", degrees);
+            self.app.apply_video();
+            self.tick()?;
+            self.check_input_size(NES_SIZE)?;
+            let (x, y) = self.client_point(&crop, (nsf_screen::NEXT.0 + 20, nsf_screen::NEXT.1 + 10), rotation);
+            let before = self.app.media().song;
+            self.app.event(UiEvent::GameMouseDown { button: MouseBtn::Left, x, y })?;
+            self.tick()?;
+            require(self.app.media().song != before, "NSF Next hit area missed after crop, flip and rotation")?;
+        }
+        report.push("Native VT369 size round-trip, Slang OriginalSize, rotated pointer and NSF transport passed.".into());
+        Ok(())
+    }
+
+    fn check_input_size(&self, size: (u32, u32)) -> Result<(), String> {
+        let crop = FrameCrop::from_overscan(size, [8, 8, 8, 9]);
+        let (w, h) = if self.app.view.layout.rotation & 1 != 0 {
+            (crop.height, crop.width)
+        } else {
+            (crop.width, crop.height)
+        };
+        let pixel = self.center_pixel()?;
+        let channel = |size| (size as f32 * 255.0 / 1024.0).round() as u8;
+        require(pixel[0].abs_diff(channel(w)) <= 1 && pixel[1].abs_diff(channel(h)) <= 1 && pixel[3] == 255,
+            &format!("Slang OriginalSize was wrong for {w}×{h}: {pixel:?}"))
+    }
+
+    fn client_point(&self, crop: &FrameCrop, (x, y): (i32, i32), rotation: u32) -> (i32, i32) {
+        let u = 1.0 - (f64::from(x) + 0.5 - f64::from(crop.x)) / f64::from(crop.width);
+        let v = (f64::from(y) + 0.5 - f64::from(crop.y)) / f64::from(crop.height);
+        let (u, v) = match rotation {
+            1 => (1.0 - v, u),
+            2 => (1.0 - u, 1.0 - v),
+            3 => (v, 1.0 - u),
+            _ => (u, v),
+        };
+        let rect = self.app.view.layout.output_rect;
+        (rect.x + (u * f64::from(rect.w)) as i32, rect.y + (v * f64::from(rect.h)) as i32)
+    }
+}
+
+fn require(ok: bool, message: &str) -> Result<(), String> {
+    if ok { Ok(()) } else { Err(message.to_owned()) }
+}
+
+fn write(path: &Path, bytes: impl AsRef<[u8]>) -> Result<(), String> {
+    fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn check_png(path: &Path, size: (u32, u32), rgba: &[u8]) -> Result<(), String> {
+    let file = fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut reader = png::Decoder::new(file).read_info().map_err(|error| error.to_string())?;
+    let mut bytes = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut bytes).map_err(|error| error.to_string())?;
+    require((info.width, info.height) == size && &bytes[..info.buffer_size()] == rgba,
+        &format!("PNG {} does not match the intended pixels", path.display()))
+}
+
+fn check_avi(path: &Path, frames: &[RgbaFrame]) -> Result<(), String> {
+    let audit = strict_verify_avi_riff(path)?;
+    require((audit.width, audit.height) == (512, 480)
+        && audit.decoded_chunk_count as usize == frames.len(), "AVI size or recorded frame count changed")?;
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    let mut gpu = OffscreenGpu::new()?;
+    let frame_bytes = (audit.width * audit.height * 3) as usize;
+    let row_bytes = (audit.width * 4) as usize;
+    for (index, frame) in frames.iter().enumerate() {
+        let (expected, _) = gpu.apply_filter_once(&frame.pixels, FilterMode::Scale2x)?;
+        let frame_start = 224 + index * (8 + frame_bytes) + 8;
+        let payload = &bytes[frame_start..frame_start + frame_bytes];
+        let actual = expected.chunks_exact(row_bytes).rev().flat_map(|row| {
+            row.chunks_exact(4).flat_map(|pixel| [pixel[2], pixel[1], pixel[0]])
+        });
+        require(payload.iter().copied().eq(actual), &format!("2× AVI frame {} differs from raw Scale2x", index + 1))?;
+    }
+    Ok(())
+}

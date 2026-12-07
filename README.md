@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README_CN.md)
 
-**YukiNES** is a high-accuracy Nintendo Entertainment System / Famicom (NES / FC) emulator written in **pure Rust**, built for both hardware fidelity and everyday usability. It ships as a **native Windows desktop application (`yukines-desktop`)** powered by **wgpu + SDL3 + native Win32** (zero `.NET` or external third-party DLL runtime dependencies) and as a **standalone single-file Libretro core** for RetroArch — the **first NES Libretro core to support V.R. Technology VT (OneBus) ROMs**.
+**YukiNES** is a high-accuracy Nintendo Entertainment System / Famicom (NES / FC) emulator written in **pure Rust**, built for both hardware fidelity and everyday usability. It ships as a **native Windows desktop application (`yukines-desktop`)** powered by **wgpu + SDL3 + native Win32**, with SDL3 statically linked, and as a **standalone single-file Libretro core** for RetroArch — the **first NES Libretro core to support V.R. Technology VT (OneBus) ROMs**.
 
 Passing AccuracyCoin (141/141), `nestest`, and the full blargg CPU/PPU/APU suites, YukiNES covers **600 iNES / NES 2.0 cartridge mappers** (plus FDS), **all 213 UNIF boards**, and full **V.R. Technology VT01–VT369 (OneBus) SoC** hardware (including native `512×480` HiRes dynamic resolution) while delivering smooth, low-latency gameplay.
 
@@ -40,9 +40,10 @@ Passing AccuracyCoin (141/141), `nestest`, and the full blargg CPU/PPU/APU suite
 - **Enhanced VT Graphics & Native `512×480` HiRes**: Implements all four hardware palettes (VT01 red/cyan STN, VT03 4096-color Y/C with selectable styles, VT32 12-bit RGB444 with optional blueish-cast removal, VT369 15-bit RGB555), 4bpp / 256-color modes, 3-bit EVA, 16px wide sprites, and native `512×480` VT369 HiRes rendering with seamless `256×240 ⇄ 512×480` dynamic resolution across the wgpu desktop renderer, overscan/screenshots, auto-splitting AVI recorder, and Libretro (`SET_GEOMETRY`).
 - **VT Audio, ALU & Sound CPU**: Includes OneBus dual APU & Raw PCM (VT02–VT09), VT32 delayed opcode decryption, dual-channel PCM/IMA-ADPCM & hardware multiply/divide ALU, and VT369 3× CPU / half-speed PPU-APU clock modes plus a dedicated **VT369 Sound CPU** (LLE with 9 custom opcodes, timer IRQ, hardware MAC & packet ADPCM, plus optional 3/4-channel firmware HLE) and deterministic v14 save states.
 
-### Video, WGSL Shaders & Desktop Skins
+### Video, Shaders & Desktop Skins
 - **wgpu Hardware Rendering (DirectX 12 / OpenGL)**: Separate pure-DX12 (`yukines-desktop-dx.exe`) and pure-OpenGL/WGL (`yukines-desktop-gl.exe`) Windows builds with low DX12 memory footprint, 1×–6× integer scaling, resizable window, fullscreen (`Alt+Enter`), selectable aspect ratios (`1:1` / `8:7` / `5:4` / `11:8`), 0°/90°/180°/270° rotation & horizontal flip, independent per-edge overscan cropping, pixel-coverage sharp scaling or bilinear smoothing, VSync, background/sprite layer toggles, unlimited sprites toggle, and PPU overclock scanlines.
 - **GPU Pixel Filters & External WGSL Shaders**: Built-in **Scale2x**, **hq2x**, and **exact IEEE-754 `f64` xBRZ** (hybrid CPU classification + GPU integer 2× blend — runs on **any** wgpu-capable GPU without requiring `fp64` shader extensions) plus a custom **CRT** scanline/mask effect. Drop custom single-pass `*.display.wgsl` shaders into `Shaders/` (supports `#include` up to 8 levels with non-destructive fallback).
+- **RetroArch Slang Preset** support is built into both DX12 and OpenGL builds. Multi-pass `.slangp` presets load in the background and support nested `#reference`, external LUTs, frame history and pass feedback. The native `Shader Parameters` window is generated from the active preset.
 - **Palette System**: Built-in presets (Default, Sony CXA2025AS, Firebrandx Nostalgia / YUV, Monochrome, Green), external `.pal` import/export, and an interactive 64-color palette editor with live preview.
 - **Transparent Desktop Skins**: Borderless transparent desktop/TV-frame skins (bundled with `famicom-girl` and `snow-girl`) featuring cross-process click-through on transparent holes, GPU-scaled texture sampling, free dragging, 35%–150% scale presets, independent skin/viewport opacity (100% / 80% / 50% / 30%), per-skin settings & fixed PAR support, fullscreen round-trip, and custom JSON v1 skin packs.
 
@@ -81,6 +82,8 @@ Passing AccuracyCoin (141/141), `nestest`, and the full blargg CPU/PPU/APU suite
 ## Usage
 
 ### Windows Desktop (`yukines-desktop-dx.exe` / `yukines-desktop-gl.exe`)
+
+Both desktop builds require the standard **Microsoft Visual C++ 2015–2022 Redistributable (x64)**, which provides `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`, and `MSVCP140.dll`.
 
 Launch `yukines-desktop-dx.exe` (DirectX 12) or `yukines-desktop-gl.exe` (OpenGL) and open a game via `File > Open ROM...`, or pass a ROM path on the command line:
 
@@ -130,6 +133,12 @@ YukiNES does not bundle any copyrighted BIOS files. To use the following hardwar
 #### Desktop Skins
 
 Open the `Skin` menu to switch between bundled skins (`famicom-girl`, `snow-girl`) or load a custom skin via `Custom...`. While using a skin, click the monitor's power button or right-click any draggable area of the skin to open the menu, and press `Alt + Enter` to temporarily enter fullscreen.
+
+#### RetroArch Shader Presets
+
+Extract a Slang shader pack under the application folder, keeping its directory structure intact, and choose a `.slangp` via `Options > Shader > Load RetroArch Preset (.slangp)...`. Presets inside the application folder use relative paths, so their recent entries and parameter overrides travel with the portable folder. `Shader Parameters...` previews changes and saves only values that differ from the resolved preset defaults in `config.json`.
+
+If an older driver or an individual preset cannot run the Slang chain, YukiNES automatically keeps the last working shader or falls back to the built-in display. Prefer DX12 for complex multi-pass presets such as `crt-royale`.
 
 ---
 

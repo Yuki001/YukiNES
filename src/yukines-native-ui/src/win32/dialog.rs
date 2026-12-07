@@ -28,7 +28,8 @@ use std::sync::mpsc::Sender;
 use std::sync::Once;
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateFontIndirectW, CreateFontW, DeleteObject, GetSysColorBrush, COLOR_BTNFACE, HFONT,
+    CreateFontIndirectW, CreateFontW, DeleteObject, GetMonitorInfoW, GetSysColorBrush,
+    MonitorFromWindow, COLOR_BTNFACE, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
@@ -36,14 +37,14 @@ use windows_sys::Win32::UI::Controls::{
     TCIF_TEXT, TCITEMW, TCM_ADJUSTRECT, TCM_GETCURSEL, TCM_INSERTITEMW, TCM_SETCURSEL,
     TCN_SELCHANGE, WC_TABCONTROLW,
 };
-use windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
+use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, SystemParametersInfoForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetFocus, SetActiveWindow, SetFocus,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetParent, GetWindowLongPtrW,
     GetWindowRect, IsWindowVisible, LoadCursorW, MoveWindow, RegisterClassExW, SendMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow, SystemParametersInfoW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
     BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_GROUPBOX, BS_PUSHBUTTON, CBS_DROPDOWNLIST,
     CREATESTRUCTW, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, ES_WANTRETURN,
     GWL_EXSTYLE, GWLP_USERDATA, IDC_ARROW, IDCANCEL, IDOK, LBS_NOTIFY, NONCLIENTMETRICSW,
@@ -155,6 +156,15 @@ pub fn dialog_client_size(spec: &DialogSpec, dpi: u32) -> (i32, i32) {
         .min(max_h)
         .max(200);
     (client_w, client_h)
+}
+
+fn monitor_work_rect(hwnd: isize) -> Option<RECT> {
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd_from_isize(hwnd), MONITOR_DEFAULTTONEAREST);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        (GetMonitorInfoW(monitor, &mut info) != 0).then_some(info.rcWork)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,7 +290,7 @@ impl PseudoModalDialog {
         let dpi = options.forced_dpi.unwrap_or_else(|| window_dpi(primary_owner)).max(72);
         let margin = scale_dip(10, dpi);
         let footer_h = scale_dip(34, dpi);
-        let (client_w, client_h) = dialog_client_size(spec, dpi);
+        let (mut client_w, mut client_h) = dialog_client_size(spec, dpi);
         let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
         let ex_style = WS_EX_CONTROLPARENT;
 
@@ -293,11 +303,24 @@ impl PseudoModalDialog {
         unsafe {
             AdjustWindowRectExForDpi(&mut win_rect, style, 0, ex_style, dpi);
         }
-        let win_w = win_rect.right - win_rect.left;
-        let win_h = win_rect.bottom - win_rect.top;
+        let mut win_w = win_rect.right - win_rect.left;
+        let mut win_h = win_rect.bottom - win_rect.top;
+        let work = (spec.height_dip <= 0).then(|| monitor_work_rect(primary_owner)).flatten();
+        if let Some(area) = &work {
+            let fitted_w = win_w.min(area.right - area.left);
+            let fitted_h = win_h.min(area.bottom - area.top);
+            client_w -= win_w - fitted_w;
+            client_h -= win_h - fitted_h;
+            win_w = fitted_w;
+            win_h = fitted_h;
+        }
         let (ox, oy, ow, oh) = window_rect_screen(primary_owner).unwrap_or((100, 100, 800, 600));
-        let x = ox + (ow - win_w) / 2;
-        let y = oy + (oh - win_h) / 2;
+        let mut x = ox + (ow - win_w) / 2;
+        let mut y = oy + (oh - win_h) / 2;
+        if let Some(area) = &work {
+            x = x.clamp(area.left, area.right - win_w);
+            y = y.clamp(area.top, area.bottom - win_h);
+        }
 
         let prev_focus = unsafe { GetFocus() };
         let mut disabled_owners = Vec::new();
@@ -624,6 +647,19 @@ impl PseudoModalDialog {
         self.dpi
     }
 
+    pub fn fits_monitor_work_area(&self) -> bool {
+        let Some(area) = monitor_work_rect(self.hwnd()) else { return false };
+        window_rect_screen(self.hwnd()).is_some_and(|(x, y, w, h)| {
+            x >= area.left && y >= area.top && x + w <= area.right && y + h <= area.bottom
+        })
+    }
+
+    pub fn page_has_scrollbar(&self, index: usize) -> bool {
+        self.page_hwnds.get(index).is_some_and(|&pane| {
+            crate::win32::controls::scroll_pane_scrollbar_present(pane)
+        })
+    }
+
     pub fn spec(&self) -> &DialogSpec {
         &self.spec
     }
@@ -709,6 +745,20 @@ impl PseudoModalDialog {
 
     pub fn control_hwnd(&self, id: u16) -> Option<isize> {
         self.entry(id).map(|c| c.hwnd as isize)
+    }
+
+    /// Sets a native slider and routes the same notification as a thumb drag.
+    pub fn move_trackbar(&self, id: u16, position: i64) -> bool {
+        let Some(entry) = self.entry(id).filter(|entry| {
+            entry.tag == ControlTag::TrackBar && !entry.hwnd.is_null()
+        }) else {
+            return false;
+        };
+        unsafe {
+            SendMessageW(entry.hwnd, TBM_SETPOS, 1, position as isize);
+            SendMessageW(entry.pane, WM_HSCROLL, 5, entry.hwnd as LPARAM);
+        }
+        true
     }
 
     /// Returns the binding listening for a gamepad in this thread's focused control.
@@ -1309,19 +1359,19 @@ fn create_mono_font(dpi: u32) -> HFONT {
     }
 }
 
-fn create_message_font_for_dpi(dpi: u32) -> HFONT {
+pub(super) fn create_message_font_for_dpi(dpi: u32) -> HFONT {
     unsafe {
         let mut ncm: NONCLIENTMETRICSW = std::mem::zeroed();
         ncm.cbSize = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
-        if SystemParametersInfoW(
+        if SystemParametersInfoForDpi(
             SPI_GETNONCLIENTMETRICS,
             ncm.cbSize,
             (&mut ncm as *mut NONCLIENTMETRICSW).cast(),
             0,
+            dpi,
         ) != 0
         {
             let mut lf = ncm.lfMessageFont;
-            lf.lfHeight = ((lf.lfHeight as f64) * (dpi as f64 / 96.0)).round() as i32;
             if lf.lfHeight == 0 {
                 lf.lfHeight = -scale_dip(12, dpi);
             }
@@ -1628,8 +1678,8 @@ fn create_control(
             }
             (hwnd, up, ControlTag::Spin)
         }
-        DialogControlKind::TrackBar { value, min, max } => {
-            let readout_w = scale_dip(40, dpi);
+        DialogControlKind::TrackBar { value, min, max, show_readout } => {
+            let readout_w = if *show_readout { scale_dip(40, dpi) } else { 0 };
             let bar_rect = RECT {
                 left: rect.left,
                 top: rect.top,
@@ -1657,6 +1707,9 @@ fn create_control(
                         ((*max - *min).max(1) / 10).max(1) as isize,
                     );
                 }
+            }
+            if !show_readout {
+                return (bar, null_mut(), ControlTag::TrackBar);
             }
             let readout = create_stock(
                 "STATIC",
@@ -1979,10 +2032,15 @@ fn control_kind_tag(kind: &DialogControlKind) -> &'static str {
 
 /// Headless `Measure -> Arrange` for a whole dialog spec at a simulated DPI.
 pub fn measure_spec(spec: &DialogSpec, dpi: u32) -> Vec<MeasuredTab> {
+    measure_spec_in_client(spec, dpi, dialog_client_size(spec, dpi))
+}
+
+/// Measures a spec with a supplied client size, independent of screen metrics.
+pub fn measure_spec_in_client(spec: &DialogSpec, dpi: u32, client: (i32, i32)) -> Vec<MeasuredTab> {
     let dpi = dpi.max(72);
     let margin = scale_dip(10, dpi);
     let footer_h = scale_dip(34, dpi);
-    let (client_w, client_h) = dialog_client_size(spec, dpi);
+    let (client_w, client_h) = client;
     let show_tabs = spec.tabs.len() > 1 || spec.tabs.first().is_some_and(|t| !t.title.is_empty());
     let (page_w, page_h) = if show_tabs {
         let tab_w = (client_w - margin * 2).max(200);

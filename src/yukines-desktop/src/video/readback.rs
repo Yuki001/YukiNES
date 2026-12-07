@@ -688,80 +688,79 @@ impl FrameGpu {
     }
 
     fn readback_texture_rgba(&self, tex: &wgpu::Texture, w: u32, h: u32) -> Result<Vec<u8>, String> {
-        let stride = padded_row_bytes(w);
-        let byte_size = u64::from(stride) * u64::from(h);
-        let max_buf = self.device.limits().max_buffer_size;
-        if byte_size > max_buf {
-            return Err(format!(
-                "Readback target {w}x{h} ({byte_size} bytes) exceeds GPU max_buffer_size ({max_buf} bytes)"
-            ));
-        }
-        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("m1_sync_readback"),
-            size: byte_size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("m1_sync_copy"),
-            });
-        enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buf,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(stride),
-                    rows_per_image: Some(h),
-                },
-            },
-            wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.queue.submit(Some(enc.finish()));
-        let ready = Arc::new(Mutex::new(None));
-        let ready_c = Arc::clone(&ready);
-        buf.slice(..).map_async(wgpu::MapMode::Read, move |res| {
-            if let Ok(mut g) = ready_c.lock() {
-                *g = Some(res);
-            }
-        });
-        let _ = self.device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: None,
-        });
-        let map_res = ready
-            .lock()
-            .ok()
-            .and_then(|mut g| g.take())
-            .ok_or_else(|| "sync readback missing callback".to_string())?;
-        map_res.map_err(|e| format!("sync map_async error: {e:?}"))?;
-
-        let view = buf
-            .slice(..)
-            .get_mapped_range()
-            .map_err(|e| format!("sync get_mapped_range: {e:?}"))?;
-        let row_bytes = (w * 4) as usize;
-        let mut out = Vec::with_capacity(row_bytes * (h as usize));
-        for y in 0..h as usize {
-            let start = y * (stride as usize);
-            out.extend_from_slice(&view[start..start + row_bytes]);
-        }
-        drop(view);
-        buf.unmap();
-        Ok(out)
+        read_rgba8(&self.device, &self.queue, tex, w, h, None)
     }
+}
 
+pub(crate) fn read_rgba8(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    tex: &wgpu::Texture,
+    w: u32,
+    h: u32,
+    timeout: Option<std::time::Duration>,
+) -> Result<Vec<u8>, String> {
+    let stride = padded_row_bytes(w);
+    let byte_size = u64::from(stride) * u64::from(h);
+    let max_buf = device.limits().max_buffer_size;
+    if byte_size > max_buf {
+        return Err(format!(
+            "Readback target {w}x{h} ({byte_size} bytes) exceeds GPU max_buffer_size ({max_buf} bytes)"
+        ));
+    }
+    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("m1_sync_readback"),
+        size: byte_size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("m1_sync_copy"),
+    });
+    enc.copy_texture_to_buffer(
+        tex.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(stride),
+                rows_per_image: Some(h),
+            },
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit(Some(enc.finish()));
+    let (ready_tx, ready_rx) = mpsc::channel();
+    buf.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+        let _ = ready_tx.send(result);
+    });
+    device.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout,
+    })
+    .map_err(|e| format!("sync readback poll: {e}"))?;
+    ready_rx.try_recv()
+        .map_err(|e| format!("sync readback missing callback: {e}"))?
+        .map_err(|e| format!("sync map_async error: {e:?}"))?;
+
+    let view = buf.slice(..).get_mapped_range()
+        .map_err(|e| format!("sync get_mapped_range: {e:?}"))?;
+    let row_bytes = (w * 4) as usize;
+    let mut out = Vec::with_capacity(row_bytes * (h as usize));
+    for y in 0..h as usize {
+        let start = y * (stride as usize);
+        out.extend_from_slice(&view[start..start + row_bytes]);
+    }
+    drop(view);
+    buf.unmap();
+    Ok(out)
+}
+
+impl FrameGpu {
     pub fn apply_filter_once(
         &mut self,
         rgba_256x240: &[u8],
@@ -1456,6 +1455,10 @@ impl FrameGpu {
 
     pub(super) fn src_view(&self) -> wgpu::TextureView {
         self.src_view.clone()
+    }
+
+    pub(super) fn src_texture(&self) -> &wgpu::Texture {
+        &self.src_tex
     }
 
     pub(super) fn filtered_view(&self) -> wgpu::TextureView {

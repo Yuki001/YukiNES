@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CheckMenuItem, CreateMenu, CreatePopupMenu, DeleteMenu, DestroyMenu, DrawMenuBar,
-    EnableMenuItem, GetMenuItemCount, GetMenuItemRect, GetMenuStringW, ModifyMenuW, PostMessageW,
+    EnableMenuItem, GetMenuItemCount, GetMenuItemRect, GetMenuState, GetMenuStringW, ModifyMenuW, PostMessageW,
     SetForegroundWindow, SetMenu, TrackPopupMenuEx, HMENU, MF_BYCOMMAND, MF_BYPOSITION, MF_CHECKED,
     MF_DISABLED, MF_ENABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
     TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
@@ -57,6 +57,12 @@ impl MenuHandle {
             .lock()
             .ok()
             .and_then(|registry| registry.owner_of(id))
+    }
+
+    pub fn item_enabled(&self, id: u16) -> Option<bool> {
+        let menu = self.owner_of(id)?;
+        let flags = unsafe { GetMenuState(menu, u32::from(id), MF_BYCOMMAND) };
+        (flags != u32::MAX).then_some(flags & (MF_DISABLED | MF_GRAYED) == 0)
     }
 
     /// Updates an action item (no check mark) by command id.

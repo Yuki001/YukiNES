@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-**YukiNES** 是一款使用 **纯 Rust** 打造、注重硬件还原度与日常体验的 FC / NES（红白机）模拟器，提供基于 **wgpu + SDL3 + 原生 Win32** 的 **Windows 原生桌面端（`yukines-desktop`）**（无需 `.NET` 运行时或第三方外置 DLL）以及面向 RetroArch 的 **独立单文件 Libretro 核心**（**首个支持 V.R. Technology VT / OneBus ROM 的 NES Libretro 核心**）。
+**YukiNES** 是一款使用 **纯 Rust** 打造、注重硬件还原度与日常体验的 FC / NES（红白机）模拟器，提供基于 **wgpu + SDL3 + 原生 Win32** 的 **Windows 原生桌面端（`yukines-desktop`）**（静态链接 SDL3）以及面向 RetroArch 的 **独立单文件 Libretro 核心**（**首个支持 V.R. Technology VT / OneBus ROM 的 NES Libretro 核心**）。
 
 YukiNES 通过了 AccuracyCoin（141/141）、`nestest` 及全套 blargg CPU/PPU/APU 精度测试，现已完整覆盖 **600 个 iNES / NES 2.0 卡带 Mapper**（另含 FDS）、**全部 213 个 UNIF 板卡** 以及完整的 **V.R. Technology VT01–VT369（OneBus）整机硬件**（含原生 `512×480` HiRes 动态分辨率），在保证高精度的同时提供流畅低延迟的游玩体验。
 
@@ -40,9 +40,10 @@ YukiNES 通过了 AccuracyCoin（141/141）、`nestest` 及全套 blargg CPU/PPU
 - **增强型 VT 图形与原生 `512×480` HiRes**：内置全部四套硬件调色板（VT01 红青 STN、VT03 4096 色可选风格、VT32 12-bit RGB444 含去偏蓝开关、VT369 15-bit RGB555），支持 4bpp / 256 色模式、3-bit EVA、16 像素宽精灵与 VT369 原生 `512×480` HiRes 渲染；`256×240 ⇄ 512×480` 动态分辨率全链路贯通桌面 wgpu 渲染、过扫描裁剪/截图、自动分卷 AVI 录像与 Libretro（`SET_GEOMETRY`）。
 - **VT 音频、硬件 ALU 与独立声音副 CPU**：支持 OneBus 双 APU 与 Raw PCM（VT02–VT09）、VT32 延迟指令解密、双声道 PCM/IMA-ADPCM 与硬件乘除 ALU，以及 VT369 3× CPU / 半速 PPU-APU 时钟组合、独立 **VT369 Sound CPU**（LLE 含 9 条自定义指令、Timer IRQ、硬件乘加与数据包 ADPCM，及可选 3/4 通道固件 HLE）与确定性 v14 即时存档。
 
-### 视频、WGSL 着色器与透明桌面皮肤
+### 视频、着色器与透明桌面皮肤
 - **wgpu 硬件渲染（DirectX 12 / OpenGL）**：原生 Windows 硬件加速渲染，分别提供纯 DX12（`yukines-desktop-dx.exe`）与纯 OpenGL/WGL（`yukines-desktop-gl.exe`）独立构建（含 DX12 低显存/内存调优），支持 1×–6× 整数缩放、窗口自适应与全屏（`Alt+Enter`），支持 1:1 / 8:7 / 5:4 / 11:8 宽高比、0°/90°/180°/270° 旋转与水平翻转、四边独立过扫描裁剪、像素覆盖率锐利缩放或双线性平滑、VSync、背景/精灵图层开关、无限精灵开关与 PPU 超频扫描线。
 - **GPU 像素滤镜与外置 WGSL 着色器**：内置 **Scale2x**、**hq2x** 与 **精确 IEEE-754 `f64` xBRZ**（CPU 精确分类 + GPU 整数 2× 混合——可在**任意**支持 wgpu 的显卡上运行，不再受 `fp64` 显卡扩展限制），以及原创 **CRT** 扫描线/RGB 掩模效果；支持向 `Shaders/` 目录添加自定义单 pass `*.display.wgsl` 屏幕着色器（支持 8 层 `#include` 与无损回退）。
+- **RetroArch Slang 预设**在 DX12 与 OpenGL 两个版本中均默认支持，可后台异步加载多 pass `.slangp`，支持嵌套 `#reference`、外部 LUT、历史帧和 pass 反馈，并按当前预设生成原生 `Shader Parameters` 窗口。
 - **调色板系统**：内置 Default、Sony CXA2025AS、Firebrandx Nostalgia / YUV、单色/绿屏等预设，支持导入导出外部 `.pal` 文件及内置 64 色调色板实时编辑与预览。
 - **透明桌面皮肤**：支持无边框透明电视/角色皮肤（内置 `famicom-girl` 与 `snow-girl`），透明空洞支持跨进程点击穿透，GPU 缩放纹理采样，可自由拖动、35%–150% 缩放预设、独立调节皮肤与视口透明度（100% / 80% / 50% / 30%）、每皮肤独立配置与固定 PAR 锁定、全屏无损往返，并支持按 JSON v1 规范制作自定义皮肤。
 
@@ -81,6 +82,8 @@ YukiNES 通过了 AccuracyCoin（141/141）、`nestest` 及全套 blargg CPU/PPU
 ## 使用说明
 
 ### Windows 桌面端（`yukines-desktop-dx.exe` / `yukines-desktop-gl.exe`）
+
+两个桌面版本均需标准 **Microsoft Visual C++ 2015–2022 Redistributable（x64）**，包含 `VCRUNTIME140.dll`、`VCRUNTIME140_1.dll` 和 `MSVCP140.dll`。
 
 直接运行 `yukines-desktop-dx.exe`（DirectX 12）或 `yukines-desktop-gl.exe`（OpenGL），通过 `File > Open ROM...` 打开游戏，或直接传入 ROM 路径：
 
@@ -130,6 +133,12 @@ YukiNES 不附带任何受版权保护的 BIOS 文件。如需使用以下扩展
 #### 桌面皮肤
 
 点击顶部菜单 `Skin` 即可切换内置皮肤（`famicom-girl` / `snow-girl`）或通过 `Custom...` 加载自定义皮肤。在皮肤模式下，点击显示器上的电源按钮或在皮肤区域右键可打开完整菜单，按 `Alt + Enter` 可临时切换全屏。
+
+#### RetroArch 着色器预设
+
+将 Slang 着色器包解压到程序目录下并保留原目录结构，通过 `Options > Shader > Load RetroArch Preset (.slangp)...` 选择预设。程序目录内的预设使用相对路径，最近记录和参数覆盖可随便携目录迁移。`Shader Parameters...` 支持预览，`config.json` 仅保存与解析后预设默认值不同的参数。
+
+老旧驱动或个别预设无法运行 Slang 滤镜链时，YukiNES 会自动保留上一次可用的着色器，或回退到内置显示。`crt-royale` 等复杂多 pass 预设优先使用 DX12。
 
 ---
 

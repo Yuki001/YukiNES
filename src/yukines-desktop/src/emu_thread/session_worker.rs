@@ -36,6 +36,10 @@ pub struct FrameInterval {
 
 pub struct Published {
     pub revision: u64,
+    pub video_epoch: u64,
+    pub video_sequence: u64,
+    pub video_count: usize,
+    pub video_direction: i32,
     pub frame: RgbaFrame,
     pub media: MediaStatus,
     pub spectrum: [f32; yukines_desktop::nsf_screen::SPECTRUM_BAR_COUNT],
@@ -46,12 +50,21 @@ impl Default for Published {
     fn default() -> Self {
         Self {
             revision: 0,
+            video_epoch: 0,
+            video_sequence: 0,
+            video_count: 0,
+            video_direction: 1,
             frame: RgbaFrame::default(),
             media: MediaStatus::default(),
             spectrum: [0.0; yukines_desktop::nsf_screen::SPECTRUM_BAR_COUNT],
             error: None,
         }
     }
+}
+
+enum VideoUpdate {
+    Discontinuity,
+    Advance(i32),
 }
 
 enum Command {
@@ -230,7 +243,7 @@ impl Engine {
         self.input_epoch = 0;
         self.app.host.rewind_clear();
         self.battery_deadline = Instant::now() + Duration::from_secs(30);
-        self.publish_current();
+        self.publish_current(VideoUpdate::Discontinuity);
         if let Err(error) = self.clear_audio() {
             self.report_error(error);
         }
@@ -280,7 +293,7 @@ impl Engine {
         }
     }
 
-    fn publish_current(&self) -> RgbaFrame {
+    fn publish_current(&self, update: VideoUpdate) -> RgbaFrame {
         let current = self
             .app
             .host
@@ -289,6 +302,17 @@ impl Engine {
             .unwrap_or_default();
         if let Ok(mut frame) = self.published.lock() {
             frame.revision += 1;
+            match update {
+                VideoUpdate::Discontinuity => {
+                    frame.video_epoch += 1;
+                    frame.video_direction = 0;
+                }
+                VideoUpdate::Advance(direction) => {
+                    frame.video_sequence += 1;
+                    frame.video_direction = direction;
+                }
+            }
+            frame.video_count = self.app.host.frame_count() as usize;
             frame.frame = current.clone();
             frame.spectrum = self.audio.spectrum;
             frame.media = self.app.media.clone();
@@ -313,7 +337,7 @@ impl Engine {
         if input.rewind {
             if host.rewind_step().map_err(|e| e.to_string())? {
                 self.app.refresh();
-                self.publish_current();
+                self.publish_current(VideoUpdate::Advance(-1));
             }
             return Ok(());
         }
@@ -354,7 +378,7 @@ impl Engine {
         if self.app.media.fds.is_some() {
             self.app.media.fds = self.app.host.fds_status();
         }
-        let current = self.publish_current();
+        let current = self.publish_current(VideoUpdate::Advance(1));
         self.stats.published += 1;
         let mut queue = self.queue.inner.lock().expect("record queue poisoned");
         if queue.recording {
@@ -391,6 +415,9 @@ impl Engine {
                 self.app.host.is_loaded() && (!self.pause.is_paused() || self.frame_advance);
             let unlimited = input.fast && self.fast_speed == 0;
             waiter.set_active(active && !unlimited);
+            if was_fast_or_rewind.1 != input.rewind {
+                self.publish_current(VideoUpdate::Discontinuity);
+            }
             if was_active != active || was_fast_or_rewind != (input.fast, input.rewind) {
                 if let Err(error) = self.clear_audio() {
                     self.report_error(error);

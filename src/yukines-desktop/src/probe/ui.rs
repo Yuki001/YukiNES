@@ -16,15 +16,18 @@ use yukines_desktop::ui::header_dialog::{self, HeaderState};
 use yukines_desktop::ui::input_dialog::{self, InputState, PAD_BUTTONS};
 use yukines_desktop::ui::layout_check::{validate_footer, validate_spec};
 use yukines_desktop::ui::log_dialog::{log_ids, nsf_ids, LogState, NsfState};
+use yukines_desktop::ui::menus::{self, ids as menu_ids, MenuSnapshot};
 use yukines_desktop::ui::palette_dialog::{self, render_probe_frame, PaletteState};
 use yukines_desktop::ui::preview::{self, synthetic_ines};
 use yukines_desktop::ui::settings::{self, SettingsState};
+use yukines_desktop::ui::shader_parameters::ShaderParameterState;
 use yukines_desktop::ui::stereo_dialog::{self, StereoState, CHANNEL_BASE, CHANNEL_NAMES};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use yukines_bridge::tools::{palette_preset, Cheat, GameGenie, ProActionRocky};
 use yukines_desktop::native_ui::sdl_input::GamepadState;
 use yukines_desktop::native_ui::win32::dialog::{DialogOptions, PseudoModalDialog};
+use yukines_desktop::native_ui::win32::menu::MenuBarHost;
 use yukines_desktop::native_ui::win32::{
     activate_window, bring_to_front, capture_dialog_dwm_rgba, capture_dialog_gdi_rgba,
     client_rect_screen, create_probe_host_window, destroy_window, focus_hwnd, is_descendant,
@@ -102,6 +105,88 @@ pub fn run_ui_probe(out_dir: &Path) -> Result<(), String> {
             report.failures,
             out_dir.join("ui_report.txt").display()
         ))
+    }
+}
+
+fn shader_parameter_checks(report: &mut Report, host: isize, out_dir: &Path) {
+    report.section("Shader Parameters: native menus and long-list scrolling");
+    for enabled in [false, true] {
+        let snapshot = MenuSnapshot {
+            can_edit_shader_parameters: enabled,
+            ..MenuSnapshot::default()
+        };
+        for skin in [false, true] {
+            let name = format!("shaderparams.menu.skin={skin}.enabled={enabled}");
+            match MenuBarHost::build(&menus::build_menu(&snapshot, skin)) {
+                Ok(menu) => {
+                    let handle = menu.handle();
+                    let owner = handle.owner_of_item(menu_ids::SHADER_PARAMETERS);
+                    report.check(&name,
+                        owner.and_then(|popup| handle.popup_id(popup)) == Some(menu_ids::SHADER)
+                            && handle.item_enabled(menu_ids::SHADER_PARAMETERS) == Some(enabled),
+                        "Options > Shader does not expose the expected native command state",
+                    );
+                }
+                Err(error) => report.check(&name, false, error),
+            }
+        }
+    }
+
+    const ROWS: usize = 156;
+    let editor = preview::shader_parameter_demo(ROWS);
+    let spec = editor.spec();
+    let last = ShaderParameterState::slider_id(ROWS - 1);
+    for dpi in [96, 192] {
+        let name = format!("shaderparams@{dpi}");
+        let (tx, _rx) = mpsc::channel();
+        let dialog = match PseudoModalDialog::open_with_options(
+            31, host, &[], &spec, None,
+            DialogOptions { forced_dpi: Some(dpi), ..DialogOptions::default() },
+            tx,
+        ) {
+            Ok(dialog) => dialog,
+            Err(error) => {
+                report.check(&name, false, error);
+                continue;
+            }
+        };
+        let measured = validate_spec(&spec, dpi);
+        report.check(&format!("{name}.measured"),
+            measured.iter().all(|page| page.ok() && page.controls == ROWS * 4),
+            format!("{measured:?}"),
+        );
+        let clipped = dialog.verify_no_clipping();
+        let all_created = dialog.control_rects().iter()
+            .all(|(id, ..)| dialog.control_hwnd(*id).is_some_and(|hwnd| hwnd != 0));
+        report.check(&format!("{name}.native_layout"),
+            clipped.as_ref().is_ok_and(|&count| count == ROWS * 4 + spec.footer_buttons.len())
+                && dialog.dpi() == dpi
+                && dialog.page_has_scrollbar(0)
+                && dialog.fits_monitor_work_area()
+                && all_created,
+            format!("layout = {clipped:?}, viewport = {:?}", dialog.page_viewport(0)),
+        );
+        bring_to_front(dialog.hwnd(), false);
+        pump_messages(Some(dialog.hwnd()));
+        let stem = if dpi == 96 { "ui_shaderparams" } else { "ui_shaderparams_192" };
+        capture_and_check(report, dialog.hwnd(), &out_dir.join(format!("{stem}.png")), &name);
+
+        dialog.set_page_scroll_offset(0, i32::MAX);
+        pump_messages(Some(dialog.hwnd()));
+        let visible = dialog.control_hwnd(last).is_some_and(|slider| {
+            let Some((x, y, w, h)) = window_rect_screen(slider) else { return false };
+            let pane = yukines_desktop::native_ui::win32::dialog::parent_of(slider);
+            let Some((px, py, pw, ph)) = client_rect_screen(pane) else { return false };
+            x >= px && y >= py && x + w <= px + pw && y + h <= py + ph
+        });
+        report.check(&format!("{name}.scroll_to_last"),
+            visible && dialog.page_scroll_offset(0) > 0,
+            "the final slider was clipped or did not scroll into view",
+        );
+        capture_and_check(
+            report, dialog.hwnd(), &out_dir.join(format!("{stem}_end.png")),
+            &format!("{name}.end"),
+        );
     }
 }
 
@@ -1021,6 +1106,7 @@ fn window_checks(report: &mut Report, out_dir: &Path, work: &Path) {
     modeless_checks(report, host, work);
     focus_scroll_checks(report, host, work);
     nested_button_checks(report, host, work);
+    shader_parameter_checks(report, host, out_dir);
     destroy_window(host);
     pump_messages(None);
     let _ = out_dir;

@@ -9,3 +9,4 @@ pub mod palette_dialog;
 pub mod preview;
 pub mod settings;
 pub mod stereo_dialog;
+pub mod shader_parameters;
