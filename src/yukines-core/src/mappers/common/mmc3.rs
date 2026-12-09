@@ -55,7 +55,7 @@ impl Mmc3Core {
             prg_and: i32::min(0x3F, bank_mask(i32::max(1, cart.prg.len() as i32 / 8192))),
             chr_and: i32::min(0xFF, bank_mask(i32::max(1, cart.chr.len() as i32 / 1024))),
             chr_ram: None,
-            is_rev_b: true,
+            is_rev_b: !(cart.mapper_number == 4 && cart.nes2 && cart.submapper == 1),
             submapper: i32::from(cart.submapper),
             four_screen: cart.mirroring == Mirroring::FourScreen,
         };

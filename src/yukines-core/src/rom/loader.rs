@@ -10,6 +10,7 @@ use std::io::Read;
 use crate::error::{EmuError, EmuResult};
 use crate::ppu::Mirroring;
 use crate::rom::cartridge::{CartData, Cartridge, ConsoleKind};
+use crate::rom::header_db;
 use crate::rom::patcher;
 
 /// Extensions treated as ROM payloads inside a ZIP container.
@@ -74,28 +75,71 @@ pub fn is_ines(data: &[u8]) -> bool {
     data.len() >= 16 && &data[0..4] == b"NES\x1a"
 }
 
-/// Parses an iNES 1.0 / NES 2.0 image into cartridge data.
+/// Parses an iNES 1.0 / NES 2.0 image (or a known headerless ROM matching
+/// `nes20db`) into cartridge data.
 ///
 /// Mirrors `RomLoader.LoadFromBytes` field by field, including NES 2.0
 /// exponent-multiplier ROM sizing, byte 10 WRAM sizing and byte 11 CHR-RAM.
+/// Legacy iNES 1.0 headers are upgraded from the built-in NES 2.0 database
+/// when the post-header payload CRC32 matches; explicit NES 2.0 headers are
+/// never overridden.
 pub fn parse_ines(data: &[u8], path: &str) -> EmuResult<CartData> {
     if !is_ines(data) {
+        if !data.is_empty() {
+            let payload_crc = patcher::crc32(&[data]);
+            if let Some(db_header) = header_db::lookup_header(payload_crc) {
+                if headerless_payload_matches(&db_header, data.len())? {
+                    return parse_ines_parts(&db_header, data, path);
+                }
+            }
+        }
         return Err(EmuError::invalid_rom(format!(
             "Not a valid iNES file: {path}"
         )));
     }
 
-    let prg_banks = data[4] as usize;
-    let chr_banks = data[5] as usize;
-    let flags6 = data[6];
-    let flags7 = data[7];
+    let payload = &data[16..];
+    let is_nes2 = (data[7] & 0x0C) == 0x08;
+    if !is_nes2 {
+        let payload_crc = patcher::crc32(&[payload]);
+        if let Some(db_header) = header_db::lookup_header(payload_crc) {
+            return parse_ines_parts(&db_header, payload, path);
+        }
+    }
+
+    let mut header = [0u8; 16];
+    header.copy_from_slice(&data[0..16]);
+    parse_ines_parts(&header, payload, path)
+}
+
+fn headerless_payload_matches(header: &[u8; 16], payload_len: usize) -> EmuResult<bool> {
+    let trainer_size: usize = if (header[6] & 0x04) != 0 { 512 } else { 0 };
+    let prg_size = decode_rom_size(header[4], (header[9] & 0x0F) as usize, 16384)?;
+    let chr_size = decode_rom_size(header[5], (header[9] >> 4) as usize, 8192)?;
+    let base = trainer_size
+        .checked_add(prg_size)
+        .and_then(|v| v.checked_add(chr_size))
+        .unwrap_or(usize::MAX);
+    let has_misc = (header[14] & 0x03) > 0;
+    Ok(if has_misc {
+        payload_len > base
+    } else {
+        payload_len == base
+    })
+}
+
+fn parse_ines_parts(header: &[u8; 16], payload: &[u8], path: &str) -> EmuResult<CartData> {
+    let prg_banks = header[4] as usize;
+    let chr_banks = header[5] as usize;
+    let flags6 = header[6];
+    let flags7 = header[7];
 
     let nes2 = (flags7 & 0x0C) == 0x08;
     let mut mapper = ((flags7 & 0xF0) | (flags6 >> 4)) as u16;
     let mut submapper = 0u8;
     if nes2 {
-        mapper |= ((data[8] & 0x0F) as u16) << 8;
-        submapper = data[8] >> 4;
+        mapper |= ((header[8] & 0x0F) as u16) << 8;
+        submapper = header[8] >> 4;
     }
 
     let battery = (flags6 & 0x02) != 0;
@@ -120,39 +164,44 @@ pub fn parse_ines(data: &[u8], path: &str) -> EmuResult<CartData> {
     }
 
     let prg_size = if nes2 {
-        decode_rom_size(data[4], (data[9] & 0x0F) as usize, 16384)?
+        decode_rom_size(header[4], (header[9] & 0x0F) as usize, 16384)?
     } else {
         prg_banks * 16384
     };
     let chr_size = if nes2 {
-        decode_rom_size(data[5], (data[9] >> 4) as usize, 8192)?
+        decode_rom_size(header[5], (header[9] >> 4) as usize, 8192)?
     } else {
         chr_banks * 8192
     };
 
     let chr_ram_size = if nes2 {
-        decode_ram_size((data[11] & 0x0F) as usize) + decode_ram_size((data[11] >> 4) as usize)
+        decode_ram_size((header[11] & 0x0F) as usize) + decode_ram_size((header[11] >> 4) as usize)
     } else if chr_size == 0 {
         8192
     } else {
         0
     };
 
-    let mut offset = 16usize;
+    let mut offset = 0usize;
     let mut trainer_data = Vec::new();
     if trainer {
-        if data.len() < offset + 512 {
+        if payload.len() < offset + 512 {
             return Err(EmuError::invalid_rom(format!(
                 "Truncated iNES trainer: {path}"
             )));
         }
-        trainer_data = data[offset..offset + 512].to_vec();
+        trainer_data = payload[offset..offset + 512].to_vec();
         offset += 512;
     }
 
+    // Bad dumps such as Wild Ball (NROM with 8 KiB dummy CHR-ROM on a CHR-RAM board)
+    // declare both CHR-ROM and CHR-RAM in NES 2.0; NROM has no CHR banking so the
+    // board's CHR-RAM takes precedence.
+    let use_chr_ram = chr_size == 0 || (mapper == 0 && chr_ram_size > 0);
+
     let console_type = flags7 & 0x03;
     let console_kind = match console_type {
-        3 if nes2 => ConsoleKind::from_header_code(data[13] & 0x0F),
+        3 if nes2 => ConsoleKind::from_header_code(header[13] & 0x0F),
         3 => ConsoleKind::Standard,
         code => ConsoleKind::from_header_code(code),
     };
@@ -161,51 +210,51 @@ pub fn parse_ines(data: &[u8], path: &str) -> EmuResult<CartData> {
         battery,
         trainer,
         trainer_data,
-        input_device: if nes2 { data[15] } else { 0 },
+        input_device: if nes2 { header[15] } else { 0 },
         console_type,
         console_kind,
         vs_ppu_model: if nes2 && console_type == 1 {
-            data[13] & 0x0F
+            header[13] & 0x0F
         } else {
             0
         },
         vs_hardware_type: if nes2 && console_type == 1 {
-            data[13] >> 4
+            header[13] >> 4
         } else {
             0
         },
         tv_system: if nes2 {
-            data[12] & 0x03
+            header[12] & 0x03
         } else {
-            data[9] & 0x01
+            header[9] & 0x01
         },
         mapper_number: mapper,
         submapper,
         nes2,
         mirroring,
         prg: vec![0u8; prg_size],
-        chr_rom_size: chr_size,
+        chr_rom_size: if use_chr_ram { 0 } else { chr_size },
         chr_ram_size,
         ..CartData::default()
     };
 
     if nes2 {
         // NES 2.0 byte 10: low nibble = volatile PRG RAM, high = battery NVRAM
-        cart.prg_ram_size = decode_ram_size((data[10] & 0x0F) as usize);
-        cart.prg_ram_save_size = decode_ram_size((data[10] >> 4) as usize);
+        cart.prg_ram_size = decode_ram_size((header[10] & 0x0F) as usize);
+        cart.prg_ram_save_size = decode_ram_size((header[10] >> 4) as usize);
         let wram_total = cart.prg_ram_size + cart.prg_ram_save_size;
         if wram_total > cart.wram.len() {
             cart.resize_wram_from_header(wram_total);
         }
     }
 
-    let prg_copy = prg_size.min(data.len().saturating_sub(offset));
-    cart.prg[..prg_copy].copy_from_slice(&data[offset..offset + prg_copy]);
+    let prg_copy = prg_size.min(payload.len().saturating_sub(offset));
+    cart.prg[..prg_copy].copy_from_slice(&payload[offset..offset + prg_copy]);
     offset += prg_size;
 
-    if chr_size > 0 {
+    if !use_chr_ram {
         cart.chr = vec![0u8; chr_size];
-        let chr_data = data.get(offset..).unwrap_or_default();
+        let chr_data = payload.get(offset..).unwrap_or_default();
         let chr_copy = chr_size.min(chr_data.len());
         cart.chr[..chr_copy].copy_from_slice(&chr_data[..chr_copy]);
     } else {
@@ -215,8 +264,8 @@ pub fn parse_ines(data: &[u8], path: &str) -> EmuResult<CartData> {
     offset += chr_size;
 
     // Byte 14 counts ROMs. Their sizes are determined by the board.
-    if nes2 && (data[14] & 0x03) > 0 {
-        cart.misc_rom = data.get(offset..).unwrap_or_default().to_vec();
+    if nes2 && (header[14] & 0x03) > 0 {
+        cart.misc_rom = payload.get(offset..).unwrap_or_default().to_vec();
     }
 
     cart.rom_crc32 = patcher::crc32(&[

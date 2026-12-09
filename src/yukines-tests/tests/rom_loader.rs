@@ -249,3 +249,62 @@ fn unif_mmc3_board_loads_natively() {
     assert_eq!(0xAB, cart.prg[0]);
     assert_eq!(0xCD, cart.chr[5]);
 }
+
+#[test]
+fn nes20db_lookup_and_bad_dump_nrom_chr_ram() {
+    use yukines_core::ppu::Mirroring;
+    use yukines_core::rom::header_db;
+
+    assert!(header_db::record_count() >= 20_000);
+
+    // Buzz & Waldog -> Mapper 156, 128K PRG, 128K CHR, 8K PRG-RAM, Horizontal.
+    let buzz = header_db::lookup_header(0xCCC0_3440).expect("Buzz & Waldog in nes20db");
+    let mut buzz_img = buzz.to_vec();
+    buzz_img.resize(16 + 128 * 1024 + 128 * 1024, 0);
+    let buzz_cart = parse_ines(&buzz_img, "buzz.nes").unwrap();
+    assert_eq!(buzz_cart.mapper_number, 156);
+    assert_eq!(buzz_cart.prg_ram_size, 8192);
+    assert_eq!(buzz_cart.mirroring, Mirroring::Horizontal);
+
+    // Death Race -> Mapper 144, 64K PRG, 64K CHR, Vertical.
+    let death = header_db::lookup_header(0x5CAA_3E61).expect("Death Race in nes20db");
+    let mut death_img = death.to_vec();
+    death_img.resize(16 + 64 * 1024 + 64 * 1024, 0);
+    let death_cart = parse_ines(&death_img, "death.nes").unwrap();
+    assert_eq!(death_cart.mapper_number, 144);
+    assert_eq!(death_cart.mirroring, Mirroring::Vertical);
+
+    // Chuugoku Taitei -> Mapper 512, battery + 8K PRG-NVRAM + 8K CHR-RAM.
+    let chuugoku = header_db::lookup_header(0x0370_06F7).expect("Chuugoku Taitei in nes20db");
+    let mut chuugoku_img = chuugoku.to_vec();
+    chuugoku_img.resize(16 + 256 * 1024 + 128 * 1024, 0);
+    let chuugoku_cart = parse_ines(&chuugoku_img, "chuugoku.nes").unwrap();
+    assert_eq!(chuugoku_cart.mapper_number, 512);
+    assert!(chuugoku_cart.battery);
+    assert_eq!(chuugoku_cart.prg_ram_save_size, 8192);
+    assert_eq!(chuugoku_cart.chr_ram_size, 8192);
+    assert_eq!(chuugoku_cart.mirroring, Mirroring::Horizontal);
+
+    // AV Super Real Pachinko -> Mapper 79, 64K PRG, 64K CHR, Horizontal.
+    let pachinko = header_db::lookup_header(0xD114_F544).expect("Pachinko in nes20db");
+    let mut pachinko_img = pachinko.to_vec();
+    pachinko_img.resize(16 + 64 * 1024 + 64 * 1024, 0);
+    let pachinko_cart = parse_ines(&pachinko_img, "pachinko.nes").unwrap();
+    assert_eq!(pachinko_cart.mapper_number, 79);
+    assert_eq!(pachinko_cart.mirroring, Mirroring::Horizontal);
+
+    // Wild Ball -> Mapper 0 with both 8K dummy CHR-ROM and 8K CHR-RAM; CHR-RAM wins.
+    let wild = header_db::lookup_header(0x4233_B70E).expect("Wild Ball in nes20db");
+    let mut wild_img = wild.to_vec();
+    wild_img.resize(16 + 16 * 1024 + 8 * 1024, 0);
+    let wild_cart = parse_ines(&wild_img, "wildball.nes").unwrap();
+    assert_eq!(wild_cart.mapper_number, 0);
+    assert!(wild_cart.chr_is_ram);
+    assert_eq!(wild_cart.chr_rom_size, 0);
+    assert_eq!(wild_cart.chr_ram_size, 8192);
+    assert_eq!(wild_cart.mirroring, Mirroring::Vertical);
+
+    // Unknown CRC returns None and unknown headerless bytes are rejected.
+    assert!(header_db::lookup_header(0x0000_0000).is_none());
+    assert!(parse_ines(&vec![0xEA; 24 * 1024], "unknown.nes").is_err());
+}

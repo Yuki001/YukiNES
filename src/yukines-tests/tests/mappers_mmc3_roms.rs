@@ -45,9 +45,16 @@ fn test_passes__name_5_mmc3() {
 #[test]
 fn mmc6_rev_a_passes_in_mmc6_mode() {
     // 6-MMC6 tests the alternate MMC6 / MMC3-rev-A IRQ behaviour, which is
-    // mutually exclusive with rev-B.
+    // mutually exclusive with rev-B. With nes20db upgrading the ROM to real
+    // MMC6 hardware (submapper 1), $6000-$6FFF is unmapped so the result is
+    // read from the PPU nametable console.
     let rom = testrom_path("mmc3/6-MMC6.nes");
-    blargg::assert_pass_with(&rom, 1000, assert_revision_a);
+    let text = yukines_tests::aprnes::run(&rom, 1000, |_, _| {}, assert_revision_a).console;
+    let lower = text.to_lowercase();
+    assert!(
+        lower.contains("passed") && !lower.contains("failed"),
+        "6-MMC6: console=\n{text}"
+    );
 }
 
 fn mmc3_test2(name: &str) {
