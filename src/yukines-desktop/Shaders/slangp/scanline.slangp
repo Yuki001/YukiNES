@@ -1,0 +1,27 @@
+shaders = "3"
+
+shader0 = "passes/color-adjust.slang"
+scale_type0 = "source"
+scale0 = "1.0"
+wrap_mode0 = "clamp_to_border"
+alias0 = "ColorAdj"
+srgb_framebuffer0 = "true"
+
+shader1 = "passes/phosphor-dot.slang"
+filter_linear1 = "true"
+wrap_mode1 = "clamp_to_border"
+alias1 = "HtDot"
+scale_type_x1 = "viewport"
+scale_x1 = "1.0"
+scale_type_y1 = "viewport"
+scale_y1 = "1.0"
+
+shader2 = "passes/rgb-offset.slang"
+filter_linear2 = "true"
+wrap_mode2 = "clamp_to_border"
+
+NTSCintensity = "0.5"
+CT = "1000.0"
+LINEAR_X = "-0.1"
+DOT_PITCH_X = "0.0"
+DOT_SCALE_X = "1.2"

@@ -419,7 +419,7 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
         Some(FilterMode::Xbrz),
         512,
         480,
-        "crt.display.wgsl",
+        "display.wgsl",
         DisplayParams {
             output_size: [512.0, 480.0],
             ..Default::default()

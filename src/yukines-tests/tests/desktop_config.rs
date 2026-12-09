@@ -53,7 +53,7 @@ fn local_config_read_retries_a_concurrent_partial_write() {
     assert_eq!(imported.values.live().sample_rate, 22050);
     assert_eq!(
         imported.values.text("PresentationShader", ""),
-        "crt.display.wgsl"
+        yukines_desktop::config::CRT_SHADER
     );
     assert_eq!(
         imported.values.decode::<[i32; 10]>("JoystickMap"),

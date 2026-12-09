@@ -13,7 +13,58 @@ const RETRY_MS: [u64; 6] = [0, 10, 20, 40, 80, 160];
 const CONFIG_FILE: &str = "config.json";
 pub const RECENT_PRESET_LIMIT: usize = 10;
 pub const DEFAULT_SHADER: &str = "display.wgsl";
-pub const CRT_SHADER: &str = "crt.display.wgsl";
+pub const SCANLINE_SHADER: &str = "slangp/scanline.slangp";
+pub const SCANLINE_DIFFUSION_SHADER: &str = "slangp/scanline-diffusion.slangp";
+pub const CRT_SHADER: &str = "slangp/crt.slangp";
+pub const CRT_DIFFUSION_SHADER: &str = "slangp/crt-diffusion.slangp";
+pub const BUILTIN_SLANGP_SHADERS: [&str; 4] = [
+    SCANLINE_SHADER,
+    SCANLINE_DIFFUSION_SHADER,
+    CRT_SHADER,
+    CRT_DIFFUSION_SHADER,
+];
+
+pub fn resolve_builtin_slangp(shaders_dir: &Path, name: &str) -> Option<PathBuf> {
+    let file = name.strip_prefix("slangp/")?;
+    if !file.ends_with(".slangp") {
+        return None;
+    }
+    let rel = Path::new(file);
+    match (rel.components().next(), rel.components().nth(1)) {
+        (Some(std::path::Component::Normal(_)), None) => Some(shaders_dir.join("slangp").join(rel)),
+        _ => None,
+    }
+}
+
+pub fn discover_shader_presets_in(shaders_dir: &Path) -> Vec<String> {
+    let mut presets = vec![DEFAULT_SHADER.to_string()];
+    let slangp_dir = shaders_dir.join("slangp");
+    if let Ok(entries) = fs::read_dir(&slangp_dir) {
+        let mut found: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| name.ends_with(".slangp"))
+            .map(|name| format!("slangp/{name}"))
+            .collect();
+        found.sort();
+        for preferred in BUILTIN_SLANGP_SHADERS {
+            if let Some(pos) = found.iter().position(|item| item == preferred) {
+                presets.push(found.remove(pos));
+            }
+        }
+        presets.extend(found);
+    }
+    if let Ok(entries) = fs::read_dir(shaders_dir) {
+        let mut extras: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| name.ends_with(".display.wgsl"))
+            .collect();
+        extras.sort();
+        presets.extend(extras);
+    }
+    presets
+}
 const SHADER_PARAMETER_OVERRIDES: &str = "ShaderParameterOverrides";
 
 pub type ParameterValues = BTreeMap<String, f32>;
@@ -62,7 +113,10 @@ impl ShaderSource {
 
     fn from_layer(layer: &Map<String, Value>) -> Self {
         if let Some(source) = layer.get("ShaderSource") {
-            return serde_json::from_value(source.clone()).unwrap_or_default();
+            return match serde_json::from_value(source.clone()).unwrap_or_default() {
+                Self::BuiltIn(name) => Self::built_in(&name),
+                other => other,
+            };
         }
         if let Some(path) = layer.get("CustomShaderPath").and_then(Value::as_str) {
             if !path.trim().is_empty() {
@@ -609,9 +663,13 @@ impl<'a> GameVideo<'a> {
 }
 
 fn shader_name(name: &str) -> String {
-    match name.strip_suffix(".frag") {
+    let normalized = match name.strip_suffix(".frag") {
         Some("pixel-sampling") => "display.wgsl".into(),
         Some(base) => format!("{base}.wgsl"),
         None => name.into(),
+    };
+    match normalized.as_str() {
+        "crt.display.wgsl" => CRT_SHADER.into(),
+        _ => normalized,
     }
 }

@@ -1668,8 +1668,11 @@ impl Desktop {
     fn handle_shader_notice(&mut self) {
         match self.view.take_shader_notice() {
             Some(SlangNotice::Activated(path)) => {
-                self.store.values.record_preset_activation(&self.dir, &path);
-                self.save_preferences();
+                if !matches!(self.view.display().active_shader(), ShaderSource::BuiltIn(_)) {
+                    self.store.values.record_preset_activation(&self.dir, &path);
+                    self.save_preferences();
+                }
+                self.menu_dirty = true;
                 self.log(format!("RetroArch preset active: {}", path.display()));
             }
             Some(SlangNotice::Failed(error)) => {

@@ -318,7 +318,7 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
     let hwnd = window.win32_hwnd().ok_or("SDL window has no HWND")?;
     let (tx, _rx) = std::sync::mpsc::channel::<UiEvent>();
     let snapshot = MenuSnapshot {
-        shader_presets: vec!["display.wgsl".into(), "crt.display.wgsl".into()],
+        shader_presets: vec!["display.wgsl".into(), yukines_desktop::config::CRT_SHADER.into()],
         ..MenuSnapshot::default()
     };
     let menu_spec = menus::build_menu(&snapshot, false);

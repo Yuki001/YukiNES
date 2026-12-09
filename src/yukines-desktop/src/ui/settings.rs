@@ -220,9 +220,10 @@ pub fn pretty_key(name: &str) -> String {
     }
 }
 
-/// `Shaders/*.display.wgsl` presets (`display.wgsl` first, then sorted extras).
+/// Built-in presentation presets (`display.wgsl`, `Shaders/slangp/*.slangp`, `Shaders/*.display.wgsl`).
 pub fn discover_shader_presets() -> Vec<String> {
-    let mut presets = vec![DEFAULT_SHADER.to_string(), CRT_SHADER.to_string()];
+    let mut presets = vec![DEFAULT_SHADER.to_string()];
+    presets.extend(crate::config::BUILTIN_SLANGP_SHADERS.map(str::to_owned));
     let mut dirs = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
@@ -231,16 +232,10 @@ pub fn discover_shader_presets() -> Vec<String> {
     }
     dirs.push(std::path::PathBuf::from("Shaders"));
     for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        if !dir.is_dir() {
             continue;
-        };
-        let mut extras: Vec<String> = entries
-            .flatten()
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .filter(|name| name.ends_with(".display.wgsl"))
-            .collect();
-        extras.sort();
-        for name in extras {
+        }
+        for name in crate::config::discover_shader_presets_in(&dir) {
             if !presets.contains(&name) {
                 presets.push(name);
             }
@@ -253,8 +248,14 @@ pub fn discover_shader_presets() -> Vec<String> {
 pub fn shader_label(name: &str) -> String {
     match name {
         DEFAULT_SHADER => "None".to_string(),
+        crate::config::SCANLINE_SHADER => "Scanline".to_string(),
+        crate::config::SCANLINE_DIFFUSION_SHADER => "Scanline (Diffusion)".to_string(),
         CRT_SHADER => "CRT".to_string(),
+        crate::config::CRT_DIFFUSION_SHADER => "CRT (Diffusion)".to_string(),
         other => other
+            .strip_prefix("slangp/")
+            .unwrap_or(other)
+            .trim_end_matches(".slangp")
             .trim_end_matches(".display.wgsl")
             .trim_end_matches(".wgsl")
             .to_string(),

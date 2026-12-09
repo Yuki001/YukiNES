@@ -953,7 +953,10 @@ fn settings_video_has_screen_effect_preset() {
     let dir = temp_dir("settings-shader");
     let mut state = settings_state(&dir);
     assert_eq!(state.shader_items()[0], "None");
-    assert_eq!(state.shader_items()[1], "CRT");
+    assert_eq!(state.shader_items()[1], "Scanline");
+    assert_eq!(state.shader_items()[2], "Scanline (Diffusion)");
+    assert_eq!(state.shader_items()[3], "CRT");
+    assert_eq!(state.shader_items()[4], "CRT (Diffusion)");
     let spec = state.spec();
     for dpi in DPIS {
         let tabs = yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, dpi);
@@ -978,7 +981,7 @@ fn settings_video_has_screen_effect_preset() {
     state.apply().expect("apply shader preset");
     assert_eq!(
         state.config.text("PresentationShader", ""),
-        "crt.display.wgsl"
+        yukines_desktop::config::SCANLINE_SHADER
     );
     assert_eq!(state.config.text("CustomShaderPath", ""), "");
 }

@@ -42,8 +42,8 @@ Passing AccuracyCoin (141/141), `nestest`, and the full blargg CPU/PPU/APU suite
 
 ### Video, Shaders & Desktop Skins
 - **wgpu Hardware Rendering (DirectX 12 / OpenGL)**: Separate pure-DX12 (`yukines-desktop-dx.exe`) and pure-OpenGL/WGL (`yukines-desktop-gl.exe`) Windows builds with low DX12 memory footprint, 1×–6× integer scaling, resizable window, fullscreen (`Alt+Enter`), selectable aspect ratios (`1:1` / `8:7` / `5:4` / `11:8`), 0°/90°/180°/270° rotation & horizontal flip, independent per-edge overscan cropping, pixel-coverage sharp scaling or bilinear smoothing, VSync, background/sprite layer toggles, unlimited sprites toggle, and PPU overclock scanlines.
-- **GPU Pixel Filters & External WGSL Shaders**: Built-in **Scale2x**, **hq2x**, and **exact IEEE-754 `f64` xBRZ** (hybrid CPU classification + GPU integer 2× blend — runs on **any** wgpu-capable GPU without requiring `fp64` shader extensions) plus a custom **CRT** scanline/mask effect. Drop custom single-pass `*.display.wgsl` shaders into `Shaders/` (supports `#include` up to 8 levels with non-destructive fallback).
-- **RetroArch Slang Preset** support is built into both DX12 and OpenGL builds. Multi-pass `.slangp` presets load in the background and support nested `#reference`, external LUTs, frame history and pass feedback. The native `Shader Parameters` window is generated from the active preset.
+- **GPU Pixel Filters & External WGSL Shaders**: Built-in **Scale2x**, **hq2x**, and **exact IEEE-754 `f64` xBRZ** (hybrid CPU classification + GPU integer 2× blend — runs on **any** wgpu-capable GPU without requiring `fp64` shader extensions). Drop custom single-pass `*.display.wgsl` shaders into `Shaders/` (supports `#include` up to 8 levels with non-destructive fallback).
+- **Built-in & Custom RetroArch Slang Presets**: Both DX12 and OpenGL builds ship with 4 streamlined built-in multi-pass `.slangp` presets (`Scanline`, `Scanline (Diffusion)`, `CRT`, and `CRT (Diffusion)` under `Shaders/slangp/`) and support loading external `.slangp` presets in the background with nested `#reference`, external LUTs, frame history, pass feedback, and a native `Shader Parameters` window.
 - **Palette System**: Built-in presets (Default, Sony CXA2025AS, Firebrandx Nostalgia / YUV, Monochrome, Green), external `.pal` import/export, and an interactive 64-color palette editor with live preview.
 - **Transparent Desktop Skins**: Borderless transparent desktop/TV-frame skins (bundled with `famicom-girl` and `snow-girl`) featuring cross-process click-through on transparent holes, GPU-scaled texture sampling, free dragging, 35%–150% scale presets, independent skin/viewport opacity (100% / 80% / 50% / 30%), per-skin settings & fixed PAR support, fullscreen round-trip, and custom JSON v1 skin packs.
 
@@ -226,6 +226,7 @@ YukiNES is developed with reference to hardware documentation from the NESdev co
 - **[AprNes](https://github.com/erspicu/AprNes)** — Reference for cycle-accurate CPU/PPU/APU behavior
 - **[emu2413](https://github.com/digital-sound-antiques/emu2413)** (Mitsutaka Okazaki) — YM2413 (OPLL) / VRC7 audio synthesis algorithm
 - **[xBRZ](https://sourceforge.net/projects/xbrz/)** (Zenju) & **hq2x** (Maxim Stepin) — Pixel-art scaling filter algorithms
+- **Phosphor Dot v3.2 (荧光点 v3.2)** (Roc-Y / 脑浆油条) — Built-in Slang shader presets (`Scanline`, `Scanline (Diffusion)`, `CRT`, `CRT (Diffusion)` under `Shaders/slangp/`) adapted from this project
 
 ---
 

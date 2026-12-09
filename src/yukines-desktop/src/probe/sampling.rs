@@ -68,7 +68,9 @@ pub fn run_sampling_probe(out_dir: &Path) -> Result<(), String> {
     // 1. Discover presets in external Shaders/ directory
     let presets = discover_display_presets(&gpu.shaders_dir);
     if !presets.iter().any(|p| p == "display.wgsl")
-        || !presets.iter().any(|p| p == "crt.display.wgsl")
+        || !yukines_desktop::config::BUILTIN_SLANGP_SHADERS
+            .iter()
+            .all(|expected| presets.iter().any(|p| p == expected))
     {
         return Err(format!("Preset discovery missing expected shaders: {presets:?}"));
     }
@@ -276,108 +278,149 @@ pub fn run_sampling_probe(out_dir: &Path) -> Result<(), String> {
     }
     report.push_str("[PASS] DisplayAbiV1 xBRZ 512x480 display output matches export apply_filter_once byte-for-byte\n");
 
-    let (crt_out, crt_fb, _) = gpu.render_display_once(
-        &quad,
-        SRC_W as u32,
-        SRC_H as u32,
-        Some(FilterMode::Xbrz),
-        512,
-        480,
-        "crt.display.wgsl",
-        DisplayParams {
-            viewport_origin: [0.0, 0.0],
-            output_size: [512.0, 480.0],
-            opacity: 1.0,
-            ..Default::default()
-        },
-    )?;
-    if crt_fb {
-        return Err("crt.display.wgsl failed compilation and fell back!".to_string());
-    }
-    save_rgba_png(&out_dir.join("m1_crt_preview.png"), 512, 480, &crt_out)?;
+    // 5b. Temporary DisplayAbiV1 triad/opacity shader verifies viewport_origin invariance & opacity
+    let tmp_triad_name = "_m1_tmp_triad.display.wgsl";
+    let tmp_triad_path = gpu.shaders_dir.join(tmp_triad_name);
+    fs::write(
+        &tmp_triad_path,
+        r#"
+struct DisplayParams {
+    source_rect: vec4<f32>,
+    viewport_origin: vec2<f32>,
+    output_size: vec2<f32>,
+    rotation: u32,
+    flip_horizontal: u32,
+    smooth_sampling: u32,
+    opacity: f32,
+};
+@group(0) @binding(0) var source_frame: texture_2d<f32>;
+@group(0) @binding(1) var linear_sampler: sampler;
+@group(0) @binding(2) var nearest_sampler: sampler;
+@group(0) @binding(3) var<uniform> params: DisplayParams;
+struct VsOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+@vertex fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
+    var out: VsOut;
+    if (idx == 0u) { out.position = vec4<f32>(-1.0, 1.0, 0.0, 1.0); out.uv = vec2<f32>(0.0, 0.0); }
+    else if (idx == 1u) { out.position = vec4<f32>(3.0, 1.0, 0.0, 1.0); out.uv = vec2<f32>(2.0, 0.0); }
+    else { out.position = vec4<f32>(-1.0, -3.0, 0.0, 1.0); out.uv = vec2<f32>(0.0, 2.0); }
+    return out;
+}
+#include "pixel-sampling.wgsl"
+@fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let rgb = sample_pixels(in.uv).rgb;
+    let local_x = max(i32(floor(in.position.x - params.viewport_origin.x)), 0);
+    let stripe = local_x % 3;
+    var mask = vec3<f32>(0.91);
+    if (stripe == 0) { mask.x = 1.0; } else if (stripe == 1) { mask.y = 1.0; } else { mask.z = 1.0; }
+    return vec4<f32>(rgb * mask, params.opacity);
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let triad_probe_res: Result<(), String> = (|| {
+        let (crt_out, crt_fb, _) = gpu.render_display_once(
+            &quad,
+            SRC_W as u32,
+            SRC_H as u32,
+            Some(FilterMode::Xbrz),
+            512,
+            480,
+            tmp_triad_name,
+            DisplayParams {
+                viewport_origin: [0.0, 0.0],
+                output_size: [512.0, 480.0],
+                opacity: 1.0,
+                ..Default::default()
+            },
+        )?;
+        if crt_fb {
+            return Err("temporary DisplayAbiV1 triad shader failed compilation and fell back!".to_string());
+        }
+        save_rgba_png(&out_dir.join("m1_crt_preview.png"), 512, 480, &crt_out)?;
 
-    // Check viewport_origin.x = 1 & 2 keep CRT local triad phase invariant relative to window viewport_origin
-    let (crt_v1, _, _) = gpu.render_display_once(
-        &quad,
-        SRC_W as u32,
-        SRC_H as u32,
-        None,
-        512,
-        480,
-        "crt.display.wgsl",
-        DisplayParams {
-            viewport_origin: [1.0, 0.0],
-            output_size: [512.0, 480.0],
-            opacity: 1.0,
-            ..Default::default()
-        },
-    )?;
-    let _ = crt_v1;
-    // Compare viewport_origin=[0,0] column x against viewport_origin=[1,0]: wait, viewport_origin subtracts from in.position.x,
-    // so when viewport_origin.x = 1, pixel x=0 (in.position.x = 0.5) has local_x = max(-1, 0)=0 while x=1 (in.position.x = 1.5)
-    // has local_x = floor(0.5) = 0; at x=301 vs origin=1 x=302, both compute identical triad stripe!
-    let (crt_none0, _, _) = gpu.render_display_once(
-        &quad,
-        SRC_W as u32,
-        SRC_H as u32,
-        None,
-        512,
-        480,
-        "crt.display.wgsl",
-        DisplayParams {
-            viewport_origin: [0.0, 0.0],
-            output_size: [512.0, 480.0],
-            opacity: 1.0,
-            ..Default::default()
-        },
-    )?;
-    let (crt_v2, _, _) = gpu.render_display_once(
-        &quad,
-        SRC_W as u32,
-        SRC_H as u32,
-        None,
-        512,
-        480,
-        "crt.display.wgsl",
-        DisplayParams {
-            viewport_origin: [2.0, 0.0],
-            output_size: [512.0, 480.0],
-            opacity: 1.0,
-            ..Default::default()
-        },
-    )?;
-    let p_n0_c300 = sample_rgba_at(&crt_none0, 512, 300, 120);
-    let p_n1_c301 = sample_rgba_at(&crt_v1, 512, 301, 120);
-    let p_n2_c302 = sample_rgba_at(&crt_v2, 512, 302, 120);
-    if p_n0_c300[0].abs_diff(p_n1_c301[0]) > 4
-        || p_n0_c300[1].abs_diff(p_n1_c301[1]) > 4
-        || p_n0_c300[0].abs_diff(p_n2_c302[0]) > 4
-        || p_n0_c300[1].abs_diff(p_n2_c302[1]) > 4
-    {
-        return Err(format!(
-            "CRT local triad mask shifted across viewport_origin: origin0@300={p_n0_c300:?}, origin1@301={p_n1_c301:?}, origin2@302={p_n2_c302:?}"
-        ));
-    }
+        let (crt_v1, _, _) = gpu.render_display_once(
+            &quad,
+            SRC_W as u32,
+            SRC_H as u32,
+            None,
+            512,
+            480,
+            tmp_triad_name,
+            DisplayParams {
+                viewport_origin: [1.0, 0.0],
+                output_size: [512.0, 480.0],
+                opacity: 1.0,
+                ..Default::default()
+            },
+        )?;
+        let (crt_none0, _, _) = gpu.render_display_once(
+            &quad,
+            SRC_W as u32,
+            SRC_H as u32,
+            None,
+            512,
+            480,
+            tmp_triad_name,
+            DisplayParams {
+                viewport_origin: [0.0, 0.0],
+                output_size: [512.0, 480.0],
+                opacity: 1.0,
+                ..Default::default()
+            },
+        )?;
+        let (crt_v2, _, _) = gpu.render_display_once(
+            &quad,
+            SRC_W as u32,
+            SRC_H as u32,
+            None,
+            512,
+            480,
+            tmp_triad_name,
+            DisplayParams {
+                viewport_origin: [2.0, 0.0],
+                output_size: [512.0, 480.0],
+                opacity: 1.0,
+                ..Default::default()
+            },
+        )?;
+        let p_n0_c300 = sample_rgba_at(&crt_none0, 512, 300, 120);
+        let p_n1_c301 = sample_rgba_at(&crt_v1, 512, 301, 120);
+        let p_n2_c302 = sample_rgba_at(&crt_v2, 512, 302, 120);
+        if p_n0_c300[0].abs_diff(p_n1_c301[0]) > 4
+            || p_n0_c300[1].abs_diff(p_n1_c301[1]) > 4
+            || p_n0_c300[0].abs_diff(p_n2_c302[0]) > 4
+            || p_n0_c300[1].abs_diff(p_n2_c302[1]) > 4
+        {
+            return Err(format!(
+                "DisplayAbiV1 local triad mask shifted across viewport_origin: origin0@300={p_n0_c300:?}, origin1@301={p_n1_c301:?}, origin2@302={p_n2_c302:?}"
+            ));
+        }
 
-    // Check opacity modulation
-    let (crt_half, _, _) = gpu.render_display_once(
-        &quad,
-        SRC_W as u32,
-        SRC_H as u32,
-        None,
-        256,
-        240,
-        "crt.display.wgsl",
-        DisplayParams {
-            output_size: [256.0, 240.0],
-            opacity: 0.5,
-            ..Default::default()
-        },
-    )?;
-    if sample_rgba_at(&crt_half, 256, 128, 120)[3] > 140 {
-        return Err("CRT opacity parameter not reflected in alpha channel".to_string());
-    }
-    report.push_str("[PASS] crt.display.wgsl scanlines, triad local viewport_origin invariance, and opacity verified\n");
+        let (crt_half, _, _) = gpu.render_display_once(
+            &quad,
+            SRC_W as u32,
+            SRC_H as u32,
+            None,
+            256,
+            240,
+            tmp_triad_name,
+            DisplayParams {
+                output_size: [256.0, 240.0],
+                opacity: 0.5,
+                ..Default::default()
+            },
+        )?;
+        if sample_rgba_at(&crt_half, 256, 128, 120)[3] > 140 {
+            return Err("DisplayAbiV1 opacity parameter not reflected in alpha channel".to_string());
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_file(&tmp_triad_path);
+    triad_probe_res?;
+    report.push_str("[PASS] DisplayAbiV1 triad local viewport_origin invariance and opacity verified\n");
 
     // 6. Custom temporary *.display.wgsl using @binding(2) nearest_sampler vs @binding(1) linear_sampler
     // Use separate shaders for linear vs nearest so the test stays valid on OpenGL (which allows

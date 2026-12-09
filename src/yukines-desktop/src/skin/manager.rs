@@ -6,7 +6,10 @@
 //! never pollutes global preferences.
 
 use std::path::{Component, Path, PathBuf};
-use yukines_desktop::config::{Config, ShaderSource, CRT_SHADER};
+use yukines_desktop::config::{
+    Config, ShaderSource, CRT_DIFFUSION_SHADER, CRT_SHADER, SCANLINE_DIFFUSION_SHADER,
+    SCANLINE_SHADER,
+};
 use yukines_desktop::ui::menus::SkinEntry;
 
 pub fn skins_dir() -> PathBuf {
@@ -20,6 +23,9 @@ pub fn skins_dir() -> PathBuf {
 pub fn default_shader(name: Option<&str>) -> ShaderSource {
     match name {
         Some("crt") => ShaderSource::built_in(CRT_SHADER),
+        Some("crt-diffusion") => ShaderSource::built_in(CRT_DIFFUSION_SHADER),
+        Some("scanline") => ShaderSource::built_in(SCANLINE_SHADER),
+        Some("scanline-diffusion") => ShaderSource::built_in(SCANLINE_DIFFUSION_SHADER),
         Some("none") => ShaderSource::None,
         _ => ShaderSource::Inherit,
     }

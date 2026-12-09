@@ -60,18 +60,10 @@ fn read_shader_depth(shaders_dir: &Path, name: &str, depth: usize) -> Result<Str
     Ok(out)
 }
 
+pub use yukines_desktop::config::resolve_builtin_slangp;
+
 pub fn discover_display_presets(shaders_dir: &Path) -> Vec<String> {
-    let mut presets = vec!["display.wgsl".to_string()];
-    if let Ok(entries) = fs::read_dir(shaders_dir) {
-        let mut extras: Vec<String> = entries
-            .flatten()
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|name| name.ends_with(".display.wgsl"))
-            .collect();
-        extras.sort();
-        presets.extend(extras);
-    }
-    presets
+    yukines_desktop::config::discover_shader_presets_in(shaders_dir)
 }
 
 pub fn compile_wgsl_validated(

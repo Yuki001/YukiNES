@@ -394,6 +394,13 @@ impl LiveDisplay {
         if let ShaderSource::RetroArch(path) = source {
             return self.slang.select(path);
         }
+        if let ShaderSource::BuiltIn(ref name) = source {
+            if let Some(path) =
+                crate::video::shader_lib::resolve_builtin_slangp(&self.gpu.shaders_dir, name)
+            {
+                return self.slang.select(path);
+            }
+        }
         self.slang.disable();
         let result = match &source {
             ShaderSource::BuiltIn(name) => compile(&self.gpu, &self.gpu.shaders_dir, name, self.layer_format),
@@ -421,7 +428,17 @@ impl LiveDisplay {
     pub fn active_shader(&self) -> ShaderSource {
         self.slang.active_path().map_or_else(
             || self.wgsl_source.clone(),
-            |path| ShaderSource::RetroArch(path.to_owned()),
+            |path| {
+                if let ShaderSource::BuiltIn(name) = &self.shader_source {
+                    if crate::video::shader_lib::resolve_builtin_slangp(&self.gpu.shaders_dir, name)
+                        .as_deref()
+                        == Some(path)
+                    {
+                        return ShaderSource::BuiltIn(name.clone());
+                    }
+                }
+                ShaderSource::RetroArch(path.to_owned())
+            },
         )
     }
 
@@ -445,18 +462,22 @@ impl LiveDisplay {
         self.slang.parameter_config(config, dir);
     }
 
-    pub fn reload_path(&self) -> Option<&Path> {
-        self.slang.failed.as_deref().or_else(|| self.slang.active_path()).or({
-            if let ShaderSource::RetroArch(path) = &self.shader_source {
-                Some(path.as_path())
-            } else {
-                None
-            }
-        })
+    pub fn reload_path(&self) -> Option<std::path::PathBuf> {
+        self.slang
+            .failed
+            .clone()
+            .or_else(|| self.slang.active_path().map(Path::to_owned))
+            .or_else(|| match &self.shader_source {
+                ShaderSource::RetroArch(path) => Some(path.clone()),
+                ShaderSource::BuiltIn(name) => {
+                    crate::video::shader_lib::resolve_builtin_slangp(&self.gpu.shaders_dir, name)
+                }
+                _ => None,
+            })
     }
 
     pub fn reload_shader(&mut self) -> Result<(), String> {
-        if let Some(path) = self.reload_path().map(Path::to_owned) {
+        if let Some(path) = self.reload_path() {
             self.slang.select(path)?;
         }
         Ok(())

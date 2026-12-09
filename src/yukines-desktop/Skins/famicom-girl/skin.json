@@ -8,7 +8,7 @@
   "aspectRatio": 2,
   "menuButton": { "x": 1387, "y": 546, "width": 57, "height": 60 },
   "scale": { "default": 0.8, "min": 0.35, "max": 1.5 },
-  "defaultShader": "crt",
+  "defaultShader": "crt-diffusion",
   "dragRegions": [
     { "x": 20, "y": 404, "width": 449, "height": 601 },
     { "x": 337, "y": 29, "width": 1164, "height": 61 },

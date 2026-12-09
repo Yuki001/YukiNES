@@ -42,8 +42,8 @@ YukiNES 通过了 AccuracyCoin（141/141）、`nestest` 及全套 blargg CPU/PPU
 
 ### 视频、着色器与透明桌面皮肤
 - **wgpu 硬件渲染（DirectX 12 / OpenGL）**：原生 Windows 硬件加速渲染，分别提供纯 DX12（`yukines-desktop-dx.exe`）与纯 OpenGL/WGL（`yukines-desktop-gl.exe`）独立构建（含 DX12 低显存/内存调优），支持 1×–6× 整数缩放、窗口自适应与全屏（`Alt+Enter`），支持 1:1 / 8:7 / 5:4 / 11:8 宽高比、0°/90°/180°/270° 旋转与水平翻转、四边独立过扫描裁剪、像素覆盖率锐利缩放或双线性平滑、VSync、背景/精灵图层开关、无限精灵开关与 PPU 超频扫描线。
-- **GPU 像素滤镜与外置 WGSL 着色器**：内置 **Scale2x**、**hq2x** 与 **精确 IEEE-754 `f64` xBRZ**（CPU 精确分类 + GPU 整数 2× 混合——可在**任意**支持 wgpu 的显卡上运行，不再受 `fp64` 显卡扩展限制），以及原创 **CRT** 扫描线/RGB 掩模效果；支持向 `Shaders/` 目录添加自定义单 pass `*.display.wgsl` 屏幕着色器（支持 8 层 `#include` 与无损回退）。
-- **RetroArch Slang 预设**在 DX12 与 OpenGL 两个版本中均默认支持，可后台异步加载多 pass `.slangp`，支持嵌套 `#reference`、外部 LUT、历史帧和 pass 反馈，并按当前预设生成原生 `Shader Parameters` 窗口。
+- **GPU 像素滤镜与外置 WGSL 着色器**：内置 **Scale2x**、**hq2x** 与 **精确 IEEE-754 `f64` xBRZ**（CPU 精确分类 + GPU 整数 2× 混合——可在**任意**支持 wgpu 的显卡上运行，不再受 `fp64` 显卡扩展限制）；支持向 `Shaders/` 目录添加自定义单 pass `*.display.wgsl` 屏幕着色器（支持 8 层 `#include` 与无损回退）。
+- **内置与自定义 RetroArch Slang 预设**：DX12 与 OpenGL 两个版本均内置 4 套精简多 pass `.slangp` 预设（`Shaders/slangp/` 下的 `Scanline`、`Scanline (Diffusion)`、`CRT`、`CRT (Diffusion)`），并支持后台异步加载外部 `.slangp` 预设、嵌套 `#reference`、外部 LUT、历史帧、pass 反馈以及原生 `Shader Parameters` 调参窗口。
 - **调色板系统**：内置 Default、Sony CXA2025AS、Firebrandx Nostalgia / YUV、单色/绿屏等预设，支持导入导出外部 `.pal` 文件及内置 64 色调色板实时编辑与预览。
 - **透明桌面皮肤**：支持无边框透明电视/角色皮肤（内置 `famicom-girl` 与 `snow-girl`），透明空洞支持跨进程点击穿透，GPU 缩放纹理采样，可自由拖动、35%–150% 缩放预设、独立调节皮肤与视口透明度（100% / 80% / 50% / 30%）、每皮肤独立配置与固定 PAR 锁定、全屏无损往返，并支持按 JSON v1 规范制作自定义皮肤。
 
@@ -226,6 +226,7 @@ YukiNES 在开发过程中参考了 NESdev 社区硬件资料以及以下开源�
 - **[AprNes](https://github.com/erspicu/AprNes)** — CPU/PPU/APU 周期精度行为参考
 - **[emu2413](https://github.com/digital-sound-antiques/emu2413)**（Mitsutaka Okazaki）— YM2413（OPLL）/ VRC7 音源合成算法
 - **[xBRZ](https://sourceforge.net/projects/xbrz/)**（Zenju）与 **hq2x**（Maxim Stepin）— 像素缩放滤镜算法
+- **荧光点 v3.2（Phosphor Dot v3.2）**（Roc-Y / 脑浆油条）— 内置 Slang 着色器预设（`Shaders/slangp/` 下的 `Scanline`、`Scanline (Diffusion)`、`CRT`、`CRT (Diffusion)`）改编自该项目
 
 ---
 
