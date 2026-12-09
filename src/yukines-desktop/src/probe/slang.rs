@@ -216,10 +216,17 @@ impl Probe<'_> {
         self.app.window_of_kind("Shader Parameters").ok_or_else(|| "Shader Parameters did not open".into())
     }
 
-    fn move_slider(&mut self, dialog: u32, row: usize, index: i64) -> Result<(), String> {
-        let moved = self.app.window_of(dialog).and_then(|window| window.native.as_ref())
-            .is_some_and(|native| native.move_trackbar(ShaderParameterState::slider_id(row), index));
-        require(moved, "parameter TrackBar is missing")?;
+    fn step_parameter(&mut self, dialog: u32, row: usize, delta: i32) -> Result<(), String> {
+        let stepped = self.app.window_of(dialog).and_then(|window| window.native.as_ref())
+            .is_some_and(|native| native.step_float_spin(ShaderParameterState::value_id(row), delta));
+        require(stepped, "parameter FloatSpin is missing")?;
+        self.tick()
+    }
+
+    fn type_parameter(&mut self, dialog: u32, row: usize, text: &str) -> Result<(), String> {
+        let typed = self.app.window_of(dialog).and_then(|window| window.native.as_ref())
+            .is_some_and(|native| native.enter_control_text(ShaderParameterState::value_id(row), text));
+        require(typed, "parameter FloatSpin is missing")?;
         self.tick()
     }
 
@@ -256,7 +263,8 @@ impl Probe<'_> {
         self.parameter_pixel(128, 64)?;
 
         let id = self.open_parameters()?;
-        self.move_slider(id, 0, 4)?;
+        // Initial bloom=0.25 (step 0.25); stepping +3 reaches 1.0.
+        self.step_parameter(id, 0, 3)?;
         // The lower-case parameter is declared in an include before BLOOM.
         self.parameter_pixel(128, 255)?;
         self.click_parameter_button(id, dialog_ids::CANCEL)?;
@@ -264,12 +272,12 @@ impl Probe<'_> {
         require(saved().is_empty(), "Cancel wrote an override")?;
 
         let id = self.open_parameters()?;
-        self.move_slider(id, 0, 3)?;
-        self.move_slider(id, 1, 4)?;
+        self.step_parameter(id, 0, 2)?;
+        self.type_parameter(id, 1, "1.0")?;
         self.click_parameter_button(id, dialog_ids::APPLY)?;
         let applied = ParameterValues::from([("bloom".into(), 0.75), ("BLOOM".into(), 1.0)]);
         require(self.app.window_of(id).is_some() && saved() == applied, "Apply did not save both cases and keep the editor open")?;
-        self.move_slider(id, 1, 0)?;
+        self.type_parameter(id, 1, "0.0")?;
         self.parameter_pixel(0, 191)?;
         self.click_parameter_button(id, dialog_ids::CANCEL)?;
         self.parameter_pixel(255, 191)?;
@@ -290,8 +298,8 @@ impl Probe<'_> {
         let previous = self.app.view.display().shader_generation();
         self.app.command(ids::RELOAD_SLANG)?;
         let stale = self.open_parameters()?;
-        let slider = ShaderParameterState::slider_id(0);
-        self.app.on_dialog_value(stale, slider, DialogValue::Int(0))?;
+        let spin = ShaderParameterState::value_id(0);
+        self.app.on_dialog_value(stale, spin, DialogValue::Text("0.0".into()))?;
         self.wait("reload invalidates the old editor", |p| p.app.view.display().shader_generation() != previous)?;
         require(self.app.window_of(stale).is_none(), "reload kept an obsolete parameter window")?;
         self.app.on_dialog_button(stale, dialog_ids::APPLY)?;
@@ -300,17 +308,22 @@ impl Probe<'_> {
         require(saved() == accepted, "a stale Apply or OK changed the overrides")?;
 
         let stale = self.open_parameters()?;
-        self.app.on_dialog_value(stale, slider, DialogValue::Int(4))?;
+        self.app.on_dialog_value(stale, spin, DialogValue::Text("1.0".into()))?;
         self.select(fixtures::BAD_SHADER);
         self.select(fixtures::REFERENCE);
         self.select(name);
         self.reload_parameters()?;
-        self.app.on_dialog_value(stale, slider, DialogValue::Int(0))?;
+        self.app.on_dialog_value(stale, spin, DialogValue::Text("0.0".into()))?;
         self.app.close_dialog(stale, true)?;
         require(self.is_active(name) && saved() == accepted, "rapid switch/reload accepted a stale edit")?;
         self.parameter_pixel(128, 191)?;
 
         let id = self.open_parameters()?;
+        let exported_name = "exported-custom.slangp";
+        let exported = self.presets.join(exported_name);
+        self.app.view.display().shader_parameter_editor()
+            .ok_or("parameter editor missing for preset export")?
+            .save_as_preset(&exported)?;
         self.click_parameter_button(id, RESET_ALL)?;
         self.parameter_pixel(128, 64)?;
         self.click_parameter_button(id, dialog_ids::OK)?;
@@ -318,6 +331,10 @@ impl Probe<'_> {
         self.parameter_pixel(128, 64)?;
         require(saved().is_empty() && fs::read(&path).map_err(|error| error.to_string())? == original,
             "reset did not remove overrides or changed the original preset")?;
+        // Loading the exported #reference preset reproduces the saved parameter overrides.
+        self.activate(exported_name)?;
+        self.parameter_pixel(128, 191)?;
+        self.activate(name)?;
 
         let stale = self.open_parameters()?;
         self.app.select_shader(ShaderSource::None);
@@ -430,19 +447,36 @@ impl Probe<'_> {
         require(self.video().1 > epoch, "exiting rewind did not start a new video epoch")?;
 
         let epoch = self.video().1;
-        self.app.state(Some(state), false)?;
+        self.app.state(Some(state.clone()), false)?;
         self.wait("temporal after read-state", |p| p.is_active(fixtures::TEMPORAL))?;
         require(self.video().1 > epoch, "load state did not invalidate the timeline")?;
         require(self.app.view.capture()? == paused, "load state retained temporal feedback from later frames")?;
+
+        // Soft reset and hard reset must not reload or rebuild the active shader.
         let epoch = self.video().1;
+        let generation = self.app.view.display().shader_generation();
         self.app.command(ids::SOFT_RESET)?;
-        self.wait("temporal after reset", |p| p.is_active(fixtures::TEMPORAL))?;
-        require(self.video().1 > epoch, "reset did not invalidate the timeline")?;
+        self.tick()?;
+        require(
+            self.is_active(fixtures::TEMPORAL)
+                && self.video().1 == epoch
+                && self.app.view.display().shader_generation() == generation,
+            "soft reset unnecessarily reloaded the active shader",
+        )?;
+        self.app.command(ids::HARD_RESET)?;
+        self.tick()?;
+        require(
+            self.is_active(fixtures::TEMPORAL)
+                && self.video().1 == epoch
+                && self.app.view.display().shader_generation() == generation,
+            "hard reset unnecessarily reloaded the active shader",
+        )?;
+
         let id = self.open_parameters()?;
-        self.move_slider(id, 0, 4)?;
+        self.type_parameter(id, 0, "1.0")?;
         self.click_parameter_button(id, dialog_ids::OK)?;
         let previous = self.app.view.display().shader_generation();
-        self.app.command(ids::SOFT_RESET)?;
+        self.app.state(Some(state), false)?;
         self.wait("temporal rebuild with a saved parameter", |p| {
             p.is_active(fixtures::TEMPORAL) && p.app.view.display().shader_generation() != previous
         })?;
@@ -450,7 +484,7 @@ impl Probe<'_> {
             .ok_or("temporal preset lost its parameter editor")?;
         require(restored.values().get("POC_FEEDBACK_GAIN") == Some(&1.0),
             "temporal chain rebuild lost its saved parameter override")?;
-        report.push("Temporal pause, single step, rewind entry/exit, load state and reset passed.".into());
+        report.push("Temporal pause, single step, rewind entry/exit, load state and no-reload reset passed.".into());
         Ok(())
     }
 

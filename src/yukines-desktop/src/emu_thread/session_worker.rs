@@ -64,6 +64,7 @@ impl Default for Published {
 
 enum VideoUpdate {
     Discontinuity,
+    Refresh,
     Advance(i32),
 }
 
@@ -238,12 +239,20 @@ impl Engine {
     }
 
     pub fn after_media_change(&mut self) -> Result<(), String> {
+        self.reset_runtime_state(VideoUpdate::Discontinuity)
+    }
+
+    pub fn after_reset(&mut self) -> Result<(), String> {
+        self.reset_runtime_state(VideoUpdate::Refresh)
+    }
+
+    fn reset_runtime_state(&mut self, update: VideoUpdate) -> Result<(), String> {
         self.frame_advance = false;
         self.advance_limit = None;
         self.input_epoch = 0;
         self.app.host.rewind_clear();
         self.battery_deadline = Instant::now() + Duration::from_secs(30);
-        self.publish_current(VideoUpdate::Discontinuity);
+        self.publish_current(update);
         if let Err(error) = self.clear_audio() {
             self.report_error(error);
         }
@@ -305,6 +314,9 @@ impl Engine {
             match update {
                 VideoUpdate::Discontinuity => {
                     frame.video_epoch += 1;
+                    frame.video_direction = 0;
+                }
+                VideoUpdate::Refresh => {
                     frame.video_direction = 0;
                 }
                 VideoUpdate::Advance(direction) => {

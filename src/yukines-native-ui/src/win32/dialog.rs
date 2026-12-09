@@ -74,13 +74,23 @@ const TBM_SETRANGE: u32 = 0x0406;
 const TBM_SETPOS: u32 = 0x0405;
 const TBM_GETPOS: u32 = 0x0400;
 const TBM_SETPAGESIZE: u32 = 0x0415;
+const UDM_SETBUDDY: u32 = 0x0400 + 105;
 const TBD_SETUP: u32 = 0x0400 + 111;
+const UDM_SETPOS32: u32 = 0x0400 + 113;
+const UDN_DELTAPOS: u32 = (-722i32) as u32;
 const TRACKBAR_CLASS: &str = "msctls_trackbar32";
 const UPDOWN_CLASS: &str = "msctls_updown32";
 const UDS_ALIGNRIGHT: u32 = 0x0004;
 const UDS_SETBUDDYINT: u32 = 0x0200;
 const UDS_ARROWKEYS: u32 = 0x0020;
 const UDS_NOTHOUSANDS: u32 = 0x0080;
+
+#[repr(C)]
+struct NmUpDown {
+    hdr: NMHDR,
+    i_pos: i32,
+    i_delta: i32,
+}
 
 static REGISTER_DIALOG_CLASSES: Once = Once::new();
 
@@ -176,6 +186,7 @@ enum ControlTag {
     Edit,
     Combo,
     Spin,
+    FloatSpin,
     TrackBar,
     List,
     MultiLine,
@@ -761,6 +772,49 @@ impl PseudoModalDialog {
         true
     }
 
+    /// Steps a `FloatSpin` up/down control through the real Win32 `UDN_DELTAPOS` path.
+    pub fn step_float_spin(&self, id: u16, delta: i32) -> bool {
+        let Some(entry) = self.entry(id).filter(|entry| {
+            entry.tag == ControlTag::FloatSpin && !entry.aux.is_null()
+        }) else {
+            return false;
+        };
+        let nm = NmUpDown {
+            hdr: NMHDR {
+                hwndFrom: entry.aux,
+                idFrom: 0,
+                code: UDN_DELTAPOS,
+            },
+            i_pos: 50,
+            i_delta: delta,
+        };
+        unsafe {
+            SendMessageW(entry.pane, WM_NOTIFY, 0, (&nm as *const NmUpDown) as LPARAM);
+        }
+        true
+    }
+
+    /// Replaces the text of an edit/spin control without suppressing `EN_CHANGE` (simulates typing).
+    pub fn enter_control_text(&self, id: u16, text: &str) -> bool {
+        let Some(entry) = self.entry(id).filter(|entry| {
+            matches!(entry.tag, ControlTag::Edit | ControlTag::Spin | ControlTag::FloatSpin)
+                && !entry.hwnd.is_null()
+        }) else {
+            return false;
+        };
+        let wide = to_wide_null(text);
+        unsafe {
+            SetWindowTextW(entry.hwnd, wide.as_ptr());
+        }
+        true
+    }
+
+    /// Whether the scroll pane hosting `id` currently has an active vertical scrollbar.
+    pub fn control_pane_has_scrollbar(&self, id: u16) -> bool {
+        self.entry(id)
+            .is_some_and(|entry| crate::win32::controls::scroll_pane_scrollbar_present(entry.pane))
+    }
+
     /// Returns the binding listening for a gamepad in this thread's focused control.
     pub fn active_gamepad_capture(&self) -> Option<u16> {
         let focus = unsafe { GetFocus() };
@@ -856,12 +910,23 @@ impl PseudoModalDialog {
         }
     }
 
-    /// Updates a static control's caption (status/hint lines).
+    /// Updates a control's caption or text without triggering change events.
     pub fn set_control_text(&self, id: u16, text: &str) {
         if let Some(entry) = self.entry(id) {
+            let state = unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut DialogWndState };
+            let prev = if !state.is_null() {
+                let p = unsafe { (*state).suppress_events };
+                unsafe { (*state).suppress_events = true };
+                p
+            } else {
+                false
+            };
             let wide = to_wide_null(text);
             unsafe {
                 SetWindowTextW(entry.hwnd, wide.as_ptr());
+            }
+            if !state.is_null() {
+                unsafe { (*state).suppress_events = prev };
             }
         }
     }
@@ -915,6 +980,7 @@ impl PseudoModalDialog {
             ControlTag::Edit => "edit",
             ControlTag::Combo => "combo",
             ControlTag::Spin => "spin",
+            ControlTag::FloatSpin => "floatspin",
             ControlTag::TrackBar => "trackbar",
             ControlTag::List => "list",
             ControlTag::MultiLine => "multiline",
@@ -1179,6 +1245,22 @@ unsafe extern "system" fn dialog_wndproc(
                     for (idx, &page) in (*state).page_hwnds.iter().enumerate() {
                         ShowWindow(page, if idx == sel { SW_SHOW } else { SW_HIDE });
                     }
+                } else if nm.code == UDN_DELTAPOS && !(*state).suppress_events {
+                    let ud = &*(lparam as *const NmUpDown);
+                    if let Some(entry) = (*state)
+                        .controls
+                        .iter()
+                        .find(|c| c.tag == ControlTag::FloatSpin && c.aux == nm.hwndFrom)
+                    {
+                        if ud.i_delta != 0 {
+                            let _ = (*state).event_tx.send(UiEvent::DialogValueChanged {
+                                dialog_id: (*state).dialog_id,
+                                control_id: entry.id,
+                                value: DialogValue::Int(i64::from(ud.i_delta)),
+                            });
+                        }
+                        return 1;
+                    }
                 }
             }
             0
@@ -1236,12 +1318,21 @@ unsafe extern "system" fn dialog_wndproc(
                     });
                     return 0;
                 }
+                if entry.tag == ControlTag::FloatSpin && code == 0x0200 {
+                    let _ = (*state).event_tx.send(UiEvent::DialogValueChanged {
+                        dialog_id: (*state).dialog_id,
+                        control_id: id,
+                        value: DialogValue::Int(0),
+                    });
+                    return 0;
+                }
                 let interesting = matches!(
                     (entry.tag, code),
                     (ControlTag::Check, 0)
                         | (ControlTag::Button, 0)
                         | (ControlTag::Edit, 0x0300)
                         | (ControlTag::Spin, 0x0300)
+                        | (ControlTag::FloatSpin, 0x0300)
                         | (ControlTag::Combo, 1)
                         | (ControlTag::List, 1)
                         | (ControlTag::MultiLine, 0x0300)
@@ -1678,6 +1769,50 @@ fn create_control(
             }
             (hwnd, up, ControlTag::Spin)
         }
+        DialogControlKind::FloatSpin { text } => {
+            let up_w = scale_dip(16, dpi);
+            let edit_rect = RECT {
+                left: rect.left,
+                top: rect.top,
+                right: (rect.right - up_w).max(rect.left + 20),
+                bottom: rect.bottom,
+            };
+            let hwnd = create_stock(
+                "EDIT",
+                ctrl,
+                text,
+                WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | (ES_AUTOHSCROLL as u32),
+                edit_rect,
+                parent,
+                hinst,
+                font,
+            );
+            let up_class = to_wide_null(UPDOWN_CLASS);
+            let up = unsafe {
+                CreateWindowExW(
+                    0,
+                    up_class.as_ptr(),
+                    std::ptr::null(),
+                    WS_CHILD | WS_VISIBLE | UDS_ARROWKEYS,
+                    edit_rect.right,
+                    rect.top,
+                    (rect.right - edit_rect.right).max(up_w),
+                    rect.bottom - rect.top,
+                    parent,
+                    0usize as _,
+                    hinst,
+                    std::ptr::null(),
+                )
+            };
+            if !up.is_null() {
+                unsafe {
+                    SendMessageW(up, UDM_SETBUDDY, hwnd as WPARAM, 0);
+                    SendMessageW(up, TBD_SETUP, 0, 100);
+                    SendMessageW(up, UDM_SETPOS32, 0, 50);
+                }
+            }
+            (hwnd, up, ControlTag::FloatSpin)
+        }
         DialogControlKind::TrackBar { value, min, max, show_readout } => {
             let readout_w = if *show_readout { scale_dip(40, dpi) } else { 0 };
             let bar_rect = RECT {
@@ -1892,9 +2027,9 @@ fn read_entry_value(entry: &ControlEntry) -> Option<DialogValue> {
             ControlTag::TrackBar => {
                 Some(DialogValue::Int(SendMessageW(entry.hwnd, TBM_GETPOS, 0, 0) as i64))
             }
-            ControlTag::Edit | ControlTag::MultiLine => Some(DialogValue::Text(window_text(
-                entry.hwnd,
-            ))),
+            ControlTag::Edit | ControlTag::MultiLine | ControlTag::FloatSpin => {
+                Some(DialogValue::Text(window_text(entry.hwnd)))
+            }
             ControlTag::Spin => {
                 let text = window_text(entry.hwnd);
                 text.trim().parse::<i64>().ok().map(DialogValue::Int)
@@ -1948,7 +2083,7 @@ fn write_control(entry: &ControlEntry, value: &DialogValue) {
                     SetWindowTextW(entry.aux, text.as_ptr());
                 }
             }
-            ControlTag::Edit | ControlTag::Spin => {
+            ControlTag::Edit | ControlTag::Spin | ControlTag::FloatSpin => {
                 let text = match value {
                     DialogValue::Text(text) => text.clone(),
                     other => other.as_int().to_string(),
@@ -2022,6 +2157,7 @@ fn control_kind_tag(kind: &DialogControlKind) -> &'static str {
         DialogControlKind::Edit { .. } => "edit",
         DialogControlKind::ComboBox { .. } => "combo",
         DialogControlKind::Spin { .. } => "spin",
+        DialogControlKind::FloatSpin { .. } => "floatspin",
         DialogControlKind::TrackBar { .. } => "trackbar",
         DialogControlKind::ListView { .. } => "list",
         DialogControlKind::MultiLineEdit { .. } => "multiline",

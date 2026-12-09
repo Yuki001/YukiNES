@@ -5,7 +5,8 @@ use yukines_desktop::native_ui::win32::dialog::measure_spec_in_client;
 use yukines_desktop::ui::menus::{build_menu, collect_items, ids, MenuSnapshot};
 use yukines_desktop::ui::preview::shader_parameter_demo;
 use yukines_desktop::ui::shader_parameters::{
-    valid_overrides, ParameterSpec, ParameterTrack, ShaderParameterState, MAX_TRACK_STEPS, RESET_ALL,
+    valid_overrides, ParameterSpec, ParameterTrack, ShaderParameterState, MAX_TRACK_STEPS,
+    RESET_ALL, SAVE_PRESET,
 };
 
 fn bloom_specs() -> [ParameterSpec; 2] {
@@ -108,23 +109,25 @@ fn parameter_edits_rollback_to_open_or_applied_values_and_require_the_original_a
     let mut editor = ShaderParameterState::new(
         "bloom.slangp".into(), 7, false, bloom_specs(), &ParameterValues::new(),
     );
-    let lower = ShaderParameterState::slider_id(0);
-    let upper = ShaderParameterState::slider_id(1);
+    let lower = ShaderParameterState::value_id(0);
+    let upper = ShaderParameterState::value_id(1);
     let defaults = editor.values();
     assert!(editor.is_bound_to(Some(7)));
     assert!(!editor.is_bound_to(Some(8)) && !editor.is_bound_to(None));
-    assert!(editor.adjust(lower, 9));
+    assert!(editor.step(lower, 5));
     assert_eq!(editor.values()["bloom"], 0.9);
     assert_eq!(editor.values()["BLOOM"], 0.2);
+    assert!(!editor.set_text(lower, "not-a-number"));
+    assert!(!editor.set_text(lower, "1.5"));
     editor.cancel();
     assert_eq!(editor.values(), defaults);
 
-    editor.adjust(upper, 6);
+    assert!(editor.set_text(upper, "0.6"));
     let applied = editor.values();
     assert_eq!(editor.overrides(), ParameterValues::from([("BLOOM".into(), 0.6)]));
     editor.apply();
     assert!(!editor.model.is_dirty());
-    editor.adjust(lower, 0);
+    assert!(editor.set_text(lower, "0.0"));
     assert!(editor.reset(ShaderParameterState::reset_id(0)));
     assert_eq!(editor.values()["bloom"], 0.37);
     assert_eq!(editor.values()["BLOOM"], 0.6);
@@ -143,22 +146,47 @@ fn parameter_edits_rollback_to_open_or_applied_values_and_require_the_original_a
 fn long_parameter_form_is_contained_and_scrollable_at_both_dpis() {
     let count = 156;
     let spec = shader_parameter_demo(count).spec();
+    assert_eq!(spec.width_dip, 720);
+    assert_eq!(spec.height_dip, 0);
     for dpi in [96, 192] {
         let scale = (dpi / 96) as i32;
-        let tabs = measure_spec_in_client(&spec, dpi, (540 * scale, 400 * scale));
+        let tabs = measure_spec_in_client(&spec, dpi, (720 * scale, 460 * scale));
         let page = &tabs[0];
-        assert_eq!(page.controls.len(), count * 4);
-        assert!(page.content_h > page.page_h * 10);
-        for (index, control) in page.controls.iter().enumerate() {
+        assert_eq!(page.controls.len(), count * 3 + 4);
+        let table_controls: Vec<_> = page.controls.iter().filter(|c| !c.is_group).collect();
+        for (index, control) in table_controls.iter().enumerate() {
             let (rect, container) = (control.rect, control.container);
             assert!(rect.w > 0 && rect.h > 0);
             assert!(rect.x >= container.x && rect.y >= container.y);
             assert!(rect.right() <= container.right() && rect.bottom() <= container.bottom());
-            assert!(page.controls[index + 1..].iter().all(|other| rect.intersect(other.rect).is_none()));
+            assert!(table_controls[index + 1..].iter().all(|other| rect.intersect(other.rect).is_none()));
         }
-        assert_eq!(page.controls[0].text, "Gain for pass 1 (GAIN_0)");
-        assert_eq!(page.controls[count * 4 - 4].text, "Gain for pass 156 (GAIN_155)");
+        assert!(page.controls.iter().any(|c| c.text == "Gain for pass 1 (GAIN_0)"));
+        assert!(page.controls.iter().any(|c| c.text == "Gain for pass 156 (GAIN_155)"));
+        assert!(page.controls.iter().any(|c| c.kind == "floatspin"));
+        assert!(page.controls.iter().any(|c| c.kind == "button" && c.text == "R"));
     }
+}
+
+#[test]
+fn save_as_preset_writes_portable_reference_and_overrides() {
+    let dir = std::env::temp_dir().join(format!("yukines-save-preset-{}", std::process::id()));
+    let src = dir.join("base/bloom.slangp");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    std::fs::write(&src, b"shaders = 0\n").unwrap();
+    let mut editor = ShaderParameterState::new(
+        src.clone(), 1, false, bloom_specs(), &ParameterValues::new(),
+    );
+    assert!(editor.spec().footer_buttons.iter().any(|b| b.id == SAVE_PRESET));
+    assert!(editor.set_text(ShaderParameterState::value_id(0), "0.8"));
+    assert!(editor.save_as_preset(&src).is_err());
+
+    let out = editor.save_as_preset(&dir.join("custom/my-bloom")).unwrap();
+    assert_eq!(out.extension().and_then(|e| e.to_str()), Some("slangp"));
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(text, "#reference \"../base/bloom.slangp\"\nbloom = \"0.8\"\n");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

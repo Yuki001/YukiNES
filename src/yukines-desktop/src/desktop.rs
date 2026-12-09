@@ -938,15 +938,30 @@ impl Desktop {
         };
         let window = &mut self.dialogs[index];
         if let BusinessWindow::ShaderParameters(state) = &mut window.window {
-            if let DialogValue::Int(position) = value {
-                if state.adjust(control, position) {
-                    self.view.preview_shader_parameters(state);
-                    if let Some(native) = &window.native {
-                        let readout = ShaderParameterState::readout_id(control);
-                        native.set_control_text(readout, state.model.text_at(readout));
-                        native.set_apply_enabled(state.model.is_dirty());
+            match value {
+                DialogValue::Int(0) => {
+                    if let (Some(native), Some(text)) = (&window.native, state.text_for(control)) {
+                        native.set_control_text(control, text);
                     }
                 }
+                DialogValue::Int(delta) => {
+                    if state.step(control, delta) {
+                        self.view.preview_shader_parameters(state);
+                        if let (Some(native), Some(text)) = (&window.native, state.text_for(control)) {
+                            native.set_control_text(control, text);
+                            native.set_apply_enabled(state.model.is_dirty());
+                        }
+                    }
+                }
+                DialogValue::Text(text) => {
+                    if state.set_text(control, &text) {
+                        self.view.preview_shader_parameters(state);
+                        if let Some(native) = &window.native {
+                            native.set_apply_enabled(state.model.is_dirty());
+                        }
+                    }
+                }
+                _ => {}
             }
             return Ok(());
         }
@@ -994,11 +1009,35 @@ impl Desktop {
             return Ok(());
         };
         if let Some(index) = self.window_index(dialog_id) {
-            if let BusinessWindow::ShaderParameters(state) = &mut self.dialogs[index].window {
+            if matches!(self.dialogs[index].window, BusinessWindow::ShaderParameters(_)) {
+                if control == yukines_desktop::ui::shader_parameters::SAVE_PRESET {
+                    if let Some(path) = self.pick(
+                        "Save Shader Preset",
+                        "RetroArch preset",
+                        "*.slangp",
+                        true,
+                    )? {
+                        if let Some(BusinessWindow::ShaderParameters(state)) =
+                            self.window_mut(dialog_id).map(|window| &mut window.window)
+                        {
+                            let saved = state.save_as_preset(&path)?;
+                            let label = saved
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| saved.to_string_lossy().into_owned());
+                            let message = format!("Saved shader preset: {label}");
+                            self.status = message.clone();
+                            self.log(message);
+                        }
+                    }
+                    return Ok(());
+                }
                 if control == yukines_native_ui::dialog_ids::APPLY {
                     self.commit_shader_parameters(dialog_id);
-                } else if state.reset(control) {
-                    self.view.preview_shader_parameters(state);
+                } else if let BusinessWindow::ShaderParameters(state) = &mut self.dialogs[index].window {
+                    if state.reset(control) {
+                        self.view.preview_shader_parameters(state);
+                    }
                 }
                 return self.sync_native(dialog_id);
             }
@@ -1388,11 +1427,6 @@ impl Desktop {
             native.write_values(self.dialogs[index].window.model());
             native.set_apply_enabled(dirty);
             match &self.dialogs[index].window {
-                BusinessWindow::ShaderParameters(state) => {
-                    for (id, text) in state.readouts() {
-                        native.set_control_text(id, text);
-                    }
-                }
                 BusinessWindow::Palette(state) => native.set_grid_colors(
                     yukines_desktop::ui::palette_dialog::ids::GRID,
                     state.colors(),
@@ -1707,7 +1741,7 @@ impl Desktop {
                     engine.app.host.reset()
                 };
                 result.map_err(|e| e.to_string())?;
-                engine.after_media_change()
+                engine.after_reset()
             })?,
             ids::TURN_OFF => {
                 self.stop_recordings()?;

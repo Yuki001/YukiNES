@@ -133,9 +133,10 @@ fn shader_parameter_checks(report: &mut Report, host: isize, out_dir: &Path) {
     }
 
     const ROWS: usize = 156;
+    const EXPECTED_PAGE_CONTROLS: usize = ROWS * 3 + 4;
     let editor = preview::shader_parameter_demo(ROWS);
     let spec = editor.spec();
-    let last = ShaderParameterState::slider_id(ROWS - 1);
+    let last = ShaderParameterState::value_id(ROWS - 1);
     for dpi in [96, 192] {
         let name = format!("shaderparams@{dpi}");
         let (tx, _rx) = mpsc::channel();
@@ -152,16 +153,16 @@ fn shader_parameter_checks(report: &mut Report, host: isize, out_dir: &Path) {
         };
         let measured = validate_spec(&spec, dpi);
         report.check(&format!("{name}.measured"),
-            measured.iter().all(|page| page.ok() && page.controls == ROWS * 4),
+            measured.iter().all(|page| page.ok() && page.controls == EXPECTED_PAGE_CONTROLS),
             format!("{measured:?}"),
         );
         let clipped = dialog.verify_no_clipping();
         let all_created = dialog.control_rects().iter()
             .all(|(id, ..)| dialog.control_hwnd(*id).is_some_and(|hwnd| hwnd != 0));
         report.check(&format!("{name}.native_layout"),
-            clipped.as_ref().is_ok_and(|&count| count == ROWS * 4 + spec.footer_buttons.len())
+            clipped.as_ref().is_ok_and(|&count| count == EXPECTED_PAGE_CONTROLS + spec.footer_buttons.len())
                 && dialog.dpi() == dpi
-                && dialog.page_has_scrollbar(0)
+                && dialog.control_pane_has_scrollbar(last)
                 && dialog.fits_monitor_work_area()
                 && all_created,
             format!("layout = {clipped:?}, viewport = {:?}", dialog.page_viewport(0)),
@@ -171,17 +172,17 @@ fn shader_parameter_checks(report: &mut Report, host: isize, out_dir: &Path) {
         let stem = if dpi == 96 { "ui_shaderparams" } else { "ui_shaderparams_192" };
         capture_and_check(report, dialog.hwnd(), &out_dir.join(format!("{stem}.png")), &name);
 
-        dialog.set_page_scroll_offset(0, i32::MAX);
+        dialog.set_control_pane_offset(last, i32::MAX);
         pump_messages(Some(dialog.hwnd()));
-        let visible = dialog.control_hwnd(last).is_some_and(|slider| {
-            let Some((x, y, w, h)) = window_rect_screen(slider) else { return false };
-            let pane = yukines_desktop::native_ui::win32::dialog::parent_of(slider);
+        let visible = dialog.control_hwnd(last).is_some_and(|spin| {
+            let Some((x, y, w, h)) = window_rect_screen(spin) else { return false };
+            let pane = yukines_desktop::native_ui::win32::dialog::parent_of(spin);
             let Some((px, py, pw, ph)) = client_rect_screen(pane) else { return false };
             x >= px && y >= py && x + w <= px + pw && y + h <= py + ph
         });
         report.check(&format!("{name}.scroll_to_last"),
-            visible && dialog.page_scroll_offset(0) > 0,
-            "the final slider was clipped or did not scroll into view",
+            visible && dialog.control_pane_offset(last).is_some_and(|offset| offset > 0),
+            "the final parameter spin box was clipped or did not scroll into view",
         );
         capture_and_check(
             report, dialog.hwnd(), &out_dir.join(format!("{stem}_end.png")),

@@ -184,6 +184,9 @@ pub enum DialogControlKind {
         min: i64,
         max: i64,
     },
+    FloatSpin {
+        text: String,
+    },
     TrackBar {
         value: i64,
         min: i64,
@@ -296,6 +299,18 @@ impl DialogControlSpec {
             text: String::new(),
             kind: DialogControlKind::Spin { value, min, max },
             pref_w_dip: 84,
+            pref_h_dip: ROW_H_DIP,
+            expand_x: false,
+        }
+    }
+
+    pub fn float_spin(id: u16, text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            id,
+            text: text.clone(),
+            kind: DialogControlKind::FloatSpin { text },
+            pref_w_dip: 108,
             pref_h_dip: ROW_H_DIP,
             expand_x: false,
         }
