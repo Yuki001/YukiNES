@@ -130,3 +130,4 @@ pub mod mapper637;
 pub mod mapper638;
 pub mod mapper639;
 pub mod mapper640;
+pub mod mapper682;

@@ -55,6 +55,8 @@ pub struct Bus {
     pub mapper_bus_engine: bool,
     /// True when the mapper observes each PPU dot.
     mapper_observes_ppu_bus: bool,
+    /// True when the mapper snoops `$2000-$2007` writes (including OAM DMA).
+    mapper_observes_ppu_writes: bool,
     // ---- legacy save-state slots (kept for byte-compatible layouts) ----
     pub(crate) oam_dma_page: u8,
     pub(crate) oam_dma_pending: bool,
@@ -94,6 +96,7 @@ impl Bus {
             mapper_handles_apu: false,
             mapper_bus_engine: false,
             mapper_observes_ppu_bus: false,
+            mapper_observes_ppu_writes: false,
             oam_dma_page: 0,
             oam_dma_pending: false,
             dmc_dma_requested: false,
@@ -101,6 +104,7 @@ impl Bus {
         };
         bus.apu.machine = machine;
         bus.mapper_observes_ppu_bus = bus.cart.mapper.observes_ppu_bus();
+        bus.mapper_observes_ppu_writes = bus.cart.mapper.observes_ppu_writes();
         if kind == ConsoleKind::Vt01Stn {
             bus.ppu.use_stn_palette();
         }
@@ -563,8 +567,12 @@ impl Bus {
                 let Cartridge { data, mapper } = &mut self.cart;
                 mapper.cpu_write_ppu_reg(data, addr, value, &ctx);
             } else {
+                let reg = (addr & 7) as u8;
+                if self.mapper_observes_ppu_writes {
+                    self.cart.mapper.on_ppu_reg_write(reg, value);
+                }
                 self.ppu.write_register(
-                    (addr & 7) as u8,
+                    reg,
                     value,
                     &mut self.cart,
                     self.game_genie.as_ref(),
@@ -650,6 +658,9 @@ impl Bus {
             };
         } else {
             v = self.open_bus; // $4000-$401F main path: open bus
+            if self.mapper_handles_apu && addr == 0x4011 {
+                v = self.mapper_apu_read(addr, v);
+            }
         }
 
         if (0x4000..=0x401F).contains(&self.cpu_address_bus) {
@@ -741,6 +752,13 @@ impl Bus {
 
     fn vt369_rom_window(&self) -> bool {
         self.is_vt369() && self.vt_regs.as_ref().unwrap().reg4100[0x1C] & 0x40 != 0
+    }
+
+    pub(crate) fn oam_dma_write(&mut self, value: u8) {
+        if self.mapper_observes_ppu_writes {
+            self.cart.mapper.on_ppu_reg_write(4, value);
+        }
+        self.ppu.oam_dma_write(value);
     }
 
     pub(crate) fn oam_dma_write_vt(&mut self, reg: u8, value: u8) {

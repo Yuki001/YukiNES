@@ -169,17 +169,22 @@ impl Vrc6Audio {
         }
     }
 
-    /// Hardware-calibrated linear 6-bit DAC output. One full-volume pulse is
-    /// approximately equal to one full-volume 2A03 pulse. Output is evaluated
-    /// Immediately from the current phase state, not latched
-    /// at timer ticks.
-    pub fn output(&self) -> f32 {
+    /// Raw unsigned DAC sum across both pulse channels and the saw channel (`0..=61`).
+    pub fn raw_output(&self) -> u8 {
         let saw = if self.saw_enabled {
             i32::from(self.saw_internal >> 3)
         } else {
             0
         };
-        (self.s3.output() + self.s4.output() + saw) as f32 * PULSE_STEP
+        (self.s3.output() + self.s4.output() + saw) as u8
+    }
+
+    /// Hardware-calibrated linear 6-bit DAC output. One full-volume pulse is
+    /// approximately equal to one full-volume 2A03 pulse. Output is evaluated
+    /// Immediately from the current phase state, not latched
+    /// at timer ticks.
+    pub fn output(&self) -> f32 {
+        f32::from(self.raw_output()) * PULSE_STEP
     }
 
     /// Serializes the chip in canonical save-state order.

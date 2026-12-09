@@ -471,7 +471,7 @@ impl Cpu6502 {
                 bus.oam_dma_write_vt(reg, self.oam_internal_bus);
                 self.oam_aligned = false;
             } else {
-                bus.ppu.oam_dma_write(self.oam_internal_bus);
+                bus.oam_dma_write(self.oam_internal_bus);
             }
             // the $2004 write drives the external bus with the byte written
             bus.dma_drive_bus(self.oam_internal_bus);

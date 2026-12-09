@@ -137,6 +137,13 @@ pub trait Mapper: Send {
     fn handles_ppu_regs(&self) -> bool {
         false
     }
+    /// True when the board snoops standard `$2000-$2007` CPU writes (including
+    /// OAM DMA writes to `$2004`).
+    fn observes_ppu_writes(&self) -> bool {
+        false
+    }
+    /// Snoops a standard PPU register write (`reg = addr & 7`).
+    fn on_ppu_reg_write(&mut self, _reg: u8, _val: u8) {}
     /// True when the board wraps the `$4000-$401F` APU/IO registers.
     fn handles_apu_regs(&self) -> bool {
         false

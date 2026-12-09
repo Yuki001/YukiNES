@@ -663,6 +663,7 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         638 => Box::new(m500_640::mapper638::Mapper638::new(cart)),
         639 => Box::new(m500_640::mapper639::Mapper639::new(cart)),
         640 => Box::new(m500_640::mapper640::Mapper640::new(cart)),
+        682 => Box::new(m500_640::mapper682::Mapper682::new(cart)),
         other => return Err(EmuError::UnsupportedMapper(other)),
     };
     Ok(mapper)
