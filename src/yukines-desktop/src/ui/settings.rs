@@ -148,6 +148,7 @@ pub mod ids {
     pub const ALLOW_OPPOSITE: u16 = 1304;
     pub const TURBO_PERIOD: u16 = 1305;
     pub const EXPANSION: u16 = 1306;
+    pub const PERIPHERAL_GUIDE: u16 = 1307;
     pub const INPUT_CONFIG: u16 = 1309;
     pub const FOURSCORE_CONFIG: u16 = 1310;
 
@@ -1784,6 +1785,11 @@ impl SettingsState {
                                 190,
                             ),
                         ),
+                        DialogLayoutSpec::Control(DialogControlSpec::button(
+                            ids::PERIPHERAL_GUIDE,
+                            t("settings.input.peripheral_guide_btn"),
+                            false,
+                        )),
                     ],
                 ),
             ),

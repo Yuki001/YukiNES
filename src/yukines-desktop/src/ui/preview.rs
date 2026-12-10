@@ -10,6 +10,7 @@ use crate::ui::header_dialog::HeaderState;
 use crate::ui::input_dialog::InputState;
 use crate::ui::log_dialog::{LogState, NsfState};
 use crate::ui::palette_dialog::PaletteState;
+use crate::ui::peripheral_guide::PeripheralGuideState;
 use crate::ui::settings::SettingsState;
 use crate::ui::shader_parameters::{ParameterSpec, ShaderParameterState};
 use crate::ui::stereo_dialog::StereoState;
@@ -76,6 +77,7 @@ pub fn all_specs(dir: &Path) -> Vec<(&'static str, DialogSpec)> {
         ("StereoSetup", StereoState::new(&config).spec()),
         ("HeaderEditor", header.spec()),
         ("DatachBarcode", BarcodeState::default().spec()),
+        ("PeripheralGuide", PeripheralGuideState::new().spec()),
         ("Log", log.spec()),
         ("NsfTrackList", NsfState::new("Demo NSF", 6, 2).spec()),
     ]

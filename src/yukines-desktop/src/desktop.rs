@@ -27,6 +27,7 @@ use yukines_desktop::ui::input_dialog::{self, InputState};
 use yukines_desktop::ui::log_dialog::{LogState, NsfState};
 use yukines_desktop::ui::menus::{self, ids, MenuSnapshot, SkinEntry};
 use yukines_desktop::ui::palette_dialog::PaletteState;
+use yukines_desktop::ui::peripheral_guide::{self, PeripheralGuideState};
 use yukines_desktop::ui::shader_parameters::ShaderParameterState;
 use yukines_desktop::ui::settings::{self, SettingsState};
 use yukines_desktop::ui::stereo_dialog::StereoState;
@@ -137,6 +138,7 @@ enum BusinessWindow {
     Stereo(StereoState),
     Header(HeaderState),
     Barcode(BarcodeState),
+    PeripheralGuide(PeripheralGuideState),
     Log(LogState),
     Nsf(NsfState),
     ShaderParameters(ShaderParameterState),
@@ -153,6 +155,7 @@ impl BusinessWindow {
             Self::Stereo(state) => state.spec(),
             Self::Header(state) => state.spec(),
             Self::Barcode(state) => state.spec(),
+            Self::PeripheralGuide(state) => state.spec(),
             Self::Log(state) => state.spec(),
             Self::Nsf(state) => state.spec(),
             Self::ShaderParameters(state) => state.spec(),
@@ -169,6 +172,7 @@ impl BusinessWindow {
             Self::Stereo(state) => &state.model,
             Self::Header(state) => &state.model,
             Self::Barcode(state) => &state.model,
+            Self::PeripheralGuide(state) => &state.model,
             Self::Log(state) => &state.model,
             Self::Nsf(state) => &state.model,
             Self::ShaderParameters(state) => &state.model,
@@ -196,6 +200,7 @@ impl BusinessWindow {
                 Vec::new()
             }
             Self::Log(state) => state.apply_value(id, value),
+            Self::PeripheralGuide(_) => Vec::new(),
             Self::Nsf(state) => state.apply_value(id, value),
             Self::ShaderParameters(_) => Vec::new(),
         }
@@ -210,7 +215,7 @@ impl BusinessWindow {
             Self::Palette(state) => state.apply(),
             Self::Stereo(state) => state.apply(),
             Self::Header(state) => state.apply(),
-            Self::Log(_) | Self::Barcode(_) => Ok(Vec::new()),
+            Self::Log(_) | Self::Barcode(_) | Self::PeripheralGuide(_) => Ok(Vec::new()),
             Self::Nsf(state) => state.select(),
             Self::ShaderParameters(_) => Ok(Vec::new()),
         }
@@ -225,7 +230,7 @@ impl BusinessWindow {
             Self::Palette(state) => state.cancel(),
             Self::Stereo(state) => state.cancel(),
             Self::Header(state) => state.cancel(),
-            Self::Log(_) | Self::Barcode(_) => Vec::new(),
+            Self::Log(_) | Self::Barcode(_) | Self::PeripheralGuide(_) => Vec::new(),
             Self::Nsf(state) => state.cancel(),
             Self::ShaderParameters(_) => Vec::new(),
         }
@@ -254,6 +259,7 @@ impl BusinessWindow {
             Self::Stereo(_) => "StereoSetup",
             Self::Header(_) => "HeaderEditor",
             Self::Barcode(_) => "BarcodeReader",
+            Self::PeripheralGuide(_) => "PeripheralGuide",
             Self::Log(_) => "Log",
             Self::Nsf(_) => "NsfTrackList",
             Self::ShaderParameters(_) => "Shader Parameters",
@@ -883,6 +889,15 @@ impl Desktop {
         Ok(())
     }
 
+    fn open_peripheral_guide(&mut self, parent: Option<u32>) -> Result<(), String> {
+        let _ = self.open_window(
+            BusinessWindow::PeripheralGuide(PeripheralGuideState::new()),
+            parent,
+            false,
+        )?;
+        Ok(())
+    }
+
     fn open_cheats(&mut self) -> Result<(), String> {
         let path = self.media().path.clone();
         let state = CheatsState::new(path.as_deref());
@@ -1148,6 +1163,9 @@ impl Desktop {
                     native.focus_control(barcode_dialog::CODE);
                 }
             }
+            ("PeripheralGuide", peripheral_guide::COPY) => {
+                yukines_native_ui::win32::set_clipboard_text(&peripheral_guide::guide_text());
+            }
             ("InputConfig", input_dialog::ids::DEFAULTS | input_dialog::ids::UNSET_ALL) => {
                 self.set_dialog_value(dialog_id, control, DialogValue::Bool(true));
             }
@@ -1168,6 +1186,9 @@ impl Desktop {
             ("Settings", settings::ids::INPUT_CONFIG) => self.open_input(0, Some(dialog_id))?,
             ("Settings", settings::ids::FOURSCORE_CONFIG) => {
                 self.open_input(2, Some(dialog_id))?
+            }
+            ("Settings", settings::ids::PERIPHERAL_GUIDE) => {
+                self.open_peripheral_guide(Some(dialog_id))?
             }
             ("Settings", settings::ids::SHORTCUT_EDIT) => self.open_input(3, Some(dialog_id))?,
             ("Settings", settings::ids::AUDIO_ENABLE_ALL)

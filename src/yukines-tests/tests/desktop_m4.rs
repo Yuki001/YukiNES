@@ -647,7 +647,7 @@ fn nsf_track_list_lists_and_selects() {
 fn all_windows_zero_clipping_at_all_dpis() {
     let dir = temp_dir("layout");
     let specs = preview::all_specs(&dir);
-    assert_eq!(specs.len(), 10, "all top-level windows plus the nested cheat editor");
+    assert_eq!(specs.len(), 11, "all top-level windows plus the nested cheat editor");
     for (name, spec) in &specs {
         for dpi in DPIS {
             let tabs = validate_spec(spec, dpi);
