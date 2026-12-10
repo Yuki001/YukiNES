@@ -2270,6 +2270,7 @@ dependencies = [
 name = "yukines-desktop"
 version = "0.1.0"
 dependencies = [
+ "find-msvc-tools",
  "librashader",
  "png 0.17.16",
  "serde",

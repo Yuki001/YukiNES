@@ -12,6 +12,7 @@ fn main() {
             "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
             manifest.display()
         );
+        embed_app_icon(&manifest_dir);
     }
 
     // Copy external WGSL shaders and locale packs beside target binary (`target/{debug,release}/{Shaders,Locales}/`).
@@ -39,6 +40,24 @@ fn main() {
             }
         }
     }
+}
+
+fn embed_app_icon(manifest_dir: &Path) {
+    println!("cargo:rerun-if-changed=app.rc");
+    println!("cargo:rerun-if-changed=app.ico");
+    let target = std::env::var("TARGET").expect("Cargo target");
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"));
+    let resource = out_dir.join("app.res");
+    let status = find_msvc_tools::find(&target, "rc.exe")
+        .expect("Windows SDK resource compiler (rc.exe)")
+        .current_dir(manifest_dir)
+        .args(["/nologo", "/fo"])
+        .arg(&resource)
+        .arg("app.rc")
+        .status()
+        .expect("run Windows SDK resource compiler");
+    assert!(status.success(), "compile Windows icon resource: {status}");
+    println!("cargo:rustc-link-arg-bins={}", resource.display());
 }
 
 fn sync_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {

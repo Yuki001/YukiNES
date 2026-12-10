@@ -1,4 +1,7 @@
-# YukiNES
+<p align="center">
+  <img src="docs/images/yukines-logo.png" alt="YukiNES 图标" width="160">
+</p>
+<h1 align="center">YukiNES</h1>
 
 [English](README.md) | **简体中文**
 

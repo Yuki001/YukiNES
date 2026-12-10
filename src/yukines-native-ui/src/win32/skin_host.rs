@@ -17,7 +17,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BeginDeferWindowPos, CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyWindow,
     DispatchMessageW, EndDeferWindowPos, GetMessageW, GetWindowLongPtrW, GetWindowRect,
-    LoadCursorW, PostQuitMessage, RegisterClassExW, SendMessageW, SetForegroundWindow,
+    LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassExW, SendMessageW, SetForegroundWindow,
     SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
     UpdateLayeredWindow, CREATESTRUCTW, CS_DBLCLKS, GWLP_USERDATA, HTCAPTION, HTCLIENT,
     HTTRANSPARENT, IDC_ARROW, LWA_ALPHA, MINMAXINFO, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -32,6 +32,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 static REGISTER_SKIN_CLASSES: Once = Once::new();
 static REGISTER_TARGET_CLASS: Once = Once::new();
+const APP_ICON_RESOURCE_ID: u16 = 1;
 
 fn ensure_skin_classes(hinst: HINSTANCE) {
     REGISTER_SKIN_CLASSES.call_once(|| unsafe {
@@ -43,7 +44,7 @@ fn ensure_skin_classes(hinst: HINSTANCE) {
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: hinst,
-            hIcon: null_mut(),
+            hIcon: LoadIconW(hinst, APP_ICON_RESOURCE_ID as usize as *const u16),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             hbrBackground: null_mut(),
             lpszMenuName: std::ptr::null(),

@@ -1,0 +1,2 @@
+// The native skin window loads this icon by resource ID.
+1 ICON "app.ico"

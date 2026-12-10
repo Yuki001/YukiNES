@@ -32,3 +32,6 @@ png = "0.17"
 sha2 = { workspace = true }
 zip = { workspace = true }
 sevenz-rust2 = { version = "0.20.2", default-features = false, features = ["bzip2", "deflate", "ppmd"] }
+
+[build-dependencies]
+find-msvc-tools = "0.1"
