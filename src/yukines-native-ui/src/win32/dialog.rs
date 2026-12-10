@@ -33,9 +33,13 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
-    InitCommonControlsEx, ICC_STANDARD_CLASSES, ICC_TAB_CLASSES, INITCOMMONCONTROLSEX, NMHDR,
-    TCIF_TEXT, TCITEMW, TCM_ADJUSTRECT, TCM_GETCURSEL, TCM_INSERTITEMW, TCM_SETCURSEL,
-    TCN_SELCHANGE, WC_TABCONTROLW,
+    InitCommonControlsEx, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, ICC_TAB_CLASSES,
+    INITCOMMONCONTROLSEX, LVCF_SUBITEM, LVCF_TEXT, LVCF_WIDTH, LVCOLUMNW, LVIF_STATE, LVIF_TEXT,
+    LVIS_FOCUSED, LVIS_SELECTED, LVITEMW, LVM_DELETEALLITEMS, LVM_GETNEXTITEM, LVM_INSERTCOLUMNW,
+    LVM_INSERTITEMW, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMSTATE, LVM_SETITEMTEXTW,
+    LVNI_SELECTED, LVN_ITEMCHANGED, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_REPORT,
+    LVS_SHOWSELALWAYS, LVS_SINGLESEL, NMHDR, NMLISTVIEW, NM_DBLCLK, TCIF_TEXT, TCITEMW,
+    TCM_ADJUSTRECT, TCM_GETCURSEL, TCM_INSERTITEMW, TCM_SETCURSEL, TCN_SELCHANGE, WC_TABCONTROLW,
 };
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, SystemParametersInfoForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -57,6 +61,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const SS_LEFT_STYLE: u32 = 0;
+const SS_CENTERIMAGE: u32 = 0x0000_0200;
 const SS_GRAYSTRING: u32 = 0x0000_0080;
 const ES_NUMBER: u32 = 0x0000_2000;
 const EM_SETREADONLY: u32 = 0x00CF;
@@ -101,7 +106,7 @@ fn ensure_dialog_classes(hinst: HINSTANCE) {
     REGISTER_DIALOG_CLASSES.call_once(|| unsafe {
         let icc = INITCOMMONCONTROLSEX {
             dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-            dwICC: ICC_TAB_CLASSES | ICC_STANDARD_CLASSES,
+            dwICC: ICC_TAB_CLASSES | ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES,
         };
         InitCommonControlsEx(&icc);
         ensure_custom_controls();
@@ -189,6 +194,7 @@ enum ControlTag {
     FloatSpin,
     TrackBar,
     List,
+    Table,
     MultiLine,
     Grid,
     KeyCapture,
@@ -886,7 +892,7 @@ impl PseudoModalDialog {
         let Some(entry) = self.entry(id) else {
             return;
         };
-        if entry.tag != ControlTag::List {
+        if !matches!(entry.tag, ControlTag::List | ControlTag::Table) {
             return;
         }
         let state = unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut DialogWndState };
@@ -898,12 +904,20 @@ impl PseudoModalDialog {
             false
         };
         unsafe {
-            SendMessageW(entry.hwnd, LB_RESETCONTENT, 0, 0);
-            for item in items {
-                let wide = to_wide_null(item);
-                SendMessageW(entry.hwnd, LB_ADDSTRING, 0, wide.as_ptr() as LPARAM);
+            match entry.tag {
+                ControlTag::List => {
+                    SendMessageW(entry.hwnd, LB_RESETCONTENT, 0, 0);
+                    for item in items {
+                        let wide = to_wide_null(item);
+                        SendMessageW(entry.hwnd, LB_ADDSTRING, 0, wide.as_ptr() as LPARAM);
+                    }
+                    SendMessageW(entry.hwnd, LB_SETCURSEL, selected, 0);
+                }
+                ControlTag::Table => {
+                    populate_table_items(entry.hwnd, items, selected);
+                }
+                _ => {}
             }
-            SendMessageW(entry.hwnd, LB_SETCURSEL, selected, 0);
         }
         if !state.is_null() {
             unsafe { (*state).suppress_events = prev };
@@ -982,7 +996,7 @@ impl PseudoModalDialog {
             ControlTag::Spin => "spin",
             ControlTag::FloatSpin => "floatspin",
             ControlTag::TrackBar => "trackbar",
-            ControlTag::List => "list",
+            ControlTag::List | ControlTag::Table => "list",
             ControlTag::MultiLine => "multiline",
             ControlTag::Grid => "grid",
             ControlTag::KeyCapture => "keycapture",
@@ -1261,6 +1275,30 @@ unsafe extern "system" fn dialog_wndproc(
                         }
                         return 1;
                     }
+                } else if !(*state).suppress_events {
+                    if let Some(entry) = (*state)
+                        .controls
+                        .iter()
+                        .find(|c| c.tag == ControlTag::Table && c.hwnd == nm.hwndFrom)
+                    {
+                        if nm.code == LVN_ITEMCHANGED {
+                            let nmlv = &*(lparam as *const NMLISTVIEW);
+                            let now_selected = (nmlv.uNewState & LVIS_SELECTED) != 0;
+                            let was_selected = (nmlv.uOldState & LVIS_SELECTED) != 0;
+                            if now_selected && !was_selected && nmlv.iItem >= 0 {
+                                let _ = (*state).event_tx.send(UiEvent::DialogValueChanged {
+                                    dialog_id: (*state).dialog_id,
+                                    control_id: entry.id,
+                                    value: DialogValue::Index(nmlv.iItem as usize),
+                                });
+                            }
+                        } else if nm.code == NM_DBLCLK {
+                            let _ = (*state).event_tx.send(UiEvent::DialogButtonClicked {
+                                dialog_id: (*state).dialog_id,
+                                control_id: entry.id,
+                            });
+                        }
+                    }
                 }
             }
             0
@@ -1508,11 +1546,13 @@ fn convert_layout(
                 .collect(),
         },
         DialogLayoutSpec::TwoColumn {
+            left_percent,
             col_spacing_dip,
             row_spacing_dip,
             left,
             right,
         } => LayoutNode::TwoColumn {
+            left_percent: *left_percent,
             col_spacing: scale_dip(*col_spacing_dip, dpi),
             row_spacing: scale_dip(*row_spacing_dip, dpi),
             left: left
@@ -1524,6 +1564,7 @@ fn convert_layout(
                 .map(|c| convert_layout(c, dpi, meta_map))
                 .collect(),
         },
+        DialogLayoutSpec::Spacer => LayoutNode::Spacer,
         DialogLayoutSpec::GroupBox {
             id,
             title,
@@ -1850,7 +1891,7 @@ fn create_control(
                 "STATIC",
                 ctrl,
                 &format!("{value}{}", ctrl.text),
-                WS_CHILD | WS_VISIBLE | SS_LEFT_STYLE,
+                WS_CHILD | WS_VISIBLE | SS_LEFT_STYLE | SS_CENTERIMAGE,
                 RECT {
                     left: bar_rect.right + scale_dip(4, dpi),
                     top: rect.top,
@@ -1890,6 +1931,67 @@ fn create_control(
                 }
             }
             (hwnd, null_mut(), ControlTag::List)
+        }
+        DialogControlKind::Table {
+            columns,
+            items,
+            selected,
+        } => {
+            let hwnd = create_stock(
+                "SysListView32",
+                ctrl,
+                "",
+                WS_CHILD
+                    | WS_VISIBLE
+                    | WS_TABSTOP
+                    | WS_BORDER
+                    | LVS_REPORT
+                    | LVS_SINGLESEL
+                    | LVS_SHOWSELALWAYS,
+                rect,
+                parent,
+                hinst,
+                font,
+            );
+            if !hwnd.is_null() {
+                unsafe {
+                    let ex = (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize;
+                    SendMessageW(hwnd, LVM_SETEXTENDEDLISTVIEWSTYLE, ex as usize, ex);
+                    let total_w = (rect.right - rect.left - scale_dip(22, dpi)).max(120);
+                    let mut used_w = 0;
+                    for (idx, (title, width_dip)) in columns.iter().enumerate() {
+                        let mut wide = to_wide_null(title);
+                        let cx = if idx + 1 == columns.len() {
+                            (total_w - used_w).max(scale_dip(*width_dip, dpi).min(total_w / 2))
+                        } else {
+                            let w = scale_dip(*width_dip, dpi);
+                            used_w += w;
+                            w
+                        };
+                        let col = LVCOLUMNW {
+                            mask: LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM,
+                            fmt: 0,
+                            cx,
+                            pszText: wide.as_mut_ptr(),
+                            cchTextMax: 0,
+                            iSubItem: idx as i32,
+                            iImage: 0,
+                            iOrder: 0,
+                            cxMin: 0,
+                            cxDefault: 0,
+                            cxIdeal: 0,
+                        };
+                        SendMessageW(
+                            hwnd,
+                            LVM_INSERTCOLUMNW,
+                            idx,
+                            (&col as *const LVCOLUMNW) as LPARAM,
+                        );
+                    }
+                    populate_table_items(hwnd, items, *selected);
+                }
+            }
+            (hwnd, null_mut(), ControlTag::Table)
         }
         DialogControlKind::MultiLineEdit { text, readonly } => {
             let mut style = WS_CHILD
@@ -1952,6 +2054,106 @@ fn create_control(
             (hwnd, null_mut(), ControlTag::KeyCapture)
         }
     }
+}
+
+unsafe fn populate_table_items(hwnd: HWND, items: &[String], selected: usize) {
+    SendMessageW(hwnd, LVM_DELETEALLITEMS, 0, 0);
+    for (row_idx, line) in items.iter().enumerate() {
+        let mut cells = line.split('\t');
+        let first = cells.next().unwrap_or("");
+        let mut wide = to_wide_null(first);
+        let item = LVITEMW {
+            mask: LVIF_TEXT,
+            iItem: row_idx as i32,
+            iSubItem: 0,
+            state: 0,
+            stateMask: 0,
+            pszText: wide.as_mut_ptr(),
+            cchTextMax: 0,
+            iImage: 0,
+            lParam: 0,
+            iIndent: 0,
+            iGroupId: 0,
+            cColumns: 0,
+            puColumns: std::ptr::null_mut(),
+            piColFmt: std::ptr::null_mut(),
+            iGroup: 0,
+        };
+        SendMessageW(hwnd, LVM_INSERTITEMW, 0, (&item as *const LVITEMW) as LPARAM);
+        for (col_idx, cell) in cells.enumerate() {
+            let mut sub_wide = to_wide_null(cell);
+            let sub = LVITEMW {
+                mask: LVIF_TEXT,
+                iItem: row_idx as i32,
+                iSubItem: (col_idx + 1) as i32,
+                state: 0,
+                stateMask: 0,
+                pszText: sub_wide.as_mut_ptr(),
+                cchTextMax: 0,
+                iImage: 0,
+                lParam: 0,
+                iIndent: 0,
+                iGroupId: 0,
+                cColumns: 0,
+                puColumns: std::ptr::null_mut(),
+                piColFmt: std::ptr::null_mut(),
+                iGroup: 0,
+            };
+            SendMessageW(
+                hwnd,
+                LVM_SETITEMTEXTW,
+                row_idx,
+                (&sub as *const LVITEMW) as LPARAM,
+            );
+        }
+    }
+    if !items.is_empty() {
+        select_table_row(hwnd, selected.min(items.len() - 1));
+    }
+}
+
+unsafe fn select_table_row(hwnd: HWND, row: usize) {
+    let clear = LVITEMW {
+        mask: LVIF_STATE,
+        iItem: -1,
+        iSubItem: 0,
+        state: 0,
+        stateMask: LVIS_SELECTED | LVIS_FOCUSED,
+        pszText: std::ptr::null_mut(),
+        cchTextMax: 0,
+        iImage: 0,
+        lParam: 0,
+        iIndent: 0,
+        iGroupId: 0,
+        cColumns: 0,
+        puColumns: std::ptr::null_mut(),
+        piColFmt: std::ptr::null_mut(),
+        iGroup: 0,
+    };
+    SendMessageW(
+        hwnd,
+        LVM_SETITEMSTATE,
+        usize::MAX,
+        (&clear as *const LVITEMW) as LPARAM,
+    );
+    let set = LVITEMW {
+        mask: LVIF_STATE,
+        iItem: row as i32,
+        iSubItem: 0,
+        state: LVIS_SELECTED | LVIS_FOCUSED,
+        stateMask: LVIS_SELECTED | LVIS_FOCUSED,
+        pszText: std::ptr::null_mut(),
+        cchTextMax: 0,
+        iImage: 0,
+        lParam: 0,
+        iIndent: 0,
+        iGroupId: 0,
+        cColumns: 0,
+        puColumns: std::ptr::null_mut(),
+        piColFmt: std::ptr::null_mut(),
+        iGroup: 0,
+    };
+    SendMessageW(hwnd, LVM_SETITEMSTATE, row, (&set as *const LVITEMW) as LPARAM);
 }
 
 fn pack_range(min: i64, max: i64) -> isize {
@@ -2022,6 +2224,10 @@ fn read_entry_value(entry: &ControlEntry) -> Option<DialogValue> {
                 let sel = SendMessageW(entry.hwnd, LB_GETCURSEL, 0, 0);
                 (sel >= 0).then_some(DialogValue::Index(sel as usize))
             }
+            ControlTag::Table => {
+                let sel = SendMessageW(entry.hwnd, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
+                (sel >= 0).then_some(DialogValue::Index(sel as usize))
+            }
             ControlTag::Grid => Some(DialogValue::Index(grid_selected(entry.hwnd))),
             ControlTag::KeyCapture => key_capture_value(entry.hwnd),
             ControlTag::TrackBar => {
@@ -2073,6 +2279,9 @@ fn write_control(entry: &ControlEntry, value: &DialogValue) {
             }
             ControlTag::List => {
                 SendMessageW(entry.hwnd, LB_SETCURSEL, value.as_index(), 0);
+            }
+            ControlTag::Table => {
+                select_table_row(entry.hwnd, value.as_index());
             }
             ControlTag::Grid => set_grid_selected(entry.hwnd, value.as_index()),
             ControlTag::KeyCapture => set_key_capture_value(entry.hwnd, value),
@@ -2159,7 +2368,7 @@ fn control_kind_tag(kind: &DialogControlKind) -> &'static str {
         DialogControlKind::Spin { .. } => "spin",
         DialogControlKind::FloatSpin { .. } => "floatspin",
         DialogControlKind::TrackBar { .. } => "trackbar",
-        DialogControlKind::ListView { .. } => "list",
+        DialogControlKind::ListView { .. } | DialogControlKind::Table { .. } => "list",
         DialogControlKind::MultiLineEdit { .. } => "multiline",
         DialogControlKind::ColorGrid64 { .. } => "grid",
         DialogControlKind::KeyCapture { .. } => "keycapture",

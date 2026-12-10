@@ -113,6 +113,7 @@ fn build_settings_dialog_spec() -> DialogSpec {
             DialogTabSpec {
                 title: "Video".to_string(),
                 layout: DialogLayoutSpec::TwoColumn {
+                    left_percent: 50,
                     col_spacing_dip: 14,
                     row_spacing_dip: 10,
                     left: vec![DialogLayoutSpec::GroupBox {

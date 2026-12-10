@@ -84,11 +84,13 @@ pub enum LayoutNode {
         children: Vec<LayoutNode>,
     },
     TwoColumn {
+        left_percent: u8,
         col_spacing: i32,
         row_spacing: i32,
         left: Vec<LayoutNode>,
         right: Vec<LayoutNode>,
     },
+    Spacer,
     GroupBox {
         id: u16,
         padding: i32,
@@ -208,8 +210,22 @@ impl LayoutResult {
 }
 
 impl LayoutNode {
+    pub fn is_expanding_x(&self) -> bool {
+        match self {
+            LayoutNode::Control { expand_x, .. } => *expand_x,
+            LayoutNode::Spacer => true,
+            LayoutNode::HStack { children, .. } | LayoutNode::VStack { children, .. } => {
+                children.iter().any(LayoutNode::is_expanding_x)
+            }
+            LayoutNode::TwoColumn { .. }
+            | LayoutNode::GroupBox { .. }
+            | LayoutNode::Scrollable { .. } => true,
+        }
+    }
+
     pub fn measure(&self, max_w: i32) -> SizeI32 {
         match self {
+            LayoutNode::Spacer => SizeI32 { w: 0, h: 0 },
             LayoutNode::Control {
                 pref_w,
                 pref_h,
@@ -240,41 +256,68 @@ impl LayoutNode {
                 }
             }
             LayoutNode::HStack { spacing, children } => {
-                let mut total_w = 0;
-                let mut max_h = 0;
-                let mut remaining = max_w.max(1);
-                for (i, child) in children.iter().enumerate() {
-                    if i > 0 {
-                        total_w += *spacing;
-                        remaining = (remaining - *spacing).max(1);
-                    }
-                    let size = child.measure(remaining.max(1));
-                    total_w += size.w;
-                    remaining = (remaining - size.w).max(1);
-                    max_h = max_h.max(size.h);
+                if children.is_empty() {
+                    return SizeI32::default();
                 }
-                SizeI32 {
-                    w: total_w.min(max_w.max(1)).max(1),
-                    h: max_h,
+                let avail_w = max_w.max(1);
+                let gaps = *spacing * (children.len().saturating_sub(1) as i32);
+                let mut fixed_w = 0;
+                let mut flex_count = 0i32;
+                let mut max_h = 0;
+                for child in children {
+                    if child.is_expanding_x() {
+                        flex_count += 1;
+                    } else {
+                        let size = child.measure(avail_w);
+                        fixed_w += size.w;
+                        max_h = max_h.max(size.h);
+                    }
+                }
+                if flex_count > 0 {
+                    let flex_avail = (avail_w - gaps - fixed_w).max(flex_count);
+                    let base = (flex_avail / flex_count).max(1);
+                    let rem = flex_avail - base * flex_count;
+                    let mut seen_flex = 0;
+                    for child in children {
+                        if child.is_expanding_x() {
+                            seen_flex += 1;
+                            let slot = if seen_flex == flex_count { base + rem } else { base };
+                            let size = child.measure(slot.max(1));
+                            max_h = max_h.max(size.h);
+                        }
+                    }
+                    SizeI32 {
+                        w: avail_w,
+                        h: max_h,
+                    }
+                } else {
+                    SizeI32 {
+                        w: (fixed_w + gaps).min(avail_w).max(1),
+                        h: max_h,
+                    }
                 }
             }
             LayoutNode::TwoColumn {
+                left_percent,
                 col_spacing,
                 row_spacing,
                 left,
                 right,
             } => {
-                let col_w = ((max_w - *col_spacing) / 2).max(80);
+                let avail = (max_w - *col_spacing).max(160);
+                let pct = i32::from((*left_percent).clamp(10, 90));
+                let left_w = ((avail * pct) / 100).max(80);
+                let right_w = (avail - left_w).max(80);
                 let left_size = LayoutNode::VStack {
                     spacing: *row_spacing,
                     children: left.clone(),
                 }
-                .measure(col_w);
+                .measure(left_w);
                 let right_size = LayoutNode::VStack {
                     spacing: *row_spacing,
                     children: right.clone(),
                 }
-                .measure(col_w);
+                .measure(right_w);
                 SizeI32 {
                     w: left_size.w + *col_spacing + right_size.w,
                     h: left_size.h.max(right_size.h),
@@ -317,6 +360,7 @@ impl LayoutNode {
         scroll: &mut Vec<ScrollRegion>,
     ) {
         match self {
+            LayoutNode::Spacer => {}
             LayoutNode::Control {
                 id,
                 pref_w,
@@ -357,30 +401,72 @@ impl LayoutNode {
                 }
             }
             LayoutNode::HStack { spacing, children } => {
-                let mut x = bounds.x;
+                if children.is_empty() {
+                    return;
+                }
+                let gaps = *spacing * (children.len().saturating_sub(1) as i32);
+                let mut fixed_w = 0;
+                let mut flex_count = 0i32;
+                let mut measured: Vec<SizeI32> = Vec::with_capacity(children.len());
                 for child in children {
-                    let size = child.measure(bounds.w);
-                    let w = size.w.min((bounds.right() - x).max(1));
-                    child.arrange_with_scroll(
-                        RectI32 {
-                            x,
-                            y: bounds.y,
-                            w,
-                            h: bounds.h.max(size.h),
-                        },
-                        out,
-                        scroll,
-                    );
+                    if child.is_expanding_x() {
+                        flex_count += 1;
+                        measured.push(SizeI32::default());
+                    } else {
+                        let size = child.measure(bounds.w);
+                        fixed_w += size.w;
+                        measured.push(size);
+                    }
+                }
+                if flex_count > 0 {
+                    let flex_avail = (bounds.w - gaps - fixed_w).max(flex_count);
+                    let base = (flex_avail / flex_count).max(1);
+                    let rem = flex_avail - base * flex_count;
+                    let mut seen_flex = 0;
+                    for (idx, child) in children.iter().enumerate() {
+                        if child.is_expanding_x() {
+                            seen_flex += 1;
+                            let slot = if seen_flex == flex_count { base + rem } else { base };
+                            let size = child.measure(slot.max(1));
+                            measured[idx] = SizeI32 {
+                                w: slot.max(1),
+                                h: size.h,
+                            };
+                        }
+                    }
+                }
+                let row_h = measured
+                    .iter()
+                    .map(|s| s.h)
+                    .max()
+                    .unwrap_or(0)
+                    .max(bounds.h);
+                let mut x = bounds.x;
+                for (child, size) in children.iter().zip(measured) {
+                    let w = size.w.min((bounds.right() - x).max(1)).max(1);
+                    if !matches!(child, LayoutNode::Spacer) {
+                        let h = size.h.max(1).min(row_h.max(1));
+                        let y = bounds.y + ((row_h - h) / 2).max(0);
+                        child.arrange_with_scroll(
+                            RectI32 { x, y, w, h },
+                            out,
+                            scroll,
+                        );
+                    }
                     x += w + *spacing;
                 }
             }
             LayoutNode::TwoColumn {
+                left_percent,
                 col_spacing,
                 row_spacing,
                 left,
                 right,
             } => {
-                let col_w = ((bounds.w - *col_spacing) / 2).max(80);
+                let avail = (bounds.w - *col_spacing).max(160);
+                let pct = i32::from((*left_percent).clamp(10, 90));
+                let left_w = ((avail * pct) / 100).max(80);
+                let right_w = (avail - left_w).max(80);
                 let left_node = LayoutNode::VStack {
                     spacing: *row_spacing,
                     children: left.clone(),
@@ -393,7 +479,7 @@ impl LayoutNode {
                     RectI32 {
                         x: bounds.x,
                         y: bounds.y,
-                        w: col_w,
+                        w: left_w,
                         h: bounds.h,
                     },
                     out,
@@ -401,9 +487,9 @@ impl LayoutNode {
                 );
                 right_node.arrange_with_scroll(
                     RectI32 {
-                        x: bounds.x + col_w + *col_spacing,
+                        x: bounds.x + left_w + *col_spacing,
                         y: bounds.y,
-                        w: col_w,
+                        w: right_w,
                         h: bounds.h,
                     },
                     out,

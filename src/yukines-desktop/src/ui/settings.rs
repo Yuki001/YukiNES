@@ -141,9 +141,6 @@ pub mod ids {
     pub const PORT2: u16 = 1303;
     pub const ALLOW_OPPOSITE: u16 = 1304;
     pub const TURBO_PERIOD: u16 = 1305;
-    pub const ENABLE_JOYSTICK: u16 = 1306;
-    pub const ENABLE_JOYSTICK2: u16 = 1307;
-    pub const DEAD_ZONE: u16 = 1308;
     pub const INPUT_CONFIG: u16 = 1309;
     pub const FOURSCORE_CONFIG: u16 = 1310;
 
@@ -273,11 +270,12 @@ pub fn device_items(devices: &[String]) -> Vec<String> {
     items
 }
 
-/// Fixed label column (DIP) so every input in a settings tab starts at the
-/// same x, exactly like a WinForms `TableLayoutPanel` fixed column.
-pub const LABEL_COLUMN_DIP: i32 = 175;
+/// Standard label column (DIP) so inputs line up cleanly without wasting width.
+pub const LABEL_COLUMN_DIP: i32 = 140;
+/// Compact label column (DIP) for BIOS paths, audio output, and right-side rows.
+pub const LABEL_COLUMN_SM_DIP: i32 = 112;
 /// Uniform channel-name width so all 12 volume sliders line up in two columns.
-pub const CHANNEL_LABEL_DIP: i32 = 105;
+pub const CHANNEL_LABEL_DIP: i32 = 100;
 
 fn label_builder() -> LabelBuilder {
     LabelBuilder {
@@ -292,9 +290,14 @@ struct LabelBuilder {
 }
 
 impl LabelBuilder {
-    fn row(&mut self, label: &str, control: DialogControlSpec) -> DialogLayoutSpec {
+    fn alloc(&mut self) -> u16 {
         let id = self.next;
         self.next += 1;
+        id
+    }
+
+    fn row(&mut self, label: &str, control: DialogControlSpec) -> DialogLayoutSpec {
+        let id = self.alloc();
         DialogLayoutSpec::row_w(
             self.width,
             DialogControlSpec::label(id, label),
@@ -302,7 +305,34 @@ impl LabelBuilder {
         )
     }
 
+    fn row_w(&mut self, width: i32, label: &str, control: DialogControlSpec) -> DialogLayoutSpec {
+        let id = self.alloc();
+        DialogLayoutSpec::row_w(
+            width,
+            DialogControlSpec::label(id, label),
+            control,
+        )
+    }
 
+    fn browse_row(
+        &mut self,
+        width: i32,
+        label: &str,
+        edit: DialogControlSpec,
+        browse: DialogControlSpec,
+    ) -> DialogLayoutSpec {
+        let id = self.alloc();
+        DialogLayoutSpec::hstack(
+            6,
+            vec![
+                DialogLayoutSpec::Control(
+                    DialogControlSpec::label(id, label).fixed().with_width(width),
+                ),
+                DialogLayoutSpec::Control(edit.expanding()),
+                DialogLayoutSpec::Control(browse.fixed()),
+            ],
+        )
+    }
 }
 
 /// Editable settings snapshot + model.
@@ -511,12 +541,6 @@ impl SettingsState {
         );
         model.define_bool(ids::ALLOW_OPPOSITE, flag("AllowOppositeDirections", false));
         model.define_int(ids::TURBO_PERIOD, int("TurboPeriodFrames", 4));
-        model.define_bool(ids::ENABLE_JOYSTICK, flag("EnableJoystick", false));
-        model.define_bool(ids::ENABLE_JOYSTICK2, flag("EnableJoystick2", false));
-        model.define_int(
-            ids::DEAD_ZONE,
-            (config.number("JoystickDeadZone", 0.35) * 100.0).round() as i64,
-        );
 
         // --- Shortcuts ---------------------------------------------------
         model.define_index(ids::SHORTCUT_LIST, 0);
@@ -615,7 +639,7 @@ impl SettingsState {
                     .filter(|value| *value >= 0)
                     .map(|value| format!("Button {}", value + 1))
                     .unwrap_or_else(|| "(none)".to_string());
-                format!("{label}  =  {key}  [{button}]")
+                format!("{label}\t{key}\t{button}")
             })
             .collect()
     }
@@ -716,13 +740,13 @@ impl SettingsState {
         let left = vec![
             DialogLayoutSpec::group(
                 GROUP_BASE,
-                "Behaviour",
+                "Emulation && Playback",
                 DialogLayoutSpec::vstack(
                     6,
                     vec![
                         DialogLayoutSpec::Control(DialogControlSpec::check(
                             ids::PAUSE_BACKGROUND,
-                            "Pause emulation when the window is in the background",
+                            "Pause emulation when window is in background",
                             m.bool_at(ids::PAUSE_BACKGROUND, false),
                         )),
                         labels.row(
@@ -743,21 +767,41 @@ impl SettingsState {
                                 170,
                             ),
                         ),
+                        DialogLayoutSpec::hstack(
+                            6,
+                            vec![
+                                DialogLayoutSpec::Control(
+                                    DialogControlSpec::label(labels.alloc(), "Save-state slot")
+                                        .fixed()
+                                        .with_width(LABEL_COLUMN_DIP),
+                                ),
+                                DialogLayoutSpec::Control(
+                                    DialogControlSpec::spin(
+                                        ids::STATE_SLOT,
+                                        m.int_at(ids::STATE_SLOT, 1),
+                                        1,
+                                        10,
+                                    )
+                                    .fixed()
+                                    .with_width(78),
+                                ),
+                                DialogLayoutSpec::Control(DialogControlSpec::hint(
+                                    labels.alloc(),
+                                    "(1 - 10)",
+                                )),
+                            ],
+                        ),
                         DialogLayoutSpec::Control(DialogControlSpec::check(
                             ids::AUTO_PATCH,
-                            "Automatically apply IPS / UPS / BPS patches",
+                            "Auto-apply IPS / UPS / BPS soft patches",
                             m.bool_at(ids::AUTO_PATCH, false),
-                        )),
-                        DialogLayoutSpec::Control(DialogControlSpec::hint(
-                            LABEL_BASE + 40,
-                            "* Region / power-on options take effect after reset or reload.",
                         )),
                     ],
                 ),
             ),
             DialogLayoutSpec::group(
                 GROUP_BASE + 1,
-                "Region and power-on state",
+                "Console Hardware *",
                 DialogLayoutSpec::vstack(
                     6,
                     vec![
@@ -765,15 +809,10 @@ impl SettingsState {
                             "Region mode",
                             DialogControlSpec::combo(
                                 ids::REGION,
-                                [
-                                    "Auto (detect)",
-                                    "NTSC",
-                                    "PAL",
-                                    "Dendy",
-                                ]
-                                .iter()
-                                .map(|s| s.to_string())
-                                .collect(),
+                                ["Auto (detect)", "NTSC", "PAL", "Dendy"]
+                                    .iter()
+                                    .map(|s| s.to_string())
+                                    .collect(),
                                 m.index_at(ids::REGION, 0),
                                 170,
                             ),
@@ -802,21 +841,16 @@ impl SettingsState {
                                 170,
                             ),
                         ),
-                        labels.row(
-                            "Save-state slot",
-                            DialogControlSpec::spin(
-                                ids::STATE_SLOT,
-                                m.int_at(ids::STATE_SLOT, 1),
-                                1,
-                                10,
-                            ),
-                        ),
+                        DialogLayoutSpec::Control(DialogControlSpec::hint(
+                            labels.alloc(),
+                            "* Takes effect after next reset or ROM reload.",
+                        )),
                     ],
                 ),
             ),
             DialogLayoutSpec::group(
                 GROUP_BASE + 4,
-                "VT consoles",
+                "VT / OneBus Consoles",
                 DialogLayoutSpec::vstack(
                     6,
                     vec![
@@ -826,23 +860,23 @@ impl SettingsState {
                                 ids::VT03_PALETTE,
                                 ["Ntsc", "Hardware", "EmuVt"].map(String::from).into(),
                                 m.index_at(ids::VT03_PALETTE, 0),
-                                150,
+                                170,
                             ),
                         ),
-                        DialogLayoutSpec::Control(DialogControlSpec::check(
-                            ids::VT32_BLUE_CORRECTION,
-                            "Correct VT32 blue tint",
-                            m.bool_at(ids::VT32_BLUE_CORRECTION, true),
-                        )),
                         labels.row(
                             "VT369 sound mode",
                             DialogControlSpec::combo(
                                 ids::VT369_SOUND,
                                 ["LLE", "Firmware HLE"].map(String::from).into(),
                                 m.index_at(ids::VT369_SOUND, 0),
-                                150,
+                                170,
                             ),
                         ),
+                        DialogLayoutSpec::Control(DialogControlSpec::check(
+                            ids::VT32_BLUE_CORRECTION,
+                            "Correct VT32 blueish tint",
+                            m.bool_at(ids::VT32_BLUE_CORRECTION, true),
+                        )),
                     ],
                 ),
             ),
@@ -850,79 +884,81 @@ impl SettingsState {
         let right = vec![
             DialogLayoutSpec::group(
                 GROUP_BASE + 2,
-                "BIOS images",
+                "BIOS Images && Add-ons",
                 DialogLayoutSpec::vstack(
                     6,
                     vec![
-                        labels.row(
-                            "FDS BIOS file",
+                        labels.browse_row(
+                            LABEL_COLUMN_SM_DIP,
+                            "FDS BIOS",
                             DialogControlSpec::edit(ids::FDS_BIOS, m.text_at(ids::FDS_BIOS)),
+                            DialogControlSpec::button(ids::FDS_BROWSE, "Browse...", false),
                         ),
-                        DialogLayoutSpec::Control(DialogControlSpec::button(
-                            ids::FDS_BROWSE,
-                            "Browse...",
-                            false,
-                        )),
-                        labels.row(
-                            "Study Box BIOS",
-                            DialogControlSpec::edit(ids::STUDY_BIOS, m.text_at(ids::STUDY_BIOS)),
-                        ),
-                        DialogLayoutSpec::Control(DialogControlSpec::button(
-                            ids::STUDY_BROWSE,
-                            "Browse...",
-                            false,
-                        )),
-                        labels.row(
+                        labels.browse_row(
+                            LABEL_COLUMN_SM_DIP,
                             "Game Genie BIOS",
                             DialogControlSpec::edit(ids::GG_BIOS, m.text_at(ids::GG_BIOS)),
+                            DialogControlSpec::button(ids::GG_BROWSE, "Browse...", false),
                         ),
-                        DialogLayoutSpec::Control(DialogControlSpec::button(
-                            ids::GG_BROWSE,
-                            "Browse...",
-                            false,
-                        )),
-                        labels.row(
-                            "VT369-00.BIN BIOS",
+                        labels.browse_row(
+                            LABEL_COLUMN_SM_DIP,
+                            "Study Box BIOS",
+                            DialogControlSpec::edit(ids::STUDY_BIOS, m.text_at(ids::STUDY_BIOS)),
+                            DialogControlSpec::button(ids::STUDY_BROWSE, "Browse...", false),
+                        ),
+                        labels.browse_row(
+                            LABEL_COLUMN_SM_DIP,
+                            "VT369-00.BIN",
                             DialogControlSpec::edit(ids::VT369_BIOS, m.text_at(ids::VT369_BIOS)),
+                            DialogControlSpec::button(ids::VT369_BROWSE, "Browse...", false),
                         ),
-                        DialogLayoutSpec::Control(DialogControlSpec::button(
-                            ids::VT369_BROWSE,
-                            "Browse...",
-                            false,
-                        )),
-                        DialogLayoutSpec::Control(DialogControlSpec::check(
-                            ids::GG_ENABLE,
-                            "Enable Game Genie BIOS support",
-                            m.bool_at(ids::GG_ENABLE, false),
-                        )),
-                        DialogLayoutSpec::Control(DialogControlSpec::check(
-                            ids::FDS_WRITE_PROTECT,
-                            "FDS disk is write protected",
-                            m.bool_at(ids::FDS_WRITE_PROTECT, false),
-                        )),
+                        DialogLayoutSpec::hstack(
+                            8,
+                            vec![
+                                DialogLayoutSpec::Control(DialogControlSpec::check(
+                                    ids::GG_ENABLE,
+                                    "Enable Game Genie BIOS",
+                                    m.bool_at(ids::GG_ENABLE, false),
+                                )),
+                                DialogLayoutSpec::Control(DialogControlSpec::check(
+                                    ids::FDS_WRITE_PROTECT,
+                                    "FDS disk write-protected",
+                                    m.bool_at(ids::FDS_WRITE_PROTECT, false),
+                                )),
+                            ],
+                        ),
                     ],
                 ),
             ),
             DialogLayoutSpec::group(
                 GROUP_BASE + 3,
-                "Configuration",
+                "Configuration && History",
                 DialogLayoutSpec::vstack(
                     6,
                     vec![
-                        DialogLayoutSpec::Control(DialogControlSpec::button(
-                            ids::CONFIG_FOLDER,
-                            "Open configuration folder",
-                            false,
+                        DialogLayoutSpec::Control(DialogControlSpec::hint(
+                            labels.alloc(),
+                            "Configuration directory:",
                         )),
                         DialogLayoutSpec::Control(DialogControlSpec::label(
                             ids::CONFIG_PATH,
                             self.dir.to_string_lossy().into_owned(),
                         )),
-                        DialogLayoutSpec::Control(DialogControlSpec::button(
-                            ids::RECENT_CLEAR,
-                            "Clear recent ROM list",
-                            false,
-                        )),
+                        DialogLayoutSpec::hstack(
+                            8,
+                            vec![
+                                DialogLayoutSpec::Control(DialogControlSpec::button(
+                                    ids::CONFIG_FOLDER,
+                                    "Open Config Folder",
+                                    false,
+                                )),
+                                DialogLayoutSpec::Control(DialogControlSpec::button(
+                                    ids::RECENT_CLEAR,
+                                    "Clear Recent ROM List",
+                                    false,
+                                )),
+                            ],
+                        ),
                     ],
                 ),
             ),
@@ -933,47 +969,37 @@ impl SettingsState {
     fn video_page(&self) -> DialogLayoutSpec {
         let mut labels = label_builder();
         let m = &self.model;
-        // Compact label+spin pair used by the 2x2 Overscan grid.
-        let spin_pair = |label_id: u16, text: &str, spin_id: u16, value: i64| {
+        let spin_pair = |labels: &mut LabelBuilder, text: &str, spin_id: u16, value: i64| {
             DialogLayoutSpec::hstack(
                 6,
                 vec![
                     DialogLayoutSpec::Control(
-                        DialogControlSpec::label(label_id, text)
+                        DialogControlSpec::label(labels.alloc(), text)
                             .fixed()
-                            .with_width(52),
+                            .with_width(50),
                     ),
                     DialogLayoutSpec::Control(
                         DialogControlSpec::spin(spin_id, value, 0, 64)
                             .fixed()
-                            .with_width(74),
+                            .with_width(72),
                     ),
                 ],
             )
         };
-        // WinForms `CheckRow`: two checkboxes side by side on one line.
         let check_row = |left_id: u16, left_text: &str, right_id: u16, right_text: &str| {
             DialogLayoutSpec::hstack(
                 8,
                 vec![
-                    DialogLayoutSpec::Control(
-                        DialogControlSpec::check(
-                            left_id,
-                            left_text,
-                            m.bool_at(left_id, false),
-                        )
-                        .fixed()
-                        .with_width(200),
-                    ),
-                    DialogLayoutSpec::Control(
-                        DialogControlSpec::check(
-                            right_id,
-                            right_text,
-                            m.bool_at(right_id, false),
-                        )
-                        .fixed()
-                        .with_width(200),
-                    ),
+                    DialogLayoutSpec::Control(DialogControlSpec::check(
+                        left_id,
+                        left_text,
+                        m.bool_at(left_id, false),
+                    )),
+                    DialogLayoutSpec::Control(DialogControlSpec::check(
+                        right_id,
+                        right_text,
+                        m.bool_at(right_id, false),
+                    )),
                 ],
             )
         };
@@ -981,50 +1007,25 @@ impl SettingsState {
         let left = vec![
             DialogLayoutSpec::group(
                 GROUP_BASE + 10,
-                "Picture",
+                "Display && Scaling",
                 DialogLayoutSpec::vstack(
                     6,
                     vec![
-                        labels.row(
-                            "Pixel filter",
+                        labels.row_w(
+                            126,
+                            "Window scale",
                             DialogControlSpec::combo(
-                                ids::FILTER,
-                                FILTER_NAMES.iter().map(|s| s.to_string()).collect(),
-                                m.index_at(ids::FILTER, 0),
-                                170,
+                                ids::SCALE,
+                                ["1x", "2x", "3x", "4x", "5x", "6x"]
+                                    .iter()
+                                    .map(|s| s.to_string())
+                                    .collect(),
+                                m.index_at(ids::SCALE, 2),
+                                110,
                             ),
                         ),
-                        labels.row(
-                            if self.shader_skin.is_some() { "Skin shader override" } else { "Global shader" },
-                            DialogControlSpec::combo(
-                                ids::PRESENTATION_SHADER,
-                                shader_items,
-                                m.index_at(ids::PRESENTATION_SHADER, 0),
-                                170,
-                            ),
-                        ),
-                        DialogLayoutSpec::hstack(6, vec![
-                            DialogLayoutSpec::Control(DialogControlSpec::edit(
-                                ids::CUSTOM_SHADER, m.text_at(ids::CUSTOM_SHADER),
-                            ).fixed().with_width(170)),
-                            DialogLayoutSpec::Control(DialogControlSpec::button(
-                                ids::SHADER_BROWSE, "Browse...", false,
-                            )),
-                            DialogLayoutSpec::Control(DialogControlSpec::button(
-                                ids::SHADER_CLEAR, "Clear", false,
-                            )),
-                        ]),
-                        DialogLayoutSpec::Control(DialogControlSpec::check(
-                            ids::SMOOTH,
-                            "Smooth filtering (bilinear)",
-                            m.bool_at(ids::SMOOTH, false),
-                        )),
-                        DialogLayoutSpec::Control(DialogControlSpec::check(
-                            ids::INTEGER_PIXEL,
-                            "Integer pixel size in windowed mode",
-                            m.bool_at(ids::INTEGER_PIXEL, false),
-                        )),
-                        labels.row(
+                        labels.row_w(
+                            126,
                             "Pixel aspect ratio",
                             DialogControlSpec::combo(
                                 ids::ASPECT,
@@ -1033,66 +1034,171 @@ impl SettingsState {
                                 170,
                             ),
                         ),
-                        labels.row(
-                            "Rotation",
-                            DialogControlSpec::combo(
-                                ids::ROTATION,
-                                ["0 degrees", "90 degrees", "180 degrees", "270 degrees"]
-                                    .iter()
-                                    .map(|s| s.to_string())
-                                    .collect(),
-                                m.index_at(ids::ROTATION, 0),
-                                170,
-                            ),
-                        ),
-                        DialogLayoutSpec::Control(DialogControlSpec::check(
-                            ids::FLIP,
-                            "Flip horizontally",
-                            m.bool_at(ids::FLIP, false),
-                        )),
-                        DialogLayoutSpec::Control(DialogControlSpec::check(
+                        check_row(
+                            ids::INTEGER_PIXEL,
+                            "Integer scale (window)",
                             ids::VSYNC,
-                            "Vertical sync",
-                            m.bool_at(ids::VSYNC, false),
-                        )),
+                            "Vertical sync (VSync)",
+                        ),
+                        check_row(
+                            ids::FS_INTEGER,
+                            "Fullscreen integer scale",
+                            ids::FS_STRETCH,
+                            "Fullscreen stretch",
+                        ),
                     ],
                 ),
             ),
             DialogLayoutSpec::group(
                 GROUP_BASE + 11,
-                "Fullscreen",
-                DialogLayoutSpec::vstack(
-                    6,
-                    vec![check_row(
-                        ids::FS_INTEGER,
-                        "Integer scale",
-                        ids::FS_STRETCH,
-                        "Stretch",
-                    )],
-                ),
-            ),
-            DialogLayoutSpec::group(
-                GROUP_BASE + 12,
-                "Overscan",
+                "Filter && Shader",
                 DialogLayoutSpec::vstack(
                     6,
                     vec![
+                        labels.row_w(
+                            126,
+                            "Pixel filter",
+                            DialogControlSpec::combo(
+                                ids::FILTER,
+                                FILTER_NAMES.iter().map(|s| s.to_string()).collect(),
+                                m.index_at(ids::FILTER, 0),
+                                170,
+                            ),
+                        ),
+                        labels.row_w(
+                            126,
+                            if self.shader_skin.is_some() {
+                                "Skin shader override"
+                            } else {
+                                "Global shader"
+                            },
+                            DialogControlSpec::combo(
+                                ids::PRESENTATION_SHADER,
+                                shader_items,
+                                m.index_at(ids::PRESENTATION_SHADER, 0),
+                                170,
+                            ),
+                        ),
+                        DialogLayoutSpec::hstack(
+                            6,
+                            vec![
+                                DialogLayoutSpec::Control(
+                                    DialogControlSpec::label(labels.alloc(), "Shader file")
+                                        .fixed()
+                                        .with_width(126),
+                                ),
+                                DialogLayoutSpec::Control(
+                                    DialogControlSpec::edit(
+                                        ids::CUSTOM_SHADER,
+                                        m.text_at(ids::CUSTOM_SHADER),
+                                    )
+                                    .expanding(),
+                                ),
+                                DialogLayoutSpec::Control(DialogControlSpec::button(
+                                    ids::SHADER_BROWSE,
+                                    "Browse...",
+                                    false,
+                                )),
+                                DialogLayoutSpec::Control(
+                                    DialogControlSpec::button(ids::SHADER_CLEAR, "Clear", false)
+                                        .with_width(58),
+                                ),
+                            ],
+                        ),
+                        DialogLayoutSpec::Control(DialogControlSpec::check(
+                            ids::SMOOTH,
+                            "Smooth filtering (bilinear)",
+                            m.bool_at(ids::SMOOTH, false),
+                        )),
+                    ],
+                ),
+            ),
+            DialogLayoutSpec::group(
+                GROUP_BASE + 13,
+                "Color Palette",
+                DialogLayoutSpec::vstack(
+                    6,
+                    vec![
+                        labels.row_w(
+                            126,
+                            "Preset",
+                            DialogControlSpec::combo(
+                                ids::PALETTE,
+                                PALETTE_NAMES.iter().map(|s| s.to_string()).collect(),
+                                m.index_at(ids::PALETTE, 0),
+                                170,
+                            ),
+                        ),
+                        labels.browse_row(
+                            126,
+                            "Custom .pal file",
+                            DialogControlSpec::edit(
+                                ids::PALETTE_FILE,
+                                m.text_at(ids::PALETTE_FILE),
+                            ),
+                            DialogControlSpec::button(ids::PALETTE_BROWSE, "Browse...", false),
+                        ),
+                        DialogLayoutSpec::hstack(
+                            6,
+                            vec![
+                                DialogLayoutSpec::spacer(),
+                                DialogLayoutSpec::Control(DialogControlSpec::button(
+                                    ids::PALETTE_EDITOR,
+                                    "Open Palette Editor...",
+                                    false,
+                                )),
+                            ],
+                        ),
+                    ],
+                ),
+            ),
+        ];
+        let right = vec![
+            DialogLayoutSpec::group(
+                GROUP_BASE + 12,
+                "Overscan && Geometry",
+                DialogLayoutSpec::vstack(
+                    6,
+                    vec![
+                        DialogLayoutSpec::hstack(
+                            8,
+                            vec![
+                                DialogLayoutSpec::Control(
+                                    DialogControlSpec::label(labels.alloc(), "Rotation")
+                                        .fixed()
+                                        .with_width(62),
+                                ),
+                                DialogLayoutSpec::Control(
+                                    DialogControlSpec::combo(
+                                        ids::ROTATION,
+                                        ["0 degrees", "90 degrees", "180 degrees", "270 degrees"]
+                                            .iter()
+                                            .map(|s| s.to_string())
+                                            .collect(),
+                                        m.index_at(ids::ROTATION, 0),
+                                        118,
+                                    )
+                                    .fixed()
+                                    .with_width(118),
+                                ),
+                                DialogLayoutSpec::Control(DialogControlSpec::check(
+                                    ids::FLIP,
+                                    "Flip horizontally",
+                                    m.bool_at(ids::FLIP, false),
+                                )),
+                            ],
+                        ),
                         DialogLayoutSpec::Control(DialogControlSpec::check(
                             ids::CROP,
-                            "Crop overscan",
+                            "Crop overscan edges (px)",
                             m.bool_at(ids::CROP, false),
                         )),
                         DialogLayoutSpec::hstack(
-                            10,
+                            14,
                             vec![
+                                spin_pair(&mut labels, "Top", ids::CROP_TOP, m.int_at(ids::CROP_TOP, 8)),
                                 spin_pair(
-                                    LABEL_BASE + 20,
-                                    "Top",
-                                    ids::CROP_TOP,
-                                    m.int_at(ids::CROP_TOP, 8),
-                                ),
-                                spin_pair(
-                                    LABEL_BASE + 21,
+                                    &mut labels,
                                     "Bottom",
                                     ids::CROP_BOTTOM,
                                     m.int_at(ids::CROP_BOTTOM, 8),
@@ -1100,16 +1206,16 @@ impl SettingsState {
                             ],
                         ),
                         DialogLayoutSpec::hstack(
-                            10,
+                            14,
                             vec![
                                 spin_pair(
-                                    LABEL_BASE + 22,
+                                    &mut labels,
                                     "Left",
                                     ids::CROP_LEFT,
                                     m.int_at(ids::CROP_LEFT, 8),
                                 ),
                                 spin_pair(
-                                    LABEL_BASE + 23,
+                                    &mut labels,
                                     "Right",
                                     ids::CROP_RIGHT,
                                     m.int_at(ids::CROP_RIGHT, 9),
@@ -1121,12 +1227,12 @@ impl SettingsState {
                             vec![
                                 DialogLayoutSpec::Control(DialogControlSpec::button(
                                     ids::CROP_NTSC,
-                                    "NTSC defaults",
+                                    "NTSC Defaults",
                                     false,
                                 )),
                                 DialogLayoutSpec::Control(DialogControlSpec::button(
                                     ids::CROP_PAL,
-                                    "PAL defaults",
+                                    "PAL Defaults",
                                     false,
                                 )),
                                 DialogLayoutSpec::Control(DialogControlSpec::button(
@@ -1139,73 +1245,47 @@ impl SettingsState {
                     ],
                 ),
             ),
-        ];
-        let right = vec![
             DialogLayoutSpec::group(
-                GROUP_BASE + 13,
-                "Palette",
+                GROUP_BASE + 14,
+                "OSD && Recording",
                 DialogLayoutSpec::vstack(
                     6,
                     vec![
-                        labels.row(
-                            "Preset",
+                        check_row(
+                            ids::OSD_FPS,
+                            "Show FPS counter",
+                            ids::OSD_INPUT,
+                            "Show input overlay",
+                        ),
+                        labels.row_w(
+                            LABEL_COLUMN_SM_DIP,
+                            "AVI resolution",
                             DialogControlSpec::combo(
-                                ids::PALETTE,
-                                PALETTE_NAMES.iter().map(|s| s.to_string()).collect(),
-                                m.index_at(ids::PALETTE, 0),
+                                ids::RECORD_RESOLUTION,
+                                ["Native (1x)", "Double (2x)"]
+                                    .iter()
+                                    .map(|s| s.to_string())
+                                    .collect(),
+                                m.index_at(ids::RECORD_RESOLUTION, 0),
                                 170,
                             ),
-                        ),
-                        labels.row(
-                            "Custom .pal file",
-                            DialogControlSpec::edit(
-                                ids::PALETTE_FILE,
-                                m.text_at(ids::PALETTE_FILE),
-                            ),
-                        ),
-                        DialogLayoutSpec::hstack(
-                            6,
-                            vec![
-                                DialogLayoutSpec::Control(DialogControlSpec::button(
-                                    ids::PALETTE_BROWSE,
-                                    "Browse...",
-                                    false,
-                                )),
-                                DialogLayoutSpec::Control(DialogControlSpec::button(
-                                    ids::PALETTE_EDITOR,
-                                    "Palette editor...",
-                                    false,
-                                )),
-                            ],
                         ),
                     ],
                 ),
             ),
             DialogLayoutSpec::group(
-                GROUP_BASE + 14,
-                "OSD",
-                DialogLayoutSpec::vstack(
-                    6,
-                    vec![check_row(
-                        ids::OSD_FPS,
-                        "Show FPS",
-                        ids::OSD_INPUT,
-                        "Show input",
-                    )],
-                ),
-            ),
-            DialogLayoutSpec::group(
                 GROUP_BASE + 15,
-                "PPU",
+                "PPU Enhancements",
                 DialogLayoutSpec::vstack(
                     6,
                     vec![
                         DialogLayoutSpec::Control(DialogControlSpec::check(
                             ids::UNLIMITED_SPRITES,
-                            "Unlimited sprites",
+                            "Unlimited sprites (remove 8-per-scanline limit)",
                             m.bool_at(ids::UNLIMITED_SPRITES, false),
                         )),
-                        labels.row(
+                        labels.row_w(
+                            LABEL_COLUMN_SM_DIP,
                             "Overclock lines",
                             DialogControlSpec::combo(
                                 ids::OVERCLOCK,
@@ -1223,24 +1303,12 @@ impl SettingsState {
                                 170,
                             ),
                         ),
-                        labels.row(
-                            "AVI resolution",
-                            DialogControlSpec::combo(
-                                ids::RECORD_RESOLUTION,
-                                ["Native (1x)", "Double (2x)"]
-                                    .iter()
-                                    .map(|s| s.to_string())
-                                    .collect(),
-                                m.index_at(ids::RECORD_RESOLUTION, 0),
-                                170,
-                            ),
-                        ),
                     ],
                 ),
             ),
             DialogLayoutSpec::group(
                 GROUP_BASE + 16,
-                "Debug display",
+                "Debug Layers",
                 DialogLayoutSpec::vstack(
                     6,
                     vec![check_row(
@@ -1251,37 +1319,21 @@ impl SettingsState {
                     )],
                 ),
             ),
-            DialogLayoutSpec::group(
-                GROUP_BASE + 17,
-                "Window",
-                DialogLayoutSpec::vstack(
-                    6,
-                    vec![
-                        labels.row(
-                            "Window scale",
-                            DialogControlSpec::combo(
-                                ids::SCALE,
-                                ["1x", "2x", "3x", "4x", "5x", "6x"]
-                                    .iter()
-                                    .map(|s| s.to_string())
-                                    .collect(),
-                                m.index_at(ids::SCALE, 2),
-                                110,
-                            ),
-                        ),
-                        DialogLayoutSpec::Control(DialogControlSpec::hint(
-                            LABEL_BASE + 60,
-                            if self.media_stem.is_some() {
-                                "* This ROM has per-game overrides (they win here)."
-                            } else {
-                                "* Per-game overrides win over these defaults."
-                            },
-                        )),
-                    ],
-                ),
-            ),
         ];
-        DialogLayoutSpec::two_column(14, 10, left, right)
+        DialogLayoutSpec::vstack(
+            8,
+            vec![
+                DialogLayoutSpec::two_column(14, 10, left, right),
+                DialogLayoutSpec::Control(DialogControlSpec::hint(
+                    labels.alloc(),
+                    if self.media_stem.is_some() {
+                        "* Global defaults - this ROM has per-game overrides (they take precedence)."
+                    } else {
+                        "* Global defaults - per-game overrides take precedence when set."
+                    },
+                )),
+            ],
+        )
     }
 
     fn audio_page(&self) -> DialogLayoutSpec {
@@ -1290,16 +1342,37 @@ impl SettingsState {
         let device_items = self.device_names();
         let output = DialogLayoutSpec::group(
             GROUP_BASE + 20,
-            "Output",
+            "Audio Output",
             DialogLayoutSpec::vstack(
                 6,
                 vec![
                     DialogLayoutSpec::Control(DialogControlSpec::check(
                         ids::ENABLE_AUDIO,
-                        "Enable audio",
+                        "Enable audio output",
                         m.bool_at(ids::ENABLE_AUDIO, true),
                     )),
-                    labels.row(
+                    labels.row_w(
+                        LABEL_COLUMN_SM_DIP,
+                        "Output device",
+                        DialogControlSpec::combo(
+                            ids::OUTPUT_DEVICE,
+                            device_items,
+                            m.index_at(ids::OUTPUT_DEVICE, 0),
+                            190,
+                        ),
+                    ),
+                    labels.row_w(
+                        LABEL_COLUMN_SM_DIP,
+                        "Buffer latency",
+                        DialogControlSpec::combo(
+                            ids::BUFFER_FACTOR,
+                            BUFFER_LABELS.iter().map(|s| s.to_string()).collect(),
+                            m.index_at(ids::BUFFER_FACTOR, 1),
+                            175,
+                        ),
+                    ),
+                    labels.row_w(
+                        LABEL_COLUMN_SM_DIP,
                         "Sample rate",
                         DialogControlSpec::combo(
                             ids::SAMPLE_RATE,
@@ -1311,62 +1384,46 @@ impl SettingsState {
                             175,
                         ),
                     ),
-                    labels.row(
-                        "Buffer size",
-                        DialogControlSpec::combo(
-                            ids::BUFFER_FACTOR,
-                            BUFFER_LABELS.iter().map(|s| s.to_string()).collect(),
-                            m.index_at(ids::BUFFER_FACTOR, 1),
-                            175,
-                        ),
-                    ),
-                    labels.row(
-                        "Output device",
-                        DialogControlSpec::combo(
-                            ids::OUTPUT_DEVICE,
-                            device_items,
-                            m.index_at(ids::OUTPUT_DEVICE, 0),
-                            190,
-                        ),
-                    ),
                 ],
             ),
         );
         let stereo = DialogLayoutSpec::group(
             GROUP_BASE + 21,
-            "Stereo",
+            "Stereo && Spatial",
             DialogLayoutSpec::vstack(
                 6,
-                vec![DialogLayoutSpec::hstack(
-                    8,
-                    vec![
-                        DialogLayoutSpec::Control(
-                            DialogControlSpec::check(
+                vec![
+                    DialogLayoutSpec::hstack(
+                        8,
+                        vec![
+                            DialogLayoutSpec::Control(DialogControlSpec::check(
                                 ids::STEREO,
-                                "Stereo output",
+                                "Enable stereo mixing",
                                 m.bool_at(ids::STEREO, false),
-                            )
-                            .fixed()
-                            .with_width(140),
-                        ),
-                        DialogLayoutSpec::Control(DialogControlSpec::button(
-                            ids::STEREO_SETUP,
-                            "Stereo Setup...",
-                            false,
-                        )),
-                    ],
-                )],
+                            )),
+                            DialogLayoutSpec::Control(DialogControlSpec::button(
+                                ids::STEREO_SETUP,
+                                "Stereo Setup...",
+                                false,
+                            )),
+                        ],
+                    ),
+                    DialogLayoutSpec::Control(DialogControlSpec::hint(
+                        labels.alloc(),
+                        "Configure per-channel stereo panning and delay offsets.",
+                    )),
+                ],
             ),
         );
         let fun = DialogLayoutSpec::group(
             GROUP_BASE + 22,
-            "Fun options",
+            "Hardware Quirks (Fun)",
             DialogLayoutSpec::vstack(
                 6,
                 vec![
                     DialogLayoutSpec::Control(DialogControlSpec::check(
                         ids::SWAP_DUTY,
-                        "Swap duty cycles of pulse 1 && 2",
+                        "Swap duty cycles of Pulse 1 && 2 (Famiclone)",
                         m.bool_at(ids::SWAP_DUTY, false),
                     )),
                     DialogLayoutSpec::Control(DialogControlSpec::check(
@@ -1377,12 +1434,7 @@ impl SettingsState {
                 ],
             ),
         );
-        let top = DialogLayoutSpec::two_column(
-            14,
-            10,
-            vec![output],
-            vec![stereo, fun],
-        );
+        let top = DialogLayoutSpec::two_column(14, 8, vec![output], vec![stereo, fun]);
 
         let channel_row = |channel: usize| {
             let enable = ids::CH_ENABLE_BASE + channel as u16;
@@ -1399,40 +1451,37 @@ impl SettingsState {
                         .fixed()
                         .with_width(CHANNEL_LABEL_DIP),
                     ),
-                    DialogLayoutSpec::Control(DialogControlSpec::trackbar_suffixed(
-                        volume,
-                        m.int_at(volume, 100),
-                        0,
-                        200,
-                        "%",
-                    )),
+                    DialogLayoutSpec::Control(
+                        DialogControlSpec::trackbar_suffixed(
+                            volume,
+                            m.int_at(volume, 100),
+                            0,
+                            200,
+                            "%",
+                        )
+                        .expanding(),
+                    ),
                 ],
             )
         };
-        let builtin = DialogLayoutSpec::vstack(
-            4,
-            (0..5).map(channel_row).collect::<Vec<_>>(),
-        );
-        let expansion = DialogLayoutSpec::vstack(
-            4,
-            (5..12).map(channel_row).collect::<Vec<_>>(),
-        );
+        let builtin = DialogLayoutSpec::vstack(3, (0..5).map(channel_row).collect::<Vec<_>>());
+        let expansion = DialogLayoutSpec::vstack(3, (5..12).map(channel_row).collect::<Vec<_>>());
         let mixer = DialogLayoutSpec::vstack(
-            6,
+            4,
             vec![
                 DialogLayoutSpec::two_column(
-                    14,
+                    18,
                     4,
                     vec![DialogLayoutSpec::Control(DialogControlSpec::label(
-                        LABEL_BASE + 70,
-                        "Built-in (2A03)",
+                        labels.alloc(),
+                        "Built-in APU (2A03)",
                     ))],
                     vec![DialogLayoutSpec::Control(DialogControlSpec::label(
-                        LABEL_BASE + 71,
-                        "Expansion",
+                        labels.alloc(),
+                        "Expansion Audio",
                     ))],
                 ),
-                DialogLayoutSpec::two_column(14, 4, vec![builtin], vec![expansion]),
+                DialogLayoutSpec::two_column(18, 4, vec![builtin], vec![expansion]),
             ],
         );
         let channel_actions = DialogLayoutSpec::hstack(
@@ -1453,19 +1502,19 @@ impl SettingsState {
                     "Reset volumes",
                     false,
                 )),
+                DialogLayoutSpec::spacer(),
                 DialogLayoutSpec::Control(
                     DialogControlSpec::hint(
                         ids::AUDIO_VOLUME_HINT,
                         "100% = hardware reference",
                     )
-                    .fixed()
-                    .with_width(220),
+                    .fixed(),
                 ),
             ],
         );
         let channels = DialogLayoutSpec::group(
             GROUP_BASE + 23,
-            "Channels",
+            "12-Channel Mixer",
             DialogLayoutSpec::vstack(8, vec![mixer, channel_actions]),
         );
         DialogLayoutSpec::vstack(10, vec![top, channels])
@@ -1477,7 +1526,72 @@ impl SettingsState {
         let left = vec![
             DialogLayoutSpec::group(
                 GROUP_BASE + 30,
-                "Controller",
+                "Key && Gamepad Mapping",
+                DialogLayoutSpec::vstack(
+                    6,
+                    vec![
+                        DialogLayoutSpec::Control(DialogControlSpec::hint(
+                            labels.alloc(),
+                            "Bind keys, SDL gamepads, and dead zone for Players 1 & 2.",
+                        )),
+                        DialogLayoutSpec::Control(DialogControlSpec::button(
+                            ids::INPUT_CONFIG,
+                            "Keyboard && Gamepad Bindings...",
+                            false,
+                        )),
+                        DialogLayoutSpec::Control(DialogControlSpec::hint(
+                            labels.alloc(),
+                            "* Binding a gamepad enables it automatically (SDL GUID).",
+                        )),
+                    ],
+                ),
+            ),
+            DialogLayoutSpec::group(
+                GROUP_BASE + 31,
+                "Input Behaviour",
+                DialogLayoutSpec::vstack(
+                    6,
+                    vec![
+                        DialogLayoutSpec::hstack(
+                            6,
+                            vec![
+                                DialogLayoutSpec::Control(
+                                    DialogControlSpec::label(
+                                        labels.alloc(),
+                                        "Turbo period (frames)",
+                                    )
+                                    .fixed()
+                                    .with_width(LABEL_COLUMN_DIP),
+                                ),
+                                DialogLayoutSpec::Control(
+                                    DialogControlSpec::spin(
+                                        ids::TURBO_PERIOD,
+                                        m.int_at(ids::TURBO_PERIOD, 4),
+                                        1,
+                                        120,
+                                    )
+                                    .fixed()
+                                    .with_width(78),
+                                ),
+                                DialogLayoutSpec::Control(DialogControlSpec::hint(
+                                    labels.alloc(),
+                                    "(lower = faster)",
+                                )),
+                            ],
+                        ),
+                        DialogLayoutSpec::Control(DialogControlSpec::check(
+                            ids::ALLOW_OPPOSITE,
+                            "Permit Up + Down and Left + Right simultaneously",
+                            m.bool_at(ids::ALLOW_OPPOSITE, false),
+                        )),
+                    ],
+                ),
+            ),
+        ];
+        let right = vec![
+            DialogLayoutSpec::group(
+                GROUP_BASE + 34,
+                "Controller Ports && Mode",
                 DialogLayoutSpec::vstack(
                     6,
                     vec![
@@ -1485,10 +1599,14 @@ impl SettingsState {
                             "Controller mode",
                             DialogControlSpec::combo(
                                 ids::CONTROLLER_MODE,
-                                ["NES (2 pads)", "Famicom (hardwired)", "Four Score (4 pads)"]
-                                    .iter()
-                                    .map(|s| s.to_string())
-                                    .collect(),
+                                [
+                                    "NES (2 pads)",
+                                    "Famicom (hardwired)",
+                                    "Four Score (4 pads)",
+                                ]
+                                .iter()
+                                .map(|s| s.to_string())
+                                .collect(),
                                 m.index_at(ids::CONTROLLER_MODE, 0),
                                 190,
                             ),
@@ -1511,98 +1629,45 @@ impl SettingsState {
                                 190,
                             ),
                         ),
-                        labels.row(
-                            "Turbo period (frames)",
-                            DialogControlSpec::spin(
-                                ids::TURBO_PERIOD,
-                                m.int_at(ids::TURBO_PERIOD, 4),
-                                1,
-                                120,
-                            ),
-                        ),
-                        DialogLayoutSpec::Control(DialogControlSpec::check(
-                            ids::ALLOW_OPPOSITE,
-                            "Permit Up + Down and Left + Right simultaneously",
-                            m.bool_at(ids::ALLOW_OPPOSITE, false),
-                        )),
                     ],
-                ),
-            ),
-        ];
-        let right = vec![
-            DialogLayoutSpec::group(
-                GROUP_BASE + 32,
-                "Microphone",
-                DialogLayoutSpec::vstack(
-                    6,
-                    vec![DialogLayoutSpec::Control(DialogControlSpec::check(
-                        ids::ENABLE_MIC,
-                        "Enable microphone (hold M)",
-                        m.bool_at(ids::ENABLE_MIC, false),
-                    ))],
                 ),
             ),
             DialogLayoutSpec::group(
                 GROUP_BASE + 33,
-                "Four Score pads 3/4",
+                "Four Score (Pads 3 && 4)",
                 DialogLayoutSpec::vstack(
                     6,
                     vec![
                         DialogLayoutSpec::Control(DialogControlSpec::hint(
-                            LABEL_BASE + 92,
+                            labels.alloc(),
+                            "Applies only when Controller mode is set to Four Score.",
+                        )),
+                        DialogLayoutSpec::Control(DialogControlSpec::hint(
+                            labels.alloc(),
                             "Pad 3: I/K/U/O + T/F/G/H",
                         )),
                         DialogLayoutSpec::Control(DialogControlSpec::hint(
-                            LABEL_BASE + 93,
+                            labels.alloc(),
                             "Pad 4: NumPad 1/2/4/5/8/6 + Decimal",
                         )),
                         DialogLayoutSpec::Control(DialogControlSpec::button(
                             ids::FOURSCORE_CONFIG,
-                            "Four Score bindings...",
+                            "Four Score Bindings...",
                             false,
                         )),
                     ],
                 ),
             ),
             DialogLayoutSpec::group(
-                GROUP_BASE + 31,
-                "Gamepads",
+                GROUP_BASE + 32,
+                "Famicom Peripherals",
                 DialogLayoutSpec::vstack(
                     6,
-                    vec![
-                        DialogLayoutSpec::Control(DialogControlSpec::check(
-                            ids::ENABLE_JOYSTICK,
-                            "Enable gamepad for controller 1",
-                            m.bool_at(ids::ENABLE_JOYSTICK, false),
-                        )),
-                        DialogLayoutSpec::Control(DialogControlSpec::check(
-                            ids::ENABLE_JOYSTICK2,
-                            "Enable gamepad for controller 2",
-                            m.bool_at(ids::ENABLE_JOYSTICK2, false),
-                        )),
-                        labels.row(
-                            "Axis dead zone (%)",
-                            DialogControlSpec::spin(
-                                ids::DEAD_ZONE,
-                                m.int_at(ids::DEAD_ZONE, 35),
-                                0,
-                                100,
-                            ),
-                        ),
-                        DialogLayoutSpec::Control(DialogControlSpec::hint(
-                            LABEL_BASE + 90,
-                            "* SDL gamepads are matched by GUID + instance + device path.",
-                        )),
-                        DialogLayoutSpec::Control(DialogControlSpec::button(
-                            ids::INPUT_CONFIG,
-                            "Input configuration...",
-                            false,
-                        )),
-                        DialogLayoutSpec::Control(DialogControlSpec::hint(
-                            LABEL_BASE + 91,
-                            "* Four Score bindings apply when the mode is Four Score.",
-                        )),
-                    ],
+                    vec![DialogLayoutSpec::Control(DialogControlSpec::check(
+                        ids::ENABLE_MIC,
+                        "Enable Controller 2 microphone (hold M)",
+                        m.bool_at(ids::ENABLE_MIC, false),
+                    ))],
                 ),
             ),
         ];
@@ -1610,25 +1675,47 @@ impl SettingsState {
     }
 
     fn shortcuts_page(&self) -> DialogLayoutSpec {
+        let mut labels = label_builder();
         let items = self.shortcut_items();
         let selected = self.model.index_at(ids::SHORTCUT_LIST, 0);
-        let group = DialogLayoutSpec::group(
+        let bindings = DialogLayoutSpec::group(
             GROUP_BASE + 40,
-            "Shortcuts",
+            "Action Bindings",
+            DialogLayoutSpec::vstack(
+                6,
+                vec![DialogLayoutSpec::Control(
+                    DialogControlSpec::table(
+                        ids::SHORTCUT_LIST,
+                        vec![
+                            ("Action".to_string(), 420),
+                            ("Keyboard".to_string(), 190),
+                            ("Gamepad".to_string(), 190),
+                        ],
+                        items,
+                        selected,
+                    )
+                    .with_height(300),
+                )],
+            ),
+        );
+        let edit_group = DialogLayoutSpec::group(
+            GROUP_BASE + 41,
+            "Selected Action",
             DialogLayoutSpec::vstack(
                 6,
                 vec![
-                    DialogLayoutSpec::Control(
-                        DialogControlSpec::listview(ids::SHORTCUT_LIST, items, selected)
-                            .with_height(300),
-                    ),
                     DialogLayoutSpec::Control(DialogControlSpec::hint(
-                        LABEL_BASE + 100,
-                        "Select an action, then choose Change Keyboard or a joystick button.",
+                        labels.alloc(),
+                        "Select an action above to bind a keyboard key or gamepad button.",
                     )),
                     DialogLayoutSpec::hstack(
                         8,
                         vec![
+                            DialogLayoutSpec::Control(
+                                DialogControlSpec::label(labels.alloc(), "Keyboard")
+                                    .fixed()
+                                    .with_width(102),
+                            ),
                             DialogLayoutSpec::Control(DialogControlSpec::button(
                                 ids::SHORTCUT_EDIT,
                                 "Change Keyboard...",
@@ -1639,122 +1726,199 @@ impl SettingsState {
                                 "Clear Keyboard",
                                 false,
                             )),
+                        ],
+                    ),
+                    DialogLayoutSpec::hstack(
+                        8,
+                        vec![
                             DialogLayoutSpec::Control(
-                                DialogControlSpec::label(LABEL_BASE + 102, "Joystick button")
+                                DialogControlSpec::label(labels.alloc(), "Gamepad button")
                                     .fixed()
-                                    .with_width(90),
+                                    .with_width(102),
                             ),
-                            DialogLayoutSpec::Control(DialogControlSpec::spin(
-                                ids::SHORTCUT_JOY,
-                                self.model.int_at(ids::SHORTCUT_JOY, -1),
-                                -1,
-                                31,
-                            )),
+                            DialogLayoutSpec::Control(
+                                DialogControlSpec::spin(
+                                    ids::SHORTCUT_JOY,
+                                    self.model.int_at(ids::SHORTCUT_JOY, -1),
+                                    -1,
+                                    31,
+                                )
+                                .fixed()
+                                .with_width(68),
+                            ),
                             DialogLayoutSpec::Control(DialogControlSpec::button(
                                 ids::SHORTCUT_SET_JOY,
                                 "Set Joystick",
                                 false,
                             )),
+                            DialogLayoutSpec::Control(DialogControlSpec::hint(
+                                labels.alloc(),
+                                "(-1 = unbound)",
+                            )),
+                        ],
+                    ),
+                ],
+            ),
+        );
+        let reset_group = DialogLayoutSpec::group(
+            GROUP_BASE + 42,
+            "Defaults && Notes",
+            DialogLayoutSpec::vstack(
+                6,
+                vec![
+                    DialogLayoutSpec::Control(DialogControlSpec::hint(
+                        labels.alloc(),
+                        "Double-click a row to rebind keyboard.",
+                    )),
+                    DialogLayoutSpec::Control(DialogControlSpec::hint(
+                        labels.alloc(),
+                        "Hold-type actions stay active while held.",
+                    )),
+                    DialogLayoutSpec::hstack(
+                        6,
+                        vec![
+                            DialogLayoutSpec::spacer(),
                             DialogLayoutSpec::Control(DialogControlSpec::button(
                                 ids::SHORTCUT_RESET,
-                                "Reset All",
+                                "Reset All to Defaults",
                                 false,
                             )),
                         ],
                     ),
+                ],
+            ),
+        );
+        DialogLayoutSpec::vstack(
+            10,
+            vec![
+                bindings,
+                DialogLayoutSpec::two_column_weighted(58, 14, 8, vec![edit_group], vec![reset_group]),
+            ],
+        )
+    }
+
+    fn about_page(&self) -> DialogLayoutSpec {
+        let mut labels = label_builder();
+        let identity = DialogLayoutSpec::group(
+            GROUP_BASE + 50,
+            "YukiNES",
+            DialogLayoutSpec::vstack(
+                6,
+                vec![
+                    DialogLayoutSpec::hstack(
+                        8,
+                        vec![
+                            DialogLayoutSpec::Control(
+                                DialogControlSpec::label(
+                                    ids::ABOUT_TITLE,
+                                    "YukiNES - Cycle-Oriented NES / Famicom Emulator",
+                                )
+                                .expanding(),
+                            ),
+                            DialogLayoutSpec::Control(
+                                DialogControlSpec::label(
+                                    ids::ABOUT_VERSION,
+                                    format!("Version {}", env!("CARGO_PKG_VERSION")),
+                                )
+                                .fixed(),
+                            ),
+                        ],
+                    ),
+                    DialogLayoutSpec::two_column(
+                        18,
+                        4,
+                        vec![
+                            DialogLayoutSpec::Control(DialogControlSpec::label(
+                                ids::ABOUT_LICENSE,
+                                "License: GPL-2.0-or-later",
+                            )),
+                            DialogLayoutSpec::Control(DialogControlSpec::label(
+                                ids::ABOUT_BUILD,
+                                "Graphics / Audio: wgpu (DX12 / OpenGL) / SDL3",
+                            )),
+                        ],
+                        vec![
+                            DialogLayoutSpec::Control(DialogControlSpec::label(
+                                labels.alloc(),
+                                "UI Toolkit: Native Win32 (ComCtl32 v6)",
+                            )),
+                            DialogLayoutSpec::Control(DialogControlSpec::label(
+                                labels.alloc(),
+                                "Third-Party: emu2413 (MIT), hq2x, xBRZ, librashader",
+                            )),
+                        ],
+                    ),
                     DialogLayoutSpec::Control(DialogControlSpec::hint(
-                        LABEL_BASE + 101,
-                        "Joystick -1 means unbound. Hold-type actions trigger only while held.",
+                        labels.alloc(),
+                        "References: libretro-fceumm, puNES, MesenCE, Furbtendulator, AprNes",
                     )),
                 ],
             ),
         );
-        DialogLayoutSpec::vstack(8, vec![group])
-    }
-
-    fn about_page(&self) -> DialogLayoutSpec {
-        let about = DialogLayoutSpec::group(
-            GROUP_BASE + 50,
-            "About",
-            DialogLayoutSpec::vstack(
-                6,
+        let key_row = |labels: &mut LabelBuilder, action: &str, key: &str| {
+            let a = labels.alloc();
+            let k = labels.alloc();
+            DialogLayoutSpec::hstack(
+                8,
                 vec![
-                    DialogLayoutSpec::Control(DialogControlSpec::label(
-                        ids::ABOUT_TITLE,
-                        "YukiNES - a cycle-oriented NES/Famicom emulator",
-                    )),
-                    DialogLayoutSpec::Control(DialogControlSpec::label(
-                        ids::ABOUT_VERSION,
-                        format!("Version {}", env!("CARGO_PKG_VERSION")),
-                    )),
-                    DialogLayoutSpec::Control(DialogControlSpec::label(
-                        ids::ABOUT_LICENSE,
-                        "License: GPL-3.0-or-later",
-                    )),
-                    DialogLayoutSpec::Control(DialogControlSpec::label(
-                        ids::ABOUT_BUILD,
-                        "Renderer: wgpu / SDL3 - UI: native Win32 (ComCtl32 v6)",
-                    )),
-                    DialogLayoutSpec::Control(DialogControlSpec::hint(
-                        LABEL_BASE + 110,
-                        "Mapper references: puNES (GPL-2.0+) and libretro-fceumm.",
-                    )),
-                    DialogLayoutSpec::Control(DialogControlSpec::hint(
-                        LABEL_BASE + 111,
-                        "OPLL audio: emu2413 (MIT).",
-                    )),
+                    DialogLayoutSpec::Control(DialogControlSpec::label(a, action).expanding()),
+                    DialogLayoutSpec::Control(DialogControlSpec::hint(k, key).fixed().with_width(110)),
+                ],
+            )
+        };
+        let keys = DialogLayoutSpec::group(
+            GROUP_BASE + 52,
+            "Quick Reference (Default Keys)",
+            DialogLayoutSpec::vstack(
+                4,
+                vec![
+                    key_row(&mut labels, "Save / Load state", "F5 / F8"),
+                    key_row(&mut labels, "Screenshot", "F9"),
+                    key_row(&mut labels, "Pause / Frame advance", "P / ."),
+                    key_row(&mut labels, "Fast-forward (toggle / hold)", "` / Tab"),
+                    key_row(&mut labels, "Rewind (hold)", "Backspace"),
+                    key_row(&mut labels, "Fullscreen / Settings", "Alt+Enter / F12"),
                 ],
             ),
         );
         let debug = DialogLayoutSpec::group(
             GROUP_BASE + 51,
-            "Debug",
+            "Diagnostics && Files",
             DialogLayoutSpec::vstack(
-                6,
+                8,
                 vec![
-                    DialogLayoutSpec::Control(DialogControlSpec::button(
-                        ids::OPEN_LOG,
-                        "Open Log Window",
-                        false,
+                    DialogLayoutSpec::Control(DialogControlSpec::hint(
+                        labels.alloc(),
+                        "Inspect live mapper/shader logs or browse portable settings.",
                     )),
-                    DialogLayoutSpec::Control(DialogControlSpec::button(
-                        ids::OPEN_FOLDER,
-                        "Open Configuration Folder",
-                        false,
+                    DialogLayoutSpec::hstack(
+                        8,
+                        vec![
+                            DialogLayoutSpec::Control(DialogControlSpec::button(
+                                ids::OPEN_LOG,
+                                "Open Log Window",
+                                false,
+                            )),
+                            DialogLayoutSpec::Control(DialogControlSpec::button(
+                                ids::OPEN_FOLDER,
+                                "Open Configuration Folder",
+                                false,
+                            )),
+                        ],
+                    ),
+                    DialogLayoutSpec::Control(DialogControlSpec::hint(
+                        labels.alloc(),
+                        "Portable config is stored in config.json beside the executable.",
                     )),
                 ],
             ),
         );
-        let keys = DialogLayoutSpec::group(
-            GROUP_BASE + 52,
-            "Default keys",
-            DialogLayoutSpec::vstack(
-                4,
-                vec![
-                    DialogLayoutSpec::Control(DialogControlSpec::hint(
-                        LABEL_BASE + 112,
-                        "F5/F8 save/load state, F9 screenshot",
-                    )),
-                    DialogLayoutSpec::Control(DialogControlSpec::hint(
-                        LABEL_BASE + 113,
-                        "P pause, . frame advance, ` fast forward",
-                    )),
-                    DialogLayoutSpec::Control(DialogControlSpec::hint(
-                        LABEL_BASE + 114,
-                        "Tab FF (hold), Backspace rewind (hold)",
-                    )),
-                    DialogLayoutSpec::Control(DialogControlSpec::hint(
-                        LABEL_BASE + 115,
-                        "Alt+Enter fullscreen, F12 settings",
-                    )),
-                ],
-            ),
-        );
-        DialogLayoutSpec::two_column(
-            14,
+        DialogLayoutSpec::vstack(
             10,
-            vec![about],
-            vec![debug, keys],
+            vec![
+                identity,
+                DialogLayoutSpec::two_column(14, 10, vec![keys], vec![debug]),
+            ],
         )
     }
 
@@ -1766,22 +1930,18 @@ impl SettingsState {
 
     /// Carries a nested Input Settings commit into this dialog's baseline.
     pub fn adopt_input_config(&mut self, config: &Config) {
-        for (key, id) in [
-            ("AllowOppositeDirections", ids::ALLOW_OPPOSITE),
-            ("EnableJoystick", ids::ENABLE_JOYSTICK),
-            ("EnableJoystick2", ids::ENABLE_JOYSTICK2),
-        ] {
-            if self.config.flag(key, false) != config.flag(key, false) {
-                self.model.define_bool(id, config.flag(key, false));
-            }
+        if self.config.flag("AllowOppositeDirections", false)
+            != config.flag("AllowOppositeDirections", false)
+        {
+            self.model.define_bool(
+                ids::ALLOW_OPPOSITE,
+                config.flag("AllowOppositeDirections", false),
+            );
         }
         if self.config.int("TurboPeriodFrames", 4) != config.int("TurboPeriodFrames", 4) {
-            self.model.define_int(ids::TURBO_PERIOD, i64::from(config.int("TurboPeriodFrames", 4)));
-        }
-        if self.config.number("JoystickDeadZone", 0.35) != config.number("JoystickDeadZone", 0.35) {
             self.model.define_int(
-                ids::DEAD_ZONE,
-                (config.number("JoystickDeadZone", 0.35) * 100.0).round() as i64,
+                ids::TURBO_PERIOD,
+                i64::from(config.int("TurboPeriodFrames", 4)),
             );
         }
         self.config = config.clone();
@@ -1963,12 +2123,6 @@ impl SettingsState {
         config.set(
             "TurboPeriodFrames",
             m.int_at(ids::TURBO_PERIOD, 4).clamp(1, 120) as i32,
-        );
-        config.set("EnableJoystick", m.bool_at(ids::ENABLE_JOYSTICK, false));
-        config.set("EnableJoystick2", m.bool_at(ids::ENABLE_JOYSTICK2, false));
-        config.set(
-            "JoystickDeadZone",
-            (m.int_at(ids::DEAD_ZONE, 35).clamp(0, 100) as f64) / 100.0,
         );
 
         if !self.pending_shortcuts.is_empty() || !self.pending_joy.is_empty() {

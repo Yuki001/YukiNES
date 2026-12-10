@@ -992,15 +992,46 @@ fn settings_shortcuts_show_default_keys_until_cleared() {
     let mut state = settings_state(&dir);
     let items = state.shortcut_items();
     assert_eq!(items.len(), 13);
-    assert!(items[0].contains("=  P "), "{}", items[0]);
-    assert!(items[1].contains("=  . "), "{}", items[1]);
+    assert!(items[0].contains("\tP\t"), "{}", items[0]);
+    assert!(items[1].contains("\t.\t"), "{}", items[1]);
     assert!(
-        items.iter().all(|line| !line.contains("=  (none) ")),
+        items.iter().all(|line| !line.contains("\t(none)\t")),
         "unset shortcuts must show their defaults: {items:?}"
     );
     state.model.set_index(settings::ids::SHORTCUT_LIST, 0);
     state.clear_shortcut();
-    assert!(state.shortcut_items()[0].contains("(none)"));
+    assert!(state.shortcut_items()[0].contains("\t(none)\t"));
+}
+
+#[test]
+fn settings_all_six_tabs_fit_without_scrolling_and_use_gpl2() {
+    let dir = temp_dir("settings-redesign-check");
+    let state = settings_state(&dir);
+    let spec = state.spec();
+    for dpi in DPIS {
+        let tabs = yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, dpi);
+        assert_eq!(tabs.len(), 6);
+        for tab in &tabs {
+            assert!(
+                tab.content_h <= tab.page_h,
+                "Settings tab {:?} at {dpi} dpi overflows vertically: {}px > {}px",
+                tab.title,
+                tab.content_h,
+                tab.page_h
+            );
+        }
+        let about = &tabs[settings::TAB_ABOUT];
+        let license = about
+            .controls
+            .iter()
+            .find(|c| c.id == settings::ids::ABOUT_LICENSE)
+            .expect("about license control");
+        assert!(
+            license.text.contains("GPL-2.0-or-later"),
+            "unexpected license text: {}",
+            license.text
+        );
+    }
 }
 
 #[test]

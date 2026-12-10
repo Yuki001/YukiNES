@@ -197,6 +197,11 @@ pub enum DialogControlKind {
         items: Vec<String>,
         selected: usize,
     },
+    Table {
+        columns: Vec<(String, i32)>,
+        items: Vec<String>,
+        selected: usize,
+    },
     MultiLineEdit {
         text: String,
         readonly: bool,
@@ -358,6 +363,26 @@ impl DialogControlSpec {
         }
     }
 
+    pub fn table(
+        id: u16,
+        columns: Vec<(String, i32)>,
+        items: Vec<String>,
+        selected: usize,
+    ) -> Self {
+        Self {
+            id,
+            text: String::new(),
+            kind: DialogControlKind::Table {
+                columns,
+                items,
+                selected,
+            },
+            pref_w_dip: 480,
+            pref_h_dip: ROW_H_DIP * 10,
+            expand_x: true,
+        }
+    }
+
     pub fn multiline(id: u16, text: impl Into<String>, readonly: bool) -> Self {
         Self {
             id,
@@ -419,11 +444,13 @@ pub enum DialogLayoutSpec {
         children: Vec<DialogLayoutSpec>,
     },
     TwoColumn {
+        left_percent: u8,
         col_spacing_dip: i32,
         row_spacing_dip: i32,
         left: Vec<DialogLayoutSpec>,
         right: Vec<DialogLayoutSpec>,
     },
+    Spacer,
     GroupBox {
         id: u16,
         title: String,
@@ -495,11 +522,32 @@ impl DialogLayoutSpec {
         right: Vec<DialogLayoutSpec>,
     ) -> Self {
         Self::TwoColumn {
+            left_percent: 50,
             col_spacing_dip,
             row_spacing_dip,
             left,
             right,
         }
+    }
+
+    pub fn two_column_weighted(
+        left_percent: u8,
+        col_spacing_dip: i32,
+        row_spacing_dip: i32,
+        left: Vec<DialogLayoutSpec>,
+        right: Vec<DialogLayoutSpec>,
+    ) -> Self {
+        Self::TwoColumn {
+            left_percent,
+            col_spacing_dip,
+            row_spacing_dip,
+            left,
+            right,
+        }
+    }
+
+    pub fn spacer() -> Self {
+        Self::Spacer
     }
 
     pub fn group(id: u16, title: impl Into<String>, child: DialogLayoutSpec) -> Self {

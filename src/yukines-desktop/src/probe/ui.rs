@@ -630,10 +630,10 @@ fn layout_checks(report: &mut Report, out_dir: &Path, work: &Path) {
     let defaults_ok = settings_state
         .shortcut_items()
         .iter()
-        .all(|line| !line.contains("=  (none) "));
+        .all(|line| !line.contains("\t(none)\t"));
     report.check(
         "settings.shortcuts_show_default_keys",
-        defaults_ok && settings_state.shortcut_items()[0].contains("=  P "),
+        defaults_ok && settings_state.shortcut_items()[0].contains("\tP\t"),
         settings_state.shortcut_items()[0].clone(),
     );
     for dpi in DPIS {

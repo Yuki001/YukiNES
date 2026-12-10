@@ -28,13 +28,42 @@ fn main() {
             .and_then(Path::parent)
         {
             let dst_shaders = profile_dir.join("Shaders");
-            copy_dir_all(&src_shaders, &dst_shaders).expect("copy external shaders");
+            sync_dir_all(&src_shaders, &dst_shaders).expect("sync external shaders");
             for skin in ["famicom-girl", "snow-girl", "contra-girl"] {
                 copy_dir_all(&src_skins.join(skin), &profile_dir.join("Skins").join(skin))
                     .expect("copy external skin assets");
             }
         }
     }
+}
+
+fn sync_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(dst)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let src_path = src.join(&name);
+        let dst_path = entry.path();
+        if !src_path.exists() {
+            if dst_path.is_dir() {
+                fs::remove_dir_all(&dst_path)?;
+            } else {
+                fs::remove_file(&dst_path)?;
+            }
+        }
+    }
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let path = entry.path();
+        println!("cargo:rerun-if-changed={}", path.display());
+        let target = dst.join(entry.file_name());
+        if path.is_dir() {
+            sync_dir_all(&path, &target)?;
+        } else {
+            fs::copy(&path, &target)?;
+        }
+    }
+    Ok(())
 }
 
 fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
