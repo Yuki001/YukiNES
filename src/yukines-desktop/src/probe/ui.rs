@@ -5,7 +5,7 @@
 //! platform-independent layout engine *and* the real GDI text extents, and the
 //! window checks drive live pseudo-modal windows through the single message pump.
 
-use crate::input::{claim_gamepads, InputRouter};
+use yukines_desktop::input::{claim_gamepads, InputRouter};
 use crate::probe::save_rgba_png;
 use yukines_desktop::config::Config;
 use yukines_desktop::ui::cheats_dialog::{
@@ -1048,7 +1048,7 @@ fn window_checks(report: &mut Report, out_dir: &Path, work: &Path) {
                 dialog.write_values(&input.model);
                 let _ = input.apply();
             }
-            let (pads, _) = claim_gamepads(&mut input.config, &devices);
+            let (pads, _) = claim_gamepads(&mut input.config, &devices, false);
             let (live, _) = InputRouter::default().update(&input.config, pads, true);
             let native_binding = dialog
                 .read_values()

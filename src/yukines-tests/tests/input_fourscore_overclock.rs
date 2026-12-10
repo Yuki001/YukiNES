@@ -14,6 +14,9 @@ fn load_240pee() -> Emulator {
 #[test]
 fn four_score_signature_and_pads34() {
     let mut emu = load_240pee();
+    // The ROM database auto-selects a Zapper on port 2. This test uses a Four Score.
+    emu.config.port2_device = "NesController".into();
+    emu.reconnect_devices();
     emu.bus_mut().input.controller_mode = ControllerMode::FourScore;
 
     emu.bus_mut().input.controller1.set_buttons(0x01); // pad1 A

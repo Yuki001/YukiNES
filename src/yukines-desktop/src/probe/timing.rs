@@ -1,6 +1,6 @@
 use crate::desktop_view::DesktopView;
 use crate::emu_thread::session_worker::{Engine, SessionWorker};
-use crate::input::InputState;
+use yukines_desktop::input::InputState;
 use crate::recording;
 use crate::video::readback::{FilterMode, OffscreenRecorder};
 use std::fmt::Write as _;

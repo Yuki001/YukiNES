@@ -54,7 +54,10 @@ YukiNES 通过了 AccuracyCoin（141/141）、`nestest` 及全套 blargg CPU/PPU
 
 ### 输入与外设
 - **SDL3 手柄与键盘输入**：支持键盘与 SDL3 手柄全键位自定义，基于设备 GUID/路径持久记住手柄身份并支持热插拔自动认领，支持摇杆死区调节、Turbo 连发频率设置及方向键冲突过滤。
-- **多外设与扩展设备**：控制器端口可配置为 **标准手柄**、**Zapper 光枪**（鼠标瞄准射击，自动适配画面旋转与翻转逆变换）、**Arkanoid 旋钮桨**（鼠标控制），支持 **Four Score** 四人联机、**Famicom 麦克风**，以及 NES 2.0 自动识别外设（Oeka Kids 画板、Bandai Hyper Shot、Family Trainer）。
+- **四人联机、SFC 手柄与麦克风**：支持 **NES Four Score** 与 **Famicom 4-Player 扩展口四人联机**、**SNES 16-bit 手柄**（支持 NES 2.0 `$2B` 自动挂载与双口独立手动选配，兼容键盘扩展键与 SDL 面键/肩键），以及 **Famicom 2P 麦克风**与 **Bandai Karaoke Studio 麦克风**（Mapper 188）。
+- **光枪、旋钮、鼠标与轨迹球**：完整覆盖 **NES / Famicom / 双 Zapper 光枪**、**VS 街机光枪**、**City Patrolman 光枪**（VT/OneBus）、**NES / Famicom / 双 Arkanoid Vaus 旋钮**、**小霸王鼠标**（8 位 / 24 位 1P & 2P）、**SNES 鼠标** 与 **Hori Track 轨迹球**，自动适配画面旋转与翻转逆变换。
+- **键盘、磁带机与外部存储盒**：支持 **Family BASIC**、**小霸王（Subor）**、**PEC-586**、**Bit-79** 与 **科达（Golden）** 扩展键盘并配备 `Scroll Lock` **键盘直通模式**；支持 **Famicom 磁带记录仪**与 **Sharp C1 磁带接口**（通过 `模拟 > 磁带记录仪` 播放/录制 `.tap` / `.wav`）；支持 **ASCII Turbo File**（8 KiB `.tf`）与 **IGS Battle Box**（512 B `.battlebox.sav`）外部电池存档自动持久化。
+- **条码读取器与日系专用外设**：通过统一的 `模拟 > 条码读取器...` 弹窗同时支持 **Bandai Datach**（Mapper 157）与 **Sunsoft 条码战士（Barcode Battler）**；并支持 **NES Power Pad**、**Famicom Family Trainer**、**Oeka Kids 画板**、**Bandai Hyper Shot**、**Konami Hyper Shot**、**实战麻将**、**Party Tap**、**Exciting Boxing**、**Coconuts 柏青哥**、**Top Rider**、**Pokkun Moguraa** 与 **FC 网络系统控制器**——默认通过 NES 2.0 与内嵌 `nes20db` 自动识别，也可在 `F12 > 输入` 中自由手动选配。
 
 ### 原生界面、异步录制与实用工具
 - **原生 Win32 界面与多语言支持**：轻量原生顶栏菜单、puNES 式分段状态栏、支持 PerMonitorV2 高 DPI 自适应的 8 个原生业务窗口（6 页设置、按键配置、金手指、调色板编辑器、12 声道立体声设置、iNES / NES 2.0 文件头编辑器、非模态日志、NSF 曲目列表），以及按游戏独立保存的 Per-Game 配置覆盖。界面文本从外置 `Locales/` JSON 资源包读取（内置 **English**、**简体中文**、**日本語**），支持在 `Options > Language` 或 `Settings > General` 中免重启实时切换。
@@ -115,6 +118,7 @@ yukines-desktop-gl.exe "path/to/game.nes"
 | 切换存档槽位 | `PageUp` / `PageDown` |
 | 截图 | `F9` |
 | Famicom 麦克风 | `M` |
+| 切换键盘直通模式 | `Scroll Lock` |
 | 窗口缩放（1×–6×） | `1` – `6` |
 | 全屏切换 | `Alt + Enter` |
 | 打开设置对话框 | `F12` |

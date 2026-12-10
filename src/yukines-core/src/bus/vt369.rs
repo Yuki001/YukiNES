@@ -171,6 +171,7 @@ impl Bus {
     }
 
     pub(crate) fn tick_vt369_apu(&mut self) {
+        self.input.tick_peripherals(self.machine);
         let regs = self.vt_regs.as_deref_mut().unwrap();
         let offset = (usize::from(regs.relative8k)
             | vt369_outer8k(self.cart.data.mapper_number, regs))

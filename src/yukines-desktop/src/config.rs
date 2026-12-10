@@ -6,7 +6,32 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use yukines_bridge::{BiosConfig, BootConfig, LiveConfig, PortDevice};
+use yukines_bridge::{BiosConfig, BootConfig, ExpansionDevice, LiveConfig, PortDevice};
+
+pub(crate) const EXPANSION_DEVICES: &[(&str, ExpansionDevice, &str)] = &[
+    ("Auto", ExpansionDevice::Auto, "option.expansion.auto"),
+    ("None", ExpansionDevice::None, "option.expansion.none"),
+    ("FamilyBasicKeyboard", ExpansionDevice::FamilyBasicKeyboard, "option.expansion.family_basic"),
+    ("SuborKeyboard", ExpansionDevice::SuborKeyboard, "option.expansion.subor"),
+    ("Pec586Keyboard", ExpansionDevice::Pec586Keyboard, "option.expansion.pec586"),
+    ("Bit79Keyboard", ExpansionDevice::Bit79Keyboard, "option.expansion.bit79"),
+    ("GoldenKeyboard", ExpansionDevice::GoldenKeyboard, "option.expansion.golden"),
+    ("SharpC1Cassette", ExpansionDevice::SharpC1Cassette, "option.expansion.sharp_c1"),
+    ("DataRecorder", ExpansionDevice::DataRecorder, "option.expansion.recorder"),
+    ("AsciiTurboFile", ExpansionDevice::AsciiTurboFile, "option.expansion.turbofile"),
+    ("BattleBox", ExpansionDevice::BattleBox, "option.expansion.battle_box"),
+    ("BarcodeBattler", ExpansionDevice::BarcodeBattler, "option.expansion.barcode_battler"),
+    ("KonamiHyperShot", ExpansionDevice::KonamiHyperShot, "option.expansion.konami_hyper_shot"),
+    ("JissenMahjong", ExpansionDevice::JissenMahjong, "option.expansion.jissen_mahjong"),
+    ("PartyTap", ExpansionDevice::PartyTap, "option.expansion.party_tap"),
+    ("ExcitingBoxing", ExpansionDevice::ExcitingBoxing, "option.expansion.exciting_boxing"),
+    ("Pachinko", ExpansionDevice::Pachinko, "option.expansion.pachinko"),
+    ("HoriTrack", ExpansionDevice::HoriTrack, "option.expansion.hori_track"),
+    ("TopRider", ExpansionDevice::TopRider, "option.expansion.top_rider"),
+    ("PokkunMoguraa", ExpansionDevice::PokkunMoguraa, "option.expansion.pokkun_moguraa"),
+    ("FcnsController", ExpansionDevice::FcnsController, "option.expansion.fcns"),
+    ("CityPatrolmanLightgun", ExpansionDevice::CityPatrolmanLightgun, "option.expansion.city_patrolman"),
+];
 
 const JOYSTICK_DEFAULT: [i32; 10] = [0, 1, 4, 5, -4, -5, -2, -3, 2, 3];
 const RETRY_MS: [u64; 6] = [0, 10, 20, 40, 80, 160];
@@ -500,6 +525,11 @@ impl Config {
         let port = |name| match self.text(name, "") {
             "Zapper" => PortDevice::Zapper,
             "Arkanoid" => PortDevice::Arkanoid,
+            "SuborMouse" => PortDevice::SuborMouse,
+            "SuborMouse24" => PortDevice::SuborMouse24,
+            "SnesMouse" => PortDevice::SnesMouse,
+            "SnesController" => PortDevice::SnesController,
+            "NesController" => PortDevice::NesController,
             "" if name == "Port2Device" && self.flag("ZapperConnected", false) => {
                 PortDevice::Zapper
             }
@@ -527,6 +557,9 @@ impl Config {
             },
             port1_device: port("Port1Device"),
             port2_device: port("Port2Device"),
+            expansion_device: EXPANSION_DEVICES.iter()
+                .find(|(name, _, _)| *name == self.text("ExpansionDevice", "Auto"))
+                .map_or(ExpansionDevice::Auto, |(_, device, _)| *device),
             ..BootConfig::default()
         }
     }
@@ -560,6 +593,7 @@ impl Config {
             controller_mode: match self.int("ControllerMode", 0) {
                 1 => ControllerMode::Famicom,
                 2 => ControllerMode::FourScore,
+                3 => ControllerMode::FamicomFourPlayer,
                 _ => ControllerMode::Nes,
             },
             hide_background: self.flag("HideBackground", false),

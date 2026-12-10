@@ -4,7 +4,6 @@ use crate::app_session::{palette, MediaStatus, MEDIA_FILTER};
 pub(crate) mod slang_probe;
 use crate::desktop_view::{filter, DesktopView};
 use crate::emu_thread::session_worker::{Engine, SessionWorker};
-use crate::input::{claim_gamepads, InputRouter};
 use crate::recording;
 use crate::video::live_display::{Overlay, OverlayMode, SpectrumBars};
 use crate::video::readback::OffscreenRecorder;
@@ -13,11 +12,14 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use yukines_bridge::{TapeFormat, TapeStatus};
 use yukines_desktop::config::{Config, ConfigStore, ShaderSource};
 use yukines_desktop::i18n::{self, t, tf};
+use yukines_desktop::input::{claim_gamepads, InputRouter};
 use yukines_desktop::osd::{self, OsdState};
 use yukines_desktop::skin::definition::LoadedSkin;
 use yukines_desktop::skin::manager;
+use yukines_desktop::ui::barcode_dialog::{self, BarcodeState};
 use yukines_desktop::ui::cheats_dialog::{CheatEditState, CheatsState};
 use yukines_desktop::ui::dialogs::SessionAction;
 use yukines_desktop::ui::header_dialog::HeaderState;
@@ -33,10 +35,10 @@ use yukines_native_ui::sdl_input::{GamepadState, Gamepads};
 use yukines_native_ui::win32::dialog::{DialogOptions, PseudoModalDialog};
 use yukines_native_ui::win32::menu::{show_popup_menu, MenuBarHost};
 use yukines_native_ui::win32::platform::{
-    choose_file_with_all_label, client_to_screen, confirm, has_foreground, pointer_client,
+    choose_file_with_all_label, client_to_screen, confirm, has_foreground, mouse_buttons, pointer_client,
     show_notice,
 };
-use yukines_native_ui::win32::pump::pump_once;
+use yukines_native_ui::win32::pump::{pump_once, set_keyboard_passthrough, RawMouse};
 use yukines_native_ui::win32::status_bar::NormalHost;
 use yukines_native_ui::win32::subclass::ParentSubclassGuard;
 use yukines_native_ui::win32::text_layer::{render_layer, FillRect, StrokeLine, TextFace, TextRun};
@@ -134,6 +136,7 @@ enum BusinessWindow {
     Palette(PaletteState),
     Stereo(StereoState),
     Header(HeaderState),
+    Barcode(BarcodeState),
     Log(LogState),
     Nsf(NsfState),
     ShaderParameters(ShaderParameterState),
@@ -149,6 +152,7 @@ impl BusinessWindow {
             Self::Palette(state) => state.spec(),
             Self::Stereo(state) => state.spec(),
             Self::Header(state) => state.spec(),
+            Self::Barcode(state) => state.spec(),
             Self::Log(state) => state.spec(),
             Self::Nsf(state) => state.spec(),
             Self::ShaderParameters(state) => state.spec(),
@@ -164,6 +168,7 @@ impl BusinessWindow {
             Self::Palette(state) => &state.model,
             Self::Stereo(state) => &state.model,
             Self::Header(state) => &state.model,
+            Self::Barcode(state) => &state.model,
             Self::Log(state) => &state.model,
             Self::Nsf(state) => &state.model,
             Self::ShaderParameters(state) => &state.model,
@@ -186,6 +191,10 @@ impl BusinessWindow {
             Self::Palette(state) => state.apply_value(id, value),
             Self::Stereo(state) => state.apply_value(id, value),
             Self::Header(state) => state.apply_value(id, value),
+            Self::Barcode(state) => {
+                state.model.set(id, value);
+                Vec::new()
+            }
             Self::Log(state) => state.apply_value(id, value),
             Self::Nsf(state) => state.apply_value(id, value),
             Self::ShaderParameters(_) => Vec::new(),
@@ -201,7 +210,7 @@ impl BusinessWindow {
             Self::Palette(state) => state.apply(),
             Self::Stereo(state) => state.apply(),
             Self::Header(state) => state.apply(),
-            Self::Log(_) => Ok(Vec::new()),
+            Self::Log(_) | Self::Barcode(_) => Ok(Vec::new()),
             Self::Nsf(state) => state.select(),
             Self::ShaderParameters(_) => Ok(Vec::new()),
         }
@@ -216,7 +225,7 @@ impl BusinessWindow {
             Self::Palette(state) => state.cancel(),
             Self::Stereo(state) => state.cancel(),
             Self::Header(state) => state.cancel(),
-            Self::Log(_) => Vec::new(),
+            Self::Log(_) | Self::Barcode(_) => Vec::new(),
             Self::Nsf(state) => state.cancel(),
             Self::ShaderParameters(_) => Vec::new(),
         }
@@ -244,6 +253,7 @@ impl BusinessWindow {
             Self::Palette(_) => "PaletteEditor",
             Self::Stereo(_) => "StereoSetup",
             Self::Header(_) => "HeaderEditor",
+            Self::Barcode(_) => "BarcodeReader",
             Self::Log(_) => "Log",
             Self::Nsf(_) => "NsfTrackList",
             Self::ShaderParameters(_) => "Shader Parameters",
@@ -265,6 +275,8 @@ pub fn run(start: Startup) -> Result<(), String> {
     let (mut app, rx) = create_desktop(&sdl, start, dir, bios_dir)?;
     let mut events = Vec::new();
     let mut running = true;
+    let mut raw_mouse = RawMouse::default();
+    let mut keyboard_device = None;
     while running {
         if app.menu_dirty || app.last_snapshot_refresh.elapsed() >= Duration::from_millis(250) {
             app.refresh_menu_snapshot(false);
@@ -275,6 +287,16 @@ pub fn run(start: Startup) -> Result<(), String> {
             .last()
             .and_then(|window| window.native.as_ref())
             .map(PseudoModalDialog::hwnd);
+        let media = app.media();
+        if keyboard_device != media.keyboard_device {
+            app.router.set_keyboard_connected(false);
+            keyboard_device = media.keyboard_device;
+        }
+        app.router.set_keyboard_connected(keyboard_device.is_some());
+        set_keyboard_passthrough(app.router.keyboard_passthrough());
+        if let Err(error) = raw_mouse.set_enabled(media.has_mouse) {
+            app.status = error;
+        }
         pump_once(&sdl, active_dialog, &mut events);
         events.extend(rx.try_iter());
         let mut audio_device_changed = false;
@@ -311,7 +333,13 @@ pub fn run(start: Startup) -> Result<(), String> {
             devices.sample(app.store.values.number("JoystickDeadZone", 0.35))
         });
         app.capture_gamepad(&pads);
-        let (pads, changed) = claim_gamepads(&mut app.store.values, &pads);
+        let media = app.media();
+        let four_players = if media.path.is_some() {
+            media.four_players
+        } else {
+            matches!(app.store.values.int("ControllerMode", 0), 2 | 3)
+        };
+        let (pads, changed) = claim_gamepads(&mut app.store.values, &pads, four_players);
         if changed {
             app.save_preferences();
         }
@@ -331,15 +359,32 @@ pub fn run(start: Startup) -> Result<(), String> {
                 app.router.click &= down;
             }
         }
-        let (input, actions) = app.router.update(
+        use yukines_bridge::ExpansionDevice::{CityPatrolmanLightgun, Pachinko};
+        if focused && (media.has_mouse || matches!(media.expansion_device, Some(CityPatrolmanLightgun | Pachinko)))
+        {
+            app.router.mouse_buttons = mouse_buttons();
+        }
+        app.router.set_peripherals(media.expansion_device, media.snes_ports);
+        let gameplay_focus = focused
+            && app.worker.pause.load()
+                & (pause_bits::MENU | pause_bits::MODAL | pause_bits::SIZEMOVE)
+                == 0;
+        let (mut input, actions) = app.router.update(
             &app.store.values,
             pads,
-            focused
-                && app.worker.pause.load()
-                    & (pause_bits::MENU | pause_bits::MODAL | pause_bits::SIZEMOVE)
-                    == 0,
+            gameplay_focus,
         );
-        *app.worker.input.lock().expect("input poisoned") = input;
+        {
+            let mut shared = app.worker.input.lock().expect("input poisoned");
+            if gameplay_focus && media.has_mouse {
+                input.mouse_dx = input.mouse_dx.saturating_add(shared.mouse_dx);
+                input.mouse_dy = input.mouse_dy.saturating_add(shared.mouse_dy);
+            } else {
+                input.mouse_dx = 0;
+                input.mouse_dy = 0;
+            }
+            *shared = input;
+        }
         for action in actions {
             if let Err(error) = app.shortcut(action) {
                 app.status = error;
@@ -360,6 +405,7 @@ pub fn run(start: Startup) -> Result<(), String> {
         app.update_status();
         sdl.delay_precise(2_000_000);
     }
+    set_keyboard_passthrough(false);
     app.stop_recordings()
 }
 
@@ -553,11 +599,11 @@ impl Desktop {
     fn event(&mut self, event: UiEvent) -> Result<bool, String> {
         match event {
             UiEvent::QuitRequested | UiEvent::CloseRequested | UiEvent::MenuCommand(ids::EXIT) => {
-                return Ok(false)
+                return self.stop_data_recorder().map(|stopped| !stopped);
             }
             UiEvent::MenuCommand(id) => {
                 if id == ids::SKIN_EXIT {
-                    return Ok(false);
+                    return self.stop_data_recorder().map(|stopped| !stopped);
                 }
                 let selection = self.shader_popup_snapshot.lock()
                     .expect("shader popup snapshot").shader_selection(id);
@@ -572,7 +618,7 @@ impl Desktop {
                 let spec = menus::build_menu(&snapshot, true);
                 if let Some(id) = show_popup_menu(owner, x, y, &spec, Some(&self.worker.pause))? {
                     if id == ids::EXIT || id == ids::SKIN_EXIT {
-                        return Ok(false);
+                        return self.stop_data_recorder().map(|stopped| !stopped);
                     }
                     self.dispatch_menu(id, snapshot.shader_selection(id))?;
                     self.menu_dirty = true;
@@ -603,7 +649,13 @@ impl Desktop {
                 modifiers,
                 down,
                 repeat,
-            } if !down || !repeat => self.router.key(keycode, modifiers, down),
+            } if (!down || !repeat)
+                && self.worker.pause.load()
+                    & (pause_bits::MENU | pause_bits::MODAL | pause_bits::SIZEMOVE) == 0 => {
+                self.router.key(keycode, modifiers, down);
+                self.menu_dirty = true;
+            }
+            UiEvent::GameMouseDelta { dx, dy } => self.router.move_mouse(dx, dy),
             UiEvent::GameMouseMove { x, y } => self.router.pointer = self.view.pointer(x, y),
             UiEvent::GameMouseDown {
                 button: yukines_native_ui::MouseBtn::Left,
@@ -1084,6 +1136,18 @@ impl Desktop {
             return Ok(());
         }
         match (name, control) {
+            ("BarcodeReader", barcode_dialog::GENERATE) => {
+                if let Some(BusinessWindow::Barcode(state)) =
+                    self.window_mut(dialog_id).map(|window| &mut window.window)
+                {
+                    state.generate();
+                }
+                self.sync_native(dialog_id)?;
+                if let Some(native) = self.window_of(dialog_id).and_then(|w| w.native.as_ref()) {
+                    native.set_control_text(barcode_dialog::STATUS, &t("barcode.prompt"));
+                    native.focus_control(barcode_dialog::CODE);
+                }
+            }
             ("InputConfig", input_dialog::ids::DEFAULTS | input_dialog::ids::UNSET_ALL) => {
                 self.set_dialog_value(dialog_id, control, DialogValue::Bool(true));
             }
@@ -1532,6 +1596,29 @@ impl Desktop {
             }
             return Ok(());
         }
+        if accepted {
+            let window = &self.dialogs[index];
+            if let BusinessWindow::Barcode(state) = &window.window {
+                let error = if let Some(code) = state.code() {
+                    let code = code.to_string();
+                    if self.worker.call(move |engine| Ok(engine.app.host.set_barcode(&code)))? {
+                        self.status = t("barcode.sent");
+                        None
+                    } else {
+                        Some(t("barcode.unavailable"))
+                    }
+                } else {
+                    Some(t("barcode.invalid"))
+                };
+                if let Some(error) = error {
+                    if let Some(native) = &window.native {
+                        native.set_control_text(barcode_dialog::STATUS, &error);
+                        native.focus_control(barcode_dialog::CODE);
+                    }
+                    return Ok(());
+                }
+            }
+        }
         // Close nested windows first (they hold the same modal stack level).
         while let Some(child) = self
             .dialogs
@@ -1855,10 +1942,13 @@ impl Desktop {
                 engine.after_reset()
             })?,
             ids::TURN_OFF => {
+                if !self.stop_data_recorder()? {
+                    return Ok(());
+                }
                 self.stop_recordings()?;
                 self.clear_input();
                 self.worker.call(|engine| {
-                    engine.app.unload();
+                    engine.app.unload()?;
                     engine.after_media_change()
                 })?;
                 self.apply_video();
@@ -2005,6 +2095,40 @@ impl Desktop {
             ids::CHEATS => self.open_cheats()?,
             ids::NSF_LIST => self.open_nsf_list()?,
             ids::HEADER_EDITOR => self.open_header()?,
+            ids::BARCODE => {
+                if self.media().has_barcode_reader {
+                    self.open_window(BusinessWindow::Barcode(BarcodeState::default()), None, false)?;
+                }
+            }
+            ids::KEYBOARD_MODE => self.router.toggle_keyboard_mode(),
+            ids::PLAY_TAPE | ids::RECORD_TAPE => {
+                if self.media().has_data_recorder {
+                    let record = id == ids::RECORD_TAPE;
+                    let tape = if record {
+                        self.pick_tape_destination()?
+                    } else {
+                        self.pick(&t("menu.emu.play_tape"), &t("dialog.file.tape_label"), "*.tap;*.wav", false)?
+                            .map(tape_file).transpose()?
+                    };
+                    if let Some((path, format)) = tape {
+                        if self.stop_data_recorder()? {
+                            self.worker.call(move |engine| {
+                                if record {
+                                    engine.app.record_tape(path, format)
+                                } else {
+                                    engine.app.play_tape(&path, format)
+                                }
+                            })?;
+                            self.status.clear();
+                        }
+                    }
+                }
+            }
+            ids::STOP_TAPE => {
+                if self.stop_data_recorder()? {
+                    self.log(t("status.tape_stopped"));
+                }
+            }
             ids::PER_GAME_SAVE => self.save_per_game()?,
             ids::PER_GAME_CLEAR => {
                 let Some(stem) = self
@@ -2284,6 +2408,26 @@ impl Desktop {
         answer
     }
 
+    fn pick_tape_destination(&mut self) -> Result<Option<(PathBuf, TapeFormat)>, String> {
+        self.pick(&t("menu.emu.record_tape"), &t("dialog.file.tape_label"), "*.tap;*.wav", true)?
+            .map(tape_file).transpose()
+    }
+
+    fn stop_data_recorder(&mut self) -> Result<bool, String> {
+        let media = self.media();
+        if media.tape_status == TapeStatus::Stopped {
+            return Ok(true);
+        }
+        let destination = if media.tape_status == TapeStatus::Recording && !media.tape_has_destination {
+            let Some(path) = self.pick_tape_destination()? else { return Ok(false) };
+            Some(path)
+        } else {
+            None
+        };
+        self.worker.call(move |engine| engine.app.stop_tape(destination))?;
+        Ok(true)
+    }
+
     fn open(&mut self, path: PathBuf, study_bios: bool) -> Result<(), String> {
         self.stop_recordings()?;
         self.clear_input();
@@ -2308,6 +2452,7 @@ impl Desktop {
             engine.fast_speed = config.int("FastForwardSpeed", 0).clamp(0, 16) as u32;
             engine.after_media_change()
         })?;
+        self.router.set_keyboard_connected(false);
         self.worker.pause.clear_bits(pause_bits::USER);
         self.nsf_frames = 0;
         self.apply_video();
@@ -2386,7 +2531,22 @@ impl Desktop {
 
     fn apply_live(&self) -> Result<(), String> {
         let cfg = self.effective(self.media().path.as_deref());
+        let devices = cfg.boot(&self.bios_dir);
         self.worker.call(move |engine| {
+            let mut boot = engine.app.host.boot_config().clone();
+            if boot.expansion_device != devices.expansion_device
+                || boot.port1_device != devices.port1_device || boot.port2_device != devices.port2_device
+            {
+                if boot.expansion_device != devices.expansion_device {
+                    engine.app.stop_tape(None)?;
+                    engine.app.host.save_peripheral_storage_disk().map_err(|e| e.to_string())?;
+                }
+                boot.expansion_device = devices.expansion_device;
+                boot.port1_device = devices.port1_device;
+                boot.port2_device = devices.port2_device;
+                engine.app.host.set_boot_config(boot);
+                engine.app.host.reconnect_devices();
+            }
             let mut live = cfg.live();
             engine.configure_audio(
                 &mut live,
@@ -2777,6 +2937,10 @@ impl Desktop {
         }
         snapshot.is_studybox = media.study_box;
         snapshot.has_tape = media.tape;
+        snapshot.has_barcode_reader = media.has_barcode_reader;
+        snapshot.keyboard_mode = self.router.keyboard_mode();
+        snapshot.has_data_recorder = media.has_data_recorder;
+        snapshot.tape_status = media.tape_status;
         snapshot.is_nsf = media.song.is_some();
         snapshot.paused = self.worker.pause.is_paused();
         snapshot.fast = self.router.fast_toggle;
@@ -3049,6 +3213,11 @@ impl Desktop {
             .map(str::to_owned)
             .or_else(|| (!self.status.is_empty()).then(|| self.status.clone()))
             .unwrap_or(label);
+        let info = match media.tape_status {
+            TapeStatus::Stopped => info,
+            TapeStatus::Playing => format!("{} | {info}", t("status.tape_playing")),
+            TapeStatus::Recording => format!("{} | {info}", t("status.tape_recording")),
+        };
         let state = if media.path.is_none() {
             String::new()
         } else if self.worker.pause.is_paused() {
@@ -3103,6 +3272,18 @@ impl Desktop {
             &info, &state, &region, &slot, &recording, &fps,
         ]);
     }
+}
+
+fn tape_file(path: PathBuf) -> Result<(PathBuf, TapeFormat), String> {
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or_default();
+    let format = if ext.eq_ignore_ascii_case("tap") {
+        TapeFormat::Tap
+    } else if ext.eq_ignore_ascii_case("wav") {
+        TapeFormat::Wav
+    } else {
+        return Err(t("status.tape_bad_extension"));
+    };
+    Ok((path, format))
 }
 
 fn hash_text(parts: &[String]) -> u64 {

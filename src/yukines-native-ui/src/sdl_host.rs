@@ -53,7 +53,8 @@ impl SdlApp {
                     SDL_EventType::AUDIO_DEVICE_ADDED | SDL_EventType::AUDIO_DEVICE_REMOVED if !ev.adevice.recording => out.push(UiEvent::AudioDeviceChanged),
                     SDL_EventType::KEY_DOWN | SDL_EventType::KEY_UP => {
                         let down = et == SDL_EventType::KEY_DOWN;
-                        out.push(UiEvent::LogicalKey { keycode: ev.key.key.0, modifiers: ev.key.r#mod.0, down, repeat: ev.key.repeat });
+                        let key = crate::sdl_input::international_key(ev.key.scancode).unwrap_or(ev.key.key);
+                        out.push(UiEvent::LogicalKey { keycode: key.0, modifiers: ev.key.r#mod.0, down, repeat: ev.key.repeat });
                         if down {
                         out.push(UiEvent::KeyDown {
                             scancode: ev.key.scancode.0 as u32,

@@ -6,24 +6,121 @@
 //! framebuffer from the caller.
 
 pub mod arkanoid;
+mod classic;
 pub mod controller;
 pub mod expansion;
+mod keyboard;
+mod mouse;
+mod peripheral_state;
+pub mod power_pad;
+mod snes_controller;
+mod storage;
+mod tape;
 pub mod zapper;
 
 pub use arkanoid::Arkanoid;
 pub use controller::Controller;
 pub use expansion::{BandaiHyperShot, FamilyTrainerMat, OekaKidsTablet};
+pub use keyboard::{Key, KeyboardState};
+pub use power_pad::PowerPad;
+pub use tape::{TapeFormat, TapeImage, TapeStatus};
 pub use zapper::Zapper;
+
+use arkanoid::FamicomArkanoid;
+use classic::{BarcodeBattler, CityPatrolmanLightgun, ClassicController};
+use keyboard::{Keyboard, KeyboardKind};
+use mouse::{Mouse, MouseKind};
+use snes_controller::SnesController;
+use storage::StoragePort;
+use tape::TapeDeck;
+use zapper::VsZapper;
 
 use crate::rom::CartData;
 
-/// Controller mode: 0 = NES, 1 = Famicom, 2 = Four Score (4 players).
+/// Explicit expansion wiring, independent of the two standard controller ports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ExpansionDevice {
+    #[default]
+    Auto = 0xff,
+    None = 0,
+    KonamiHyperShot = 0x12,
+    Pachinko = 0x13,
+    ExcitingBoxing = 0x14,
+    JissenMahjong = 0x15,
+    PartyTap = 0x16,
+    BarcodeBattler = 0x18,
+    PokkunMoguraa = 0x1a,
+    TopRider = 0x1b,
+    DataRecorder = 0x20,
+    AsciiTurboFile = 0x21,
+    BattleBox = 0x22,
+    FamilyBasicKeyboard = 0x23,
+    Pec586Keyboard = 0x24,
+    Bit79Keyboard = 0x25,
+    SuborKeyboard = 0x26,
+    CityPatrolmanLightgun = 0x2f,
+    SharpC1Cassette = 0x30,
+    GoldenKeyboard = 0x35,
+    FcnsController = 0x3b,
+    HoriTrack = 0x50,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ExpansionPort {
+    keyboard: Option<Keyboard>,
+    tape: TapeDeck,
+    tape_available: bool,
+    sharp_c1: bool,
+    lines: u8,
+    classic: Option<ClassicController>,
+    barcode: Option<BarcodeBattler>,
+    city_patrolman: Option<CityPatrolmanLightgun>,
+    storage: StoragePort,
+}
+
+impl ExpansionPort {
+    fn tape_read(&self, port: usize) -> (u8, u8) {
+        let signal = self.tape.signal();
+        let active = self.tape.status != TapeStatus::Stopped;
+        let keyboard = self.keyboard.as_ref().map(|keyboard| keyboard.kind);
+        match (port, self.sharp_c1, keyboard) {
+            (1, true, _) => (4, u8::from(!signal) << 2),
+            (0, false, Some(KeyboardKind::Bit79)) if active => (4, u8::from(signal) << 2),
+            (0, false, Some(KeyboardKind::Subor)) if active => (
+                6, (u8::from(signal) << 2) | (u8::from(signal && self.lines & 4 != 0) << 1),
+            ),
+            (0, false, _) if active => (2, u8::from(signal && self.lines & 4 != 0) << 1),
+            _ => (0, 0),
+        }
+    }
+
+    fn tape_tick(&mut self, machine: crate::machine::Machine) {
+        if self.tape.status != TapeStatus::Stopped {
+            let output = match self.keyboard.as_ref().map(|keyboard| keyboard.kind) {
+                _ if self.sharp_c1 => 4,
+                Some(KeyboardKind::Subor | KeyboardKind::Bit79) => 2,
+                _ => 1,
+            };
+            self.tape.tick(machine, self.lines & output != 0);
+        }
+    }
+}
+
+/// Controller wiring for the standard pads and multitaps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ControllerMode {
     #[default]
     Nes,
     Famicom,
     FourScore,
+    FamicomFourPlayer,
+}
+
+impl ControllerMode {
+    pub fn has_four_players(self) -> bool {
+        matches!(self, Self::FourScore | Self::FamicomFourPlayer)
+    }
 }
 
 /// All input devices of one machine.
@@ -39,6 +136,7 @@ pub struct InputPorts {
     pub arkanoid: [Option<Arkanoid>; 2],
     pub oeka_tablet: Option<OekaKidsTablet>,
     pub family_trainer: Option<FamilyTrainerMat>,
+    pub power_pad: Option<PowerPad>,
     pub bandai_hyper_shot: Option<BandaiHyperShot>,
     /// VS System coin pulse state.
     pub vs_coin: bool,
@@ -50,6 +148,14 @@ pub struct InputPorts {
     /// Set once the strobe has latched the shift registers; cleared by reads so
     /// A held strobe keeps streaming the A button.
     pub controller_strobed: bool,
+    header_famicom_four_player: bool,
+    vs_zapper: Option<VsZapper>,
+    header_zappers: [Option<Zapper>; 2],
+    famicom_arkanoid: [Option<FamicomArkanoid>; 2],
+    expansion: ExpansionPort,
+    expansion_auto: bool,
+    mice: [Option<Mouse>; 2],
+    snes_pads: [Option<SnesController>; 2],
     fs_index1: usize,
     fs_index2: usize,
 }
@@ -67,12 +173,21 @@ impl Default for InputPorts {
             arkanoid: [None, None],
             oeka_tablet: None,
             family_trainer: None,
+            power_pad: None,
             bandai_hyper_shot: None,
             vs_coin: false,
             mic_active: false,
             controller_mode: ControllerMode::Nes,
             controller_strobing: false,
             controller_strobed: false,
+            header_famicom_four_player: false,
+            vs_zapper: None,
+            header_zappers: [None, None],
+            famicom_arkanoid: [None, None],
+            expansion: ExpansionPort::default(),
+            expansion_auto: true,
+            mice: [None, None],
+            snes_pads: [None, None],
             fs_index1: 0,
             fs_index2: 0,
         }
@@ -83,6 +198,308 @@ impl InputPorts {
     /// Creates an empty input set (NES pads only).
     pub fn new() -> Self {
         InputPorts::default()
+    }
+
+    pub(crate) fn connect_devices(
+        &mut self, cart: &CartData, port1: &str, port2: &str, expansion: ExpansionDevice,
+        load_storage: bool,
+    ) {
+        let device = cart.input_device;
+        self.expansion_auto = expansion == ExpansionDevice::Auto;
+        let exp_id = if self.expansion_auto { device } else { expansion as u8 };
+        let manual1 = matches!(port1, "NesController" | "SnesController");
+        let manual2 = matches!(port2, "NesController" | "SnesController");
+        self.header_famicom_four_player = exp_id == 0x03;
+        self.vs_zapper = (device == 0x07 && !manual1).then(VsZapper::default);
+        self.header_zappers = [
+            (device == 0x09 && !manual1).then(|| Zapper::new(-1, -1, false)),
+            (matches!(device, 0x08..=0x09) && !manual2).then(|| Zapper::new(-1, -1, false)),
+        ];
+        self.power_pad = (matches!(device, 0x0B..=0x0C) && !manual2)
+            .then(|| PowerPad::new(device == 0x0C));
+        self.family_trainer =
+            matches!(exp_id, 0x0D..=0x0E).then(|| FamilyTrainerMat::new(exp_id == 0x0E));
+        self.famicom_arkanoid = [
+            matches!(exp_id, 0x10..=0x11).then(FamicomArkanoid::default),
+            (exp_id == 0x11).then(FamicomArkanoid::default),
+        ];
+        self.oeka_tablet = (exp_id == 0x17).then(OekaKidsTablet::new);
+        self.bandai_hyper_shot = (exp_id == 0x0A).then(BandaiHyperShot::default);
+        let keyboard = KeyboardKind::from_id(exp_id);
+        if keyboard != self.expansion.keyboard.as_ref().map(|keyboard| keyboard.kind) {
+            self.expansion.keyboard = keyboard.map(Keyboard::new);
+            if let Some(keyboard) = &mut self.expansion.keyboard {
+                keyboard.update(KeyboardState::default());
+            }
+        }
+        self.expansion.sharp_c1 = exp_id == 0x30;
+        self.expansion.tape_available = keyboard.is_some() || matches!(exp_id, 0x11 | 0x20 | 0x30);
+        if !self.expansion.tape_available {
+            self.expansion.tape.stop();
+        }
+        if self.expansion.classic.as_ref().map(ClassicController::device).map(|device| device as u8) != Some(exp_id) {
+            self.expansion.classic = ClassicController::from_id(exp_id);
+        }
+        connect(&mut self.expansion.barcode, exp_id == 0x18);
+        connect(&mut self.expansion.city_patrolman, exp_id == 0x2f);
+        self.expansion.storage.connect(exp_id, &cart.rom_path, load_storage);
+
+        // An explicit NES or SNES pad replaces the header's standard-port device.
+        let port1_free = manual1 || !matches!(device, 0x07 | 0x09)
+            && !matches!(exp_id, 0x03 | 0x10..=0x11);
+        let port2_free = manual2 || !matches!(device, 0x08..=0x09 | 0x0B..=0x0C | 0x0F)
+            && !matches!(exp_id, 0x03 | 0x0D..=0x0E | 0x10..=0x11);
+        let header_mice = match device {
+            0x27 => [None, Some(MouseKind::Subor)],
+            0x28 => [Some(MouseKind::Subor24), None],
+            0x29 => [Some(MouseKind::Snes), None],
+            0x36 => [None, Some(MouseKind::Subor24)],
+            _ => [None, None],
+        };
+        let ports = [port1, port2];
+        let mut free = [port1_free, port2_free];
+        for (index, mouse) in self.mice.iter_mut().enumerate() {
+            let selected = if ports[index] == "StandardPad" {
+                header_mice[index]
+            } else {
+                MouseKind::selected(ports[index]).filter(|_| free[index])
+            };
+            if mouse.as_ref().map(|mouse| mouse.kind) != selected {
+                *mouse = selected.map(Mouse::new);
+            }
+            free[index] &= mouse.is_none();
+            connect(&mut self.snes_pads[index], free[index]
+                && (ports[index] == "SnesController" || ports[index] == "StandardPad" && device == 0x2b));
+            free[index] &= self.snes_pads[index].is_none();
+        }
+        let [port1_free, port2_free] = free;
+        self.arkanoid = [
+            (port1_free && port1 == "Arkanoid").then(Arkanoid::default),
+            (device == 0x0F && !manual2 || port2_free && port2 == "Arkanoid")
+                .then(Arkanoid::default),
+        ];
+        if port1_free && port1 == "Zapper" {
+            self.zapper = Some(Zapper::default());
+            self.zapper_port = 0;
+        } else if port2_free && port2 == "Zapper" {
+            self.zapper = Some(Zapper::default());
+            self.zapper_port = 1;
+        } else {
+            self.zapper = None;
+        }
+    }
+
+    pub fn has_keyboard(&self) -> bool {
+        self.expansion.keyboard.is_some()
+    }
+
+    pub fn keyboard_device(&self) -> Option<ExpansionDevice> {
+        Some(match self.expansion.keyboard.as_ref()?.kind {
+            KeyboardKind::FamilyBasic => ExpansionDevice::FamilyBasicKeyboard,
+            KeyboardKind::Subor => ExpansionDevice::SuborKeyboard,
+            KeyboardKind::Pec586 => ExpansionDevice::Pec586Keyboard,
+            KeyboardKind::Bit79 => ExpansionDevice::Bit79Keyboard,
+            KeyboardKind::Golden => ExpansionDevice::GoldenKeyboard,
+        })
+    }
+
+    pub fn has_mouse(&self) -> bool {
+        self.mice.iter().any(Option::is_some) || self.expansion_device() == Some(ExpansionDevice::HoriTrack)
+    }
+
+    pub fn expansion_device(&self) -> Option<ExpansionDevice> {
+        if self.expansion.barcode.is_some() {
+            Some(ExpansionDevice::BarcodeBattler)
+        } else if self.expansion.city_patrolman.is_some() {
+            Some(ExpansionDevice::CityPatrolmanLightgun)
+        } else {
+            self.expansion.classic.as_ref().map(ClassicController::device)
+                .or_else(|| self.expansion.storage.device()).or_else(|| self.keyboard_device())
+        }
+    }
+
+    pub fn snes_ports(&self) -> [bool; 2] {
+        self.snes_pads.each_ref().map(Option::is_some)
+    }
+
+    /// Extra SNES buttons (A, X, L, R in bits 0–3); the low byte comes from the pad.
+    pub fn set_snes_buttons(&mut self, extra: [u8; 2]) {
+        for (controller, buttons) in self.snes_pads.iter_mut().zip(extra) {
+            if let Some(controller) = controller {
+                controller.set_extra(buttons);
+            }
+        }
+    }
+
+    pub(crate) fn has_barcode_reader(&self) -> bool {
+        self.expansion.barcode.is_some()
+    }
+
+    pub(crate) fn set_barcode(&mut self, code: &str) -> bool {
+        self.expansion.barcode.as_mut().is_some_and(|reader| reader.set_barcode(code))
+    }
+
+    pub(crate) fn has_peripheral_storage(&self) -> bool {
+        self.expansion.storage.has_memory()
+    }
+
+    pub(crate) fn save_peripheral_storage(&self, rom: &str) -> crate::error::EmuResult<()> {
+        self.expansion.storage.flush(rom)
+    }
+
+    pub fn set_keyboard(&mut self, keys: KeyboardState) {
+        if let Some(keyboard) = &mut self.expansion.keyboard {
+            keyboard.update(keys);
+        }
+        if let Some(controller) = &mut self.expansion.classic {
+            controller.set_keys(keys);
+        }
+    }
+
+    pub fn set_mouse(&mut self, dx: i32, dy: i32, left: bool, right: bool) {
+        for mouse in self.mice.iter_mut().flatten() {
+            mouse.update(dx, dy, left, right);
+        }
+        if let Some(controller) = &mut self.expansion.classic {
+            controller.set_mouse(dx, dy, left, right);
+        }
+        if let Some(gun) = &mut self.expansion.city_patrolman {
+            gun.set_reload(right);
+        }
+    }
+
+    pub fn has_tape(&self) -> bool {
+        self.expansion.tape_available
+    }
+
+    pub fn tape_status(&self) -> TapeStatus {
+        self.expansion.tape.status
+    }
+
+    pub(crate) fn recording_tape(&self) -> Option<&TapeImage> {
+        self.expansion.tape.recording()
+    }
+
+    pub(crate) fn play_tape(&mut self, image: TapeImage) {
+        self.expansion.tape.play(image);
+    }
+
+    pub(crate) fn record_tape(&mut self) {
+        self.expansion.tape.record();
+    }
+
+    pub(crate) fn stop_tape(&mut self) -> Option<TapeImage> {
+        self.expansion.tape.stop()
+    }
+
+    pub(crate) fn preserve_media(&mut self, old: Self) {
+        self.expansion.tape = old.expansion.tape;
+        self.expansion.storage = old.expansion.storage;
+        self.expansion.storage.reset();
+    }
+
+    pub(crate) fn tick_peripherals(&mut self, machine: crate::machine::Machine) {
+        if self.has_tape() {
+            self.expansion.tape_tick(machine);
+        }
+        if let Some(barcode) = &mut self.expansion.barcode {
+            barcode.tick(machine);
+        }
+        if let Some(gun) = &mut self.expansion.city_patrolman {
+            gun.tick();
+        }
+    }
+
+    fn read_expansion(&mut self, port: usize, mut value: u8) -> u8 {
+        if let Some(keyboard) = &mut self.expansion.keyboard {
+            value |= keyboard.read(port);
+        }
+        let lines = self.expansion.lines;
+        if let Some(controller) = &mut self.expansion.classic {
+            value |= controller.read(port, lines, [self.controller1.live_state(), self.controller2.live_state()]);
+        }
+        if port == 1 {
+            value |= self.expansion.storage.read(lines);
+            if let Some(barcode) = &self.expansion.barcode {
+                value |= barcode.read();
+            }
+        } else if lines & 2 != 0 {
+            if let Some(gun) = &mut self.expansion.city_patrolman {
+                value = (value & !3) | gun.read();
+            }
+        }
+        let (mask, tape) = self.expansion.tape_read(port);
+        (value & !mask) | tape
+    }
+
+    /// Controller mode after applying the cartridge's adapter selection.
+    pub fn effective_controller_mode(&self) -> ControllerMode {
+        if self.header_famicom_four_player {
+            ControllerMode::FamicomFourPlayer
+        } else if !self.expansion_auto && self.controller_mode == ControllerMode::FamicomFourPlayer {
+            ControllerMode::Famicom
+        } else {
+            self.controller_mode
+        }
+    }
+
+    /// Whether the cartridge has two independently aimed peripherals.
+    pub fn has_dual_pointers(&self) -> bool {
+        self.header_zappers[0].is_some() || self.famicom_arkanoid[1].is_some()
+    }
+
+    /// Updates the first or second pointer-controlled device.
+    pub fn set_pointer(&mut self, player: usize, x: i32, y: i32, trigger: bool) {
+        let pointer = Zapper::new(x, y, trigger);
+        if player == 0 {
+            if let Some(gun) = &mut self.expansion.city_patrolman {
+                gun.aim(x, y, trigger);
+            }
+            if let Some(vs) = &mut self.vs_zapper {
+                vs.gun = pointer.clone();
+            }
+            if let Some(zapper) = &mut self.zapper {
+                *zapper = pointer.clone();
+            }
+            for paddle in self.arkanoid.iter_mut().flatten() {
+                paddle.aim_x = x;
+                paddle.button = trigger;
+            }
+            if let Some(tablet) = &mut self.oeka_tablet {
+                tablet.aim_x = x;
+                tablet.aim_y = y;
+                tablet.click = trigger;
+            }
+            if let Some(hyper) = &mut self.bandai_hyper_shot {
+                hyper.set_aim_x(x);
+                hyper.set_aim_y(y);
+                hyper.fire = trigger;
+            }
+        }
+        let gun = match (player, self.header_zappers[0].is_some()) {
+            (0, true) => self.header_zappers[0].as_mut(),
+            (0, false) | (1, true) => self.header_zappers[1].as_mut(),
+            _ => None,
+        };
+        if let Some(zapper) = gun {
+            *zapper = pointer;
+        }
+        if let Some(paddle) = self.famicom_arkanoid.get_mut(player).and_then(Option::as_mut) {
+            if x >= 0 {
+                paddle.aim_x = x;
+            }
+            paddle.button = trigger;
+        }
+    }
+
+    /// Updates either twelve-button mat connected to the console.
+    pub fn set_mat_buttons(&mut self, buttons: u16) {
+        if let Some(pad) = &mut self.power_pad {
+            pad.set_buttons(buttons);
+        }
+        if let Some(trainer) = &mut self.family_trainer {
+            trainer.set_buttons(buttons);
+        }
     }
 
     /// Installs button state on a standard pad (bit 0 = A ... bit 7 = Right).
@@ -103,7 +520,19 @@ impl InputPorts {
     /// `$4016` read.
     pub fn read_4016(&mut self, open_bus: u8, cart: &CartData, scanline: i32, framebuffer: &[u32]) -> u8 {
         let mut v;
-        if self.controller_mode == ControllerMode::FourScore {
+        let mode = self.effective_controller_mode();
+        if let Some(zapper) = self.vs_zapper.as_mut() {
+            v = zapper.read(self.controller_strobing);
+            if self.vs_coin {
+                v |= 0x20;
+            }
+        } else if let Some(zapper) = self.header_zappers[0].as_ref() {
+            v = (open_bus & 0xE0) | zapper.read_lines(scanline, framebuffer);
+        } else if let Some(mouse) = &mut self.mice[0] {
+            v = (open_bus & 0xE0) | mouse.read(self.controller_strobing);
+        } else if let Some(controller) = &mut self.snes_pads[0] {
+            v = (open_bus & 0xe0) | controller.read(self.controller_strobing, self.controller1.live_state());
+        } else if mode == ControllerMode::FourScore {
             v = self.read_four_score(0, open_bus);
         } else if let Some(hyper) = self.bandai_hyper_shot.as_mut() {
             v = hyper.read_4016(open_bus);
@@ -123,13 +552,33 @@ impl InputPorts {
             }
             self.controller_strobed = false;
         }
-        v
+        if mode == ControllerMode::FamicomFourPlayer {
+            v |= self.controller3.read(0) << 1;
+            self.controller_strobed = false;
+        }
+        if let Some(paddle) = &self.famicom_arkanoid[0] {
+            v |= u8::from(paddle.button) << 1;
+        }
+        self.read_expansion(0, v)
     }
 
     /// `$4017` read.
     pub fn read_4017(&mut self, open_bus: u8, cart: &CartData, scanline: i32, framebuffer: &[u32]) -> u8 {
         let mut v;
-        if self.controller_mode == ControllerMode::FourScore {
+        let mode = self.effective_controller_mode();
+        let expansion_zapper = cart.input_device == 0x08
+            && matches!(mode, ControllerMode::Famicom | ControllerMode::FamicomFourPlayer);
+        if let Some(pad) = self.power_pad.as_mut() {
+            v = (open_bus & 0xE0) | pad.read_4017();
+        } else if let Some(zapper) = self.header_zappers[1].as_ref().filter(|_| !expansion_zapper) {
+            v = (open_bus & 0xE0) | zapper.read_lines(scanline, framebuffer);
+        } else if let Some(mouse) = &mut self.mice[1] {
+            v = (open_bus & 0xE0) | mouse.read(self.controller_strobing);
+        } else if let Some(controller) = &mut self.snes_pads[1] {
+            v = (open_bus & 0xe0) | controller.read(self.controller_strobing, self.controller2.live_state());
+        } else if mode == ControllerMode::FourScore
+            && (cart.input_device != 0x0F || self.arkanoid[1].is_none())
+        {
             v = self.read_four_score(1, open_bus);
         } else if let Some(paddle) = self.arkanoid[1].as_mut() {
             v = paddle.read(open_bus);
@@ -148,29 +597,71 @@ impl InputPorts {
                 v &= 0xFB;
             }
         }
+        if let Some(zapper) = self.header_zappers[1].as_ref().filter(|_| expansion_zapper && self.expansion_auto) {
+            v |= zapper.read_lines(scanline, framebuffer);
+        }
+        if let Some(paddle) = &mut self.famicom_arkanoid[0] {
+            v |= paddle.read() << 1;
+        }
+        if let Some(paddle) = &mut self.famicom_arkanoid[1] {
+            v |= (paddle.read() << 4) | (u8::from(paddle.button) << 3);
+        }
         if let Some(tablet) = self.oeka_tablet.as_ref() {
             v |= tablet.read_4017();
         }
-        if let Some(trainer) = self.family_trainer.as_mut() {
+        if let Some(trainer) = self.family_trainer.as_ref() {
             v |= trainer.read_4017();
         }
         if let Some(hyper) = self.bandai_hyper_shot.as_ref() {
             v |= hyper.read_4017(scanline, framebuffer);
         }
-        v
+        if mode == ControllerMode::FamicomFourPlayer {
+            v |= self.controller4.read(0) << 1;
+            self.controller_strobed = false;
+        }
+        self.read_expansion(1, v)
     }
 
     /// `$4016` write: strobe latch plus all expansion-port side effects.
     pub fn write_strobe(&mut self, value: u8) {
+        let was_strobing = self.controller_strobing;
         self.controller_strobing = (value & 1) != 0;
+        for mouse in self.mice.iter_mut().flatten() {
+            mouse.write(value, was_strobing);
+        }
+        if let Some(keyboard) = &mut self.expansion.keyboard {
+            keyboard.write(value);
+        }
+        let previous = self.expansion.lines;
+        self.expansion.lines = value & 7;
+        self.expansion.storage.write(value, previous);
+        if let Some(controller) = &mut self.expansion.classic {
+            controller.write(value, previous, self.controller1.live_state());
+        }
+        if let Some(gun) = &mut self.expansion.city_patrolman {
+            gun.write();
+        }
+        if was_strobing && !self.controller_strobing {
+            let buttons = [self.controller1.live_state(), self.controller2.live_state()];
+            for (pad, buttons) in self.snes_pads.iter_mut().zip(buttons) {
+                if let Some(pad) = pad {
+                    pad.latch(buttons);
+                }
+            }
+        }
         if !self.controller_strobing {
             self.controller_strobed = false;
         }
-        if let Some(paddle) = self.arkanoid[0].as_mut() {
+        for paddle in self.arkanoid.iter_mut().flatten() {
             paddle.write_strobe(value);
         }
-        if let Some(paddle) = self.arkanoid[1].as_mut() {
-            paddle.write_strobe(value);
+        if self.controller_strobing && !was_strobing {
+            for paddle in self.famicom_arkanoid.iter_mut().flatten() {
+                paddle.latch();
+            }
+        }
+        if let Some(pad) = &mut self.power_pad {
+            pad.write(value);
         }
         if let Some(tablet) = self.oeka_tablet.as_mut() {
             tablet.write(value);
@@ -187,16 +678,34 @@ impl InputPorts {
         }
     }
 
+    /// Samples VS Zapper light and trigger on the falling edge of OUT0.
+    pub(crate) fn latch_light_gun(&mut self, value: u8, scanline: i32, framebuffer: &[u32]) {
+        if self.controller_strobing && value & 1 == 0 {
+            if let Some(zapper) = &mut self.vs_zapper {
+                zapper.latch(scanline, framebuffer);
+            }
+        }
+    }
+
     /// Controller shift processing — runs every APU (CPU) cycle while the
     /// strobe line is low; two reads on consecutive cycles do not shift.
     pub fn process_controller_shift(&mut self) {
+        let expansion_pads = self.effective_controller_mode() == ControllerMode::FamicomFourPlayer;
         if self.controller_strobing {
             self.controller1.shift_counter = 0;
             self.controller2.shift_counter = 0;
+            if expansion_pads {
+                self.controller3.shift_counter = 0;
+                self.controller4.shift_counter = 0;
+            }
             return;
         }
         self.controller1.shift_tick();
         self.controller2.shift_tick();
+        if expansion_pads {
+            self.controller3.shift_tick();
+            self.controller4.shift_tick();
+        }
     }
 
     /// Controller strobe latch — runs on APU GET cycles.
@@ -206,6 +715,10 @@ impl InputPorts {
                 self.controller_strobed = true;
                 self.controller1.latch_shift();
                 self.controller2.latch_shift();
+                if self.effective_controller_mode() == ControllerMode::FamicomFourPlayer {
+                    self.controller3.latch_shift();
+                    self.controller4.latch_shift();
+                }
             }
         } else {
             self.controller_strobed = false;
@@ -219,10 +732,23 @@ impl InputPorts {
         } else {
             &mut self.controller2
         };
-        let ctrl = ((pad.shift_register & 0x80) != 0) as u8 | (external_bus & 0xE0);
-        pad.shift_counter = 2;
+        let mut ctrl = if let Some(mouse) = &mut self.mice[port] {
+            (external_bus & 0xe0) | mouse.read(self.controller_strobing)
+        } else if let Some(controller) = &mut self.snes_pads[port] {
+            (external_bus & 0xe0) | controller.read(self.controller_strobing, pad.live_state())
+        } else {
+            pad.read(external_bus)
+        };
+        if self.effective_controller_mode() == ControllerMode::FamicomFourPlayer {
+            let expansion = if port == 0 {
+                &mut self.controller3
+            } else {
+                &mut self.controller4
+            };
+            ctrl |= expansion.read(0) << 1;
+        }
         self.controller_strobed = false;
-        ctrl
+        self.read_expansion(port, ctrl)
     }
 
     /// Four Score read protocol: reads 0-7 = this
@@ -262,5 +788,13 @@ impl InputPorts {
             }
         }
         (open_bus & 0xE0) | value
+    }
+}
+
+fn connect<T: Default>(device: &mut Option<T>, attached: bool) {
+    if attached {
+        device.get_or_insert_with(T::default);
+    } else {
+        *device = None;
     }
 }

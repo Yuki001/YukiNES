@@ -6,6 +6,7 @@ pub use yukines_native_ui as native_ui;
 
 pub mod config;
 pub mod i18n;
+pub mod input;
 pub mod video_frame;
 
 pub mod app_session;

@@ -1,4 +1,4 @@
-use yukines_bridge::FrameInput;
+use yukines_bridge::{FrameInput, PointerInput};
 
 use crate::core::LibretroCore;
 use crate::sys::*;
@@ -13,71 +13,20 @@ pub fn poll(core: &mut LibretroCore) -> FrameInput {
         input.pad[port as usize] = joypad(core, port);
     }
 
-    let lightgun_port = core
-        .ports
-        .iter()
-        .position(|device| *device == RETRO_DEVICE_LIGHTGUN);
-    let pointer_port = core
-        .ports
-        .iter()
-        .position(|device| *device == RETRO_DEVICE_POINTER);
-    if let Some(port) = lightgun_port {
-        let port = port as u32;
-        let offscreen = state(
-            callbacks.input_state,
-            port,
-            RETRO_DEVICE_LIGHTGUN,
-            0,
-            RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN,
-        ) != 0;
-        if offscreen {
-            input.pointer_x = -1;
-            input.pointer_y = -1;
-        } else {
-            let x = state(
-                callbacks.input_state,
-                port,
-                RETRO_DEVICE_LIGHTGUN,
-                0,
-                RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X,
-            );
-            let y = state(
-                callbacks.input_state,
-                port,
-                RETRO_DEVICE_LIGHTGUN,
-                0,
-                RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y,
-            );
-            // Zapper samples the PPU's 256×240 coordinate space in both modes.
-            let (left, top) = core.overscan(256, 240);
-            input.pointer_x = normalize(x, 256 - 2 * left) + left as i32;
-            input.pointer_y = normalize(y, 240 - 2 * top) + top as i32;
-        }
-        input.pointer_trigger = state(
-            callbacks.input_state,
-            port,
-            RETRO_DEVICE_LIGHTGUN,
-            0,
-            RETRO_DEVICE_ID_LIGHTGUN_TRIGGER,
-        ) != 0;
-    } else if let Some(port) = pointer_port {
-        let port = port as u32;
-        let x = state(
-            callbacks.input_state,
-            port,
-            RETRO_DEVICE_POINTER,
-            0,
-            RETRO_DEVICE_ID_POINTER_X,
-        );
-        input.pointer_x = normalize(x, 256);
-        input.pointer_y = 0;
-        input.pointer_trigger = state(
-            callbacks.input_state,
-            port,
-            RETRO_DEVICE_POINTER,
-            0,
-            RETRO_DEVICE_ID_POINTER_PRESSED,
-        ) != 0;
+    let primary_port = if core.session.has_dual_pointers() {
+        input.pointer2 = pointer(core, 1);
+        Some(0)
+    } else {
+        core.ports
+            .iter()
+            .position(|&device| device == RETRO_DEVICE_LIGHTGUN)
+            .or_else(|| core.ports.iter().position(|&device| device == RETRO_DEVICE_POINTER))
+    };
+    if let Some(port) = primary_port {
+        let primary = pointer(core, port);
+        input.pointer_x = primary.x;
+        input.pointer_y = primary.y;
+        input.pointer_trigger = primary.trigger;
     }
 
     input.mic_active = pressed(callbacks.input_state, 0, RETRO_DEVICE_ID_JOYPAD_L3);
@@ -87,6 +36,68 @@ pub fn poll(core: &mut LibretroCore) -> FrameInput {
     handle_fds_shortcuts(core, callbacks.input_state);
     core.frame_counter = core.frame_counter.wrapping_add(1);
     input
+}
+
+fn pointer(core: &LibretroCore, port: usize) -> PointerInput {
+    let device = core.ports[port];
+    let input = core.callbacks.input_state;
+    let port = port as u32;
+    let mut pointer = PointerInput::default();
+    if device == RETRO_DEVICE_LIGHTGUN {
+        let offscreen = state(
+            input,
+            port,
+            RETRO_DEVICE_LIGHTGUN,
+            0,
+            RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN,
+        ) != 0;
+        if !offscreen {
+            let x = state(
+                input,
+                port,
+                RETRO_DEVICE_LIGHTGUN,
+                0,
+                RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X,
+            );
+            let y = state(
+                input,
+                port,
+                RETRO_DEVICE_LIGHTGUN,
+                0,
+                RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y,
+            );
+            // Zapper samples the PPU's 256×240 coordinate space in both modes.
+            let (left, top) = core.overscan(256, 240);
+            pointer.x = normalize(x, 256 - 2 * left) + left as i32;
+            pointer.y = normalize(y, 240 - 2 * top) + top as i32;
+        }
+        pointer.trigger = state(
+            input,
+            port,
+            RETRO_DEVICE_LIGHTGUN,
+            0,
+            RETRO_DEVICE_ID_LIGHTGUN_TRIGGER,
+        ) != 0;
+    } else if device == RETRO_DEVICE_POINTER {
+        let x = state(
+            input,
+            port,
+            RETRO_DEVICE_POINTER,
+            0,
+            RETRO_DEVICE_ID_POINTER_X,
+        );
+        pointer.x = normalize(x, 256);
+        pointer.y = 0;
+        pointer.trigger = state(
+            input,
+            port,
+            RETRO_DEVICE_POINTER,
+            0,
+            RETRO_DEVICE_ID_POINTER_PRESSED,
+        ) != 0;
+    }
+
+    pointer
 }
 
 fn joypad(core: &LibretroCore, port: u32) -> u8 {

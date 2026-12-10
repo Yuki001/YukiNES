@@ -4,6 +4,7 @@
 //! exact same declarative layouts.
 
 use crate::config::Config;
+use crate::ui::barcode_dialog::BarcodeState;
 use crate::ui::cheats_dialog::{CheatEditState, CheatsState};
 use crate::ui::header_dialog::HeaderState;
 use crate::ui::input_dialog::InputState;
@@ -74,6 +75,7 @@ pub fn all_specs(dir: &Path) -> Vec<(&'static str, DialogSpec)> {
         ("PaletteEditor", PaletteState::new(palette).spec()),
         ("StereoSetup", StereoState::new(&config).spec()),
         ("HeaderEditor", header.spec()),
+        ("DatachBarcode", BarcodeState::default().spec()),
         ("Log", log.spec()),
         ("NsfTrackList", NsfState::new("Demo NSF", 6, 2).spec()),
     ]

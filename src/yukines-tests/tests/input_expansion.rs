@@ -2,7 +2,7 @@
 //! Trainer mat, Bandai Hyper Shot and the VS System input routing.
 
 use yukines_core::bus::Bus;
-use yukines_core::input::{BandaiHyperShot, FamilyTrainerMat, OekaKidsTablet};
+use yukines_core::input::{BandaiHyperShot, OekaKidsTablet, PowerPad};
 use yukines_core::mappers::m000_099::mapper099::Mapper099;
 use yukines_core::mappers::m000_099::mapper000::MapperNrom;
 use yukines_core::rom::{CartData, Cartridge};
@@ -47,8 +47,8 @@ fn oeka_tablet_implements_clocked_serial_protocol() {
 }
 
 #[test]
-fn family_trainer_returns_two_serial_matrix_bits() {
-    let mut mat = FamilyTrainerMat::new(false);
+fn power_pad_returns_two_serial_matrix_bits() {
+    let mut mat = PowerPad::new(false);
     mat.set_buttons(1 << 1);
     mat.write(1);
     mat.write(0);

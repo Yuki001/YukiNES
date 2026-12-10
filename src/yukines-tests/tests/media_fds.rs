@@ -112,7 +112,7 @@ fn clock(bus: &mut TestBus, cycles: usize) {
             open_bus: bus.core.bus.open_bus,
             machine: bus.core.bus.machine,
             cpu_cycle: 0,
-            vs_coin: false,
+            ..CpuBusCtx::default()
         };
         let core = &mut bus.core;
         let cart = &mut core.bus.cart;
@@ -125,7 +125,7 @@ fn exp_read(bus: &mut TestBus, addr: u16) -> u8 {
         open_bus: bus.core.bus.open_bus,
         machine: bus.core.bus.machine,
         cpu_cycle: 0,
-        vs_coin: false,
+        ..CpuBusCtx::default()
     };
     let cart = &mut bus.core.bus.cart;
     cart.mapper.cpu_read_exp(&cart.data, addr, &ctx)
@@ -136,7 +136,7 @@ fn exp_write(bus: &mut TestBus, addr: u16, value: u8) {
         open_bus: bus.core.bus.open_bus,
         machine: bus.core.bus.machine,
         cpu_cycle: 0,
-        vs_coin: false,
+        ..CpuBusCtx::default()
     };
     let cart = &mut bus.core.bus.cart;
     cart.mapper.cpu_write_exp(&mut cart.data, addr, value, &ctx);

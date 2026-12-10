@@ -16,6 +16,7 @@ use yukines_desktop::i18n::{
     resolve_startup_language, LanguageInfo,
 };
 use yukines_desktop::native_ui::DialogValue;
+use yukines_desktop::ui::barcode_dialog::{self, BarcodeState};
 use yukines_desktop::ui::dialogs::SessionAction;
 use yukines_desktop::ui::layout_check::{validate_footer, validate_spec};
 use yukines_desktop::ui::menus::{self, ids as menu_ids, MenuItemSpec, MenuSnapshot};
@@ -116,6 +117,37 @@ fn locale_resource_files_have_identical_keys_and_placeholders() {
     assert_eq!(en["meta.name"], "English");
     assert_eq!(zh["meta.name"], "简体中文");
     assert_eq!(ja["meta.name"], "日本語");
+}
+
+#[test]
+fn datach_dialog_validates_entry_and_generates_ean13() {
+    let mut dialog = BarcodeState::default();
+    assert_eq!(dialog.code(), None);
+    for code in ["01234567", "4006381333931"] {
+        dialog.model.set(barcode_dialog::CODE, DialogValue::Text(code.into()));
+        assert_eq!(dialog.code(), Some(code));
+    }
+    for code in ["0123456", "012345678901", "0123x567", "１２３４５６７８"] {
+        dialog.model.set(barcode_dialog::CODE, DialogValue::Text(code.into()));
+        assert_eq!(dialog.code(), None);
+    }
+    dialog.generate();
+    let ean = dialog.code().expect("generated barcode is valid");
+    assert_eq!(ean.len(), 13);
+    let checksum: u32 = ean.bytes().enumerate()
+        .map(|(index, digit)| u32::from(digit - b'0') * [1, 3][index % 2])
+        .sum();
+    assert_eq!(checksum % 10, 0);
+}
+
+#[test]
+fn datach_menu_tracks_reader_capability() {
+    for has_barcode_reader in [false, true] {
+        let snapshot = MenuSnapshot { has_barcode_reader, ..MenuSnapshot::default() };
+        assert!(menus::fixed_states(&snapshot).iter().any(
+            |(id, _, _, enabled)| *id == menu_ids::BARCODE && *enabled == has_barcode_reader
+        ));
+    }
 }
 
 #[test]

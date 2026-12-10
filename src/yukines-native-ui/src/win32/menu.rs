@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CheckMenuItem, CreateMenu, CreatePopupMenu, DeleteMenu, DestroyMenu, DrawMenuBar,
-    EnableMenuItem, GetMenuItemCount, GetMenuItemRect, GetMenuState, GetMenuStringW, ModifyMenuW, PostMessageW,
+    EnableMenuItem, GetMenuItemCount, GetMenuItemRect, GetMenuState, GetMenuStringW, GetSubMenu, ModifyMenuW, PostMessageW,
     SetForegroundWindow, SetMenu, TrackPopupMenuEx, HMENU, MF_BYCOMMAND, MF_BYPOSITION, MF_CHECKED,
     MF_DISABLED, MF_ENABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
     TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
@@ -63,6 +63,26 @@ impl MenuHandle {
         let menu = self.owner_of(id)?;
         let flags = unsafe { GetMenuState(menu, u32::from(id), MF_BYCOMMAND) };
         (flags != u32::MAX).then_some(flags & (MF_DISABLED | MF_GRAYED) == 0)
+    }
+
+    pub fn set_submenu_enabled(&self, id: u16, enabled: bool) {
+        let Ok(registry) = self.registry.lock() else { return };
+        let Some(parent) = registry.owner_of(id) else { return };
+        let Some((&popup, _)) = registry.popup_ids.iter().find(|(_, value)| **value == id) else {
+            return;
+        };
+        let parent = parent as HMENU;
+        unsafe {
+            for index in 0..GetMenuItemCount(parent) {
+                if GetSubMenu(parent, index) as isize == popup {
+                    EnableMenuItem(
+                        parent, index as u32,
+                        MF_BYPOSITION | if enabled { MF_ENABLED } else { MF_GRAYED },
+                    );
+                    break;
+                }
+            }
+        }
     }
 
     /// Updates an action item (no check mark) by command id.
@@ -446,7 +466,7 @@ fn populate_menu(
                     return Err("AppendMenuW check failed".to_string());
                 }
             }
-            MenuItemSpec::Submenu { id, text, items } => {
+            MenuItemSpec::Submenu { id, text, enabled, items } => {
                 let sub = unsafe { CreatePopupMenu() };
                 if sub.is_null() {
                     return Err("CreatePopupMenu submenu failed".to_string());
@@ -454,8 +474,10 @@ fn populate_menu(
                 populate_menu(sub, items, ids, submenus, registry)?;
                 submenus.insert(*id, sub);
                 registry.popup_ids.insert(sub as isize, *id);
+                registry.owner.insert(*id, parent as isize);
                 let w = to_wide_null(text);
-                if unsafe { AppendMenuW(parent, MF_POPUP | MF_STRING, sub as usize, w.as_ptr()) } == 0
+                let flags = MF_POPUP | MF_STRING | if *enabled { MF_ENABLED } else { MF_GRAYED };
+                if unsafe { AppendMenuW(parent, flags, sub as usize, w.as_ptr()) } == 0
                 {
                     return Err("AppendMenuW submenu failed".to_string());
                 }

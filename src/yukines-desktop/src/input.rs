@@ -1,7 +1,8 @@
-use std::collections::HashSet;
-use yukines_bridge::FrameInput;
-use yukines_desktop::config::{Config, GamepadIdentity};
-use yukines_desktop::ui::input_dialog::PAD_BUTTONS;
+use crate::config::{Config, GamepadIdentity};
+use crate::ui::input_dialog::PAD_BUTTONS;
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+use yukines_bridge::{ExpansionDevice, FrameInput, Key, KeyboardState};
 use yukines_native_ui::sdl_input::{key_modifier_group, winforms_key, GamepadState};
 
 const DEFAULT_PADS: [[&str; 10]; 2] = [
@@ -12,6 +13,11 @@ const DEFAULT_PADS: [[&str; 10]; 2] = [
         "NumPad0", "NumPad1", "NumPad2", "NumPad3", "NumPad8", "NumPad5", "NumPad4", "NumPad6",
         "NumPad7", "NumPad9",
     ],
+];
+
+const SNES_EXTRA_KEYS: [[Key; 4]; 2] = [
+    [Key::A, Key::S, Key::D, Key::F],
+    [Key::NumpadDot, Key::NumpadPlus, Key::NumpadMinus, Key::NumpadMultiply],
 ];
 
 const SHORTCUTS: [(&str, &str); 13] = [
@@ -33,8 +39,14 @@ const SHORTCUTS: [(&str, &str); 13] = [
 #[derive(Clone, Copy, Default)]
 pub struct InputState {
     pub pad: [u16; 4],
+    pub snes_extra: [u8; 2],
     pub pointer: Option<(u16, u16)>,
     pub click: bool,
+    pub keyboard: KeyboardState,
+    pub mouse_dx: i32,
+    pub mouse_dy: i32,
+    pub mouse_left: bool,
+    pub mouse_right: bool,
     pub mic: bool,
     pub fast: bool,
     pub rewind: bool,
@@ -65,10 +77,16 @@ impl InputState {
             .unwrap_or((-1, -1));
         FrameInput {
             pad,
+            snes_extra: self.snes_extra,
             pointer_x: x,
             pointer_y: y,
             pointer_trigger: self.click,
             mic_active: self.mic,
+            keyboard: self.keyboard,
+            mouse_dx: self.mouse_dx,
+            mouse_dy: self.mouse_dy,
+            mouse_left: self.mouse_left,
+            mouse_right: self.mouse_right,
             ..FrameInput::default()
         }
     }
@@ -80,6 +98,12 @@ pub struct InputRouter {
     modifiers: u16,
     pub pointer: Option<(u16, u16)>,
     pub click: bool,
+    keyboard_connected: bool,
+    keyboard_mode: bool,
+    expansion_device: Option<ExpansionDevice>,
+    snes_ports: [bool; 2],
+    pub mouse_buttons: (bool, bool),
+    mouse_motion: (i32, i32),
     previous_shortcuts: HashSet<&'static str>,
     pub fast_toggle: bool,
 }
@@ -87,6 +111,12 @@ pub struct InputRouter {
 impl InputRouter {
     pub fn key(&mut self, key: u32, modifiers: u16, down: bool) {
         self.modifiers = modifiers;
+        if winforms_key("Scroll") == Some(key) {
+            if down {
+                self.toggle_keyboard_mode();
+            }
+            return;
+        }
         if down {
             self.keys.insert(key);
         } else {
@@ -94,11 +124,48 @@ impl InputRouter {
         }
     }
 
+    pub fn set_keyboard_connected(&mut self, connected: bool) {
+        if connected && !self.keyboard_connected {
+            self.keyboard_mode = true;
+            self.fast_toggle = false;
+        }
+        self.keyboard_connected = connected;
+    }
+
+    pub fn set_peripherals(&mut self, expansion: Option<ExpansionDevice>, snes_ports: [bool; 2]) {
+        self.expansion_device = expansion;
+        self.snes_ports = snes_ports;
+    }
+
+    pub fn keyboard_mode(&self) -> bool {
+        self.keyboard_mode
+    }
+
+    pub fn keyboard_passthrough(&self) -> bool {
+        self.keyboard_connected && self.keyboard_mode
+    }
+
+    pub fn toggle_keyboard_mode(&mut self) {
+        self.keyboard_mode = !self.keyboard_mode;
+        self.keys.clear();
+        self.modifiers = 0;
+        if self.keyboard_passthrough() {
+            self.fast_toggle = false;
+        }
+    }
+
+    pub fn move_mouse(&mut self, dx: i32, dy: i32) {
+        self.mouse_motion.0 = self.mouse_motion.0.saturating_add(dx);
+        self.mouse_motion.1 = self.mouse_motion.1.saturating_add(dy);
+    }
+
     pub fn clear(&mut self) {
         self.keys.clear();
         self.modifiers = 0;
         self.pointer = None;
         self.click = false;
+        self.mouse_buttons = (false, false);
+        self.mouse_motion = (0, 0);
     }
 
     pub fn update(
@@ -110,6 +177,22 @@ impl InputRouter {
         let mut actions = Vec::new();
         let mut active = HashSet::new();
         let mut consumed = HashSet::new();
+        let passthrough = self.keyboard_passthrough();
+        let peripheral_keys = self.expansion_device.map_or(&[][..], ExpansionDevice::controller_keys);
+        let snes_keys = |key| SNES_EXTRA_KEYS.iter().zip(self.snes_ports)
+            .any(|(keys, attached)| attached && keys.contains(&key));
+        let is_peripheral_key = |key| peripheral_keys.contains(&key) || snes_keys(key);
+        let mut keyboard = KeyboardState::default();
+        if focused {
+            for &host in &self.keys {
+                if let Some(&key) = keyboard_mapping().get(&host) {
+                    if passthrough || is_peripheral_key(key) {
+                        keyboard.set(key, true);
+                        consumed.insert(host);
+                    }
+                }
+            }
+        }
         for (action, default) in SHORTCUTS {
             let value = cfg.value("ShortcutKeys")[action]
                 .as_str()
@@ -123,8 +206,9 @@ impl InputRouter {
             let from_gamepad = pads[0]
                 .zip(mapped_button)
                 .is_some_and(|(pad, n)| pad.sdl_buttons & (1 << n) != 0);
-            let from_keyboard = key.is_some_and(|key| {
+            let from_keyboard = !passthrough && key.is_some_and(|key| {
                 self.keys.contains(&key)
+                    && !keyboard_mapping().get(&key).is_some_and(|&key| is_peripheral_key(key))
                     && modifiers == modifier_groups(self.modifiers) & !key_modifier_group(key)
             });
             if from_keyboard {
@@ -146,9 +230,14 @@ impl InputRouter {
             allow_opposite: cfg.flag("AllowOppositeDirections", false),
             ..InputState::default()
         };
+        let (dx, dy) = std::mem::take(&mut self.mouse_motion);
         if !focused {
             return (state, actions);
         }
+        state.mouse_dx = dx;
+        state.mouse_dy = dy;
+        (state.mouse_left, state.mouse_right) = self.mouse_buttons;
+        state.keyboard = keyboard;
         state.pointer = self.pointer;
         state.click = self.click;
         state.mic = cfg.flag("EnableMic", false) && self.previous_shortcuts.contains("Microphone");
@@ -160,8 +249,14 @@ impl InputRouter {
             .enumerate()
         {
             let bindings = cfg.value(name);
+            let snes = self.snes_ports.get(i).copied().unwrap_or(false);
             if let Some(pad) = pads[i] {
                 state.pad[i] = pad.nes_buttons;
+                if snes {
+                    let buttons = pad.snes_action_buttons();
+                    state.pad[i] = (state.pad[i] & !3) | u16::from(buttons & 3);
+                    state.snes_extra[i] = buttons >> 2;
+                }
                 for (bit, button) in PAD_BUTTONS.into_iter().enumerate() {
                     let binding = &cfg.value("SdlGamepadBindings")[i][button];
                     if let Some(sdl) = binding.as_i64() {
@@ -172,13 +267,18 @@ impl InputRouter {
                     }
                 }
             }
+            if snes && !passthrough {
+                for (bit, key) in SNES_EXTRA_KEYS[i].into_iter().enumerate() {
+                    state.snes_extra[i] |= u8::from(keyboard.contains(key)) << bit;
+                }
+            }
             for (bit, button) in PAD_BUTTONS.into_iter().enumerate() {
                 let key = if bindings.is_object() {
                     key_value(&bindings[button])
                 } else {
                     DEFAULT_PADS.get(i).and_then(|pad| winforms_key(pad[bit]))
                 };
-                if let Some(key) = key {
+                if let Some(key) = key.filter(|_| !passthrough) {
                     if self.keys.contains(&key) && consumed.insert(key) {
                         state.pad[i] |= 1 << bit;
                     }
@@ -187,6 +287,39 @@ impl InputRouter {
         }
         (state, actions)
     }
+}
+
+fn keyboard_mapping() -> &'static HashMap<u32, Key> {
+    use Key::*;
+    static MAPPING: OnceLock<HashMap<u32, Key>> = OnceLock::new();
+    MAPPING.get_or_init(|| {
+        let letters = [A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z];
+        let digits = [Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9];
+        let number_pad = [Numpad0, Numpad1, Numpad2, Numpad3, Numpad4, Numpad5, Numpad6, Numpad7, Numpad8, Numpad9];
+        let function = [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12];
+        let named = [
+            ("Enter", Enter), ("Back", Backspace), ("Space", Space), ("Tab", Tab),
+            ("Escape", Esc), ("Up", Up), ("Down", Down), ("Left", Left), ("Right", Right),
+            ("PageUp", PageUp), ("PageDown", PageDown), ("Home", Home), ("End", End),
+            ("Insert", Insert), ("Delete", Delete), ("CapsLock", CapsLock), ("NumLock", NumLock),
+            ("Pause", Pause), ("LShiftKey", LeftShift), ("RShiftKey", RightShift),
+            ("LControlKey", LeftCtrl), ("RControlKey", RightCtrl), ("LMenu", LeftAlt), ("RMenu", RightAlt),
+            ("Apps", Graph), ("Oem1", Semicolon), ("OemPlus", Equal), ("OemComma", Comma),
+            ("OemMinus", Minus), ("OemPeriod", Dot), ("Oem2", Slash), ("Oem3", Grave),
+            ("Oem4", LeftBracket), ("Oem5", Backslash), ("Oem6", RightBracket),
+            ("Oem7", Apostrophe), ("Oem102", Underscore), ("Multiply", NumpadMultiply),
+            ("Add", NumpadPlus), ("Separator", NumpadEnter), ("Subtract", NumpadMinus),
+            ("Decimal", NumpadDot), ("Divide", NumpadDivide), ("KanaMode", Kana),
+            ("OemYen", Yen), ("OemRo", Underscore),
+        ];
+        (b'a'..=b'z').map(u32::from).zip(letters)
+            .chain((b'0'..=b'9').map(u32::from).zip(digits))
+            .chain(number_pad.into_iter().enumerate().filter_map(|(i, key)| Some((winforms_key(&format!("NumPad{i}"))?, key))))
+            .chain(function.into_iter().enumerate().filter_map(|(i, key)| Some((winforms_key(&format!("F{}", i + 1))?, key))))
+            .chain(named.into_iter().filter_map(|(name, key)| Some((winforms_key(name)?, key))))
+            .chain([(b'@', AtSign), (b':', Colon), (b'^', Caret), (b'_', Underscore)].map(|(code, key)| (u32::from(code), key)))
+            .collect()
+    })
 }
 
 fn key_value(value: &serde_json::Value) -> Option<u32> {
@@ -223,6 +356,7 @@ fn shortcut(value: &str) -> Option<(Option<u32>, u8)> {
 pub fn claim_gamepads<'a>(
     cfg: &mut Config,
     pads: &'a [GamepadState],
+    four_players: bool,
 ) -> ([Option<&'a GamepadState>; 4], bool) {
     let mut saved: [GamepadIdentity; 4] = cfg.decode("SdlGamepads");
     let original = saved.clone();
@@ -231,8 +365,8 @@ pub fn claim_gamepads<'a>(
     let enabled = [
         cfg.flag("EnableJoystick", false),
         cfg.flag("EnableJoystick2", false),
-        cfg.int("ControllerMode", 0) == 2,
-        cfg.int("ControllerMode", 0) == 2,
+        four_players,
+        four_players,
     ];
     let mut order_by_guid = std::collections::BTreeMap::new();
     let order: Vec<_> = pads

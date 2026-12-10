@@ -116,6 +116,7 @@ pub enum UiEvent {
     LogicalKey { keycode: u32, modifiers: u16, down: bool, repeat: bool },
     AudioDeviceChanged,
     GameMouseMove { x: i32, y: i32 },
+    GameMouseDelta { dx: i32, dy: i32 },
     GameMouseDown { button: MouseBtn, x: i32, y: i32 },
     GameMouseUp { button: MouseBtn, x: i32, y: i32 },
     SkinMenuRequested { client_x: i32, client_y: i32 },
@@ -152,6 +153,7 @@ pub enum MenuItemSpec {
     Submenu {
         id: u16,
         text: String,
+        enabled: bool,
         items: Vec<MenuItemSpec>,
     },
 }

@@ -93,6 +93,9 @@ fn state_fixtures_load_replay_and_resave_identically() {
         // The manifest stores repo-relative paths; `testrom_path` roots at testroms/.
         let rom = testrom_path(row.rom.trim_start_matches("testroms/"));
         let mut emu = Emulator::new();
+        // The reference fixtures used standard pads, including on ROMs that
+        // now auto-select a peripheral from the NES 2.0 database.
+        emu.config.port2_device = "NesController".into();
         emu.load_rom(&rom.to_string_lossy()).expect("load rom");
         emu.load_state(&state)
             .unwrap_or_else(|e| panic!("{}.v{} rejected: {e}", row.name, row.version));

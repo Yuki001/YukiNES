@@ -414,6 +414,17 @@ impl MapperBandai {
 }
 
 impl Mapper for MapperBandai {
+    fn has_barcode_reader(&self) -> bool {
+        self.kind == BandaiKind::Datach
+    }
+
+    fn set_barcode(&mut self, code: &str) -> bool {
+        self.has_barcode_reader()
+            && matches!(code.len(), 8 | 13)
+            && code.bytes().all(|digit| digit.is_ascii_digit())
+            && MapperBandai::set_barcode(self, code.as_bytes())
+    }
+
     fn wram_enabled(&self) -> bool {
         // EEPROM/registers live in $6000-$7FFF; mapper 153 has its own SRAM
         self.kind == BandaiKind::Fcg

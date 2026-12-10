@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use crate::config::{ShaderSource, DEFAULT_SHADER, RECENT_PRESET_LIMIT};
 use crate::i18n::{self, t, tf};
+use yukines_bridge::TapeStatus;
 use yukines_native_ui::win32::menu::{MenuHandle, MenuRegistry};
 pub use yukines_native_ui::MenuItemSpec;
 use yukines_native_ui::MenuSpec;
@@ -56,6 +57,12 @@ pub mod ids {
     pub const NSF_LIST: u16 = 1218;
     pub const HEADER_EDITOR: u16 = 1219;
     pub const PER_GAME: u16 = 1220;
+    pub const BARCODE: u16 = 1221;
+    pub const KEYBOARD_MODE: u16 = 1222;
+    pub const DATA_RECORDER: u16 = 1223;
+    pub const PLAY_TAPE: u16 = 1224;
+    pub const RECORD_TAPE: u16 = 1225;
+    pub const STOP_TAPE: u16 = 1226;
     pub const PER_GAME_SAVE: u16 = 1320;
     pub const PER_GAME_CLEAR: u16 = 1321;
 
@@ -156,6 +163,10 @@ pub struct MenuSnapshot {
     pub fds_pending: i32,
     pub is_studybox: bool,
     pub has_tape: bool,
+    pub has_barcode_reader: bool,
+    pub keyboard_mode: bool,
+    pub has_data_recorder: bool,
+    pub tape_status: TapeStatus,
     pub is_nsf: bool,
     pub paused: bool,
     pub fast: bool,
@@ -224,6 +235,7 @@ fn submenu(id: u16, text: impl Into<String>, items: Vec<MenuItemSpec>) -> MenuIt
     MenuItemSpec::Submenu {
         id,
         text: text.into(),
+        enabled: true,
         items,
     }
 }
@@ -550,6 +562,14 @@ fn emulation_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
         action(ids::TURN_OFF, t("menu.emu.turn_off"), snapshot.has_media),
         submenu(ids::FDS, t("menu.emu.fds"), fds_items(snapshot)),
         submenu(ids::STUDYBOX, t("menu.emu.studybox"), studybox_items(snapshot)),
+        MenuItemSpec::Submenu {
+            id: ids::DATA_RECORDER,
+            text: t("menu.emu.data_recorder"),
+            enabled: snapshot.has_data_recorder,
+            items: data_recorder_items(snapshot),
+        },
+        check(ids::KEYBOARD_MODE, keyboard_mode_label(), snapshot.keyboard_mode, true),
+        action(ids::BARCODE, t("menu.emu.barcode"), snapshot.has_barcode_reader),
         SEPARATOR,
         action(ids::SAVE_STATE, t("menu.emu.save_state"), snapshot.has_media),
         action(ids::LOAD_STATE, t("menu.emu.load_state"), snapshot.has_media),
@@ -741,12 +761,25 @@ pub fn build_menu(snapshot: &MenuSnapshot, popup: bool) -> MenuSpec {
 }
 
 /// Dynamic submenu payloads keyed by logical submenu id.
+fn keyboard_mode_label() -> String {
+    format!("{}\t{}", t("menu.emu.keyboard_mode"), t("key.scroll_lock"))
+}
+
+fn data_recorder_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
+    vec![
+        action(ids::PLAY_TAPE, t("menu.emu.play_tape"), snapshot.has_data_recorder),
+        action(ids::RECORD_TAPE, t("menu.emu.record_tape"), snapshot.has_data_recorder),
+        action(ids::STOP_TAPE, t("menu.emu.stop_tape"), snapshot.tape_status != TapeStatus::Stopped),
+    ]
+}
+
 fn dynamic_items(snapshot: &MenuSnapshot, id: u16) -> Option<Vec<MenuItemSpec>> {
     Some(match id {
         ids::RECENT => recent_items(snapshot),
         ids::SLOT => slot_items(snapshot),
         ids::FDS => fds_items(snapshot),
         ids::STUDYBOX => studybox_items(snapshot),
+        ids::DATA_RECORDER => data_recorder_items(snapshot),
         ids::SKIN_ROOT => skin_items(snapshot),
         ids::SHADER => shader_items(snapshot),
         ids::LANGUAGE => language_items(snapshot),
@@ -763,6 +796,9 @@ pub fn apply_snapshot(
     handle: &MenuHandle,
     popup_hmenu: isize,
 ) -> Result<(), String> {
+    if popup_hmenu == 0 || handle.popup_id(popup_hmenu) == Some(ids::EMU_ROOT) {
+        handle.set_submenu_enabled(ids::DATA_RECORDER, snapshot.has_data_recorder);
+    }
     if let Some(id) = handle.popup_id(popup_hmenu) {
         if let Some(items) = dynamic_items(snapshot, id) {
             handle.rebuild(popup_hmenu, &items)?;
@@ -784,6 +820,13 @@ pub fn apply_snapshot(
 /// All non-dynamic menu items with their current text/check/enabled state.
 pub fn fixed_states(snapshot: &MenuSnapshot) -> Vec<(u16, String, Option<bool>, bool)> {
     let mut out: Vec<(u16, String, Option<bool>, bool)> = vec![
+        (ids::KEYBOARD_MODE, keyboard_mode_label(), Some(snapshot.keyboard_mode), true),
+        (
+            ids::BARCODE,
+            t("menu.emu.barcode"),
+            None,
+            snapshot.has_barcode_reader,
+        ),
         (
             ids::APPLY_PATCH,
             t("menu.file.apply_patch"),

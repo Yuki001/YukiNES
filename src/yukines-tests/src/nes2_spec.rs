@@ -306,6 +306,25 @@ pub struct Case {
     steps: Vec<Json>,
 }
 
+impl Case {
+    /// Updates a CPU read expectation for a hardware difference from the shared runner.
+    pub fn override_cpu_read(&mut self, addr: u16, value: u8) {
+        for step in &mut self.steps {
+            if step.get("op").and_then(Json::as_str) == Some("cpu_read")
+                && step.get("addr").and_then(Json::as_number) == Some(i64::from(addr))
+            {
+                if let Json::Object(fields) = step {
+                    let (_, expected) = fields
+                        .iter_mut()
+                        .find(|(key, _)| key == "expect")
+                        .expect("CPU read has an expect field");
+                    *expected = Json::Int(i64::from(value));
+                }
+            }
+        }
+    }
+}
+
 /// A `cases/<batch>.json` file.
 #[derive(Clone, Debug)]
 pub struct Batch {

@@ -31,6 +31,9 @@ pub fn winforms_key(name: &str) -> Option<u32> {
         "numlock" => Key::NUMLOCKCLEAR,
         "scroll" => Key::SCROLLLOCK,
         "pause" => Key::PAUSE,
+        "kanamode" => international_key(sdl3_sys::scancode::SDL_Scancode::LANG3)?,
+        "oemyen" => international_key(sdl3_sys::scancode::SDL_Scancode::INTERNATIONAL3)?,
+        "oemro" => international_key(sdl3_sys::scancode::SDL_Scancode::INTERNATIONAL1)?,
         "snapshot" | "printscreen" => Key::PRINTSCREEN,
         "shiftkey" | "lshiftkey" => Key::LSHIFT,
         "rshiftkey" => Key::RSHIFT,
@@ -125,6 +128,16 @@ pub fn winforms_key(name: &str) -> Option<u32> {
     Some(key.0)
 }
 
+pub(crate) fn international_key(scancode: sdl3_sys::scancode::SDL_Scancode) -> Option<Key> {
+    use sdl3_sys::scancode::SDL_Scancode as Scan;
+    let key = match scancode {
+        Scan::LANG3 | Scan::LANG4 | Scan::INTERNATIONAL2 => Scan::LANG3,
+        Scan::INTERNATIONAL1 | Scan::INTERNATIONAL3 => scancode,
+        _ => return None,
+    };
+    Some(Key(key.0 as u32 | (1 << 30)))
+}
+
 #[derive(Clone, Debug)]
 pub struct GamepadState {
     pub id: u32,
@@ -135,6 +148,18 @@ pub struct GamepadState {
     pub sdl_buttons: u32,
     pub binding_inputs: u64,
     pub pressed_bindings: u64,
+}
+
+impl GamepadState {
+    /// SNES face and shoulder buttons in B, Y, A, X, L, R order.
+    pub fn snes_action_buttons(&self) -> u8 {
+        use SDL_GamepadButton as Button;
+        [Button::SOUTH, Button::WEST, Button::EAST, Button::NORTH,
+            Button::LEFT_SHOULDER, Button::RIGHT_SHOULDER]
+            .into_iter().enumerate().fold(0, |bits, (i, button)| {
+                bits | (((self.sdl_buttons >> button.0) & 1) as u8) << i
+            })
+    }
 }
 
 const STANDARD_BUTTONS: [SDL_GamepadButton; 10] = [

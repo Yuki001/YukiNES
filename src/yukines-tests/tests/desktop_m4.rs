@@ -164,7 +164,7 @@ fn input_dialog_tabs_capture_and_rollback() {
     let spec = state.spec();
     assert_eq!(spec.tabs.len(), 4);
     assert_eq!(spec.tabs[0].title, "Controller 1");
-    assert_eq!(spec.tabs[2].title, "Four Score");
+    assert_eq!(spec.tabs[2].title, "Players 3 and 4");
     for dpi in DPIS {
         for tab in validate_spec(&spec, dpi) {
             assert!(tab.ok(), "input tab {} at {dpi}: {:?}", tab.tab, tab.problems);
@@ -647,7 +647,7 @@ fn nsf_track_list_lists_and_selects() {
 fn all_windows_zero_clipping_at_all_dpis() {
     let dir = temp_dir("layout");
     let specs = preview::all_specs(&dir);
-    assert_eq!(specs.len(), 9, "all 8 windows + nested cheat editor");
+    assert_eq!(specs.len(), 10, "all top-level windows plus the nested cheat editor");
     for (name, spec) in &specs {
         for dpi in DPIS {
             let tabs = validate_spec(spec, dpi);

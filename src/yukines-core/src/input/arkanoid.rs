@@ -5,6 +5,9 @@
 //! strobe and latched as `~x`. Reads shift the data out on bit 4 and report the
 //! button on bit 3. Paddle x range: 98..242.
 
+use crate::error::EmuResult;
+use crate::savestate::{StateReader, StateWriter};
+
 const START_X: i32 = 98;
 const STOP_X: i32 = 242;
 
@@ -55,5 +58,72 @@ impl Arkanoid {
         let value = (open_bus & 0xE7) | ((self.rdx & 0x80) >> 3) | if self.button { 0x08 } else { 0 };
         self.rdx <<= 1;
         value
+    }
+
+    pub(crate) fn save(&self, w: &mut StateWriter) {
+        w.write_i32(self.aim_x);
+        w.write_bool(self.button);
+        w.write_u8(self.rdx);
+        w.write_bool(self.prev_strobe);
+    }
+
+    pub(crate) fn load(r: &mut StateReader<'_>) -> EmuResult<Self> {
+        Ok(Self {
+            aim_x: r.read_i32()?,
+            button: r.read_bool()?,
+            rdx: r.read_u8()?,
+            prev_strobe: r.read_bool()?,
+        })
+    }
+}
+
+/// Famicom expansion Vaus with a 9-bit conversion, most significant bit first.
+#[derive(Clone, Debug)]
+pub(crate) struct FamicomArkanoid {
+    pub(crate) aim_x: i32,
+    pub(crate) button: bool,
+    serial: u8,
+    tail: u8,
+}
+
+impl Default for FamicomArkanoid {
+    fn default() -> Self {
+        Self {
+            aim_x: 128,
+            button: false,
+            serial: 0,
+            tail: 1,
+        }
+    }
+}
+
+impl FamicomArkanoid {
+    pub(crate) fn latch(&mut self) {
+        let position = 156 + self.aim_x.clamp(0, 255) * (484 - 156) / 255;
+        self.serial = !(position >> 1) as u8;
+        // The converter's low bit is wired into the shift register's input.
+        self.tail = (!position & 1) as u8;
+    }
+
+    pub(crate) fn read(&mut self) -> u8 {
+        let bit = self.serial >> 7;
+        self.serial = (self.serial << 1) | self.tail;
+        bit
+    }
+
+    pub(crate) fn save(&self, w: &mut StateWriter) {
+        w.write_i32(self.aim_x);
+        w.write_bool(self.button);
+        w.write_u8(self.serial);
+        w.write_u8(self.tail);
+    }
+
+    pub(crate) fn load(r: &mut StateReader<'_>) -> EmuResult<Self> {
+        Ok(Self {
+            aim_x: r.read_i32()?,
+            button: r.read_bool()?,
+            serial: r.read_u8()?,
+            tail: r.read_u8()? & 1,
+        })
     }
 }

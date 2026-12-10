@@ -6,6 +6,9 @@
 //! meanwhile). The Zapper holds no reference to the PPU: the caller passes the
 //! current scanline plus the framebuffer.
 
+use crate::error::EmuResult;
+use crate::savestate::{StateReader, StateWriter};
+
 /// Zapper light gun state.
 #[derive(Clone, Debug, Default)]
 pub struct Zapper {
@@ -30,6 +33,22 @@ impl Zapper {
     pub fn read(&self, open_bus: u8, scanline: i32, framebuffer: &[u32]) -> u8 {
         let light = self.light_detected(scanline, framebuffer);
         (open_bus & 0xE0) | if self.trigger { 0 } else { 0x08 } | if light { 0 } else { 0x10 }
+    }
+
+    /// Direct hardware signals used by NES 2.0 Zappers on either connector.
+    pub(crate) fn read_lines(&self, scanline: i32, framebuffer: &[u32]) -> u8 {
+        (u8::from(!self.light_detected(scanline, framebuffer)) << 3)
+            | (u8::from(self.trigger) << 4)
+    }
+
+    pub(crate) fn save(&self, w: &mut StateWriter) {
+        w.write_i32(self.aim_x);
+        w.write_i32(self.aim_y);
+        w.write_bool(self.trigger);
+    }
+
+    pub(crate) fn load(r: &mut StateReader<'_>) -> EmuResult<Self> {
+        Ok(Self::new(r.read_i32()?, r.read_i32()?, r.read_bool()?))
     }
 
     /// True when a bright pixel is under the aim point this frame.
@@ -62,5 +81,50 @@ impl Zapper {
             }
         }
         false
+    }
+}
+
+/// VS System Zapper, with an eight-bit report on port 1 D0.
+#[derive(Clone, Debug)]
+pub(crate) struct VsZapper {
+    pub(crate) gun: Zapper,
+    serial: u8,
+}
+
+impl Default for VsZapper {
+    fn default() -> Self {
+        Self {
+            gun: Zapper::new(-1, -1, false),
+            serial: 0x10,
+        }
+    }
+}
+
+impl VsZapper {
+    pub(crate) fn latch(&mut self, scanline: i32, framebuffer: &[u32]) {
+        self.serial = 0x10
+            | (u8::from(self.gun.light_detected(scanline, framebuffer)) << 6)
+            | (u8::from(self.gun.trigger) << 7);
+    }
+
+    pub(crate) fn read(&mut self, strobe: bool) -> u8 {
+        if strobe {
+            return 0;
+        }
+        let bit = self.serial & 1;
+        self.serial >>= 1;
+        bit
+    }
+
+    pub(crate) fn save(&self, w: &mut StateWriter) {
+        self.gun.save(w);
+        w.write_u8(self.serial);
+    }
+
+    pub(crate) fn load(r: &mut StateReader<'_>) -> EmuResult<Self> {
+        Ok(Self {
+            gun: Zapper::load(r)?,
+            serial: r.read_u8()?,
+        })
     }
 }

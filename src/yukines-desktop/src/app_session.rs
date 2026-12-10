@@ -5,7 +5,10 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 use yukines_bridge::tools::{self, CheatFile, Palette};
-use yukines_bridge::{BootConfig, FdsStatus, HostSession, LiveConfig, MediaKind};
+use yukines_bridge::{
+    BootConfig, ExpansionDevice, FdsStatus, HostSession, LiveConfig, MediaKind, TapeFormat,
+    TapeStatus,
+};
 
 pub const MEDIA_FILTER: &str = "*.nes;*.unf;*.unif;*.fds;*.nsf;*.nsfe;*.studybox;*.zip;*.7z";
 
@@ -19,6 +22,15 @@ pub struct MediaStatus {
     pub fds: Option<FdsStatus>,
     pub study_box: bool,
     pub tape: bool,
+    pub has_barcode_reader: bool,
+    pub keyboard_device: Option<ExpansionDevice>,
+    pub expansion_device: Option<ExpansionDevice>,
+    pub snes_ports: [bool; 2],
+    pub has_mouse: bool,
+    pub has_data_recorder: bool,
+    pub tape_status: TapeStatus,
+    pub tape_has_destination: bool,
+    pub four_players: bool,
     pub song: Option<(i32, i32)>,
     pub nsf_title: String,
     pub nsf_artist: String,
@@ -29,6 +41,7 @@ pub struct AppSession {
     pub host: HostSession,
     pub media: MediaStatus,
     raw: Vec<u8>,
+    tape_destination: Option<(PathBuf, TapeFormat)>,
 }
 
 impl Default for AppSession {
@@ -43,6 +56,7 @@ impl AppSession {
             host: HostSession::new(),
             media: MediaStatus::default(),
             raw: Vec::new(),
+            tape_destination: None,
         }
     }
 
@@ -121,7 +135,7 @@ impl AppSession {
         live: LiveConfig,
         palette: Palette,
     ) -> Result<(), String> {
-        if self.host.has_save_ram() {
+        if self.host.has_save_ram() || self.host.has_peripheral_storage() {
             self.host.save_battery_disk().map_err(|e| e.to_string())?;
         }
         // Stage the replacement so a bad patch, image or BIOS leaves the current machine playable.
@@ -139,6 +153,7 @@ impl AppSession {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("{}: {error}", cheat_path.display())),
         }
+        self.stop_tape(None)?;
         self.host = next;
         Ok(())
     }
@@ -162,6 +177,15 @@ impl AppSession {
         self.media.fds = self.host.fds_status();
         self.media.study_box = self.host.media_kind() == MediaKind::StudyBox;
         self.media.tape = self.host.has_study_box_tape();
+        self.media.has_barcode_reader = self.host.has_barcode_reader();
+        self.media.keyboard_device = self.host.keyboard_device();
+        self.media.expansion_device = self.host.expansion_device();
+        self.media.snes_ports = self.host.snes_ports();
+        self.media.has_mouse = self.host.has_mouse();
+        self.media.has_data_recorder = self.host.has_tape();
+        self.media.tape_status = self.host.tape_status();
+        self.media.tape_has_destination = self.tape_destination.is_some();
+        self.media.four_players = self.host.controller_mode().has_four_players();
         let nsf = self.host.nsf_info();
         self.media.song = nsf
             .as_ref()
@@ -174,10 +198,39 @@ impl AppSession {
             .unwrap_or_default();
     }
 
-    pub fn unload(&mut self) {
+    pub fn play_tape(&mut self, path: &Path, format: TapeFormat) -> Result<(), String> {
+        let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.stop_tape(None)?;
+        self.host.play_tape(format, &bytes).map_err(|e| e.to_string())
+    }
+
+    pub fn record_tape(&mut self, path: PathBuf, format: TapeFormat) -> Result<(), String> {
+        self.stop_tape(None)?;
+        self.host.record_tape().map_err(|e| e.to_string())?;
+        self.tape_destination = Some((path, format));
+        Ok(())
+    }
+
+    pub fn stop_tape(&mut self, destination: Option<(PathBuf, TapeFormat)>) -> Result<(), String> {
+        if self.host.tape_status() == TapeStatus::Recording {
+            let (path, format) = destination.as_ref().or(self.tape_destination.as_ref())
+                .ok_or_else(|| crate::i18n::t("status.tape_choose_destination"))?;
+            if let Some(bytes) = self.host.recorded_tape(*format) {
+                atomic_write(path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+        }
+        self.host.stop_tape();
+        self.tape_destination = None;
+        Ok(())
+    }
+
+    pub fn unload(&mut self) -> Result<(), String> {
+        self.stop_tape(None)?;
+        self.host.save_peripheral_storage_disk().map_err(|e| e.to_string())?;
         self.host.unload();
         self.raw.clear();
         self.media = MediaStatus::default();
+        Ok(())
     }
 
     pub fn state(&mut self, path: Option<PathBuf>, slot: u8, save: bool) -> Result<(), String> {
@@ -192,9 +245,13 @@ impl AppSession {
             .ok_or("Open a ROM before accessing save states.")?;
         if save {
             let bytes = self.host.save_state().map_err(|e| e.to_string())?;
+            self.host.save_peripheral_storage_disk().map_err(|e| e.to_string())?;
             atomic_write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))
         } else {
             let data = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if self.host.tape_status() == TapeStatus::Recording {
+                self.stop_tape(None)?;
+            }
             self.host.load_state(&data).map_err(|e| e.to_string())?;
             self.host.rewind_clear();
             Ok(())

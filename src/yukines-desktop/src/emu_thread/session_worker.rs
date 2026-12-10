@@ -1,12 +1,12 @@
 use super::{QueuedRecordFrame, RecordQueueShared};
 use crate::app_session::{AppSession, MediaStatus};
 use crate::audio::{Audio, AudioStats};
-use crate::input::InputState;
+use yukines_desktop::input::InputState;
 use std::path::Path;
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use yukines_bridge::LiveConfig;
+use yukines_bridge::{LiveConfig, PointerInput};
 use yukines_desktop::{video_frame::RgbaFrame, wav_writer::AudioFormat};
 use yukines_native_ui::win32::frame_deadline::{FrameDeadlineWaiter, WaitBackend};
 use yukines_native_ui::win32::platform::prevent_sleep;
@@ -172,6 +172,7 @@ pub struct Engine {
     deadline: Instant,
     battery_deadline: Instant,
     input_epoch: u64,
+    secondary_aim: (i32, i32),
 }
 
 impl Engine {
@@ -200,6 +201,7 @@ impl Engine {
             deadline: Instant::now(),
             battery_deadline: Instant::now() + Duration::from_secs(30),
             input_epoch: 0,
+            secondary_aim: (128, 120),
         }
     }
 
@@ -239,6 +241,7 @@ impl Engine {
     }
 
     pub fn after_media_change(&mut self) -> Result<(), String> {
+        self.secondary_aim = (128, 120);
         self.reset_runtime_state(VideoUpdate::Discontinuity)
     }
 
@@ -353,8 +356,21 @@ impl Engine {
             }
             return Ok(());
         }
-        host.apply_input(&input.frame(self.input_epoch))
-            .map_err(|e| e.to_string())?;
+        let mut frame_input = input.frame(self.input_epoch);
+        if host.has_dual_pointers() {
+            let pad = frame_input.pad[1];
+            let (x, y) = &mut self.secondary_aim;
+            let dx = i32::from(pad & 0x80 != 0) - i32::from(pad & 0x40 != 0);
+            let dy = i32::from(pad & 0x20 != 0) - i32::from(pad & 0x10 != 0);
+            *x = (*x + 3 * dx).clamp(0, 255);
+            *y = (*y + 3 * dy).clamp(0, 239);
+            frame_input.pointer2 = PointerInput {
+                x: *x,
+                y: *y,
+                trigger: pad & 1 != 0,
+            };
+        }
+        host.apply_input(&frame_input).map_err(|e| e.to_string())?;
         let before = host.frame_count();
         host.step_frame().map_err(|e| e.to_string())?;
         let complete = Instant::now();
@@ -387,6 +403,7 @@ impl Engine {
             self.report_error(error);
         }
         self.app.host.rewind_update().map_err(|e| e.to_string())?;
+        self.app.media.tape_status = self.app.host.tape_status();
         if self.app.media.fds.is_some() {
             self.app.media.fds = self.app.host.fds_status();
         }
@@ -480,6 +497,13 @@ impl Engine {
             let start = Instant::now();
             let lateness = start.saturating_duration_since(self.deadline);
             let playback = !input.fast && !input.rewind && !self.frame_advance;
+            let input = {
+                let mut latest = self.input.lock().expect("input poisoned");
+                let input = *latest;
+                latest.mouse_dx = 0;
+                latest.mouse_dy = 0;
+                input
+            };
             if let Err(error) = self.step(input, playback, start, wake_lateness.take()) {
                 self.report_error(error);
                 self.pause.set_bits(pause_bits::USER);
@@ -497,7 +521,7 @@ impl Engine {
                 self.pause.set_bits(pause_bits::USER);
             }
             if start >= self.battery_deadline {
-                if self.app.host.has_save_ram() {
+                if self.app.host.has_save_ram() || self.app.host.has_peripheral_storage() {
                     if let Err(error) = self.app.host.save_battery_disk() {
                         self.report_error(error.to_string());
                     }
@@ -511,7 +535,9 @@ impl Engine {
         if let Err(error) = self.stop_wav() {
             self.report_error(error);
         }
-        self.app.unload();
+        if let Err(error) = self.app.unload() {
+            self.report_error(error);
+        }
         prevent_sleep(false);
     }
 }

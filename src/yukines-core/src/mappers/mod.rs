@@ -36,6 +36,10 @@ pub struct CpuBusCtx {
     pub cpu_cycle: i64,
     /// VS System coin pulse state.
     pub vs_coin: bool,
+    /// Host microphone input.
+    pub mic_active: bool,
+    /// Live first controller buttons, with A/B in bits 0/1.
+    pub pad1: u8,
 }
 
 /// Read-only PPU snapshot handed to mappers on PPU-bus accesses.
@@ -186,6 +190,16 @@ pub trait Mapper: Send {
     }
     /// Sets the FDS write-protect switch.
     fn set_fds_write_protected(&mut self, _value: bool) {}
+
+    /// Whether the board has a barcode reader.
+    fn has_barcode_reader(&self) -> bool {
+        false
+    }
+
+    /// Starts transferring an 8- or 13-digit barcode, if supported.
+    fn set_barcode(&mut self, _code: &str) -> bool {
+        false
+    }
     /// Changes the FDS side after an observable ejection delay.
     fn change_fds_disk(&mut self, _side: i32) -> Result<(), EmuError> {
         Err(EmuError::invalid_rom("Not an FDS image."))

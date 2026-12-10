@@ -101,7 +101,7 @@ fn patch_uses_cached_zip_payload_and_preserves_sidecar_identity() {
     assert_eq!(session.host.cart_info().unwrap().rom_crc32, original);
     assert_eq!(session.host.rom_path(), Some(rom_path.as_str()));
     session.state(None, 3, false).unwrap();
-    session.unload();
+    session.unload().unwrap();
     assert!(!session.host.is_loaded());
     assert!(session.media.path.is_none());
 }

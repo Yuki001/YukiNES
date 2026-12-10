@@ -52,7 +52,10 @@ pub const PALETTE_NAMES: [&str; 7] = [
     "Green",
     "From File",
 ];
-pub const PORT_DEVICES: [&str; 3] = ["StandardPad", "Zapper", "Arkanoid"];
+pub const PORT_DEVICES: [&str; 8] = [
+    "StandardPad", "Zapper", "Arkanoid", "SuborMouse", "SuborMouse24", "SnesMouse",
+    "SnesController", "NesController",
+];
 pub const PORT_LABELS: [&str; 3] = [
     "Standard Pad",
     "Zapper (mouse light gun)",
@@ -144,6 +147,7 @@ pub mod ids {
     pub const PORT2: u16 = 1303;
     pub const ALLOW_OPPOSITE: u16 = 1304;
     pub const TURBO_PERIOD: u16 = 1305;
+    pub const EXPANSION: u16 = 1306;
     pub const INPUT_CONFIG: u16 = 1309;
     pub const FOURSCORE_CONFIG: u16 = 1310;
 
@@ -317,6 +321,11 @@ fn port_labels() -> Vec<String> {
         t("option.port.standard_pad"),
         t("option.port.zapper"),
         t("option.port.arkanoid"),
+        t("option.port.subor_mouse"),
+        t("option.port.subor_mouse24"),
+        t("option.port.snes_mouse"),
+        t("option.port.snes_controller"),
+        t("option.port.nes_controller"),
     ]
 }
 
@@ -607,7 +616,7 @@ impl SettingsState {
         // --- Input -------------------------------------------------------
         model.define_index(
             ids::CONTROLLER_MODE,
-            nearest_index(&[0, 1, 2], int("ControllerMode", 0)),
+            nearest_index(&[0, 1, 2, 3], int("ControllerMode", 0)),
         );
         model.define_index(
             ids::PORT1,
@@ -616,6 +625,12 @@ impl SettingsState {
         model.define_index(
             ids::PORT2,
             index_of(&PORT_DEVICES, &config.text("Port2Device", "StandardPad")),
+        );
+        model.define_index(
+            ids::EXPANSION,
+            crate::config::EXPANSION_DEVICES.iter()
+                .position(|(name, _, _)| *name == config.text("ExpansionDevice", "Auto"))
+                .unwrap_or_default(),
         );
         model.define_bool(ids::ALLOW_OPPOSITE, flag("AllowOppositeDirections", false));
         model.define_int(ids::TURBO_PERIOD, int("TurboPeriodFrames", 4));
@@ -1736,6 +1751,7 @@ impl SettingsState {
                                     t("settings.input.mode.nes"),
                                     t("settings.input.mode.famicom"),
                                     t("settings.input.mode.fourscore"),
+                                    t("settings.input.mode.famicom_four_player"),
                                 ],
                                 m.index_at(ids::CONTROLLER_MODE, 0),
                                 190,
@@ -1756,6 +1772,15 @@ impl SettingsState {
                                 ids::PORT2,
                                 ports,
                                 m.index_at(ids::PORT2, 0),
+                                190,
+                            ),
+                        ),
+                        labels.row(
+                            &t("settings.input.expansion_device"),
+                            DialogControlSpec::combo(
+                                ids::EXPANSION,
+                                crate::config::EXPANSION_DEVICES.iter().map(|(_, _, label)| t(label)).collect(),
+                                m.index_at(ids::EXPANSION, 0),
                                 190,
                             ),
                         ),
@@ -2255,6 +2280,8 @@ impl SettingsState {
             "Port2Device",
             PORT_DEVICES[m.index_at(ids::PORT2, 0).min(PORT_DEVICES.len() - 1)],
         );
+        let expansion = &crate::config::EXPANSION_DEVICES;
+        config.set("ExpansionDevice", expansion[m.index_at(ids::EXPANSION, 0).min(expansion.len() - 1)].0);
         config.set(
             "AllowOppositeDirections",
             m.bool_at(ids::ALLOW_OPPOSITE, false),

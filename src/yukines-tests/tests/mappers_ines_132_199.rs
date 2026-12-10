@@ -195,7 +195,6 @@ nes2_cases! {
     m184_data_latch_banking,
     m185_protected_chr_enable_keys,
     m187_exp_prg_modes_and_protection,
-    m188_karaoke_prg_modes_extdev,
     m188_zero_latch_size_reference_gap,
     m189_low_port_prg_chr_irq,
     m190_googoo_prg_chr_wram,
@@ -216,5 +215,15 @@ nes2_cases! {
     m197_sub3_reset_inner_register_reference_gap,
     m198_prg_remap_dual_wram_chr_irq,
     m199_unbanked_chr_ram_dual_wram_prg_a19,
+}
+
+#[test]
+fn m188_karaoke_prg_modes_extdev() {
+    let batch = nes2_spec::load_batch(CASES).unwrap();
+    let mut case = batch.case("m188_karaoke_prg_modes_extdev").unwrap().clone();
+    // D3–D7 remain on the bus while the microphone drives D0–D2.
+    case.override_cpu_read(0x6000, 0x3B);
+    case.override_cpu_read(0x7FFF, 0x3B);
+    nes2_spec::run_case(&case).unwrap();
 }
 

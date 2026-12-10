@@ -3,7 +3,6 @@ mod audio;
 mod desktop;
 mod desktop_view;
 mod emu_thread;
-mod input;
 mod output;
 mod probe;
 mod recording;

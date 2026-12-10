@@ -2,7 +2,7 @@
 
 use crate::bus::Bus;
 use crate::error::{EmuError, EmuResult};
-use crate::input::{Arkanoid, BandaiHyperShot, FamilyTrainerMat, OekaKidsTablet, Zapper};
+use crate::input::{ExpansionDevice, TapeImage, TapeStatus};
 use crate::machine::Machine;
 use crate::machine_core::MachineCore;
 use crate::media::nsf::NsfPlayer;
@@ -48,9 +48,10 @@ pub struct EmulatorConfig {
     pub fds_bios_path: String,
     /// Study Box BIOS (mapper 186) path.
     pub study_box_bios_path: String,
-    /// Controller port device names: "StandardPad", "Zapper" or "Arkanoid".
+    /// Controller port device names, including "SuborMouse", "SuborMouse24" and "SnesMouse".
     pub port1_device: String,
     pub port2_device: String,
+    pub expansion_device: ExpansionDevice,
     /// Frames between rewind snapshots.
     pub rewind_interval: i32,
     /// Maximum snapshots kept (~30s at the default interval).
@@ -75,6 +76,7 @@ impl Default for EmulatorConfig {
             study_box_bios_path: String::new(),
             port1_device: "StandardPad".to_string(),
             port2_device: "StandardPad".to_string(),
+            expansion_device: ExpansionDevice::Auto,
             rewind_interval: 6,
             rewind_capacity: 300,
             vt03_palette_style: Vt03PaletteStyle::default(),
@@ -646,44 +648,12 @@ impl Emulator {
 
     /// Reconnects the configured controller-port devices on the current bus.
     fn connect_devices(&mut self) {
-        let device = self.cart().data.input_device;
-        let port1 = self.config.port1_device.clone();
-        let port2 = self.config.port2_device.clone();
-        let bus = self.bus_mut();
-        bus.input.oeka_tablet = if device == 0x17 {
-            Some(OekaKidsTablet::new())
-        } else {
-            None
-        };
-        bus.input.family_trainer = if device == 0x0D || device == 0x0E {
-            Some(FamilyTrainerMat::new(device == 0x0E))
-        } else {
-            None
-        };
-        bus.input.bandai_hyper_shot = if device == 0x0A {
-            Some(BandaiHyperShot::default())
-        } else {
-            None
-        };
-        bus.input.arkanoid[0] = if port1 == "Arkanoid" {
-            Some(Arkanoid::default())
-        } else {
-            None
-        };
-        bus.input.arkanoid[1] = if port2 == "Arkanoid" {
-            Some(Arkanoid::default())
-        } else {
-            None
-        };
-        if port1 == "Zapper" {
-            bus.input.zapper = Some(Zapper::default());
-            bus.input.zapper_port = 0;
-        } else if port2 == "Zapper" {
-            bus.input.zapper = Some(Zapper::default());
-            bus.input.zapper_port = 1;
-        } else {
-            bus.input.zapper = None;
-        }
+        let bus = &mut self.machine.as_mut().expect("machine").bus;
+        bus.input.connect_devices(
+            &bus.cart.data, &self.config.port1_device, &self.config.port2_device,
+            self.config.expansion_device, self.config.load_battery_from_disk,
+        );
+        self.sync_mat_buttons();
     }
 
     /// Public hook so the UI can hot-swap controller devices.
@@ -691,6 +661,62 @@ impl Emulator {
         if self.machine.is_some() {
             self.connect_devices();
         }
+    }
+
+    pub fn has_tape(&self) -> bool {
+        self.machine.as_ref().is_some_and(|core| core.bus.input.has_tape())
+    }
+
+    pub fn tape_status(&self) -> TapeStatus {
+        self.machine.as_ref().map_or(TapeStatus::Stopped, |core| core.bus.input.tape_status())
+    }
+
+    pub fn play_tape(&mut self, image: TapeImage) -> EmuResult<()> {
+        self.require_tape()?;
+        self.clear_rewind();
+        self.bus_mut().input.play_tape(image);
+        Ok(())
+    }
+
+    pub fn record_tape(&mut self) -> EmuResult<()> {
+        self.require_tape()?;
+        self.clear_rewind();
+        self.bus_mut().input.record_tape();
+        Ok(())
+    }
+
+    pub fn recording_tape(&self) -> Option<&TapeImage> {
+        self.machine.as_ref()?.bus.input.recording_tape()
+    }
+
+    pub fn stop_tape(&mut self) -> Option<TapeImage> {
+        self.machine.as_mut()?.bus.input.stop_tape()
+    }
+
+    fn require_tape(&self) -> EmuResult<()> {
+        if self.has_tape() {
+            Ok(())
+        } else {
+            Err(EmuError::Unsupported("No tape interface connected.".to_owned()))
+        }
+    }
+
+    /// True when the cartridge or expansion port exposes a barcode reader.
+    pub fn has_barcode_reader(&self) -> bool {
+        self.machine
+            .as_ref()
+            .is_some_and(|machine| {
+                machine.bus.cart.mapper.has_barcode_reader() || machine.bus.input.has_barcode_reader()
+            })
+    }
+
+    /// Starts a transfer, preferring the cartridge reader when both are present.
+    pub fn set_barcode(&mut self, code: &str) -> bool {
+        self.machine
+            .as_mut()
+            .is_some_and(|machine| {
+                machine.bus.cart.mapper.set_barcode(code) || machine.bus.input.set_barcode(code)
+            })
     }
 
     fn fill_ram(&mut self) {
@@ -771,10 +797,27 @@ impl Emulator {
     /// Saves the battery payload next to the ROM (best effort).
     pub fn save_battery(&self) {
         if self.config.auto_save_battery {
-            if let Some(core) = self.machine.as_ref() {
-                let _ = core.bus.cart.save_battery();
-            }
+            let _ = self.save_battery_disk();
         }
+    }
+
+    pub fn has_peripheral_storage(&self) -> bool {
+        self.machine.as_ref().is_some_and(|core| core.bus.input.has_peripheral_storage())
+    }
+
+    /// Flushes the cartridge battery and connected or recently unplugged storage.
+    pub fn save_battery_disk(&self) -> EmuResult<()> {
+        if let Some(core) = &self.machine {
+            let _ = core.bus.cart.save_battery();
+        }
+        self.save_peripheral_storage_disk()
+    }
+
+    pub fn save_peripheral_storage_disk(&self) -> EmuResult<()> {
+        if let Some(core) = &self.machine {
+            core.bus.input.save_peripheral_storage(&core.bus.cart.data.rom_path)?;
+        }
+        Ok(())
     }
 
     /// Unloads media after applying the configured battery-save policy.
@@ -790,13 +833,12 @@ impl Emulator {
 
     /// Hard reset (power cycle): fresh machine, RAM re-initialized.
     pub fn reset(&mut self) {
+        self.save_battery();
         let Some(old) = self.machine.take() else {
             return;
         };
-        if self.config.auto_save_battery {
-            let _ = old.bus.cart.save_battery();
-        }
         let cart = old.bus.cart;
+        let old_input = old.bus.input;
         // A hard reset rebuilds the bus; a broken BIOS path only drops the
         // Game Genie (cannot fail here because the bus already
         // held a loaded BIOS).
@@ -806,6 +848,7 @@ impl Emulator {
         self.machine = Some(MachineCore::new(bus));
         let machine = self.resolve_machine();
         self.core_mut().bus.set_machine(machine);
+        self.core_mut().bus.input.preserve_media(old_input);
         self.connect_devices();
         self.vs_coin_frames = 0;
         self.core_mut().bus.input.vs_coin = false;
@@ -920,6 +963,13 @@ impl Emulator {
         if let Some(gg) = core.bus.game_genie.as_ref() {
             gg.save_state(&mut w);
         }
+        let input = &core.bus.input;
+        let stage3 = input.has_stage3_state(core.bus.cart.data.input_device);
+        input.save_peripherals(&mut w, core.bus.cart.data.mapper_number == 188, stage3);
+        input.save_stage2(&mut w, stage3);
+        if stage3 {
+            input.save_stage3(&mut w);
+        }
         if kind.is_vt() {
             let caps = crate::vt::VtCapabilities::for_console(kind);
             let marker = if caps.vt369_palette {
@@ -1010,6 +1060,11 @@ impl Emulator {
         if let Some(gg) = core.bus.game_genie.as_mut() {
             gg.load_state(&mut r)?;
         }
+        if version >= CURRENT_STATE_VERSION {
+            core.bus.input.load_peripherals(&mut r)?;
+        }
+        core.bus.input.load_stage2(&mut r, core.bus.cart.data.input_device)?;
+        core.bus.input.load_stage3(&mut r)?;
         if let Some(mut vt_state) = vt_state {
             core.bus.ram[0x800..].copy_from_slice(vt_state.high_ram);
             if let (Some(old), Some(new)) = (&mut core.bus.vt_regs, &mut vt_state.regs) {
@@ -1106,6 +1161,9 @@ impl Emulator {
 
     /// Call once per completed frame; captures a snapshot when due.
     pub fn update_rewind(&mut self) {
+        if self.tape_status() != TapeStatus::Stopped {
+            return;
+        }
         if self.nsf.is_some() || self.machine.is_none() {
             return;
         }
@@ -1152,7 +1210,7 @@ impl Emulator {
         if let Some(hyper) = self.core_mut().bus.input.bandai_hyper_shot.as_mut() {
             hyper.set_buttons(buttons);
         }
-        self.sync_trainer_buttons();
+        self.sync_mat_buttons();
     }
 
     /// Player 2 button state.
@@ -1161,14 +1219,12 @@ impl Emulator {
         self.buttons2 = buttons;
         self.start_vs_coin_pulse(coin_was_pressed);
         self.apply_controller_buttons();
-        self.sync_trainer_buttons();
+        self.sync_mat_buttons();
     }
 
-    fn sync_trainer_buttons(&mut self) {
+    fn sync_mat_buttons(&mut self) {
         let buttons = self.buttons1 as u16 | ((self.buttons2 as u16) << 8);
-        if let Some(trainer) = self.core_mut().bus.input.family_trainer.as_mut() {
-            trainer.set_buttons(buttons);
-        }
+        self.core_mut().bus.input.set_mat_buttons(buttons);
     }
 
     fn apply_controller_buttons(&mut self) {

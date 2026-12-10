@@ -226,6 +226,15 @@ impl<'a> StateReader<'a> {
         self.remaining() == 0
     }
 
+    pub(crate) fn consume_prefix(&mut self, prefix: &[u8]) -> bool {
+        if self.data[self.pos..].starts_with(prefix) {
+            self.pos += prefix.len();
+            true
+        } else {
+            false
+        }
+    }
+
     fn ensure(&self, n: usize) -> EmuResult<()> {
         if self.remaining() < n {
             return Err(EmuError::corrupt_state(format!(

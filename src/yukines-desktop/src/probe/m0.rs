@@ -37,17 +37,16 @@ fn locate_skins_dir() -> Result<PathBuf, String> {
             candidates.push(dir.join("Skins"));
         }
     }
-    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Skins"));
     if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("Skins"));
-        candidates.push(cwd.join("yukines-desktop/Skins"));
-        candidates.push(cwd.join("src/yukines-desktop/Skins"));
+        candidates.push(cwd.join("src/YukiNES.Desktop/Skins"));
+        candidates.push(cwd.join("../src/YukiNES.Desktop/Skins"));
+        candidates.push(cwd.join("../../src/YukiNES.Desktop/Skins"));
     }
     if let Ok(exe) = std::env::current_exe() {
         let mut cur = exe.parent().map(Path::to_path_buf);
         for _ in 0..6 {
             if let Some(p) = cur {
-                candidates.push(p.join("src/yukines-desktop/Skins"));
+                candidates.push(p.join("src/YukiNES.Desktop/Skins"));
                 cur = p.parent().map(Path::to_path_buf);
             }
         }
@@ -55,7 +54,7 @@ fn locate_skins_dir() -> Result<PathBuf, String> {
     candidates
         .into_iter()
         .find(|p| p.join("famicom-girl/skin.json").is_file())
-        .ok_or_else(|| "Could not locate built-in Skins directory".to_string())
+        .ok_or_else(|| "Could not locate src/YukiNES.Desktop/Skins".to_string())
 }
 
 fn build_demo_menu_spec(recent_label: &str) -> MenuSpec {
@@ -63,6 +62,7 @@ fn build_demo_menu_spec(recent_label: &str) -> MenuSpec {
         items: vec![
             MenuItemSpec::Submenu {
                 id: 90,
+                enabled: true,
                 text: "&File".to_string(),
                 items: vec![
                     MenuItemSpec::Action {
@@ -85,6 +85,7 @@ fn build_demo_menu_spec(recent_label: &str) -> MenuSpec {
             },
             MenuItemSpec::Submenu {
                 id: 91,
+                enabled: true,
                 text: "&Options".to_string(),
                 items: vec![
                     MenuItemSpec::Check {

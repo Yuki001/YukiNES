@@ -128,8 +128,10 @@ pub fn choose_file_with_all_label(
     spec.nMaxFile = path.len() as u32;
     spec.lpstrTitle = title.as_ptr();
     let default_ext = patterns
-        .strip_prefix("*.")
-        .filter(|s| !s.contains(";"))
+        .split(';')
+        .next()
+        .and_then(|pattern| pattern.strip_prefix("*."))
+        .filter(|ext| !ext.contains(['*', '?']))
         .map(super::to_wide_null);
     if let Some(ext) = &default_ext {
         spec.lpstrDefExt = ext.as_ptr();
@@ -223,5 +225,12 @@ pub fn pointer_client(hwnd: isize) -> Option<((i32, i32), bool)> {
             (point.x, point.y),
             GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0,
         ))
+    }
+}
+
+pub fn mouse_buttons() -> (bool, bool) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    unsafe {
+        (GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0, GetAsyncKeyState(i32::from(VK_RBUTTON)) < 0)
     }
 }

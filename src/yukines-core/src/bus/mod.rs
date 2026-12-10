@@ -151,6 +151,8 @@ impl Bus {
             machine: self.machine,
             cpu_cycle,
             vs_coin: self.input.vs_coin,
+            mic_active: self.input.mic_active,
+            pad1: self.input.controller1.live_state(),
         }
     }
 
@@ -596,6 +598,7 @@ impl Bus {
                     // `Cpu.StartOamDma`.
                     self.oam_dma_request = Some(value);
                 } else if addr == 0x4016 {
+                    self.input.latch_light_gun(value, self.ppu.scanline, &self.ppu.framebuffer[..]);
                     self.input.write_strobe(value);
                     // VS System DIP latch (mapper 99) observes the strobe write
                     self.cart.mapper.cpu_write_4016(&mut self.cart.data, value);
@@ -789,6 +792,7 @@ impl Bus {
     #[inline]
     pub(crate) fn tick_base_apu(&mut self) {
         let machine = self.machine;
+        self.input.tick_peripherals(machine);
         self.apu.tick(&mut self.input, &mut self.cart, machine);
     }
 

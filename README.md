@@ -54,7 +54,10 @@ Passing AccuracyCoin (141/141), `nestest`, and the full blargg CPU/PPU/APU suite
 
 ### Input & Peripherals
 - **SDL3 Gamepad & Keyboard Input**: Fully remappable keyboard and SDL3 gamepad/joystick bindings with persistent device GUID/path identity and hot-plug recognition, adjustable analog dead-zone, configurable Turbo auto-fire rate, and D-pad opposite-direction filtering.
-- **Peripherals & Expansion Devices**: Configurable controller ports for **Standard Pad**, **Zapper Light Gun** (mouse aim & click with rotation/flip-aware coordinate mapping), and **Arkanoid Vaus Paddle** (mouse control), plus **Four Score** 4-player support, **Famicom Microphone**, and NES 2.0 auto-detected devices (Oeka Kids Tablet, Bandai Hyper Shot, Family Trainer).
+- **4-Player, SNES Pads & Microphones**: Supports **NES Four Score** and **Famicom 4-Player Adapter**, **SNES 16-bit Controllers** (NES 2.0 `$2B` auto-detect or per-port manual override, with keyboard and SDL face/shoulder button mapping), plus **Famicom 2P Microphone** and **Bandai Karaoke Studio Microphone** (Mapper 188).
+- **Light Guns, Paddles, Mice & Trackballs**: Covers **NES / Famicom / Dual Zapper**, **VS Zapper**, **City Patrolman Lightgun** (VT/OneBus), **NES / Famicom / Double Arkanoid Vaus Paddle**, **Subor Mouse** (8-bit & 24-bit 1P/2P), **SNES Mouse**, and **Hori Track** with rotation/flip-aware pointer mapping.
+- **Keyboards, Tape Recorder & External Storage**: Supports **Family BASIC**, **Subor**, **PEC-586**, **Bit-79**, and **Golden/Keda** keyboards with `Scroll Lock` **Keyboard Mode** passthrough; **Famicom Data Recorder** & **Sharp C1 Cassette** (`.tap` / `.wav` playback & recording under `Emulation > Data Recorder (Tape)`); and persistent external storage for **ASCII Turbo File** (8 KiB `.tf`) and **IGS Battle Box** (512 B `.battlebox.sav`).
+- **Barcode Readers & Specialized Controllers**: Unified `Emulation > Barcode Reader...` dialog for **Bandai Datach** (Mapper 157) and **Sunsoft Barcode Battler**, alongside **NES Power Pad**, **Famicom Family Trainer**, **Oeka Kids Tablet**, **Bandai Hyper Shot**, **Konami Hyper Shot**, **Jissen Mahjong**, **Party Tap**, **Exciting Boxing**, **Coconuts Pachinko**, **Top Rider**, **Pokkun Moguraa**, and **Famicom Network System Controller** — auto-detected via NES 2.0 / embedded `nes20db` or manually configurable under `F12 > Input`.
 
 ### Native UI, Recording & Quality-of-Life Tools
 - **Native Win32 Interface & Multilingual Support**: Lightweight native menu bar, puNES-style segmented status bar, PerMonitorV2 DPI-aware dialogs (6-tab Settings, Input Config, Cheats, Palette Editor, Stereo Setup, iNES / NES 2.0 Header Editor, modeless Log, NSF Tracklist), and per-game configuration overrides. Menus, dialogs, and status text are loaded from external JSON packs under `Locales/` (bundled with **English**, **Simplified Chinese**, and **Japanese**), with live no-restart switching via `Options > Language` or `Settings > General`.
@@ -115,6 +118,7 @@ Optional command-line flags:
 | Next / Previous State Slot | `PageUp` / `PageDown` |
 | Screenshot | `F9` |
 | Famicom Microphone | `M` |
+| Toggle Keyboard Mode (Passthrough) | `Scroll Lock` |
 | Window Scale (1×–6×) | `1` – `6` |
 | Toggle Fullscreen | `Alt + Enter` |
 | Open Settings | `F12` |

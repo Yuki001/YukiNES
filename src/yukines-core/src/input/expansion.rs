@@ -1,7 +1,9 @@
 //! NES 2.0 expansion-port peripherals: Oeka Kids tablet, Family Trainer mat and
 //! the Bandai Hyper Shot.
 
+use crate::error::EmuResult;
 use crate::input::zapper::Zapper;
+use crate::savestate::{StateReader, StateWriter};
 
 /// Famicom Oeka Kids drawing tablet (NES 2.0 input device `$17`).
 #[derive(Clone, Debug, Default)]
@@ -59,75 +61,93 @@ impl OekaKidsTablet {
     }
 }
 
-/// Family Trainer / Power Pad 12-button matrix on the expansion port.
 #[derive(Clone, Debug, Default)]
-pub struct FamilyTrainerMat {
+pub(crate) struct MatButtons {
     side_b: bool,
     buttons: u16,
-    low: u8,
-    high: u8,
-    strobe: bool,
+}
+
+impl MatButtons {
+    pub(crate) fn new(side_b: bool) -> Self {
+        Self { side_b, buttons: 0 }
+    }
+
+    pub(crate) fn set(&mut self, buttons: u16) {
+        let buttons = buttons & 0x0FFF;
+        self.buttons = if self.side_b {
+            ((buttons & 0x111) << 3)
+                | ((buttons & 0x222) << 1)
+                | ((buttons & 0x444) >> 1)
+                | ((buttons & 0x888) >> 3)
+        } else {
+            buttons
+        };
+    }
+
+    pub(crate) fn pressed(&self, index: u32) -> u8 {
+        ((self.buttons >> index) & 1) as u8
+    }
+
+    pub(crate) fn save(&self, w: &mut StateWriter) {
+        w.write_bool(self.side_b);
+        w.write_u16(self.buttons);
+    }
+
+    pub(crate) fn load(r: &mut StateReader<'_>) -> EmuResult<Self> {
+        Ok(Self {
+            side_b: r.read_bool()?,
+            buttons: r.read_u16()?,
+        })
+    }
+}
+
+/// Family Trainer 3×4 mat on the Famicom expansion port.
+#[derive(Clone, Debug, Default)]
+pub struct FamilyTrainerMat {
+    buttons: MatButtons,
+    ignore_rows: u8,
 }
 
 impl FamilyTrainerMat {
-    /// Creates a mat, optionally using the reversed second side wiring.
+    /// Creates a mat, optionally using the mirrored Side B layout.
     pub fn new(side_b: bool) -> Self {
-        FamilyTrainerMat {
-            side_b,
-            ..FamilyTrainerMat::default()
+        Self {
+            buttons: MatButtons::new(side_b),
+            ignore_rows: 0,
         }
     }
 
-    /// Installs the raw 12-button matrix.
+    /// Installs the raw 12-button matrix in row-major order.
     pub fn set_buttons(&mut self, buttons: u16) {
-        if !self.side_b {
-            self.buttons = buttons;
-            return;
-        }
-        let mut reversed = 0u16;
-        for row in 0..3 {
-            for col in 0..4 {
-                if (buttons & (1 << (row * 4 + col))) != 0 {
-                    reversed |= 1 << (row * 4 + 3 - col);
-                }
-            }
-        }
-        self.buttons = reversed;
+        self.buttons.set(buttons);
     }
 
     /// `$4016` write.
     pub fn write(&mut self, value: u8) {
-        let strobe = (value & 1) != 0;
-        if strobe || self.strobe {
-            self.latch();
+        self.ignore_rows = value & 7;
+    }
+
+    /// Inverted columns on `$4017` D4–D1, with the top row masked by D2.
+    pub fn read_4017(&self) -> u8 {
+        let mut columns = 0;
+        for row in 0..3 {
+            if self.ignore_rows & (4 >> row) == 0 {
+                columns |= ((self.buttons.buttons >> (4 * row)) & 0xF) as u8;
+            }
         }
-        self.strobe = strobe;
+        (!columns.reverse_bits() >> 3) & 0x1E
     }
 
-    fn pressed(&self, index: u32) -> u8 {
-        ((self.buttons >> index) & 1) as u8
+    pub(crate) fn save(&self, w: &mut StateWriter) {
+        self.buttons.save(w);
+        w.write_u8(self.ignore_rows);
     }
 
-    fn latch(&mut self) {
-        self.low = self.pressed(1)
-            | self.pressed(0) << 1
-            | self.pressed(4) << 2
-            | self.pressed(8) << 3
-            | self.pressed(5) << 4
-            | self.pressed(9) << 5
-            | self.pressed(10) << 6
-            | self.pressed(6) << 7;
-        self.high = self.pressed(3) | self.pressed(2) << 1 | self.pressed(11) << 2 | self.pressed(7) << 3 | 0xF0;
-    }
-
-    /// `$4017` contribution.
-    pub fn read_4017(&mut self) -> u8 {
-        let value = ((self.high & 1) << 4) | ((self.low & 1) << 3);
-        if !self.strobe {
-            self.low = (self.low >> 1) | 0x80;
-            self.high = (self.high >> 1) | 0x80;
-        }
-        value
+    pub(crate) fn load(r: &mut StateReader<'_>) -> EmuResult<Self> {
+        Ok(Self {
+            buttons: MatButtons::load(r)?,
+            ignore_rows: r.read_u8()?,
+        })
     }
 }
 

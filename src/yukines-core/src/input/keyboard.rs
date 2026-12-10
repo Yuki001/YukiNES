@@ -1,0 +1,381 @@
+//! Expansion keyboard matrices and their CPU-facing scan counters.
+
+use crate::error::{EmuError, EmuResult};
+use crate::savestate::{StateReader, StateWriter};
+
+/// Logical keys shared by the host and emulated keyboards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Key {
+    Unmapped,
+    A,
+    B,
+    C,
+    D,
+    E,
+    F,
+    G,
+    H,
+    I,
+    J,
+    K,
+    L,
+    M,
+    N,
+    O,
+    P,
+    Q,
+    R,
+    S,
+    T,
+    U,
+    V,
+    W,
+    X,
+    Y,
+    Z,
+    Num0,
+    Num1,
+    Num2,
+    Num3,
+    Num4,
+    Num5,
+    Num6,
+    Num7,
+    Num8,
+    Num9,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    Numpad0,
+    Numpad1,
+    Numpad2,
+    Numpad3,
+    Numpad4,
+    Numpad5,
+    Numpad6,
+    Numpad7,
+    Numpad8,
+    Numpad9,
+    NumpadEnter,
+    NumpadDot,
+    NumpadPlus,
+    NumpadMultiply,
+    NumpadDivide,
+    NumpadMinus,
+    NumLock,
+    Enter,
+    Space,
+    Delete,
+    Insert,
+    Esc,
+    Backspace,
+    Tab,
+    CapsLock,
+    Ctrl,
+    LeftCtrl,
+    RightCtrl,
+    Shift,
+    RightShift,
+    LeftShift,
+    Alt,
+    LeftAlt,
+    RightAlt,
+    RightBracket,
+    LeftBracket,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Dot,
+    Comma,
+    Colon,
+    Semicolon,
+    Underscore,
+    Slash,
+    Minus,
+    Caret,
+    Apostrophe,
+    Backslash,
+    Equal,
+    Grave,
+    Yen,
+    Stop,
+    AtSign,
+    Graph,
+    Kana,
+    Pause,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyboardState(u128);
+
+impl KeyboardState {
+    pub fn set(&mut self, key: Key, pressed: bool) {
+        let mask = 1u128 << key as u8;
+        if pressed {
+            self.0 |= mask;
+        } else {
+            self.0 &= !mask;
+        }
+    }
+
+    pub fn contains(self, key: Key) -> bool {
+        let down = |key: Key| self.0 & (1u128 << key as u8) != 0;
+        match key {
+            Key::Unmapped => false,
+            Key::Ctrl => down(key) || down(Key::LeftCtrl) || down(Key::RightCtrl),
+            Key::Shift => down(key) || down(Key::LeftShift) || down(Key::RightShift),
+            Key::Alt => down(key) || down(Key::LeftAlt) || down(Key::RightAlt),
+            Key::AtSign => down(key) || down(Key::Grave),
+            Key::Caret => down(key) || down(Key::Equal),
+            Key::Colon => down(key) || down(Key::Apostrophe),
+            Key::Yen => down(key) || down(Key::Backslash),
+            Key::Graph => down(key) || down(Key::RightAlt),
+            Key::Stop => down(key) || down(Key::Pause),
+            _ => down(key),
+        }
+    }
+}
+
+use Key::*;
+
+#[rustfmt::skip]
+const FAMILY_BASIC: [[Key; 8]; 10] = [
+    [F8, Enter, LeftBracket, RightBracket, Kana, RightShift, Yen, Stop],
+    [F7, AtSign, Colon, Semicolon, Underscore, Slash, Minus, Caret],
+    [F6, O, L, K, Dot, Comma, P, Num0],
+    [F5, I, U, J, M, N, Num9, Num8],
+    [F4, Y, G, H, B, V, Num7, Num6],
+    [F3, T, R, D, F, C, Num5, Num4],
+    [F2, W, S, A, X, Z, E, Num3],
+    [F1, Esc, Q, Ctrl, LeftShift, Graph, Num1, Num2],
+    [Home, Up, Right, Left, Down, Space, Delete, Insert],
+    [Unmapped; 8],
+];
+
+#[rustfmt::skip]
+const SUBOR: [[Key; 8]; 13] = [
+    [Num4, G, F, C, F2, E, Num5, V],
+    [Num2, D, S, End, F1, W, Num3, X],
+    [Insert, Backspace, PageDown, Right, F8, PageUp, Delete, Home],
+    [Num9, I, L, Comma, F5, O, Num0, Dot],
+    [RightBracket, Enter, Up, Left, F7, LeftBracket, Backslash, Down],
+    [Q, CapsLock, Z, Tab, Esc, A, Num1, Ctrl],
+    [Num7, Y, K, M, F4, U, Num8, J],
+    [Minus, Semicolon, Apostrophe, Slash, F6, P, Equal, Shift],
+    [T, H, N, Space, F3, R, Num6, B],
+    [Numpad6, NumpadEnter, Numpad4, Numpad8, Unmapped, Unmapped, Unmapped, Unmapped],
+    [Alt, Numpad4, Numpad7, F11, F12, Numpad1, Numpad2, Numpad8],
+    [NumpadMinus, NumpadPlus, NumpadMultiply, Numpad9, F10, Numpad5, NumpadDivide, NumLock],
+    [Grave, Numpad6, Pause, Space, F9, Numpad3, NumpadDot, Numpad0],
+];
+
+#[rustfmt::skip]
+const PEC_586: [[Key; 8]; 13] = [
+    [Esc, Space, LeftAlt, CapsLock, LeftCtrl, Grave, Tab, LeftShift],
+    [F6, F7, F5, F4, F8, F2, F1, F3],
+    [Equal, Numpad0, Dot, A, Enter, Num1, Q, Z],
+    [Unmapped, Numpad3, Numpad6, S, Numpad9, Num2, W, X],
+    [Slash, Numpad2, Numpad5, D, Numpad8, Num3, E, C],
+    [Pause, Numpad1, Numpad4, F, Numpad7, Num4, R, V],
+    [Backspace, Backslash, NumpadEnter, G, RightBracket, Num5, T, B],
+    [Num9, Dot, L, K, O, Num8, I, Comma],
+    [Num0, Slash, Semicolon, J, P, Num7, U, M],
+    [Minus, Minus, Apostrophe, H, LeftBracket, Num6, Y, N],
+    [F11, F12, F10, Unmapped, Minus, F9, Unmapped, Unmapped],
+    [Up, Right, Down, PageDown, Left, NumpadMultiply, NumpadMinus, NumpadPlus],
+    [Insert, Numpad1, PageUp, Home, Delete, End, NumpadDivide, NumLock],
+];
+
+#[rustfmt::skip]
+const BIT_79: [[Key; 8]; 10] = [
+    [Unmapped, Space, Unmapped, Up, Left, Unmapped, Unmapped, Unmapped],
+    [Comma, Dot, Unmapped, Unmapped, Unmapped, Slash, Unmapped, RightShift],
+    [M, N, X, Z, LeftShift, B, V, C],
+    [K, L, Unmapped, Unmapped, Unmapped, Semicolon, Apostrophe, Enter],
+    [J, H, S, A, LeftCtrl, G, F, D],
+    [U, Y, W, Q, Tab, T, R, E],
+    [I, O, Unmapped, Unmapped, Unmapped, P, LeftBracket, RightBracket],
+    [Num7, Num6, Num2, Num1, Grave, Num5, Num4, Num3],
+    [Num8, Num9, Unmapped, Unmapped, Unmapped, Num0, Minus, Equal],
+    [Backspace, Backslash, Unmapped, Unmapped, Unmapped, Down, Unmapped, Right],
+];
+
+#[rustfmt::skip]
+const GOLDEN: [[Key; 8]; 11] = [
+    [Unmapped; 8],
+    [Num2, W, S, X, Num3, E, D, C],
+    [Num4, R, F, V, Num5, T, G, B],
+    [Num6, Y, H, N, Num7, U, J, M],
+    [Num8, I, K, Comma, Num9, O, L, Dot],
+    [Num0, P, Semicolon, Slash, Minus, LeftBracket, Apostrophe, Backslash],
+    [Equal, RightBracket, Unmapped, Unmapped, Unmapped, Unmapped, Unmapped, Unmapped],
+    [Unmapped, Unmapped, Unmapped, Unmapped, Esc, Unmapped, Unmapped, Unmapped],
+    [Unmapped, Unmapped, Space, Unmapped, Unmapped, Unmapped, Unmapped, Unmapped],
+    [F1, F2, F3, F4, F5, F6, F7, F8],
+    [Unmapped, Unmapped, Unmapped, Unmapped, Unmapped, LeftShift, Unmapped, Unmapped],
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum KeyboardKind {
+    FamilyBasic = 0x23,
+    Pec586 = 0x24,
+    Bit79 = 0x25,
+    Subor = 0x26,
+    Golden = 0x35,
+}
+
+impl KeyboardKind {
+    pub(super) fn from_id(id: u8) -> Option<Self> {
+        match id {
+            0x23 => Some(Self::FamilyBasic),
+            0x24 => Some(Self::Pec586),
+            0x25 => Some(Self::Bit79),
+            0x26..=0x28 | 0x36 => Some(Self::Subor),
+            0x35 => Some(Self::Golden),
+            _ => None,
+        }
+    }
+
+    fn matrix(self) -> &'static [[Key; 8]] {
+        match self {
+            Self::FamilyBasic => &FAMILY_BASIC,
+            Self::Subor => &SUBOR,
+            Self::Pec586 => &PEC_586,
+            Self::Bit79 => &BIT_79,
+            Self::Golden => &GOLDEN,
+        }
+    }
+
+    fn parallel(self) -> bool {
+        matches!(self, Self::FamilyBasic | Self::Subor)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Keyboard {
+    pub(super) kind: KeyboardKind,
+    row: u8,
+    column: u8,
+    lines: u8,
+    pressed: [u8; 13],
+}
+
+impl Keyboard {
+    pub(super) fn new(kind: KeyboardKind) -> Self {
+        Self {
+            kind,
+            row: 0,
+            column: 0,
+            lines: 0,
+            pressed: [0; 13],
+        }
+    }
+
+    pub(super) fn update(&mut self, keys: KeyboardState) {
+        for (bits, row) in self.pressed.iter_mut().zip(self.kind.matrix()) {
+            *bits = row.iter().enumerate().fold(0, |bits, (i, &key)| {
+                bits | (u8::from(keys.contains(key)) << i)
+            });
+        }
+        match self.kind {
+            KeyboardKind::Subor => self.pressed[9] |= 0x10,
+            KeyboardKind::Pec586 | KeyboardKind::Golden => {
+                self.pressed[7] |= u8::from(keys.contains(RightShift)) << 7;
+                self.pressed[5] |= u8::from(keys.contains(RightCtrl)) << 7;
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn write(&mut self, value: u8) {
+        let falling = self.lines & !value;
+        if self.kind.parallel() {
+            if value & 4 != 0 || self.kind == KeyboardKind::FamilyBasic {
+                if value & 1 != 0 {
+                    self.row = 0;
+                } else if falling & 2 != 0 {
+                    self.advance_row();
+                }
+                self.column = (value & 2) >> 1;
+            }
+        } else {
+            if !self.lines & value & 2 != 0 {
+                self.row = 0;
+            }
+            if falling & 1 != 0 {
+                self.column = 0;
+            }
+            if falling & 4 != 0 {
+                self.advance_row();
+            }
+        }
+        // Subor's column latch only updates while the keyboard is selected.
+        self.lines = if self.kind == KeyboardKind::Subor {
+            (value & 5) | (self.column << 1)
+        } else {
+            value & 7
+        };
+    }
+
+    fn advance_row(&mut self) {
+        self.row = (self.row + 1) % self.kind.matrix().len() as u8;
+    }
+
+    pub(super) fn read(&mut self, port: usize) -> u8 {
+        let bits = self.pressed[self.row as usize];
+        if self.kind.parallel() {
+            if port == 1 && self.lines & 4 != 0 {
+                ((!bits >> (4 * self.column)) & 0x0f) << 1
+            } else {
+                0
+            }
+        } else if port == usize::from(self.kind != KeyboardKind::Bit79) {
+            let result = ((bits >> (7 - self.column)) & 1) << 1;
+            self.column = (self.column + 1) & 7;
+            result
+        } else {
+            0
+        }
+    }
+
+    pub(super) fn save(&self, w: &mut StateWriter) {
+        w.write_u8(self.kind as u8);
+        w.write_u8(self.row);
+        w.write_u8(self.column);
+        w.write_u8(self.lines);
+        w.write_bytes(&self.pressed);
+    }
+
+    pub(super) fn load(r: &mut StateReader<'_>) -> EmuResult<Self> {
+        let kind = KeyboardKind::from_id(r.read_u8()?)
+            .ok_or_else(|| EmuError::corrupt_state("Unknown keyboard."))?;
+        let mut keyboard = Self::new(kind);
+        keyboard.row = r.read_u8()?;
+        keyboard.column = r.read_u8()?;
+        keyboard.lines = r.read_u8()?;
+        r.read_into(&mut keyboard.pressed)?;
+        if usize::from(keyboard.row) >= kind.matrix().len()
+            || keyboard.column >= if kind.parallel() { 2 } else { 8 }
+            || keyboard.lines > 7
+        {
+            return Err(EmuError::corrupt_state("Invalid keyboard scan position."));
+        }
+        Ok(keyboard)
+    }
+}

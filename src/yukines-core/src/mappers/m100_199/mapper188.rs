@@ -1,8 +1,7 @@
 //! Mapper 188 — Karaoke Studio.
 //!
-//! The board has no
-//! WRAM (`$6000` reads return the ExtDev chip id 3), one write-only PRG latch, and
-//! a flat `setchr8(0)` CHR window.
+//! The board decodes the microphone and its buttons in the WRAM window, and
+//! has one write-only PRG latch and a flat 8 KiB CHR window.
 
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
@@ -38,8 +37,8 @@ impl Mapper for Mapper188 {
         false
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        3 // ExtDev
+    fn cpu_read_wram(&mut self, _cart: &CartData, _addr: u16, ctx: &CpuBusCtx) -> u8 {
+        (ctx.open_bus & 0xF8) | (u8::from(ctx.mic_active) << 2) | (!ctx.pad1 & 3)
     }
 
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {

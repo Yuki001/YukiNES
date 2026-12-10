@@ -112,13 +112,13 @@ fn oeka_tablet_reports_shift_and_strobe_states() {
 fn family_trainer_side_b_reverses_columns() {
     let mut side_a = FamilyTrainerMat::new(false);
     side_a.set_buttons(0b0000_0001);
-    side_a.write(1); // latch while strobing
-    assert_eq!(side_a.read_4017(), 0x00);
+    side_a.write(3); // scan the top row only
+    assert_eq!(side_a.read_4017(), 0x0E);
 
     let mut side_b = FamilyTrainerMat::new(true);
     side_b.set_buttons(0b0000_0001);
-    side_b.write(1);
-    assert_eq!(side_b.read_4017(), 0x10);
+    side_b.write(3);
+    assert_eq!(side_b.read_4017(), 0x1C);
 }
 
 #[test]

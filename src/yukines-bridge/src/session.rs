@@ -2,6 +2,7 @@ use crate::config::{BatteryMode, BootConfig, LiveConfig};
 use crate::input::FrameInput;
 use crate::media::{CartInfo, FdsStatus, MediaKind, NsfInfo};
 use yukines_core::error::{EmuError, EmuResult};
+use yukines_core::input::{ControllerMode, ExpansionDevice, TapeFormat, TapeImage, TapeStatus};
 use yukines_core::ppu::{Mirroring, Palette};
 use yukines_core::rom::Cheat;
 use yukines_core::{Emulator, FrameView, Machine};
@@ -74,6 +75,7 @@ impl HostSession {
         self.emu.config.game_genie_bios_path = cfg.bios.resolved_game_genie_path();
         self.emu.config.port1_device = cfg.port1_device.as_core_name().to_string();
         self.emu.config.port2_device = cfg.port2_device.as_core_name().to_string();
+        self.emu.config.expansion_device = cfg.expansion_device;
         self.emu.config.rewind_interval = cfg.rewind_interval;
         self.emu.config.rewind_capacity = cfg.rewind_capacity;
         self.emu.config.vt03_palette_style = self.live_cfg.vt03_palette_style;
@@ -156,6 +158,71 @@ impl HostSession {
         self.apply_live_state();
     }
 
+    /// Configured controller mode with the loaded cartridge's adapter applied.
+    pub fn controller_mode(&self) -> ControllerMode {
+        if self.emu.is_loaded() {
+            self.emu.bus().input.effective_controller_mode()
+        } else {
+            self.live_cfg.controller_mode
+        }
+    }
+
+    pub fn has_dual_pointers(&self) -> bool {
+        self.emu.is_loaded() && self.emu.bus().input.has_dual_pointers()
+    }
+
+    pub fn has_keyboard(&self) -> bool {
+        self.keyboard_device().is_some()
+    }
+
+    pub fn keyboard_device(&self) -> Option<ExpansionDevice> {
+        self.emu.machine.as_ref()?.bus.input.keyboard_device()
+    }
+
+    pub fn expansion_device(&self) -> Option<ExpansionDevice> {
+        self.emu.machine.as_ref()?.bus.input.expansion_device()
+    }
+
+    pub fn snes_ports(&self) -> [bool; 2] {
+        self.emu.machine.as_ref().map_or([false; 2], |core| core.bus.input.snes_ports())
+    }
+
+    pub fn has_mouse(&self) -> bool {
+        self.emu.machine.as_ref().is_some_and(|core| core.bus.input.has_mouse())
+    }
+
+    pub fn has_tape(&self) -> bool {
+        self.emu.has_tape()
+    }
+
+    pub fn tape_status(&self) -> TapeStatus {
+        self.emu.tape_status()
+    }
+
+    pub fn play_tape(&mut self, format: TapeFormat, bytes: &[u8]) -> EmuResult<()> {
+        self.emu.play_tape(TapeImage::decode(format, bytes)?)
+    }
+
+    pub fn record_tape(&mut self) -> EmuResult<()> {
+        self.emu.record_tape()
+    }
+
+    pub fn recorded_tape(&self, format: TapeFormat) -> Option<Vec<u8>> {
+        self.emu.recording_tape().map(|image| image.encode(format))
+    }
+
+    pub fn stop_tape(&mut self) {
+        self.emu.stop_tape();
+    }
+
+    pub fn has_barcode_reader(&self) -> bool {
+        self.emu.has_barcode_reader()
+    }
+
+    pub fn set_barcode(&mut self, code: &str) -> bool {
+        self.emu.set_barcode(code)
+    }
+
     pub fn load_file(&mut self, path: &str) -> EmuResult<()> {
         self.apply_boot_config();
         self.emu.load_rom(path)?;
@@ -195,34 +262,17 @@ impl HostSession {
         self.emu.set_buttons1(input.pad[0]);
         self.emu.set_buttons2(input.pad[1]);
         let bus = self.emu.bus_mut();
+        bus.input.set_snes_buttons(input.snes_extra);
         bus.input.controller3.set_buttons(input.pad[2]);
         bus.input.controller4.set_buttons(input.pad[3]);
         bus.input.mic_active = input.mic_active;
-        if let Some(zapper) = bus.input.zapper.as_mut() {
-            zapper.aim_x = input.pointer_x;
-            zapper.aim_y = input.pointer_y;
-            zapper.trigger = input.pointer_trigger;
-        }
-        for paddle in &mut bus.input.arkanoid {
-            if let Some(paddle) = paddle.as_mut() {
-                paddle.aim_x = input.pointer_x;
-                paddle.button = input.pointer_trigger;
-            }
-        }
-        if let Some(tablet) = bus.input.oeka_tablet.as_mut() {
-            tablet.aim_x = input.pointer_x;
-            tablet.aim_y = input.pointer_y;
-            tablet.click = input.pointer_trigger;
-        }
-        if let Some(trainer) = bus.input.family_trainer.as_mut() {
-            if input.family_trainer_bits != 0xFFFF {
-                trainer.set_buttons(input.family_trainer_bits);
-            }
-        }
-        if let Some(hyper) = bus.input.bandai_hyper_shot.as_mut() {
-            hyper.set_aim_x(input.pointer_x);
-            hyper.set_aim_y(input.pointer_y);
-            hyper.fire = input.pointer_trigger;
+        bus.input.set_keyboard(input.keyboard);
+        bus.input.set_mouse(input.mouse_dx, input.mouse_dy, input.mouse_left, input.mouse_right);
+        bus.input.set_pointer(0, input.pointer_x, input.pointer_y, input.pointer_trigger);
+        let p2 = input.pointer2;
+        bus.input.set_pointer(1, p2.x, p2.y, p2.trigger);
+        if input.family_trainer_bits != 0xFFFF {
+            bus.input.set_mat_buttons(input.family_trainer_bits);
         }
         Ok(())
     }
@@ -482,8 +532,15 @@ impl HostSession {
 
     pub fn save_battery_disk(&self) -> EmuResult<()> {
         self.require_loaded()?;
-        let _ = self.emu.bus().cart.save_battery();
-        Ok(())
+        self.emu.save_battery_disk()
+    }
+
+    pub fn has_peripheral_storage(&self) -> bool {
+        self.emu.has_peripheral_storage()
+    }
+
+    pub fn save_peripheral_storage_disk(&self) -> EmuResult<()> {
+        self.emu.save_peripheral_storage_disk()
     }
 
     pub fn has_save_ram(&self) -> bool {

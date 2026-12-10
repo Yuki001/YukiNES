@@ -179,6 +179,9 @@ unsafe extern "system" fn parent_subclass_proc(
             let _ = data.event_tx.send(UiEvent::DpiChanged { dpi });
         }
         WM_SYSCOMMAND => {
+            if (wparam & 0xFFF0) == SC_KEYMENU as usize && super::pump::keyboard_passthrough() {
+                return 0;
+            }
             // Allow explicit menu mnemonics (excluding bare Alt/F10 and Alt+Enter) per §3.2.
             if (wparam & 0xFFF0) == SC_KEYMENU as usize && lparam != 0 && lparam != 0x0D {
                 return DefWindowProcW(hwnd, msg, wparam, lparam);

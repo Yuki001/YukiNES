@@ -196,8 +196,9 @@ impl InputState {
             ids::ENABLE_JOYSTICK2,
             config.flag("EnableJoystick2", false),
         );
-        model.define_bool(ids::PAD3_ENABLED, config.int("ControllerMode", 0) == 2);
-        model.define_bool(ids::PAD4_ENABLED, config.int("ControllerMode", 0) == 2);
+        let four_players = config.live().controller_mode.has_four_players();
+        model.define_bool(ids::PAD3_ENABLED, four_players);
+        model.define_bool(ids::PAD4_ENABLED, four_players);
 
         Self {
             config: config.clone(),
@@ -571,6 +572,7 @@ impl InputState {
         );
         if self.model.bool_at(ids::PAD3_ENABLED, false)
             && self.model.bool_at(ids::PAD4_ENABLED, false)
+            && !config.live().controller_mode.has_four_players()
         {
             config.set("ControllerMode", 2);
         }

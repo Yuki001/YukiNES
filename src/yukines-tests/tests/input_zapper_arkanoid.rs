@@ -16,6 +16,9 @@ fn load_240pee() -> Emulator {
 #[test]
 fn zapper_trigger_and_light_reflected_in_4017() {
     let mut emu = load_240pee();
+    // Clear the database-selected Zapper before attaching the legacy test gun.
+    emu.config.port2_device = "NesController".into();
+    emu.reconnect_devices();
     // draw a bright target box at (100,100)
     for y in 95..=105 {
         for x in 95..=105 {
@@ -58,7 +61,8 @@ fn zapper_trigger_and_light_reflected_in_4017() {
 #[test]
 fn no_zapper_4017_reads_controller() {
     let mut emu = load_240pee();
-    emu.bus_mut().input.zapper = None;
+    emu.config.port2_device = "NesController".into();
+    emu.reconnect_devices();
     emu.set_buttons2(0x01); // A on pad 2
     emu.bus_mut().cpu_write(0x4016, 1, 0);
     for _ in 0..4 {

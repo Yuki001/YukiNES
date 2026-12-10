@@ -1,5 +1,5 @@
 use crate::{Vt03PaletteStyle, Vt369SoundMode};
-use yukines_core::input::ControllerMode;
+use yukines_core::input::{ControllerMode, ExpansionDevice};
 use yukines_core::EmulatorConfig;
 
 /// Controller hardware connected to one NES port.
@@ -9,6 +9,11 @@ pub enum PortDevice {
     StandardPad,
     Zapper,
     Arkanoid,
+    SuborMouse,
+    SuborMouse24,
+    SnesMouse,
+    SnesController,
+    NesController,
 }
 
 impl PortDevice {
@@ -17,6 +22,11 @@ impl PortDevice {
             PortDevice::StandardPad => "StandardPad",
             PortDevice::Zapper => "Zapper",
             PortDevice::Arkanoid => "Arkanoid",
+            PortDevice::SuborMouse => "SuborMouse",
+            PortDevice::SuborMouse24 => "SuborMouse24",
+            PortDevice::SnesMouse => "SnesMouse",
+            PortDevice::SnesController => "SnesController",
+            PortDevice::NesController => "NesController",
         }
     }
 }
@@ -80,6 +90,7 @@ pub struct BootConfig {
     pub bios: BiosConfig,
     pub port1_device: PortDevice,
     pub port2_device: PortDevice,
+    pub expansion_device: ExpansionDevice,
     pub rewind_interval: i32,
     pub rewind_capacity: usize,
 }
@@ -96,6 +107,7 @@ impl Default for BootConfig {
             bios: BiosConfig::default(),
             port1_device: PortDevice::StandardPad,
             port2_device: PortDevice::StandardPad,
+            expansion_device: core.expansion_device,
             rewind_interval: core.rewind_interval,
             rewind_capacity: core.rewind_capacity,
         }
