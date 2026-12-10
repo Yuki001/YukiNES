@@ -292,6 +292,46 @@ impl MenuBarHost {
             ModifyMenuW(self.hmenu, id as u32, flags, id as usize, w.as_ptr());
         }
     }
+
+    /// Rebuilds the entire menu bar in place (preserving the underlying `HMENU` and shared
+    /// `registered_ids`/`registry` handles used by `ParentSubclassGuard` and `MenuHandle`).
+    pub fn rebuild_all(
+        &mut self,
+        parent_hwnd: isize,
+        spec: &MenuSpec,
+        attached: bool,
+    ) -> Result<(), String> {
+        let mut ids = self
+            .registered_ids
+            .lock()
+            .map_err(|_| "menu id registry poisoned".to_string())?;
+        let mut registry = self
+            .registry
+            .lock()
+            .map_err(|_| "menu registry poisoned".to_string())?;
+        unsafe {
+            while GetMenuItemCount(self.hmenu) > 0 {
+                DeleteMenu(self.hmenu, 0, MF_BYPOSITION);
+            }
+        }
+        ids.clear();
+        self.submenus_by_id.clear();
+        registry.owner.clear();
+        registry.popup_ids.clear();
+        populate_menu(
+            self.hmenu,
+            &spec.items,
+            &mut ids,
+            &mut self.submenus_by_id,
+            &mut registry,
+        )?;
+        if attached && parent_hwnd != 0 {
+            unsafe {
+                DrawMenuBar(hwnd_from_isize(parent_hwnd));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Drop for MenuBarHost {

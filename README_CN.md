@@ -57,7 +57,7 @@ YukiNES 通过了 AccuracyCoin（141/141）、`nestest` 及全套 blargg CPU/PPU
 - **多外设与扩展设备**：控制器端口可配置为 **标准手柄**、**Zapper 光枪**（鼠标瞄准射击，自动适配画面旋转与翻转逆变换）、**Arkanoid 旋钮桨**（鼠标控制），支持 **Four Score** 四人联机、**Famicom 麦克风**，以及 NES 2.0 自动识别外设（Oeka Kids 画板、Bandai Hyper Shot、Family Trainer）。
 
 ### 原生界面、异步录制与实用工具
-- **原生 Win32 界面**：轻量原生顶栏菜单、puNES 式分段状态栏、支持 PerMonitorV2 高 DPI 自适应的 8 个原生业务窗口（6 页设置、按键配置、金手指、调色板编辑器、12 声道立体声设置、iNES / NES 2.0 文件头编辑器、非模态日志、NSF 曲目列表），以及按游戏独立保存的 Per-Game 配置覆盖。
+- **原生 Win32 界面与多语言支持**：轻量原生顶栏菜单、puNES 式分段状态栏、支持 PerMonitorV2 高 DPI 自适应的 8 个原生业务窗口（6 页设置、按键配置、金手指、调色板编辑器、12 声道立体声设置、iNES / NES 2.0 文件头编辑器、非模态日志、NSF 曲目列表），以及按游戏独立保存的 Per-Game 配置覆盖。界面文本从外置 `Locales/` JSON 资源包读取（内置 **English**、**简体中文**、**日本語**），支持在 `Options > Language` 或 `Settings > General` 中免重启实时切换。
 - **即时存档与回退**：提供 10 个快速存档槽位（另支持任意文件另存/读取）、按住即用的实时回退（Rewind）、快进（按住或切换，2×–16× 或无上限）、逐帧步进与电池 `.sav` 自动保存。
 - **补丁与金手指**：支持 `.ips` / `.ups` / `.bps` 补丁自动或手动应用；支持 **Game Genie**（含原版 Game Genie BIOS 启动透传）、**Pro Action Replay**、RAM 金手指与 `.cht` 金手指文件。
 - **离屏异步录制与截图**：支持 1× 原始与 2× 滤镜 PNG 截图、单/双声道连续 WAV 录音，以及 **脱离呈现的离屏异步 AVI 录像**（支持 1× 原始与 2× GPU 滤镜，内置 3.8 GiB RIFF 自动分卷，窗口最小化或切换全屏/皮肤模式期间录制不中断）。
@@ -130,6 +130,10 @@ YukiNES 不附带任何受版权保护的 BIOS 文件。如需使用以下扩展
 - **Game Genie**：原版 Game Genie BIOS `.nes`；启用后可先进入 Game Genie 输码界面再透传启动游戏。
 - **VT369**：可选 4 KiB `VT369-00.BIN` 固件（用于未内嵌 4 KiB 固件块的 VT369 镜像）。VT03 调色板风格、VT32 去偏蓝校正与 VT369 声音模式（LLE / 固件 HLE）亦可在 `F12 > General` 中配置。
 
+#### 界面语言
+
+YukiNES 首次启动默认使用 **English**，并将所选语言写入同目录 `config.json` 的 `Language` 字段，后续启动直接按配置加载。可通过顶部菜单 `Options > Language`（中文下为 `选项 > 语言`）或 `F12 > 常规 > 界面语言` 免重启实时切换。翻译以 UTF-8 JSON 形式保存在外置 `Locales/` 目录（`en.json`、`zh.json`、`ja.json`），放入自定义 `.json` 文件即可自动识别并切换。
+
 #### 桌面皮肤
 
 点击顶部菜单 `Skin` 即可切换内置皮肤（`famicom-girl` / `snow-girl`）或通过 `Custom...` 加载自定义皮肤。在皮肤模式下，点击显示器上的电源按钮或在皮肤区域右键可打开完整菜单，按 `Alt + Enter` 可临时切换全屏。
@@ -173,7 +177,7 @@ cargo build --release -p yukines-desktop --no-default-features --features gl --l
 Pop-Location
 ```
 
-按上述两条命令分别构建时，每个目标仅编入各自的图形后端（均静态链接 SDL3；注意 `--all-features` 或混合工作区构建会触发 Cargo feature 合并），构建脚本会自动将运行必需的外置 `Shaders/` 与 `Skins/` 目录同步至 `src/target/release/`。
+按上述两条命令分别构建时，每个目标仅编入各自的图形后端（均静态链接 SDL3；注意 `--all-features` 或混合工作区构建会触发 Cargo feature 合并），构建脚本会自动将运行必需的外置 `Shaders/`、`Skins/` 与 `Locales/` 目录同步至 `src/target/release/`。
 
 如需在仓库根目录分别组装 2 份干净的独立便携目录（先清理旧目录再拷贝，不依赖 `.NET` 或 `SDL3.dll`，可按后端单独分发）：
 
@@ -187,6 +191,7 @@ foreach ($variant in @(
     Copy-Item "src/target/release/$($variant.Exe)" $variant.Dir -Force
     Copy-Item "src/target/release/Shaders" $variant.Dir -Recurse -Force
     Copy-Item "src/target/release/Skins" $variant.Dir -Recurse -Force
+    Copy-Item "src/target/release/Locales" $variant.Dir -Recurse -Force
 }
 ```
 

@@ -1,0 +1,342 @@
+//! Localization (i18n) tests:
+//! - Resource completeness and placeholder parity across en / zh / ja JSON files
+//! - First-launch OS locale matching + persistence vs subsequent config-driven startup
+//! - External file loading from a custom `Locales/` directory
+//! - Menu / Settings / Dialog live switching
+//! - Win32 GDI layout validation across all 3 languages at 96 / 144 / 192 DPI
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+use yukines_desktop::config::{Config, ConfigStore};
+use yukines_desktop::i18n::{
+    self, discover_languages_in, load_catalog_file, resolve_language_code,
+    resolve_startup_language, LanguageInfo,
+};
+use yukines_desktop::native_ui::DialogValue;
+use yukines_desktop::ui::dialogs::SessionAction;
+use yukines_desktop::ui::layout_check::{validate_footer, validate_spec};
+use yukines_desktop::ui::menus::{self, ids as menu_ids, MenuItemSpec, MenuSnapshot};
+use yukines_desktop::ui::preview;
+use yukines_desktop::ui::settings::{self, SettingsState};
+
+static I18N_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn locales_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../yukines-desktop/Locales")
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "yukines-i18n-{tag}-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct LanguageGuard;
+
+impl Drop for LanguageGuard {
+    fn drop(&mut self) {
+        i18n::set_locales_dir(None);
+        let _ = i18n::set_language("en");
+    }
+}
+
+fn extract_placeholders(value: &str) -> BTreeSet<String> {
+    let mut set = BTreeSet::new();
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '{' {
+            let mut name = String::new();
+            while let Some(&next) = chars.peek() {
+                chars.next();
+                if next == '}' {
+                    if !name.is_empty() {
+                        set.insert(name);
+                    }
+                    break;
+                }
+                name.push(next);
+            }
+        }
+    }
+    set
+}
+
+#[test]
+fn locale_resource_files_have_identical_keys_and_placeholders() {
+    let dir = locales_dir();
+    let en = load_catalog_file(&dir.join("en.json")).expect("load en.json");
+    let zh = load_catalog_file(&dir.join("zh.json")).expect("load zh.json");
+    let ja = load_catalog_file(&dir.join("ja.json")).expect("load ja.json");
+
+    let en_keys: BTreeSet<&String> = en.keys().collect();
+    let zh_keys: BTreeSet<&String> = zh.keys().collect();
+    let ja_keys: BTreeSet<&String> = ja.keys().collect();
+
+    assert_eq!(en_keys, zh_keys, "zh.json key mismatch against en.json");
+    assert_eq!(en_keys, ja_keys, "ja.json key mismatch against en.json");
+
+    for (code, catalog) in [("en", &en), ("zh", &zh), ("ja", &ja)] {
+        assert!(
+            !catalog.is_empty(),
+            "{code}.json should contain translation entries"
+        );
+        for (key, value) in catalog {
+            assert!(
+                !value.trim().is_empty(),
+                "{code}.json key '{key}' must not be empty"
+            );
+            let expected = extract_placeholders(&en[key]);
+            let actual = extract_placeholders(value);
+            assert_eq!(
+                actual, expected,
+                "{code}.json key '{key}' placeholder mismatch: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+    assert_eq!(en["meta.name"], "English");
+    assert_eq!(zh["meta.name"], "简体中文");
+    assert_eq!(ja["meta.name"], "日本語");
+}
+
+#[test]
+fn first_startup_defaults_to_english_and_subsequent_startup_reads_config() {
+    let dir = locales_dir();
+    let available = discover_languages_in(Some(&dir));
+    let codes: Vec<&str> = available.iter().map(|lang| lang.code.as_str()).collect();
+    assert_eq!(codes, vec!["en", "zh", "ja"]);
+
+    assert_eq!(resolve_language_code("zh", &available), "zh");
+    assert_eq!(resolve_language_code("zh-CN", &available), "zh");
+    assert_eq!(resolve_language_code("ja-JP", &available), "ja");
+    assert_eq!(resolve_language_code("en-US", &available), "en");
+    assert_eq!(resolve_language_code("de-DE", &available), "en");
+
+    // Simulate first startup: no config.json yet -> defaults to English and persists it.
+    let temp = TempDir::new("startup");
+    let mut store = ConfigStore::open(temp.0.clone());
+    let (lang, first_run) = resolve_startup_language(&mut store.values, &available);
+    assert_eq!(lang, "en");
+    assert!(first_run);
+    assert_eq!(store.values.text("Language", ""), "en");
+    store.save().expect("save config on first startup");
+
+    // Subsequent startup reads configured English directly.
+    let mut second = ConfigStore::open(temp.0.clone());
+    let (lang2, first_run2) = resolve_startup_language(&mut second.values, &available);
+    assert_eq!(lang2, "en");
+    assert!(!first_run2);
+
+    // User switches to Chinese and restarts -> reads Chinese directly from config.
+    second.values.set("Language", "zh");
+    second.save().expect("save switched language zh");
+    let mut third = ConfigStore::open(temp.0.clone());
+    let (lang3, first_run3) = resolve_startup_language(&mut third.values, &available);
+    assert_eq!(lang3, "zh");
+    assert!(!first_run3);
+
+    // User switches to Japanese and restarts -> reads Japanese directly from config.
+    third.values.set("Language", "ja");
+    third.save().expect("save switched language ja");
+    let mut fourth = ConfigStore::open(temp.0.clone());
+    let (lang4, first_run4) = resolve_startup_language(&mut fourth.values, &available);
+    assert_eq!(lang4, "ja");
+    assert!(!first_run4);
+}
+
+#[test]
+fn reads_translations_from_external_locale_resource_file() {
+    let _lock = I18N_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = LanguageGuard;
+
+    let temp = TempDir::new("external-file");
+    let custom_en = r#"{
+        "meta.name": "Custom English",
+        "menu.file": "&CustomFile",
+        "settings.title": "Custom Settings Title"
+    }"#;
+    fs::write(temp.0.join("en.json"), custom_en).unwrap();
+    fs::write(
+        temp.0.join("zh.json"),
+        r#"{
+            "meta.name": "自定义中文",
+            "menu.file": "自定文件(&F)",
+            "settings.title": "自定义设置"
+        }"#,
+    )
+    .unwrap();
+
+    i18n::set_locales_dir(Some(temp.0.clone()));
+    let langs = i18n::available_languages();
+    assert_eq!(
+        langs
+            .iter()
+            .map(|l: &LanguageInfo| (l.code.as_str(), l.name.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("en", "Custom English"), ("zh", "自定义中文")]
+    );
+
+    i18n::set_language("en").unwrap();
+    assert_eq!(i18n::t("menu.file"), "&CustomFile");
+    assert_eq!(i18n::t("settings.title"), "Custom Settings Title");
+
+    i18n::set_language("zh").unwrap();
+    assert_eq!(i18n::t("menu.file"), "自定文件(&F)");
+    assert_eq!(i18n::t("settings.title"), "自定义设置");
+    // Missing key falls back cleanly to English external file.
+    assert_eq!(i18n::t("common.ok"), "common.ok");
+}
+
+#[test]
+fn menu_and_settings_switch_between_en_zh_ja() {
+    let _lock = I18N_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = LanguageGuard;
+    i18n::set_locales_dir(Some(locales_dir()));
+
+    let dir = TempDir::new("switch");
+
+    for (code, expected_file_menu, expected_settings_title, expected_tab0) in [
+        ("en", "&File", "Settings", "General"),
+        ("zh", "文件(&F)", "设置", "常规"),
+        ("ja", "ファイル(&F)", "設定", "全般"),
+    ] {
+        i18n::set_language(code).unwrap();
+        let snapshot = MenuSnapshot::default();
+        let spec = menus::build_menu(&snapshot, false);
+        let root_file = match &spec.items[0] {
+            MenuItemSpec::Submenu { text, .. } => text.clone(),
+            _ => panic!("first root must be File submenu"),
+        };
+        assert_eq!(root_file, expected_file_menu);
+
+        // Shortcut strings remain intact across all translations.
+        let items = menus::collect_items(&spec);
+        let shortcut = |id: u16| {
+            items
+                .iter()
+                .find(|(found, ..)| *found == id)
+                .map(|(_, text, ..)| text.clone())
+                .unwrap_or_default()
+        };
+        assert!(shortcut(menu_ids::SAVE_STATE).contains("F5"));
+        assert!(shortcut(menu_ids::LOAD_STATE).contains("F8"));
+        assert!(shortcut(menu_ids::SCREENSHOT).contains("F9"));
+        assert!(shortcut(menu_ids::FULLSCREEN).contains("Alt+Enter"));
+        assert!(shortcut(menu_ids::SETTINGS_GENERAL).contains("F12"));
+        assert!(items.iter().any(|(id, ..)| *id == menu_ids::LANGUAGE_ITEM));
+
+        let settings = SettingsState::new(&Config::default(), false, None, &dir.0);
+        let dlg = settings.spec();
+        assert_eq!(dlg.title, expected_settings_title);
+        assert_eq!(dlg.tabs[0].title, expected_tab0);
+    }
+
+    // Changing Language in Settings emits SessionAction::SetLanguage and writes config.
+    i18n::set_language("en").unwrap();
+    let mut settings = SettingsState::new(&Config::default(), false, None, &dir.0);
+    let ja_index = settings
+        .languages
+        .iter()
+        .position(|lang| lang.code == "ja")
+        .expect("ja language entry");
+    settings.apply_value(settings::ids::LANGUAGE, DialogValue::Index(ja_index));
+    let actions = settings.apply().expect("apply language change");
+    assert_eq!(settings.config.text("Language", ""), "ja");
+    assert!(actions
+        .iter()
+        .any(|action| matches!(action, SessionAction::SetLanguage(code) if code == "ja")));
+}
+
+#[cfg(windows)]
+#[test]
+fn all_dialogs_fit_without_clipping_in_en_zh_ja_across_dpis() {
+    let _lock = I18N_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = LanguageGuard;
+    i18n::set_locales_dir(Some(locales_dir()));
+
+    let dir = TempDir::new("dpi-layout");
+    for code in ["en", "zh", "ja"] {
+        i18n::set_language(code).unwrap();
+        let mut specs = preview::all_specs(&dir.0);
+        specs.push((
+            "ShaderParameters",
+            preview::shader_parameter_demo(16).spec(),
+        ));
+        for (name, spec) in &specs {
+            for dpi in [96u32, 144, 192] {
+                for tab in validate_spec(spec, dpi) {
+                    assert!(
+                        tab.ok(),
+                        "[{code}] {name} tab '{}' at {dpi} dpi failed layout check: {:?}",
+                        tab.tab,
+                        tab.problems
+                    );
+                }
+                let footer_problems = validate_footer(spec, dpi);
+                assert!(
+                    footer_problems.is_empty(),
+                    "[{code}] {name} footer at {dpi} dpi failed: {footer_problems:?}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn native_menu_bar_rebuilds_in_place_on_language_switch() {
+    use yukines_desktop::native_ui::win32::menu::MenuBarHost;
+
+    let _lock = I18N_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = LanguageGuard;
+    i18n::set_locales_dir(Some(locales_dir()));
+
+    i18n::set_language("en").unwrap();
+    let mut snapshot = MenuSnapshot::default();
+    let mut host = MenuBarHost::build(&menus::build_menu(&snapshot, false)).expect("build menu");
+    let handle = host.handle();
+    let raw_before = host.raw_hmenu();
+    assert_eq!(host.item_text(menu_ids::FILE_ROOT, 0).as_deref(), Some("&Open ROM...\tCtrl+O"));
+
+    // Switch to Chinese and rebuild in place: same HMENU handle, shared registry updated.
+    i18n::set_language("zh").unwrap();
+    snapshot.active_language = "zh".to_string();
+    host.rebuild_all(0, &menus::build_menu(&snapshot, false), false)
+        .expect("rebuild menu in zh");
+    assert_eq!(host.raw_hmenu(), raw_before);
+    assert_eq!(
+        host.item_text(menu_ids::FILE_ROOT, 0).as_deref(),
+        Some("打开 ROM(&O)...\tCtrl+O")
+    );
+    assert!(handle.owner_of_item(menu_ids::LANGUAGE_ITEM).is_some());
+
+    // Switch to Japanese and rebuild in place.
+    i18n::set_language("ja").unwrap();
+    snapshot.active_language = "ja".to_string();
+    host.rebuild_all(0, &menus::build_menu(&snapshot, false), false)
+        .expect("rebuild menu in ja");
+    assert_eq!(
+        host.item_text(menu_ids::FILE_ROOT, 0).as_deref(),
+        Some("ROMを開く(&O)...\tCtrl+O")
+    );
+    assert!(handle.owner_of_item(menu_ids::LANGUAGE_ITEM).is_some());
+}

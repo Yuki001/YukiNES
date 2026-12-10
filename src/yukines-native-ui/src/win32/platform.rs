@@ -101,9 +101,20 @@ pub fn choose_file(
     patterns: &str,
     save: bool,
 ) -> Result<Option<std::path::PathBuf>, String> {
+    choose_file_with_all_label(owner, title, label, patterns, "All files", save)
+}
+
+pub fn choose_file_with_all_label(
+    owner: isize,
+    title: &str,
+    label: &str,
+    patterns: &str,
+    all_files_label: &str,
+    save: bool,
+) -> Result<Option<std::path::PathBuf>, String> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::UI::Controls::Dialogs::*;
-    let filter: Vec<_> = format!("{label}\0{patterns}\0All files\0*.*\0\0")
+    let filter: Vec<_> = format!("{label}\0{patterns}\0{all_files_label}\0*.*\0\0")
         .encode_utf16()
         .collect();
     let title = super::to_wide_null(title);

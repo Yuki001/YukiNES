@@ -59,12 +59,34 @@ pub fn scale_dip(dip: i32, dpi: u32) -> i32 {
     ((dip as f64) * (dpi as f64 / 96.0)).round() as i32
 }
 
+/// Returns true for East Asian / CJK / fullwidth characters that occupy roughly
+/// twice the advance width of Latin glyphs in standard UI fonts.
+fn is_wide_ui_char(ch: char) -> bool {
+    let code = ch as u32;
+    matches!(
+        code,
+        0x1100..=0x115F
+            | 0x2E80..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x2FFFD
+            | 0x30000..=0x3FFFD
+    )
+}
+
 /// Conservative text width estimate in DIP for the message font (9pt UI).
 /// Used only to size preferred widths; the Win32 layer measures real extents.
 pub fn estimate_text_width_dip(text: &str) -> i32 {
-    let chars = text.chars().count() as i32;
+    let width: i32 = text
+        .chars()
+        .map(|ch| if is_wide_ui_char(ch) { 14 } else { 8 })
+        .sum();
     // Conservative: real GDI extents stay below this for the message font.
-    (chars * 8 + 8).max(24)
+    (width + 8).max(24)
 }
 
 #[derive(Debug, Clone)]

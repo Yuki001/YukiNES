@@ -3,7 +3,9 @@
 //! 1P/2P conflict detection and `Apply -> edit -> Cancel` rollback.
 
 use crate::config::{Config, GamepadIdentity};
+use crate::i18n::{t, tf};
 use crate::ui::dialogs::{footer, SessionAction};
+use crate::ui::settings::shortcut_action_label;
 use serde_json::{json, Map, Value};
 use yukines_native_ui::sdl_input::{
     GamepadState, DEFAULT_GAMEPAD_BINDING, UNBOUND_GAMEPAD_BUTTON,
@@ -120,6 +122,23 @@ pub struct InputState {
     pub media: String,
 }
 
+fn pad_label(index: usize) -> String {
+    let key = match index {
+        0 => "input.pad.a",
+        1 => "input.pad.b",
+        2 => "input.pad.select",
+        3 => "input.pad.start",
+        4 => "input.pad.up",
+        5 => "input.pad.down",
+        6 => "input.pad.left",
+        7 => "input.pad.right",
+        8 => "input.pad.turbo_a",
+        9 => "input.pad.turbo_b",
+        _ => return PAD_LABELS.get(index).copied().unwrap_or("").to_string(),
+    };
+    t(key)
+}
+
 impl InputState {
     pub fn new(config: &Config, media: impl Into<String>) -> Self {
         let pads = [
@@ -192,25 +211,25 @@ impl InputState {
 
     pub fn spec(&self) -> DialogSpec {
         DialogSpec {
-            title: format!("Input Settings - {}", self.media),
+            title: tf("input.title", &[("media", &self.media)]),
             // Default dialog size (610 x 590).
             width_dip: 610,
             height_dip: 620,
             tabs: vec![
                 DialogTabSpec {
-                    title: "Controller 1".to_string(),
+                    title: t("input.tab_controller1"),
                     layout: self.pad_page(0),
                 },
                 DialogTabSpec {
-                    title: "Controller 2".to_string(),
+                    title: t("input.tab_controller2"),
                     layout: self.pad_page(1),
                 },
                 DialogTabSpec {
-                    title: "Four Score".to_string(),
+                    title: t("input.tab_fourscore"),
                     layout: self.four_score_page(),
                 },
                 DialogTabSpec {
-                    title: "Shortcuts".to_string(),
+                    title: t("input.tab_shortcuts"),
                     layout: self.shortcuts_page(),
                 },
             ],
@@ -222,13 +241,13 @@ impl InputState {
         let mut option_rows = vec![
             DialogLayoutSpec::Control(DialogControlSpec::check(
                 ids::ENABLE_JOYSTICK1 + pad as u16,
-                "Enable SDL gamepad for this controller",
+                t("input.enable_gamepad"),
                 self.model
                     .bool_at(ids::ENABLE_JOYSTICK1 + pad as u16, false),
             )),
             DialogLayoutSpec::row_w(
                 KEY_LABEL_DIP,
-                DialogControlSpec::label(LABEL_BASE + 20 + pad as u16, "Dead zone"),
+                DialogControlSpec::label(LABEL_BASE + 20 + pad as u16, t("input.dead_zone")),
                 DialogControlSpec::spin(
                     ids::DEAD_ZONE,
                     self.model.int_at(ids::DEAD_ZONE, 35),
@@ -238,28 +257,29 @@ impl InputState {
             ),
             DialogLayoutSpec::Control(DialogControlSpec::label(
                 LABEL_BASE + 22 + pad as u16,
-                "Click a Gamepad cell, then press a button or move a stick. Delete clears it.",
+                t("input.gamepad_hint"),
             )),
             DialogLayoutSpec::hstack(
                 8,
                 vec![
                     DialogLayoutSpec::Control(DialogControlSpec::button(
                         ids::DEFAULTS,
-                        "Defaults",
+                        t("input.defaults"),
                         false,
                     )),
                     DialogLayoutSpec::Control(DialogControlSpec::button(
                         ids::UNSET_ALL,
-                        "Unset all",
+                        t("input.unset_all"),
                         false,
                     )),
                 ],
             ),
         ];
         option_rows.extend(self.binding_rows(pad));
+        let pad_num = (pad + 1).to_string();
         let column = DialogLayoutSpec::group(
             GROUP_BASE + pad as u16,
-            format!("Controller {} bindings", pad + 1),
+            tf("input.group_bindings", &[("pad", &pad_num)]),
             DialogLayoutSpec::vstack(6, option_rows),
         );
         DialogLayoutSpec::scrollable(GROUP_BASE + 10 + pad as u16, 430, column)
@@ -268,16 +288,17 @@ impl InputState {
     fn four_score_page(&self) -> DialogLayoutSpec {
         let mut rows = Vec::new();
         for pad in [2usize, 3] {
+            let pad_num = (pad + 1).to_string();
             let mut group_rows = vec![DialogLayoutSpec::Control(DialogControlSpec::check(
                 if pad == 2 { ids::PAD3_ENABLED } else { ids::PAD4_ENABLED },
-                format!("Controller {} is connected (Four Score)", pad + 1),
+                tf("input.fourscore_connected", &[("pad", &pad_num)]),
                 self.model
                     .bool_at(if pad == 2 { ids::PAD3_ENABLED } else { ids::PAD4_ENABLED }, false),
             ))];
             group_rows.extend(self.binding_rows(pad));
             rows.push(DialogLayoutSpec::group(
                 GROUP_BASE + 20 + pad as u16,
-                format!("Controller {} bindings", pad + 1),
+                tf("input.group_bindings", &[("pad", &pad_num)]),
                 DialogLayoutSpec::vstack(6, group_rows),
             ));
         }
@@ -297,19 +318,19 @@ impl InputState {
             )
         };
         let mut rows = vec![row(
-            DialogControlSpec::label(label_base + 10, "NES input")
+            DialogControlSpec::label(label_base + 10, t("input.col_nes_input"))
                 .fixed()
                 .with_width(KEY_LABEL_DIP),
-            DialogControlSpec::label(label_base + 11, "Keyboard")
+            DialogControlSpec::label(label_base + 11, t("input.col_keyboard"))
                 .fixed()
                 .with_width(120),
-            DialogControlSpec::label(label_base + 12, "Gamepad"),
+            DialogControlSpec::label(label_base + 12, t("input.col_gamepad")),
         )];
-        for (index, label) in PAD_LABELS.iter().enumerate() {
+        for index in 0..PAD_LABELS.len() {
             let keyboard = pad_base(pad) + index as u16;
             let gamepad = gamepad_binding_id(pad, index);
             rows.push(row(
-                DialogControlSpec::label(label_base + index as u16, *label)
+                DialogControlSpec::label(label_base + index as u16, pad_label(index))
                     .fixed()
                     .with_width(KEY_LABEL_DIP),
                 DialogControlSpec::key_capture(keyboard, self.model.text_at(keyboard)),
@@ -325,25 +346,28 @@ impl InputState {
     fn shortcuts_page(&self) -> DialogLayoutSpec {
         let mut rows = vec![DialogLayoutSpec::Control(DialogControlSpec::hint(
             LABEL_BASE + 300,
-            "Hold actions stay active while the key is held (Fast-forward / Rewind / Microphone).",
+            t("input.shortcuts_hint"),
         ))];
         for (index, (action, _)) in SHORTCUTS.iter().enumerate() {
             let id = ids::SHORTCUT_BASE + index as u16;
             let control = DialogControlSpec::key_capture(id, self.model.text_at(id));
             rows.push(DialogLayoutSpec::row_w(
-                KEY_LABEL_DIP + 45,
-                DialogControlSpec::label(LABEL_BASE + 320 + index as u16, *action),
+                KEY_LABEL_DIP + 95,
+                DialogControlSpec::label(
+                    LABEL_BASE + 320 + index as u16,
+                    shortcut_action_label(action),
+                ),
                 control,
             ));
         }
         rows.push(DialogLayoutSpec::Control(DialogControlSpec::check(
             ids::ALLOW_OPPOSITE,
-            "Permit Up + Down and Left + Right at the same time",
+            t("input.allow_opposite"),
             self.model.bool_at(ids::ALLOW_OPPOSITE, false),
         )));
         rows.push(DialogLayoutSpec::row_w(
-            KEY_LABEL_DIP + 45,
-            DialogControlSpec::label(LABEL_BASE + 340, "Turbo period"),
+            KEY_LABEL_DIP + 95,
+            DialogControlSpec::label(LABEL_BASE + 340, t("input.turbo_period")),
             DialogControlSpec::spin(
                 ids::TURBO_PERIOD,
                 self.model.int_at(ids::TURBO_PERIOD, 4),
@@ -368,18 +392,23 @@ impl InputState {
         let mut conflicts = Vec::new();
         for pad in 0..2 {
             let base = pad_base(pad);
-            for (index, label) in PAD_LABELS.iter().enumerate() {
+            let pad_num = (pad + 1).to_string();
+            for index in 0..PAD_LABELS.len() {
                 let key = self.model.text_at(base + index as u16).to_string();
                 if key.is_empty() {
                     continue;
                 }
-                let owner = format!("Controller {} {label}", pad + 1);
+                let button = pad_label(index);
+                let owner = tf("input.conflict_owner", &[("pad", &pad_num), ("button", &button)]);
                 match seen
                     .iter()
                     .find(|(candidate, _)| candidate.eq_ignore_ascii_case(&key))
                 {
                     Some((_, existing)) => {
-                        conflicts.push(format!("{key}: {existing} and {owner}"));
+                        conflicts.push(tf(
+                            "input.conflict_item",
+                            &[("key", &key), ("existing", existing), ("owner", &owner)],
+                        ));
                     }
                     None => seen.push((key, owner)),
                 }
@@ -391,9 +420,10 @@ impl InputState {
     pub fn conflict_summary(&self) -> String {
         let conflicts = self.conflicts();
         if conflicts.is_empty() {
-            "No 1P/2P key conflicts detected.".to_string()
+            t("input.conflicts_none")
         } else {
-            format!("Conflicts: {}", conflicts.join("; "))
+            let list = conflicts.join("; ");
+            tf("input.conflicts_found", &[("list", &list)])
         }
     }
 
@@ -547,7 +577,7 @@ impl InputState {
         self.config = config;
         self.model.mark_applied();
         Ok(vec![SessionAction::ApplyLive, SessionAction::Status(
-            "Input bindings applied".to_string(),
+            t("input.applied"),
         )])
     }
 

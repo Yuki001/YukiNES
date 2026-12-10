@@ -3,7 +3,9 @@
 //! provided by [`DialogModel`] plus the `ApplyLive` session action.
 
 use crate::config::Config;
+use crate::i18n::t;
 use crate::ui::dialogs::{single_page, SessionAction};
+use crate::ui::settings::audio_channel_label;
 use yukines_native_ui::{
     DialogControlSpec, DialogLayoutSpec, DialogModel, DialogSpec, DialogValue,
 };
@@ -119,7 +121,7 @@ impl StereoState {
                     DialogLayoutSpec::Control(
                         DialogControlSpec::check(
                             base,
-                            format!("{channel:02} {}", CHANNEL_NAMES[channel]),
+                            format!("{channel:02} {}", audio_channel_label(channel)),
                             self.model.bool_at(base, true),
                         )
                         .fixed()
@@ -148,12 +150,12 @@ impl StereoState {
         };
         let builtin = DialogLayoutSpec::group(
             GROUP_BUILTIN,
-            "Built-in (2A03)",
+            t("stereo.group_builtin"),
             DialogLayoutSpec::vstack(6, (0..5).map(channel_row).collect()),
         );
         let expansion = DialogLayoutSpec::group(
             GROUP_EXPANSION,
-            "Expansion",
+            t("stereo.group_expansion"),
             DialogLayoutSpec::vstack(6, (5..12).map(channel_row).collect()),
         );
         let top = DialogLayoutSpec::vstack(
@@ -161,27 +163,32 @@ impl StereoState {
             vec![
                 DialogLayoutSpec::Control(DialogControlSpec::check(
                     ids::ENABLE,
-                    "Stereo output (per-channel pan / delay)",
+                    t("stereo.enable"),
                     self.model.bool_at(ids::ENABLE, false),
                 )),
                 DialogLayoutSpec::row_w(
                     TOP_LABEL_DIP,
-                    DialogControlSpec::label(9100, "Stereo delay (ms)"),
+                    DialogControlSpec::label(9100, t("stereo.delay")),
                     DialogControlSpec::spin(ids::DELAY, self.model.int_at(ids::DELAY, 0), 0, 100),
                 ),
                 DialogLayoutSpec::row_w(
                     TOP_LABEL_DIP,
-                    DialogControlSpec::label(9101, "Preset"),
+                    DialogControlSpec::label(9101, t("stereo.preset")),
                     DialogControlSpec::combo(
                         ids::PRESET,
-                        PRESETS.iter().map(|s| s.to_string()).collect(),
+                        vec![
+                            t("stereo.preset.default"),
+                            t("stereo.preset.wide"),
+                            t("stereo.preset.mono"),
+                            t("stereo.preset.muted"),
+                        ],
                         self.model.index_at(ids::PRESET, 0),
                         170,
                     ),
                 ),
                 DialogLayoutSpec::row_w(
                     TOP_LABEL_DIP,
-                    DialogControlSpec::label(9102, "Master volume"),
+                    DialogControlSpec::label(9102, t("stereo.master")),
                     DialogControlSpec::spin(
                         ids::MASTER,
                         self.model.int_at(ids::MASTER, 100),
@@ -196,16 +203,13 @@ impl StereoState {
             vec![
                 DialogLayoutSpec::Control(DialogControlSpec::button(
                     ids::RESET,
-                    "Reset channels",
+                    t("stereo.reset"),
                     false,
                 )),
                 DialogLayoutSpec::Control(
-                    DialogControlSpec::hint(
-                        ids::HINT,
-                        "Volume 0-200%, pan -100..100.",
-                    )
-                    .fixed()
-                    .with_width(320),
+                    DialogControlSpec::hint(ids::HINT, t("stereo.hint"))
+                        .fixed()
+                        .with_width(320),
                 ),
             ],
         );
@@ -218,7 +222,7 @@ impl StereoState {
             ],
         );
         // Auto height: no empty lower half (WinForms `AutoSize`).
-        single_page("Stereo Setup", 860, 0, layout)
+        single_page(&t("stereo.title"), 860, 0, layout)
     }
 
     pub fn apply_value(&mut self, id: u16, value: DialogValue) -> Vec<SessionAction> {
@@ -287,7 +291,7 @@ impl StereoState {
         self.model.mark_applied();
         Ok(vec![
             SessionAction::ApplyLive,
-            SessionAction::Status("Stereo setup applied".to_string()),
+            SessionAction::Status(t("stereo.applied")),
         ])
     }
 

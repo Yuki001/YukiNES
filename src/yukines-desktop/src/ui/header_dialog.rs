@@ -7,6 +7,7 @@
 //! * Header fields are validated (`InesHeader::build` + `validate_image_len`)
 //!   before writing, and the media is reloaded afterwards.
 
+use crate::i18n::{t, tf};
 use crate::ui::dialogs::{page_with_footer, SessionAction};
 use std::path::{Path, PathBuf};
 use yukines_bridge::tools::InesHeader;
@@ -61,7 +62,7 @@ impl HeaderState {
         model.define_bool(ids::FOUR_SCREEN, header.flags6_low & 0x08 != 0);
         model.define_int(ids::BYTE8, i64::from(header.byte8_ines));
         let read_only_reason = if archived {
-            "This ROM was loaded from an archive. The header is read-only.".to_string()
+            t("header.read_only_archived")
         } else {
             String::new()
         };
@@ -76,25 +77,26 @@ impl HeaderState {
     }
 
     pub fn spec(&self) -> DialogSpec {
+        let path_s = self.path.display().to_string();
+        let bytes_s = self.bytes.len().to_string();
         let layout = DialogLayoutSpec::vstack(
             8,
             vec![
                 DialogLayoutSpec::Control(DialogControlSpec::label(
                     ids::INFO,
-                    format!("{} ({} bytes)", self.path.display(), self.bytes.len()),
+                    tf("header.info", &[("path", &path_s), ("bytes", &bytes_s)]),
                 )),
                 DialogLayoutSpec::Control(DialogControlSpec::hint(
                     ids::HINT,
                     if self.read_only {
                         self.read_only_reason.clone()
                     } else {
-                        "The first save creates <rom>.bak; an existing .bak is never overwritten."
-                            .to_string()
+                        t("header.hint_backup")
                     },
                 )),
                 DialogLayoutSpec::row_w(
                     HEADER_LABEL_DIP,
-                    DialogControlSpec::label(9100, "Header format"),
+                    DialogControlSpec::label(9100, t("header.format")),
                     DialogControlSpec::combo(
                         ids::FORMAT,
                         ["iNES", "NES 2.0"].iter().map(|s| s.to_string()).collect(),
@@ -104,7 +106,7 @@ impl HeaderState {
                 ),
                 DialogLayoutSpec::row_w(
                     HEADER_LABEL_DIP,
-                    DialogControlSpec::label(9101, "Mapper number"),
+                    DialogControlSpec::label(9101, t("header.mapper")),
                     DialogControlSpec::spin(
                         ids::MAPPER,
                         self.model.int_at(ids::MAPPER, 0),
@@ -114,7 +116,7 @@ impl HeaderState {
                 ),
                 DialogLayoutSpec::row_w(
                     HEADER_LABEL_DIP,
-                    DialogControlSpec::label(9102, "Submapper"),
+                    DialogControlSpec::label(9102, t("header.submapper")),
                     DialogControlSpec::spin(
                         ids::SUBMAPPER,
                         self.model.int_at(ids::SUBMAPPER, 0),
@@ -124,42 +126,47 @@ impl HeaderState {
                 ),
                 DialogLayoutSpec::row_w(
                     HEADER_LABEL_DIP,
-                    DialogControlSpec::label(9103, "PRG size byte"),
+                    DialogControlSpec::label(9103, t("header.prg")),
                     DialogControlSpec::spin(ids::PRG, self.model.int_at(ids::PRG, 1), 0, 255),
                 ),
                 DialogLayoutSpec::row_w(
                     HEADER_LABEL_DIP,
-                    DialogControlSpec::label(9104, "CHR size byte"),
+                    DialogControlSpec::label(9104, t("header.chr")),
                     DialogControlSpec::spin(ids::CHR, self.model.int_at(ids::CHR, 1), 0, 255),
                 ),
                 DialogLayoutSpec::row_w(
                     HEADER_LABEL_DIP,
-                    DialogControlSpec::label(9105, "Mirroring"),
+                    DialogControlSpec::label(9105, t("header.mirroring")),
                     DialogControlSpec::combo(
                         ids::MIRRORING,
-                        MIRROR_NAMES.iter().map(|s| s.to_string()).collect(),
+                        vec![
+                            t("header.mirror.horizontal"),
+                            t("header.mirror.vertical"),
+                            t("header.mirror.four_screen"),
+                            t("header.mirror.single_screen"),
+                        ],
                         self.model.index_at(ids::MIRRORING, 0),
                         150,
                     ),
                 ),
                 DialogLayoutSpec::Control(DialogControlSpec::check(
                     ids::BATTERY,
-                    "Battery-backed save RAM",
+                    t("header.battery"),
                     self.model.bool_at(ids::BATTERY, false),
                 )),
                 DialogLayoutSpec::Control(DialogControlSpec::check(
                     ids::TRAINER,
-                    "Contains a 512-byte trainer",
+                    t("header.trainer"),
                     self.model.bool_at(ids::TRAINER, false),
                 )),
                 DialogLayoutSpec::Control(DialogControlSpec::check(
                     ids::FOUR_SCREEN,
-                    "Four-screen VRAM",
+                    t("header.four_screen"),
                     self.model.bool_at(ids::FOUR_SCREEN, false),
                 )),
                 DialogLayoutSpec::row_w(
                     HEADER_LABEL_DIP,
-                    DialogControlSpec::label(9106, "iNES byte 8"),
+                    DialogControlSpec::label(9106, t("header.byte8")),
                     DialogControlSpec::spin(
                         ids::BYTE8,
                         self.model.int_at(ids::BYTE8, 0),
@@ -174,15 +181,15 @@ impl HeaderState {
             ],
         );
         page_with_footer(
-            "Header Editor",
+            &t("header.title"),
             620,
             0,
             layout,
             vec![
-                DialogControlSpec::button(ids::SAVE, "Save to ROM file", false),
+                DialogControlSpec::button(ids::SAVE, t("header.save"), false),
                 DialogControlSpec::button(
                     yukines_native_ui::dialog_ids::CANCEL,
-                    "Close",
+                    t("common.close"),
                     true,
                 ),
             ],
@@ -240,21 +247,28 @@ impl HeaderState {
             return Err(self.read_only_reason.clone());
         }
         if self.bytes.len() < 16 {
-            return Err("Media is shorter than a 16-byte iNES header.".to_string());
+            return Err(t("header.err_too_short"));
         }
         let header = self.header()?;
         let built = header.build().map_err(|error| error.to_string())?;
         let backup = self.backup_path();
         if !backup.exists() {
-            crate::config::atomic_write(&backup, &self.bytes)
-                .map_err(|error| format!("could not create {}: {error}", backup.display()))?;
+            crate::config::atomic_write(&backup, &self.bytes).map_err(|error| {
+                let path_s = backup.display().to_string();
+                let err_s = error.to_string();
+                tf("header.err_backup", &[("path", &path_s), ("error", &err_s)])
+            })?;
         }
         let mut updated = self.bytes.clone();
         updated[..16].copy_from_slice(&built);
-        crate::config::atomic_write(&self.path, &updated)
-            .map_err(|error| format!("could not write {}: {error}", self.path.display()))?;
+        crate::config::atomic_write(&self.path, &updated).map_err(|error| {
+            let path_s = self.path.display().to_string();
+            let err_s = error.to_string();
+            tf("header.err_write", &[("path", &path_s), ("error", &err_s)])
+        })?;
         self.bytes = updated;
-        self.status = format!("Header written to {}", self.path.display());
+        let path_s = self.path.display().to_string();
+        self.status = tf("header.status_written", &[("path", &path_s)]);
         Ok(vec![
             SessionAction::ReloadMedia,
             SessionAction::Status(self.status.clone()),

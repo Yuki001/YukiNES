@@ -700,6 +700,14 @@ impl PseudoModalDialog {
         self.spec.tabs.len()
     }
 
+    pub fn current_tab(&self) -> usize {
+        if self.tab_hwnd.is_null() {
+            return 0;
+        }
+        let sel = unsafe { SendMessageW(self.tab_hwnd, TCM_GETCURSEL, 0, 0) };
+        if sel < 0 { 0 } else { sel as usize }
+    }
+
     pub fn page_viewport(&self, idx: usize) -> Option<(i32, i32)> {
         let page = *self.page_hwnds.get(idx)?;
         let mut rect: RECT = unsafe { std::mem::zeroed() };

@@ -3,6 +3,7 @@
 //! The Log window never disables the owner and never pauses emulation; it only
 //! mirrors the desktop log buffer and offers Copy / Clear / Close.
 
+use crate::i18n::{t, tf};
 use crate::ui::dialogs::{page_with_footer, SessionAction};
 use yukines_native_ui::{
     DialogControlSpec, DialogLayoutSpec, DialogModel, DialogSpec, DialogValue,
@@ -75,16 +76,16 @@ impl LogState {
             )],
         );
         page_with_footer(
-            "Log",
+            &t("log.title"),
             760,
             0,
             layout,
             vec![
-                DialogControlSpec::button(log_ids::COPY, "Copy", false),
-                DialogControlSpec::button(log_ids::CLEAR, "Clear", false),
+                DialogControlSpec::button(log_ids::COPY, t("common.copy"), false),
+                DialogControlSpec::button(log_ids::CLEAR, t("common.clear"), false),
                 DialogControlSpec::button(
                     yukines_native_ui::dialog_ids::CANCEL,
-                    "Close",
+                    t("common.close"),
                     true,
                 ),
             ],
@@ -115,10 +116,13 @@ impl NsfState {
     pub fn new(title: impl Into<String>, total: i32, current: i32) -> Self {
         let total = total.max(1);
         let tracks = (1..=total)
-            .map(|number| NsfTrack {
-                number,
-                title: format!("Track {number}"),
-                duration: None,
+            .map(|number| {
+                let num = number.to_string();
+                NsfTrack {
+                    number,
+                    title: tf("nsf.track", &[("number", &num)]),
+                    duration: None,
+                }
             })
             .collect::<Vec<_>>();
         let mut state = Self {
@@ -150,11 +154,11 @@ impl NsfState {
     }
 
     pub fn status_text(&self) -> String {
-        format!(
-            "{} - track {} of {}",
-            self.title,
-            self.current.max(1),
-            self.tracks.len()
+        let current = self.current.max(1).to_string();
+        let total = self.tracks.len().to_string();
+        tf(
+            "nsf.status",
+            &[("title", &self.title), ("current", &current), ("total", &total)],
         )
     }
 
@@ -194,20 +198,20 @@ impl NsfState {
             ],
         );
         page_with_footer(
-            "NSF Track List",
+            &t("nsf.title"),
             560,
             0,
             layout,
             vec![
                 DialogControlSpec::button(
                     nsf_ids::SELECT,
-                    "Play selected track",
+                    t("nsf.play_selected"),
                     false,
                 ),
-                DialogControlSpec::button(nsf_ids::REFRESH, "Refresh", false),
+                DialogControlSpec::button(nsf_ids::REFRESH, t("common.refresh"), false),
                 DialogControlSpec::button(
                     yukines_native_ui::dialog_ids::CANCEL,
-                    "Close",
+                    t("common.close"),
                     true,
                 ),
             ],
@@ -231,8 +235,9 @@ impl NsfState {
         self.model
             .set_text(nsf_ids::STATUS, self.status_text());
         self.model.mark_applied();
+        let song_s = song.to_string();
         Ok(vec![
-            SessionAction::Status(format!("Switching to NSF track {song}")),
+            SessionAction::Status(tf("nsf.switching", &[("song", &song_s)])),
             SessionAction::SelectNsfSong(song),
         ])
     }

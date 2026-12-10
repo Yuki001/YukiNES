@@ -5,6 +5,7 @@ extern crate self as yukines_desktop;
 pub use yukines_native_ui as native_ui;
 
 pub mod config;
+pub mod i18n;
 pub mod video_frame;
 
 pub mod app_session;

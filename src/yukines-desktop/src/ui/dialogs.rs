@@ -1,6 +1,7 @@
 //! Shared plumbing for the native business dialogs.
 
 use crate::config::Config;
+use crate::i18n::t;
 use yukines_bridge::tools::{Cheat, Palette};
 use yukines_native_ui::{DialogControlSpec, DialogSpec, DialogTabSpec};
 
@@ -12,6 +13,7 @@ use yukines_native_ui::{DialogControlSpec, DialogSpec, DialogTabSpec};
 pub enum SessionAction {
     SetPalette(Palette),
     SetCheats(Vec<Cheat>),
+    SetLanguage(String),
     ApplyLive,
     ApplyVideo,
     ApplyAudio,
@@ -29,9 +31,9 @@ pub enum SessionAction {
 /// Standard `OK` / `Cancel` / `Apply` footer.
 pub fn footer() -> Vec<DialogControlSpec> {
     vec![
-        DialogControlSpec::button(yukines_native_ui::dialog_ids::OK, "OK", true),
-        DialogControlSpec::button(yukines_native_ui::dialog_ids::CANCEL, "Cancel", false),
-        DialogControlSpec::button(yukines_native_ui::dialog_ids::APPLY, "Apply", false),
+        DialogControlSpec::button(yukines_native_ui::dialog_ids::OK, t("common.ok"), true),
+        DialogControlSpec::button(yukines_native_ui::dialog_ids::CANCEL, t("common.cancel"), false),
+        DialogControlSpec::button(yukines_native_ui::dialog_ids::APPLY, t("common.apply"), false),
     ]
 }
 

@@ -237,6 +237,45 @@ unsafe fn paint_grid(hwnd: HWND, hdc: HDC) {
     }
 }
 
+#[derive(Clone, Debug)]
+struct KeyCaptureLabels {
+    press_key: String,
+    press_button: String,
+    default_label: String,
+}
+
+impl Default for KeyCaptureLabels {
+    fn default() -> Self {
+        Self {
+            press_key: "Press a key...".to_string(),
+            press_button: "Press a button...".to_string(),
+            default_label: "Default".to_string(),
+        }
+    }
+}
+
+static KEY_CAPTURE_LABELS: std::sync::OnceLock<std::sync::RwLock<KeyCaptureLabels>> =
+    std::sync::OnceLock::new();
+
+fn key_capture_labels() -> KeyCaptureLabels {
+    KEY_CAPTURE_LABELS
+        .get_or_init(|| std::sync::RwLock::new(KeyCaptureLabels::default()))
+        .read()
+        .map(|guard| guard.clone())
+        .unwrap_or_default()
+}
+
+/// Updates the localized prompt strings displayed inside `YukiNES_KeyCapture` controls.
+pub fn set_key_capture_labels(press_key: &str, press_button: &str, default_label: &str) {
+    let lock = KEY_CAPTURE_LABELS
+        .get_or_init(|| std::sync::RwLock::new(KeyCaptureLabels::default()));
+    if let Ok(mut guard) = lock.write() {
+        guard.press_key = press_key.to_string();
+        guard.press_button = press_button.to_string();
+        guard.default_label = default_label.to_string();
+    }
+}
+
 /// Draws the key-capture button face into `hdc`.
 unsafe fn paint_key_capture(hwnd: HWND, hdc: HDC) {
     let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const KeyCaptureState;
@@ -261,13 +300,18 @@ unsafe fn paint_key_capture(hwnd: HWND, hdc: HDC) {
     } else {
         SelectObject(hdc, (*state).font as *mut _)
     };
+    let labels = key_capture_labels();
+    let label_owned: String;
     let label = match state.as_ref() {
         Some(state) => match (&state.value, state.capturing) {
-            (DialogValue::Int(_), true) => "Press a button...",
-            (_, true) => "Press a key...",
-            (DialogValue::Int(DEFAULT_GAMEPAD_BINDING), false) => "Default",
+            (DialogValue::Int(_), true) => labels.press_button.as_str(),
+            (_, true) => labels.press_key.as_str(),
+            (DialogValue::Int(DEFAULT_GAMEPAD_BINDING), false) => labels.default_label.as_str(),
             (DialogValue::Int(button), false) => gamepad_button_name(*button),
-            (value, false) => value.as_text(),
+            (value, false) => {
+                label_owned = value.as_text().to_string();
+                label_owned.as_str()
+            }
         },
         None => "",
     };

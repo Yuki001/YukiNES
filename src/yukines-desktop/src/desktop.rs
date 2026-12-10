@@ -14,6 +14,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use yukines_desktop::config::{Config, ConfigStore, ShaderSource};
+use yukines_desktop::i18n::{self, t, tf};
 use yukines_desktop::osd::{self, OsdState};
 use yukines_desktop::skin::definition::LoadedSkin;
 use yukines_desktop::skin::manager;
@@ -32,7 +33,8 @@ use yukines_native_ui::sdl_input::{GamepadState, Gamepads};
 use yukines_native_ui::win32::dialog::{DialogOptions, PseudoModalDialog};
 use yukines_native_ui::win32::menu::{show_popup_menu, MenuBarHost};
 use yukines_native_ui::win32::platform::{
-    choose_file, client_to_screen, confirm, has_foreground, pointer_client, show_notice,
+    choose_file_with_all_label, client_to_screen, confirm, has_foreground, pointer_client,
+    show_notice,
 };
 use yukines_native_ui::win32::pump::pump_once;
 use yukines_native_ui::win32::status_bar::NormalHost;
@@ -364,7 +366,15 @@ pub fn run(start: Startup) -> Result<(), String> {
 fn create_desktop(
     sdl: &SdlApp, start: Startup, dir: PathBuf, bios_dir: PathBuf,
 ) -> Result<(Desktop, mpsc::Receiver<UiEvent>), String> {
-    let store = ConfigStore::open(dir.clone());
+    let mut store = ConfigStore::open(dir.clone());
+    i18n::set_locales_dir(Some(dir.join("Locales")));
+    let available_languages = i18n::available_languages();
+    let (startup_lang, first_run_lang) =
+        i18n::resolve_startup_language(&mut store.values, &available_languages);
+    let _ = i18n::set_language(&startup_lang);
+    if first_run_lang && store.issue().is_none() {
+        let _ = store.save();
+    }
     let window = SdlWindow::create(
         sdl,
         SdlWindowOptions {
@@ -416,6 +426,13 @@ fn create_desktop(
                     snapshot.shader_presets =
                         crate::video::shader_lib::discover_display_presets(&shader_dir_or_default());
                 }
+                Some(ids::LANGUAGE) => {
+                    snapshot.languages = i18n::available_languages()
+                        .into_iter()
+                        .map(|lang| (lang.code, lang.name))
+                        .collect();
+                    snapshot.active_language = i18n::current_code();
+                }
                 _ => {}
             }
             if menus::apply_snapshot(&snapshot, &callback_handle, hmenu).is_ok()
@@ -465,8 +482,9 @@ fn create_desktop(
         parent_subclass,
     };
     app.show_normal()?;
+    app.update_status();
     if let Some(issue) = app.store.issue() {
-        show_notice(hwnd, "YukiNES preferences", issue);
+        show_notice(hwnd, &t("dialog.notice.preferences_title"), issue);
     }
     let skin = app.store.values.text("SkinPath", "").to_owned();
     if !skin.is_empty() {
@@ -510,6 +528,11 @@ fn fill_config_snapshot(
     snapshot.shader = cfg.effective_shader(None).builtin_name().unwrap_or_default().to_owned();
     snapshot.recent_presets = cfg.recent_presets();
     snapshot.palette = cfg.text("PaletteName", "Default").to_string();
+    snapshot.languages = i18n::available_languages()
+        .into_iter()
+        .map(|lang| (lang.code, lang.name))
+        .collect();
+    snapshot.active_language = i18n::current_code();
 }
 
 fn shader_dir_or_default() -> PathBuf {
@@ -796,7 +819,7 @@ impl Desktop {
             .as_deref()
             .and_then(|path| path.file_name())
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "no media".to_string());
+            .unwrap_or_else(|| t("common.no_media"));
         let state = InputState::new(&self.store.values, media);
         let id = self.open_window(BusinessWindow::Input(state), parent, false)?;
         if let Some(native) = self
@@ -861,13 +884,13 @@ impl Desktop {
     fn open_header(&mut self) -> Result<(), String> {
         let media = self.media();
         let Some(path) = media.path else {
-            return Err("Open a ROM before editing its header.".into());
+            return Err(t("header.err_no_rom"));
         };
         let bytes = self
             .worker
             .call(|engine| Ok(engine.app.raw_bytes().to_vec()))?;
         if bytes.len() < 16 {
-            return Err("This media has no iNES header.".into());
+            return Err(t("header.err_no_ines"));
         }
         let state = HeaderState::open(&path, bytes, media.archived)?;
         let read_only = state.read_only;
@@ -887,7 +910,7 @@ impl Desktop {
         let info = self
             .worker
             .call(|engine| Ok(engine.app.host.nsf_info()))?
-            .ok_or("Open an NSF or NSFe file first.")?;
+            .ok_or_else(|| t("status.err_open_nsf"))?;
         if let Some(existing) = self.window_of_kind("NsfTrackList") {
             if let Some(native) = self
                 .window_index(existing)
@@ -1012,8 +1035,8 @@ impl Desktop {
             if matches!(self.dialogs[index].window, BusinessWindow::ShaderParameters(_)) {
                 if control == yukines_desktop::ui::shader_parameters::SAVE_PRESET {
                     if let Some(path) = self.pick(
-                        "Save Shader Preset",
-                        "RetroArch preset",
+                        &t("dialog.file.save_preset_title"),
+                        &t("dialog.file.slang_label"),
                         "*.slangp",
                         true,
                     )? {
@@ -1025,7 +1048,7 @@ impl Desktop {
                                 .file_name()
                                 .map(|name| name.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| saved.to_string_lossy().into_owned());
-                            let message = format!("Saved shader preset: {label}");
+                            let message = tf("shader_params.saved", &[("label", &label)]);
                             self.status = message.clone();
                             self.log(message);
                         }
@@ -1067,7 +1090,7 @@ impl Desktop {
             ("Settings", settings::ids::RECENT_CLEAR) => {
                 self.store.values.set("RecentRoms", Vec::<String>::new());
                 self.save_preferences();
-                self.log("Cleared the recent ROM list");
+                self.log(t("status.recent_cleared"));
             }
             ("Settings", settings::ids::CONFIG_FOLDER)
             | ("Settings", settings::ids::OPEN_FOLDER) => {
@@ -1149,8 +1172,8 @@ impl Desktop {
             | ("Settings", settings::ids::STUDY_BROWSE)
             | ("Settings", settings::ids::GG_BROWSE) => {
                 if let Some(path) = self.pick(
-                    "Select BIOS image",
-                    "NES image",
+                    &t("dialog.file.bios_title"),
+                    &t("dialog.file.bios_label"),
                     "*.rom;*.nes;*.bin",
                     false,
                 )? {
@@ -1167,9 +1190,12 @@ impl Desktop {
                 }
             }
             ("Settings", settings::ids::VT369_BROWSE) => {
-                if let Some(path) =
-                    self.pick("Select VT369-00.BIN", "VT369 BIOS", "*.bin", false)?
-                {
+                if let Some(path) = self.pick(
+                    &t("dialog.file.vt369_title"),
+                    &t("dialog.file.vt369_label"),
+                    "*.bin",
+                    false,
+                )? {
                     self.set_dialog_value(
                         dialog_id,
                         settings::ids::VT369_BIOS,
@@ -1189,12 +1215,27 @@ impl Desktop {
                     None
                 } else {
                     let (title, label, pattern) = if slang {
-                        ("Load RetroArch Preset", "RetroArch preset", "*.slangp")
+                        (
+                            t("dialog.file.load_slang_title"),
+                            t("dialog.file.slang_label"),
+                            "*.slangp",
+                        )
                     } else {
-                        ("Select Custom WGSL", "WGSL shader", "*.wgsl")
+                        (
+                            t("dialog.file.wgsl_title"),
+                            t("dialog.file.wgsl_label"),
+                            "*.wgsl",
+                        )
                     };
                     let owner = self.native_hwnd(dialog_id).unwrap_or_else(|| self.owner());
-                    choose_file(owner, title, label, pattern, false)?
+                    choose_file_with_all_label(
+                        owner,
+                        &title,
+                        &label,
+                        pattern,
+                        &t("common.all_files"),
+                        false,
+                    )?
                 };
                 if path.is_some() || clear {
                     if let Some(BusinessWindow::Settings(state)) =
@@ -1206,9 +1247,12 @@ impl Desktop {
                 }
             }
             ("Settings", settings::ids::PALETTE_BROWSE) => {
-                if let Some(path) =
-                    self.pick("Palette file", "NES palette", "*.pal", false)?
-                {
+                if let Some(path) = self.pick(
+                    &t("dialog.file.palette_title"),
+                    &t("dialog.file.palette_label"),
+                    "*.pal",
+                    false,
+                )? {
                     self.set_dialog_value(
                         dialog_id,
                         settings::ids::PALETTE_FILE,
@@ -1224,7 +1268,7 @@ impl Desktop {
                 };
                 match index {
                     Some(index) => self.open_cheat_edit(dialog_id, Some(index))?,
-                    None => self.log("Select a cheat before editing it"),
+                    None => self.log(t("cheats.status_select_before_edit")),
                 }
             }
             ("NsfTrackList", nsf_ids::TRACKS) => {
@@ -1266,7 +1310,12 @@ impl Desktop {
                 self.sync_cheats(dialog_id)?;
             }
             ("Cheats", cheat_ids::IMPORT) => {
-                if let Some(path) = self.pick("Import cheats", "Cheat files", "*.cht", false)? {
+                if let Some(path) = self.pick(
+                    &t("dialog.file.cheats_import_title"),
+                    &t("dialog.file.cheats_label"),
+                    "*.cht",
+                    false,
+                )? {
                     if let Some(BusinessWindow::Cheats(state)) =
                         self.window_mut(dialog_id).map(|window| &mut window.window)
                     {
@@ -1276,7 +1325,12 @@ impl Desktop {
                 }
             }
             ("Cheats", cheat_ids::EXPORT) => {
-                if let Some(path) = self.pick("Export cheats", "Cheat files", "*.cht", true)? {
+                if let Some(path) = self.pick(
+                    &t("dialog.file.cheats_export_title"),
+                    &t("dialog.file.cheats_label"),
+                    "*.cht",
+                    true,
+                )? {
                     if let Some(BusinessWindow::Cheats(state)) =
                         self.window_mut(dialog_id).map(|window| &mut window.window)
                     {
@@ -1316,8 +1370,12 @@ impl Desktop {
                 self.run_actions(actions)?;
             }
             ("PaletteEditor", palette_ids::IMPORT) => {
-                if let Some(path) = self.pick("Import palette", "NES palette", "*.pal", false)?
-                {
+                if let Some(path) = self.pick(
+                    &t("dialog.file.palette_import_title"),
+                    &t("dialog.file.palette_label"),
+                    "*.pal",
+                    false,
+                )? {
                     let actions = match self.window_mut(dialog_id).map(|window| &mut window.window) {
                         Some(BusinessWindow::Palette(state)) => state.import(&path)?,
                         _ => Vec::new(),
@@ -1327,7 +1385,12 @@ impl Desktop {
                 }
             }
             ("PaletteEditor", palette_ids::EXPORT) => {
-                if let Some(path) = self.pick("Export palette", "NES palette", "*.pal", true)? {
+                if let Some(path) = self.pick(
+                    &t("dialog.file.palette_export_title"),
+                    &t("dialog.file.palette_label"),
+                    "*.pal",
+                    true,
+                )? {
                     if let Some(BusinessWindow::Palette(state)) =
                         self.window_mut(dialog_id).map(|window| &mut window.window)
                     {
@@ -1551,6 +1614,7 @@ impl Desktop {
                         Ok(())
                     })?;
                 }
+                SessionAction::SetLanguage(code) => self.switch_language(&code)?,
                 SessionAction::ApplyLive => self.apply_live()?,
                 SessionAction::ApplyVideo => self.apply_video(),
                 SessionAction::ApplyAudio => {
@@ -1673,20 +1737,58 @@ impl Desktop {
                     self.save_preferences();
                 }
                 self.menu_dirty = true;
-                self.log(format!("RetroArch preset active: {}", path.display()));
+                let display = path.display().to_string();
+                self.log(tf("status.preset_active", &[("path", &display)]));
             }
             Some(SlangNotice::Failed(error)) => {
                 self.menu_dirty = true;
-                self.log(format!("RetroArch preset failed: {error}"));
+                self.log(tf("status.preset_failed", &[("error", &error)]));
             }
             None => {}
         }
     }
 
+    fn switch_language(&mut self, code: &str) -> Result<(), String> {
+        let resolved = i18n::set_language(code)?;
+        self.store.values.set("Language", &resolved);
+        self.save_preferences();
+        let snapshot = self.build_snapshot(false);
+        if let Ok(mut guard) = self.snapshot.lock() {
+            *guard = snapshot.clone();
+        }
+        self.menu.rebuild_all(
+            self.hwnd,
+            &menus::build_menu(&snapshot, false),
+            !self.fullscreen && self.skin.is_none(),
+        )?;
+        self.menu_dirty = false;
+        self.last_snapshot_refresh = Instant::now();
+        // Refresh open modeless Log window and open Settings window (when triggered via Apply).
+        if let Some(log_id) = self.log_window {
+            let _ = self.close_dialog(log_id, false);
+            let _ = self.open_log();
+        }
+        if let Some(settings_id) = self.window_of_kind("Settings") {
+            let active_tab = self
+                .window_index(settings_id)
+                .and_then(|idx| self.dialogs[idx].native.as_ref())
+                .map_or(0, PseudoModalDialog::current_tab);
+            let _ = self.close_dialog(settings_id, false);
+            let _ = self.open_settings(active_tab);
+        }
+        self.update_status();
+        Ok(())
+    }
+
     fn command(&mut self, id: u16) -> Result<(), String> {
         match id {
             ids::OPEN => {
-                if let Some(path) = self.pick("Open media", "NES media", MEDIA_FILTER, false)? {
+                if let Some(path) = self.pick(
+                    &t("dialog.file.open_media_title"),
+                    &t("dialog.file.open_media_label"),
+                    MEDIA_FILTER,
+                    false,
+                )? {
                     self.open(path, false)?;
                 }
             }
@@ -1696,13 +1798,16 @@ impl Desktop {
                 if let Some(path) = recent.get(index).map(PathBuf::from) {
                     if path.try_exists().map_err(|e| e.to_string())? {
                         self.open(path, false)?;
-                    } else if self.ask(
-                        "Recent ROM missing",
-                        &format!("{} is missing. Remove it from Recent ROMs?", path.display()),
-                    ) {
-                        recent.remove(index);
-                        self.store.values.set("RecentRoms", recent);
-                        self.save_preferences();
+                    } else {
+                        let display = path.display().to_string();
+                        if self.ask(
+                            &t("dialog.confirm.recent_missing_title"),
+                            &tf("dialog.confirm.recent_missing_msg", &[("path", &display)]),
+                        ) {
+                            recent.remove(index);
+                            self.store.values.set("RecentRoms", recent);
+                            self.save_preferences();
+                        }
                     }
                 }
             }
@@ -1711,9 +1816,12 @@ impl Desktop {
                 self.save_preferences();
             }
             ids::APPLY_PATCH => {
-                if let Some(path) =
-                    self.pick("Apply Patch", "ROM patches", "*.ips;*.ups;*.bps", false)?
-                {
+                if let Some(path) = self.pick(
+                    &t("dialog.file.apply_patch_title"),
+                    &t("dialog.file.apply_patch_label"),
+                    "*.ips;*.ups;*.bps",
+                    false,
+                )? {
                     self.stop_recordings()?;
                     self.worker.call(move |engine| {
                         engine.app.patch(&path)?;
@@ -1756,17 +1864,21 @@ impl Desktop {
                 self.apply_video();
                 self.overlay_key = None;
             }
-            ids::FDS_EJECT => self.worker.call(|engine| {
-                if engine.app.host.fds_status().is_none() {
-                    return Err("Open an FDS disk first.".into());
-                }
-                engine.app.host.fds_eject_disk().map_err(|e| e.to_string())
-            })?,
-            ids::FDS_SIDE..=ids::FDS_SIDE_END => {
-                let side = i32::from(id - ids::FDS_SIDE);
+            ids::FDS_EJECT => {
+                let err_msg = t("status.err_open_fds");
                 self.worker.call(move |engine| {
                     if engine.app.host.fds_status().is_none() {
-                        return Err("Open an FDS disk first.".into());
+                        return Err(err_msg);
+                    }
+                    engine.app.host.fds_eject_disk().map_err(|e| e.to_string())
+                })?;
+            }
+            ids::FDS_SIDE..=ids::FDS_SIDE_END => {
+                let side = i32::from(id - ids::FDS_SIDE);
+                let err_msg = t("status.err_open_fds");
+                self.worker.call(move |engine| {
+                    if engine.app.host.fds_status().is_none() {
+                        return Err(err_msg);
                     }
                     engine
                         .app
@@ -1776,9 +1888,12 @@ impl Desktop {
                 })?;
             }
             ids::TAPE_INSERT => {
-                if let Some(path) =
-                    self.pick("Insert Study Box Tape", "Study Box tape", "*.studybox", false)?
-                {
+                if let Some(path) = self.pick(
+                    &t("dialog.file.studybox_title"),
+                    &t("dialog.file.studybox_label"),
+                    "*.studybox",
+                    false,
+                )? {
                     if self.media().study_box {
                         self.insert_tape(path)?;
                     } else {
@@ -1803,12 +1918,12 @@ impl Desktop {
             ids::SAVE_STATE_AS | ids::LOAD_STATE_FROM => {
                 let save = id == ids::SAVE_STATE_AS;
                 if let Some(path) = self.pick(
-                    if save {
-                        "Save State As"
+                    &if save {
+                        t("dialog.file.save_state_title")
                     } else {
-                        "Load State From"
+                        t("dialog.file.load_state_title")
                     },
-                    "Save states",
+                    &t("dialog.file.state_label"),
                     "*.state",
                     save,
                 )? {
@@ -1831,14 +1946,22 @@ impl Desktop {
                 self.save_preferences();
             }
             ids::SCREENSHOT => {
-                if let Some(path) = self.pick("Save Screenshot", "PNG image", "*.png", true)? {
+                if let Some(path) = self.pick(
+                    &t("dialog.file.screenshot_title"),
+                    &t("dialog.file.screenshot_label"),
+                    "*.png",
+                    true,
+                )? {
                     self.save_screenshot(&path, false)?;
                 }
             }
             ids::SCREENSHOT_1X => {
-                if let Some(path) =
-                    self.pick("Save Unaltered Screenshot", "PNG image", "*.png", true)?
-                {
+                if let Some(path) = self.pick(
+                    &t("dialog.file.screenshot_1x_title"),
+                    &t("dialog.file.screenshot_label"),
+                    "*.png",
+                    true,
+                )? {
                     self.save_screenshot(&path, true)?;
                 }
             }
@@ -1847,9 +1970,14 @@ impl Desktop {
                     self.stop_avi()?;
                 } else {
                     if self.media().path.is_none() {
-                        return Err("Open media before recording AVI.".into());
+                        return Err(t("status.err_open_media_avi"));
                     }
-                    if let Some(path) = self.pick("Record AVI", "AVI video", "*.avi", true)? {
+                    if let Some(path) = self.pick(
+                        &t("dialog.file.record_avi_title"),
+                        &t("dialog.file.record_avi_label"),
+                        "*.avi",
+                        true,
+                    )? {
                         self.start_avi(path)?;
                     }
                 }
@@ -1861,9 +1989,14 @@ impl Desktop {
                     self.apply_live()?;
                 } else {
                     if self.media().path.is_none() {
-                        return Err("Open media before recording WAV.".into());
+                        return Err(t("status.err_open_media_wav"));
                     }
-                    if let Some(path) = self.pick("Record WAV", "WAV audio", "*.wav", true)? {
+                    if let Some(path) = self.pick(
+                        &t("dialog.file.record_wav_title"),
+                        &t("dialog.file.record_wav_label"),
+                        "*.wav",
+                        true,
+                    )? {
                         self.worker.call(move |engine| engine.start_wav(&path))?;
                         self.wav = true;
                     }
@@ -1882,7 +2015,7 @@ impl Desktop {
                     .and_then(|s| s.to_str())
                     .map(str::to_owned)
                 else {
-                    return Err("Open a ROM first.".into());
+                    return Err(t("status.err_open_rom"));
                 };
                 let mut map = self.store.values.value("PerGameSettings").clone();
                 if let Some(object) = map.as_object_mut() {
@@ -1891,7 +2024,7 @@ impl Desktop {
                 self.store.values.set("PerGameSettings", map);
                 self.save_preferences();
                 self.apply_video();
-                self.log(format!("Cleared per-game settings for {stem}"));
+                self.log(tf("status.per_game_cleared", &[("stem", &stem)]));
             }
             ids::SCALE_ITEM..=ids::SCALE_ITEM_END => {
                 let scale = i32::from(id - ids::SCALE_ITEM) + 1;
@@ -1914,7 +2047,7 @@ impl Desktop {
             }
             ids::ASPECT_ITEM..=ids::ASPECT_ITEM_END => {
                 if self.aspect_locked() {
-                    self.log("Aspect ratio is fixed by the active skin.");
+                    self.log(t("status.aspect_locked"));
                     return Ok(());
                 }
                 self.store
@@ -1932,7 +2065,12 @@ impl Desktop {
                 self.save_preferences();
             }
             ids::PALETTE_FROM_FILE => {
-                if let Some(path) = self.pick("Palette file", "NES palette", "*.pal", false)? {
+                if let Some(path) = self.pick(
+                    &t("dialog.file.palette_title"),
+                    &t("dialog.file.palette_label"),
+                    "*.pal",
+                    false,
+                )? {
                     self.store.values.set("PaletteName", "From File");
                     self.store.values.set("PaletteFile", path);
                     self.apply_live()?;
@@ -1941,7 +2079,12 @@ impl Desktop {
             }
             ids::PALETTE_EDITOR => self.open_palette(None)?,
             ids::LOAD_SLANG => {
-                if let Some(path) = self.pick("Load RetroArch Preset", "RetroArch preset", "*.slangp", false)? {
+                if let Some(path) = self.pick(
+                    &t("dialog.file.load_slang_title"),
+                    &t("dialog.file.slang_label"),
+                    "*.slangp",
+                    false,
+                )? {
                     self.select_shader(ShaderSource::RetroArch(manager::config_path(&self.dir, &path)));
                 }
             }
@@ -1980,6 +2123,13 @@ impl Desktop {
                 self.apply_video();
                 self.save_preferences();
             }
+            ids::LANGUAGE_ITEM..=ids::LANGUAGE_ITEM_END => {
+                let index = usize::from(id - ids::LANGUAGE_ITEM);
+                let languages = i18n::available_languages();
+                if let Some(lang) = languages.get(index) {
+                    self.switch_language(&lang.code)?;
+                }
+            }
             ids::SETTINGS_GENERAL => self.open_settings(settings::TAB_GENERAL)?,
             ids::SETTINGS_VIDEO => self.open_settings(settings::TAB_VIDEO)?,
             ids::SETTINGS_AUDIO => self.open_settings(settings::TAB_AUDIO)?,
@@ -2000,7 +2150,12 @@ impl Desktop {
                 }
             }
             ids::SKIN_CUSTOM => {
-                if let Some(path) = self.pick("Open Skin", "Skin definition", "*.json", false)? {
+                if let Some(path) = self.pick(
+                    &t("dialog.file.open_skin_title"),
+                    &t("dialog.file.open_skin_label"),
+                    "*.json",
+                    false,
+                )? {
                     self.show_skin(&path)?;
                 }
             }
@@ -2109,7 +2264,14 @@ impl Desktop {
     ) -> Result<Option<PathBuf>, String> {
         self.clear_input();
         self.worker.pause.set_bits(pause_bits::MODAL);
-        let path = choose_file(self.owner(), title, label, patterns, save);
+        let path = choose_file_with_all_label(
+            self.owner(),
+            title,
+            label,
+            patterns,
+            &t("common.all_files"),
+            save,
+        );
         self.worker.pause.clear_bits(pause_bits::MODAL);
         path
     }
@@ -2495,12 +2657,9 @@ impl Desktop {
 
     fn step_nsf_song(&mut self, delta: i32) -> Result<(), String> {
         let current = self.media().song.map_or(1, |(song, _)| song);
+        let err_msg = t("status.err_open_nsf");
         self.worker.call(move |engine| {
-            let nsf = engine
-                .app
-                .host
-                .nsf_info()
-                .ok_or("Open an NSF or NSFe file first.")?;
+            let nsf = engine.app.host.nsf_info().ok_or(err_msg)?;
             let total = nsf.total_songs.max(1);
             let next = (current + delta - 1).rem_euclid(total) + 1;
             engine
@@ -2517,12 +2676,9 @@ impl Desktop {
     }
 
     fn select_nsf_song(&mut self, song: i32) -> Result<(), String> {
+        let err_msg = t("status.err_open_nsf");
         self.worker.call(move |engine| {
-            let nsf = engine
-                .app
-                .host
-                .nsf_info()
-                .ok_or("Open an NSF or NSFe file first.")?;
+            let nsf = engine.app.host.nsf_info().ok_or(err_msg)?;
             let total = nsf.total_songs.max(1);
             let next = song.clamp(1, total);
             engine
@@ -2547,7 +2703,7 @@ impl Desktop {
             .and_then(|s| s.to_str())
             .map(str::to_owned)
         else {
-            return Err("Open a ROM first.".into());
+            return Err(t("status.err_open_rom"));
         };
         let cfg = self.effective(self.media().path.as_deref());
         let edges = ["OverscanTop", "OverscanBottom", "OverscanLeft", "OverscanRight"]
@@ -2571,7 +2727,7 @@ impl Desktop {
         }
         self.store.values.set("PerGameSettings", map);
         self.save_preferences();
-        self.log(format!("Saved per-game video settings for {stem}"));
+        self.log(tf("status.per_game_saved", &[("stem", &stem)]));
         Ok(())
     }
 
@@ -2881,7 +3037,7 @@ impl Desktop {
             .as_ref()
             .and_then(|p| p.file_name())
             .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "No ROM loaded. File > Open ROM...".to_string());
+            .unwrap_or_else(|| t("status.no_rom"));
         let label = if media.patched {
             format!("*{label}")
         } else {
@@ -2894,13 +3050,13 @@ impl Desktop {
             .or_else(|| (!self.status.is_empty()).then(|| self.status.clone()))
             .unwrap_or(label);
         let state = if media.path.is_none() {
-            ""
+            String::new()
         } else if self.worker.pause.is_paused() {
-            "Paused"
+            t("status.paused")
         } else if self.router.fast_toggle {
-            "Fast"
+            t("status.fast")
         } else {
-            "Running"
+            t("status.running")
         };
         let region = match media.region.as_str() {
             "Pal" => "PAL",
@@ -2927,14 +3083,16 @@ impl Desktop {
         } else {
             format!("{region} ({kind})")
         };
-        let slot = format!("Slot {}", self.slot() + 1);
+        let slot_num = (self.slot() + 1).to_string();
+        let slot = tf("status.slot", &[("slot", &slot_num)]);
         let recording = if self.recorder.is_some() || self.wav {
-            "\u{25cf} REC"
+            t("status.rec")
         } else {
-            ""
+            String::new()
         };
         let fps = if media.path.is_some() && self.fps > 0.0 {
-            format!("{:.1} fps", self.fps)
+            let rate = format!("{:.1}", self.fps);
+            tf("status.fps", &[("fps", &rate)])
         } else {
             String::new()
         };
@@ -2942,7 +3100,7 @@ impl Desktop {
             return;
         }
         self.normal.set_status_segments(&[
-            &info, state, &region, &slot, recording, &fps,
+            &info, &state, &region, &slot, &recording, &fps,
         ]);
     }
 }

@@ -14,9 +14,11 @@ fn main() {
         );
     }
 
-    // Copy external WGSL shaders beside target binary (`target/{debug,release}/Shaders/`).
+    // Copy external WGSL shaders and locale packs beside target binary (`target/{debug,release}/{Shaders,Locales}/`).
     let src_shaders = manifest_dir.join("Shaders");
     println!("cargo:rerun-if-changed={}", src_shaders.display());
+    let src_locales = manifest_dir.join("Locales");
+    println!("cargo:rerun-if-changed={}", src_locales.display());
     let src_skins = manifest_dir.join("Skins");
     println!("cargo:rerun-if-changed={}", src_skins.display());
     if let Ok(out_dir) = std::env::var("OUT_DIR") {
@@ -29,6 +31,8 @@ fn main() {
         {
             let dst_shaders = profile_dir.join("Shaders");
             sync_dir_all(&src_shaders, &dst_shaders).expect("sync external shaders");
+            let dst_locales = profile_dir.join("Locales");
+            sync_dir_all(&src_locales, &dst_locales).expect("sync external locales");
             for skin in ["famicom-girl", "snow-girl", "contra-girl"] {
                 copy_dir_all(&src_skins.join(skin), &profile_dir.join("Skins").join(skin))
                     .expect("copy external skin assets");

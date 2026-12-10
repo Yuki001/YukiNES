@@ -6,7 +6,9 @@
 //! previews again, and `Cancel` restores both the committed palette data and
 //! the rendered frame (the desktop re-uploads it).
 
+use crate::i18n::{t, tf};
 use crate::ui::dialogs::{single_page, SessionAction};
+use crate::ui::menus::palette_display_label;
 use std::path::Path;
 use yukines_bridge::tools::{palette_from_pal, palette_preset, Palette};
 use yukines_native_ui::{
@@ -59,7 +61,7 @@ impl PaletteState {
             model,
             working: palette,
             applied: palette,
-            status: "Live preview: changes are shown immediately.".to_string(),
+            status: t("palette.status_live_preview"),
         };
         state.select(0);
         state
@@ -73,14 +75,15 @@ impl PaletteState {
         let colors = *self.working.colors();
         // Mirrors `PaletteEditorForm.cs`: full-width 16 x 4 swatch grid on top,
         // then the selected colour row, then preset/transform/file actions.
+        let hex_index = format!("{:02X}", self.selected());
         let selected_row = DialogLayoutSpec::hstack(
             8,
             vec![
                 DialogLayoutSpec::Control(DialogControlSpec::label(
                     ids::SELECTED,
-                    format!("Selected: ${:02X}", self.selected()),
+                    tf("palette.selected", &[("hex", &hex_index)]),
                 ))
-                .fixed_width(96),
+                .fixed_width(104),
                 DialogLayoutSpec::Control(DialogControlSpec::label(4101, "R")).fixed_width(16),
                 DialogLayoutSpec::Control(DialogControlSpec::spin(
                     ids::RED,
@@ -102,7 +105,8 @@ impl PaletteState {
                     0,
                     255,
                 )),
-                DialogLayoutSpec::Control(DialogControlSpec::label(4104, "Hex")).fixed_width(34),
+                DialogLayoutSpec::Control(DialogControlSpec::label(4104, t("palette.hex")))
+                    .fixed_width(60),
                 DialogLayoutSpec::Control(DialogControlSpec::edit(
                     ids::HEX,
                     self.model.text_at(ids::HEX),
@@ -112,26 +116,30 @@ impl PaletteState {
         let preset_row = DialogLayoutSpec::hstack(
             8,
             vec![
-                DialogLayoutSpec::Control(DialogControlSpec::label(4100, "Preset")).fixed_width(56),
+                DialogLayoutSpec::Control(DialogControlSpec::label(4100, t("palette.preset")))
+                    .fixed_width(68),
                 DialogLayoutSpec::Control(DialogControlSpec::combo(
                     ids::PRESET,
-                    PRESET_NAMES.iter().map(|s| s.to_string()).collect(),
+                    PRESET_NAMES
+                        .iter()
+                        .map(|s| palette_display_label(s))
+                        .collect(),
                     self.model.index_at(ids::PRESET, 0),
                     190,
                 )),
                 DialogLayoutSpec::Control(DialogControlSpec::button(
                     ids::MONOCHROME,
-                    "Monochrome",
+                    t("palette.monochrome"),
                     false,
                 )),
                 DialogLayoutSpec::Control(DialogControlSpec::button(
                     ids::GREEN_SCREEN,
-                    "Green",
+                    t("palette.green"),
                     false,
                 )),
                 DialogLayoutSpec::Control(DialogControlSpec::button(
                     ids::RESET,
-                    "Reset to Default",
+                    t("palette.reset_default"),
                     false,
                 )),
             ],
@@ -141,12 +149,12 @@ impl PaletteState {
             vec![
                 DialogLayoutSpec::Control(DialogControlSpec::button(
                     ids::IMPORT,
-                    "Import .pal...",
+                    t("palette.import"),
                     false,
                 )),
                 DialogLayoutSpec::Control(DialogControlSpec::button(
                     ids::EXPORT,
-                    "Export .pal...",
+                    t("palette.export"),
                     false,
                 )),
                 DialogLayoutSpec::Control(DialogControlSpec::label(4105, self.status.clone())),
@@ -166,7 +174,7 @@ impl PaletteState {
             ],
         );
         // Auto height (WinForms `AutoSize`): no empty lower half.
-        single_page("Palette Editor", 720, 0, layout)
+        single_page(&t("palette.title"), 720, 0, layout)
     }
 
     fn select(&mut self, index: usize) {
@@ -258,14 +266,16 @@ impl PaletteState {
         let palette = palette_from_pal(&data).map_err(|error| error.to_string())?;
         self.working = palette;
         self.select(self.selected());
-        self.status = format!("Imported {}", path.display());
+        let path_s = path.display().to_string();
+        self.status = tf("palette.status_imported", &[("path", &path_s)]);
         Ok(vec![SessionAction::SetPalette(self.working)])
     }
 
     pub fn export(&mut self, path: &Path) -> Result<(), String> {
         let data = self.working.to_pal_file();
         crate::config::atomic_write(path, &data).map_err(|error| error.to_string())?;
-        self.status = format!("Exported {}", path.display());
+        let path_s = path.display().to_string();
+        self.status = tf("palette.status_exported", &[("path", &path_s)]);
         Ok(())
     }
 
@@ -273,7 +283,7 @@ impl PaletteState {
     pub fn apply(&mut self) -> Result<Vec<SessionAction>, String> {
         self.applied = self.working;
         self.model.mark_applied();
-        self.status = "Palette applied.".to_string();
+        self.status = t("palette.status_applied");
         Ok(vec![SessionAction::SetPalette(self.working)])
     }
 

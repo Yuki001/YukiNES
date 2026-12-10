@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use crate::config::{ShaderSource, DEFAULT_SHADER, RECENT_PRESET_LIMIT};
+use crate::i18n::{self, t, tf};
 use yukines_native_ui::win32::menu::{MenuHandle, MenuRegistry};
 pub use yukines_native_ui::MenuItemSpec;
 use yukines_native_ui::MenuSpec;
@@ -86,9 +87,12 @@ pub mod ids {
     pub const SETTINGS_INPUT: u16 = 1412;
     pub const SETTINGS_SHORTCUTS: u16 = 1413;
     pub const SHOW_LOG: u16 = 1414;
+    pub const LANGUAGE: u16 = 1415;
 
     pub const SKIN: u16 = 1500;
     pub const SKIN_NONE: u16 = 1501;
+    pub const LANGUAGE_ITEM: u16 = 1520;
+    pub const LANGUAGE_ITEM_END: u16 = LANGUAGE_ITEM + crate::i18n::MAX_LANGUAGES as u16 - 1;
     pub const SKIN_ITEM: u16 = 1600;
     pub const SKIN_CUSTOM: u16 = 1660;
     pub const SKIN_OPACITY: u16 = 1670;
@@ -180,6 +184,8 @@ pub struct MenuSnapshot {
     pub recent_presets: Vec<PathBuf>,
     pub can_reload_preset: bool,
     pub can_edit_shader_parameters: bool,
+    pub languages: Vec<(String, String)>,
+    pub active_language: String,
     pub config_blocked: bool,
     pub config_notice: Option<String>,
 }
@@ -225,6 +231,7 @@ fn submenu(id: u16, text: impl Into<String>, items: Vec<MenuItemSpec>) -> MenuIt
 const SEPARATOR: MenuItemSpec = MenuItemSpec::Separator;
 
 fn recent_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
+    let empty = t("common.empty_paren");
     let mut items: Vec<MenuItemSpec> = (0..10)
         .map(|index| match snapshot.recent.get(index) {
             Some(path) => action(
@@ -238,16 +245,25 @@ fn recent_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
                 ),
                 true,
             ),
-            None => action(ids::RECENT_ITEM + index as u16, "(empty)", false),
+            None => action(ids::RECENT_ITEM + index as u16, empty.clone(), false),
         })
         .collect();
     items.push(SEPARATOR);
     items.push(action(
         ids::RECENT_CLEAR,
-        "Clear List",
+        t("menu.file.recent_clear"),
         !snapshot.recent.is_empty(),
     ));
     items
+}
+
+fn slot_label(index: usize, used: bool) -> String {
+    let slot = (index + 1).to_string();
+    if used {
+        tf("menu.emu.slot_item", &[("slot", &slot)])
+    } else {
+        tf("menu.emu.slot_item_empty", &[("slot", &slot)])
+    }
 }
 
 fn slot_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
@@ -256,54 +272,50 @@ fn slot_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
             let used = snapshot.slots_used[index as usize];
             radio(
                 ids::SLOT_ITEM + index,
-                format!(
-                    "Slot {}{}",
-                    index + 1,
-                    if used { "" } else { " (empty)" }
-                ),
+                slot_label(usize::from(index), used),
                 usize::from(snapshot.slot) == usize::from(index),
                 true,
             )
         })
         .collect();
     items.push(SEPARATOR);
-    items.push(action(ids::SLOT_NEXT, "Next Slot\tPageUp", true));
-    items.push(action(ids::SLOT_PREV, "Previous Slot\tPageDown", true));
+    items.push(action(ids::SLOT_NEXT, t("menu.emu.slot_next"), true));
+    items.push(action(ids::SLOT_PREV, t("menu.emu.slot_prev"), true));
     items
 }
 
 fn fds_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
     if !snapshot.is_fds {
-        return vec![action(ids::FDS_EJECT, "Insert disk...", false)];
+        return vec![action(ids::FDS_EJECT, t("menu.emu.fds_insert_disk"), false)];
     }
-    let side_name = |side: i32| format!("Disk {} Side {}", side / 2 + 1, if side % 2 == 0 { "A" } else { "B" });
+    let side_name = |side: i32| {
+        let disk = (side / 2 + 1).to_string();
+        let letter = if side % 2 == 0 { "A" } else { "B" };
+        tf("menu.emu.fds_disk_side", &[("disk", &disk), ("side", letter)])
+    };
     let mut items = vec![action(
         ids::FDS_EJECT,
-        "Eject disk",
+        t("menu.emu.fds_eject_disk"),
         snapshot.fds_current >= 0 || snapshot.fds_pending >= 0,
     )];
     if snapshot.fds_pending >= 0 {
+        let pending = side_name(snapshot.fds_pending);
         items.push(action(
             0,
-            format!("Changing to {}...", side_name(snapshot.fds_pending)),
+            tf("menu.emu.fds_changing_to", &[("side", &pending)]),
             false,
         ));
     }
     items.push(SEPARATOR);
     for side in 0..snapshot.fds_sides.clamp(0, 8) {
         let inserted = snapshot.fds_current == side;
+        let name = side_name(side);
         let text = if inserted {
-            format!("{} (inserted)", side_name(side))
+            tf("menu.emu.fds_inserted", &[("side", &name)])
+        } else if snapshot.fds_current >= 0 || snapshot.fds_pending >= 0 {
+            tf("menu.emu.fds_switch_to", &[("side", &name)])
         } else {
-            format!(
-                "{} {}",
-                if snapshot.fds_current >= 0 || snapshot.fds_pending >= 0 {
-                    "Switch to"
-                } else {
-                    "Insert"
-                },
-                side_name(side)
-            )
+            tf("menu.emu.fds_insert", &[("side", &name)])
         };
         items.push(radio(
             ids::FDS_SIDE + side as u16,
@@ -317,17 +329,17 @@ fn fds_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
 
 fn studybox_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
     vec![
-        action(ids::TAPE_INSERT, "Insert cassette...", snapshot.is_studybox),
-        action(ids::TAPE_EJECT, "Eject cassette", snapshot.has_tape),
+        action(ids::TAPE_INSERT, t("menu.emu.studybox_insert"), snapshot.is_studybox),
+        action(ids::TAPE_EJECT, t("menu.emu.studybox_eject"), snapshot.has_tape),
         SEPARATOR,
-        action(0, "Cassette inserted", false),
+        action(0, t("menu.emu.studybox_inserted"), false),
     ]
 }
 
 fn skin_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
     let mut items = vec![radio(
         ids::SKIN_NONE,
-        "No Skin",
+        t("menu.skin.none"),
         snapshot.active_skin.is_none(),
         true,
     )];
@@ -340,8 +352,44 @@ fn skin_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
         ));
     }
     items.push(SEPARATOR);
-    items.push(action(ids::SKIN_CUSTOM, "Custom...", true));
+    items.push(action(ids::SKIN_CUSTOM, t("menu.skin.custom"), true));
     items
+}
+
+fn resolved_languages(snapshot: &MenuSnapshot) -> Vec<(String, String)> {
+    if !snapshot.languages.is_empty() {
+        snapshot.languages.clone()
+    } else {
+        i18n::available_languages()
+            .into_iter()
+            .map(|lang| (lang.code, lang.name))
+            .collect()
+    }
+}
+
+fn resolved_active_language(snapshot: &MenuSnapshot) -> String {
+    if !snapshot.active_language.is_empty() {
+        snapshot.active_language.clone()
+    } else {
+        i18n::current_code()
+    }
+}
+
+fn language_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
+    let active = resolved_active_language(snapshot);
+    resolved_languages(snapshot)
+        .into_iter()
+        .take(i18n::MAX_LANGUAGES)
+        .enumerate()
+        .map(|(index, (code, name))| {
+            radio(
+                ids::LANGUAGE_ITEM + index as u16,
+                escape(&name),
+                code.eq_ignore_ascii_case(&active),
+                true,
+            )
+        })
+        .collect()
 }
 
 impl MenuSnapshot {
@@ -383,13 +431,21 @@ fn shader_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
             )
         }).collect();
     recent.push(SEPARATOR);
-    recent.push(action(ids::CLEAR_PRESETS, "Clear Recent Presets", !snapshot.recent_presets.is_empty()));
+    recent.push(action(
+        ids::CLEAR_PRESETS,
+        t("menu.options.shader_clear_presets"),
+        !snapshot.recent_presets.is_empty(),
+    ));
     items.extend([
         SEPARATOR,
-        action(ids::LOAD_SLANG, "Load RetroArch Preset (.slangp)...", true),
-        submenu(ids::RECENT_PRESETS, "Recent Presets", recent),
-        action(ids::SHADER_PARAMETERS, "Shader Parameters...", snapshot.can_edit_shader_parameters),
-        action(ids::RELOAD_SLANG, "Reload Preset", snapshot.can_reload_preset),
+        action(ids::LOAD_SLANG, t("menu.options.shader_load_slang"), true),
+        submenu(ids::RECENT_PRESETS, t("menu.options.shader_recent_presets"), recent),
+        action(
+            ids::SHADER_PARAMETERS,
+            t("menu.options.shader_parameters"),
+            snapshot.can_edit_shader_parameters,
+        ),
+        action(ids::RELOAD_SLANG, t("menu.options.shader_reload"), snapshot.can_reload_preset),
     ]);
     items
 }
@@ -428,12 +484,34 @@ fn skin_size_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
     items
 }
 
-fn aspect_label(index: i32) -> &'static str {
+fn aspect_label(index: i32) -> String {
     match index {
-        1 => "8:7 (NTSC TV)",
-        2 => "5:4 (4:3 DAR)",
-        3 => "11:8 (PAL)",
-        _ => "1:1",
+        1 => t("option.aspect.8_7_ntsc_tv"),
+        2 => t("option.aspect.5_4_dar"),
+        3 => t("option.aspect.11_8_pal"),
+        _ => t("option.aspect.1_1"),
+    }
+}
+
+fn filter_label(index: i32) -> String {
+    match index {
+        1 => "Scale2x".to_string(),
+        2 => "hq2x".to_string(),
+        3 => "xBRZ".to_string(),
+        _ => t("common.none"),
+    }
+}
+
+pub fn palette_display_label(canonical: &str) -> String {
+    match canonical {
+        "Default" => t("option.palette.default"),
+        "Sony CXA2025AS" => t("option.palette.sony"),
+        "Firebrandx Nostalgia (FBX)" => t("option.palette.fbx_nostalgia"),
+        "Firebrandx YUV" => t("option.palette.fbx_yuv"),
+        "Monochrome" => t("option.palette.monochrome"),
+        "Green" => t("option.palette.green"),
+        "From File" => t("option.palette.from_file"),
+        other => other.to_string(),
     }
 }
 
@@ -444,94 +522,94 @@ fn palette_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
         .map(|(index, name)| {
             radio(
                 ids::PALETTE_ITEM + index as u16,
-                *name,
+                palette_display_label(name),
                 snapshot.palette == *name,
                 true,
             )
         })
         .collect();
     items.push(SEPARATOR);
-    items.push(action(ids::PALETTE_FROM_FILE, "From File...", true));
-    items.push(action(ids::PALETTE_EDITOR, "Palette Editor...", true));
+    items.push(action(ids::PALETTE_FROM_FILE, t("menu.options.palette_from_file"), true));
+    items.push(action(ids::PALETTE_EDITOR, t("menu.options.palette_editor"), true));
     items
 }
 
 fn emulation_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
     vec![
-        check(ids::PAUSE, "&Pause\tP", snapshot.paused, snapshot.has_media),
-        action(ids::FRAME_ADVANCE, "Frame Ad&vance\t.", snapshot.has_media),
+        check(ids::PAUSE, t("menu.emu.pause"), snapshot.paused, snapshot.has_media),
+        action(ids::FRAME_ADVANCE, t("menu.emu.frame_advance"), snapshot.has_media),
         check(
             ids::FAST_FORWARD,
-            "Toggle &Fast Forward\t`",
+            t("menu.emu.fast_forward"),
             snapshot.fast,
             snapshot.has_media,
         ),
         SEPARATOR,
-        action(ids::SOFT_RESET, "&Soft Reset\tR", snapshot.has_media),
-        action(ids::HARD_RESET, "&Hard Reset\tT", snapshot.has_media),
-        action(ids::TURN_OFF, "Turn &Off", snapshot.has_media),
-        submenu(ids::FDS, "FDS", fds_items(snapshot)),
-        submenu(ids::STUDYBOX, "StudyBox", studybox_items(snapshot)),
+        action(ids::SOFT_RESET, t("menu.emu.soft_reset"), snapshot.has_media),
+        action(ids::HARD_RESET, t("menu.emu.hard_reset"), snapshot.has_media),
+        action(ids::TURN_OFF, t("menu.emu.turn_off"), snapshot.has_media),
+        submenu(ids::FDS, t("menu.emu.fds"), fds_items(snapshot)),
+        submenu(ids::STUDYBOX, t("menu.emu.studybox"), studybox_items(snapshot)),
         SEPARATOR,
-        action(ids::SAVE_STATE, "&Save State\tF5", snapshot.has_media),
-        action(ids::LOAD_STATE, "&Load State\tF8", snapshot.has_media),
-        submenu(ids::SLOT, "S&lot", slot_items(snapshot)),
+        action(ids::SAVE_STATE, t("menu.emu.save_state"), snapshot.has_media),
+        action(ids::LOAD_STATE, t("menu.emu.load_state"), snapshot.has_media),
+        submenu(ids::SLOT, t("menu.emu.slot"), slot_items(snapshot)),
         action(
             ids::SAVE_STATE_AS,
-            "Save State to &File...",
+            t("menu.emu.save_state_as"),
             snapshot.has_media,
         ),
         action(
             ids::LOAD_STATE_FROM,
-            "Load State from File...",
+            t("menu.emu.load_state_from"),
             snapshot.has_media,
         ),
         SEPARATOR,
-        action(ids::SCREENSHOT, "Save &Screenshot\tF9", snapshot.has_media),
+        action(ids::SCREENSHOT, t("menu.emu.screenshot"), snapshot.has_media),
         action(
             ids::SCREENSHOT_1X,
-            "Save Unaltered NES Screen (&1x)",
+            t("menu.emu.screenshot_1x"),
             snapshot.has_media,
         ),
         action(
             ids::RECORD_AVI,
             if snapshot.recording_avi {
-                "Stop AVI Recording"
+                t("menu.emu.stop_avi")
             } else {
-                "Record &AVI..."
+                t("menu.emu.record_avi")
             },
             snapshot.has_media,
         ),
         action(
             ids::RECORD_WAV,
             if snapshot.recording_wav {
-                "Stop WAV Recording"
+                t("menu.emu.stop_wav")
             } else {
-                "Start WAV &Recording"
+                t("menu.emu.record_wav")
             },
             snapshot.has_media,
         ),
         SEPARATOR,
-        action(ids::CHEATS, "&Cheats...", snapshot.has_media),
-        action(ids::NSF_LIST, "NSF Track &List...", snapshot.is_nsf),
+        action(ids::CHEATS, t("menu.emu.cheats"), snapshot.has_media),
+        action(ids::NSF_LIST, t("menu.emu.nsf_list"), snapshot.is_nsf),
         action(
             ids::HEADER_EDITOR,
-            "&Header Editor...",
+            t("menu.emu.header_editor"),
             snapshot.has_media && !snapshot.is_nsf && !snapshot.is_studybox,
         ),
         SEPARATOR,
         submenu(
             ids::PER_GAME,
-            "&Per-Game Settings",
+            t("menu.emu.per_game"),
             vec![
                 action(
                     ids::PER_GAME_SAVE,
-                    "Save Current Video Settings for This ROM",
+                    t("menu.emu.per_game_save"),
                     snapshot.has_media,
                 ),
                 action(
                     ids::PER_GAME_CLEAR,
-                    "Clear Entry for This ROM",
+                    t("menu.emu.per_game_clear"),
                     snapshot.has_media,
                 ),
             ],
@@ -544,29 +622,29 @@ pub fn build_menu(snapshot: &MenuSnapshot, popup: bool) -> MenuSpec {
     let mut items = vec![
         submenu(
             ids::FILE_ROOT,
-            "&File",
+            t("menu.file"),
             vec![
-                action(ids::OPEN, "&Open ROM...\tCtrl+O", true),
-                submenu(ids::RECENT, "Recent Roms", recent_items(snapshot)),
+                action(ids::OPEN, t("menu.file.open_rom"), true),
+                submenu(ids::RECENT, t("menu.file.recent_roms"), recent_items(snapshot)),
                 action(
                     ids::APPLY_PATCH,
-                    "Apply &Patch...",
+                    t("menu.file.apply_patch"),
                     snapshot.has_media && !snapshot.is_nsf && !snapshot.is_studybox,
                 ),
                 SEPARATOR,
-                action(ids::CONFIG_FOLDER, "Open &Configuration Folder", true),
+                action(ids::CONFIG_FOLDER, t("menu.file.config_folder"), true),
                 SEPARATOR,
-                action(ids::EXIT, "E&xit", true),
+                action(ids::EXIT, t("menu.file.exit"), true),
             ],
         ),
-        submenu(ids::EMU_ROOT, "&Emulation", emulation_items(snapshot)),
+        submenu(ids::EMU_ROOT, t("menu.emulation"), emulation_items(snapshot)),
         submenu(
             ids::OPTIONS_ROOT,
-            "&Options",
+            t("menu.options"),
             vec![
                 submenu(
                     ids::SCALE,
-                    "&Scale",
+                    t("menu.options.scale"),
                     (1..=6)
                         .map(|scale| {
                             radio(
@@ -578,30 +656,24 @@ pub fn build_menu(snapshot: &MenuSnapshot, popup: bool) -> MenuSpec {
                         })
                         .collect(),
                 ),
-                action(ids::FULLSCREEN, "&Fullscreen\tAlt+Enter", true),
+                action(ids::FULLSCREEN, t("menu.options.fullscreen"), true),
                 submenu(
                     ids::FILTER,
-                    "&Filter",
-                    [
-                        (0, "None"),
-                        (1, "Scale2x"),
-                        (2, "hq2x"),
-                        (3, "xBRZ"),
-                    ]
-                    .into_iter()
-                    .map(|(value, name)| {
-                        radio(
-                            ids::FILTER_ITEM + value as u16,
-                            name,
-                            snapshot.filter == value,
-                            value != 3 || snapshot.filter_xbrz_available,
-                        )
-                    })
-                    .collect(),
+                    t("menu.options.filter"),
+                    (0..4i32)
+                        .map(|value| {
+                            radio(
+                                ids::FILTER_ITEM + value as u16,
+                                filter_label(value),
+                                snapshot.filter == value,
+                                value != 3 || snapshot.filter_xbrz_available,
+                            )
+                        })
+                        .collect(),
                 ),
                 submenu(
                     ids::ASPECT,
-                    "&Aspect Ratio",
+                    t("menu.options.aspect"),
                     (0..4)
                         .map(|value| {
                             radio(
@@ -613,55 +685,57 @@ pub fn build_menu(snapshot: &MenuSnapshot, popup: bool) -> MenuSpec {
                         })
                         .collect(),
                 ),
-                submenu(ids::PALETTE, "&Palette", palette_items(snapshot)),
-                submenu(ids::SHADER, "&Shader", shader_items(snapshot)),
+                submenu(ids::PALETTE, t("menu.options.palette"), palette_items(snapshot)),
+                submenu(ids::SHADER, t("menu.options.shader"), shader_items(snapshot)),
                 SEPARATOR,
                 check(
                     ids::SHOW_FPS,
-                    "Show &FPS (OSD)",
+                    t("menu.options.show_fps"),
                     snapshot.show_fps,
                     true,
                 ),
                 check(
                     ids::SHOW_INPUT,
-                    "Show &Input (OSD)",
+                    t("menu.options.show_input"),
                     snapshot.show_input,
                     true,
                 ),
-                check(ids::VSYNC, "&VSync", snapshot.vsync, true),
+                check(ids::VSYNC, t("menu.options.vsync"), snapshot.vsync, true),
                 SEPARATOR,
-                action(ids::SETTINGS_GENERAL, "&General Settings...\tF12", true),
-                action(ids::SETTINGS_VIDEO, "&Video Settings...", true),
-                action(ids::SETTINGS_AUDIO, "&Audio Settings...", true),
-                action(ids::SETTINGS_INPUT, "&Input Settings...", true),
-                action(ids::SETTINGS_SHORTCUTS, "Short&cut Settings...", true),
+                submenu(ids::LANGUAGE, t("menu.options.language"), language_items(snapshot)),
                 SEPARATOR,
-                action(ids::SHOW_LOG, "Show &Log", true),
+                action(ids::SETTINGS_GENERAL, t("menu.options.settings_general"), true),
+                action(ids::SETTINGS_VIDEO, t("menu.options.settings_video"), true),
+                action(ids::SETTINGS_AUDIO, t("menu.options.settings_audio"), true),
+                action(ids::SETTINGS_INPUT, t("menu.options.settings_input"), true),
+                action(ids::SETTINGS_SHORTCUTS, t("menu.options.settings_shortcuts"), true),
+                SEPARATOR,
+                action(ids::SHOW_LOG, t("menu.options.show_log"), true),
             ],
         ),
-        submenu(ids::SKIN_ROOT, "S&kin", skin_items(snapshot)),
-        submenu(ids::HELP_ROOT, "&Help", vec![action(ids::ABOUT, "&About...", true)]),
+        submenu(ids::SKIN_ROOT, t("menu.skin"), skin_items(snapshot)),
+        submenu(ids::HELP_ROOT, t("menu.help"), vec![action(ids::ABOUT, t("menu.help.about"), true)]),
     ];
     if popup {
         items.push(SEPARATOR);
-        items.push(action(ids::SKIN_RETURN_NORMAL, "Return to normal window", true));
+        items.push(action(ids::SKIN_RETURN_NORMAL, t("menu.skin.return_normal"), true));
         items.push(submenu(
             ids::SKIN_OPACITY,
-            "Skin opacity",
+            t("menu.skin.opacity"),
             opacity_items(ids::SKIN_OPACITY_ITEM, snapshot.active_skin_opacity),
         ));
         items.push(submenu(
             ids::VIEWPORT_OPACITY,
-            "Viewport opacity",
+            t("menu.skin.viewport_opacity"),
             opacity_items(ids::VIEWPORT_OPACITY_ITEM, snapshot.active_skin_viewport_opacity),
         ));
         items.push(submenu(
             ids::SKIN_SIZE,
-            "Skin size",
+            t("menu.skin.size"),
             skin_size_items(snapshot),
         ));
-        items.push(action(ids::SKIN_DEFAULTS, "Use skin defaults", true));
-        items.push(action(ids::SKIN_EXIT, "E&xit", true));
+        items.push(action(ids::SKIN_DEFAULTS, t("menu.skin.defaults"), true));
+        items.push(action(ids::SKIN_EXIT, t("menu.file.exit"), true));
     }
     MenuSpec { items }
 }
@@ -675,6 +749,7 @@ fn dynamic_items(snapshot: &MenuSnapshot, id: u16) -> Option<Vec<MenuItemSpec>> 
         ids::STUDYBOX => studybox_items(snapshot),
         ids::SKIN_ROOT => skin_items(snapshot),
         ids::SHADER => shader_items(snapshot),
+        ids::LANGUAGE => language_items(snapshot),
         _ => return None,
     })
 }
@@ -711,43 +786,43 @@ pub fn fixed_states(snapshot: &MenuSnapshot) -> Vec<(u16, String, Option<bool>, 
     let mut out: Vec<(u16, String, Option<bool>, bool)> = vec![
         (
             ids::APPLY_PATCH,
-            "Apply &Patch...".into(),
+            t("menu.file.apply_patch"),
             None,
             snapshot.has_media && !snapshot.is_nsf && !snapshot.is_studybox,
         ),
         (
             ids::PER_GAME_SAVE,
-            "Save Current Video Settings for This ROM".into(),
+            t("menu.emu.per_game_save"),
             None,
             snapshot.has_media,
         ),
         (
             ids::PER_GAME_CLEAR,
-            "Clear Entry for This ROM".into(),
+            t("menu.emu.per_game_clear"),
             None,
             snapshot.has_media,
         ),
         (
             ids::FULLSCREEN,
-            "&Fullscreen\tAlt+Enter".into(),
+            t("menu.options.fullscreen"),
             None,
             true,
         ),
         (
             ids::SHOW_FPS,
-            "Show &FPS (OSD)".into(),
+            t("menu.options.show_fps"),
             Some(snapshot.show_fps),
             true,
         ),
         (
             ids::SHOW_INPUT,
-            "Show &Input (OSD)".into(),
+            t("menu.options.show_input"),
             Some(snapshot.show_input),
             true,
         ),
         (
             ids::VSYNC,
-            "&VSync".into(),
+            t("menu.options.vsync"),
             Some(snapshot.vsync),
             true,
         ),
@@ -781,14 +856,14 @@ pub fn fixed_states(snapshot: &MenuSnapshot) -> Vec<(u16, String, Option<bool>, 
     for value in 0..4i32 {
         out.push((
             ids::FILTER_ITEM + value as u16,
-            ["None", "Scale2x", "hq2x", "xBRZ"][value as usize].to_string(),
+            filter_label(value),
             Some(snapshot.filter == value),
             value != 3 || snapshot.filter_xbrz_available,
         ));
         // A fixed skin PAR disables every Aspect Ratio entry (§5.4).
         out.push((
             ids::ASPECT_ITEM + value as u16,
-            aspect_label(value).to_string(),
+            aspect_label(value),
             Some(snapshot.aspect == value),
             !snapshot.aspect_locked,
         ));
@@ -796,7 +871,7 @@ pub fn fixed_states(snapshot: &MenuSnapshot) -> Vec<(u16, String, Option<bool>, 
     for (index, name) in ids::PALETTE_NAMES.iter().enumerate() {
         out.push((
             ids::PALETTE_ITEM + index as u16,
-            (*name).to_string(),
+            palette_display_label(name),
             Some(snapshot.palette == *name),
             true,
         ));
@@ -812,15 +887,7 @@ pub fn fixed_states(snapshot: &MenuSnapshot) -> Vec<(u16, String, Option<bool>, 
     for index in 0..10usize {
         out.push((
             ids::SLOT_ITEM + index as u16,
-            format!(
-                "Slot {}{}",
-                index + 1,
-                if snapshot.slots_used[index] {
-                    ""
-                } else {
-                    " (empty)"
-                }
-            ),
+            slot_label(index, snapshot.slots_used[index]),
             Some(usize::from(snapshot.slot) == index),
             true,
         ));

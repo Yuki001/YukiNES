@@ -57,7 +57,7 @@ Passing AccuracyCoin (141/141), `nestest`, and the full blargg CPU/PPU/APU suite
 - **Peripherals & Expansion Devices**: Configurable controller ports for **Standard Pad**, **Zapper Light Gun** (mouse aim & click with rotation/flip-aware coordinate mapping), and **Arkanoid Vaus Paddle** (mouse control), plus **Four Score** 4-player support, **Famicom Microphone**, and NES 2.0 auto-detected devices (Oeka Kids Tablet, Bandai Hyper Shot, Family Trainer).
 
 ### Native UI, Recording & Quality-of-Life Tools
-- **Native Win32 Interface**: Lightweight native menu bar, puNES-style segmented status bar, PerMonitorV2 DPI-aware dialogs (6-tab Settings, Input Config, Cheats, Palette Editor, Stereo Setup, iNES / NES 2.0 Header Editor, modeless Log, NSF Tracklist), and per-game configuration overrides.
+- **Native Win32 Interface & Multilingual Support**: Lightweight native menu bar, puNES-style segmented status bar, PerMonitorV2 DPI-aware dialogs (6-tab Settings, Input Config, Cheats, Palette Editor, Stereo Setup, iNES / NES 2.0 Header Editor, modeless Log, NSF Tracklist), and per-game configuration overrides. Menus, dialogs, and status text are loaded from external JSON packs under `Locales/` (bundled with **English**, **Simplified Chinese**, and **Japanese**), with live no-restart switching via `Options > Language` or `Settings > General`.
 - **Save States & Rewind**: 10 quick-save slots (plus Save/Load State As), hold-to-rewind, fast-forward (hold or toggle, 2×–16× or unlimited), frame advance, and automatic battery `.sav` persistence.
 - **Patching & Cheats**: Automatic or manual **IPS / UPS / BPS** patching; **Game Genie** (including real Game Genie BIOS boot & passthrough), **Pro Action Replay**, RAM cheats, and `.cht` cheat files.
 - **Offscreen Async Recording & Screenshots**: Raw 1× and 2× filtered PNG screenshots, continuous mono/stereo WAV audio recording, and **asynchronous offscreen AVI video recording** (1× raw or 2× GPU-filtered, with automatic 3.8 GiB RIFF volume splitting that keeps recording smoothly even while minimized or switching between normal, fullscreen, and skin modes).
@@ -130,6 +130,10 @@ YukiNES does not bundle any copyrighted BIOS files. To use the following hardwar
 - **Game Genie**: Original Game Genie BIOS `.nes`. When enabled, games boot through the Game Genie code entry screen before launching.
 - **VT369**: Optional 4 KiB `VT369-00.BIN` firmware for VT369 ROMs that do not embed a 4 KiB firmware block. VT03 palette style, VT32 blueish-cast removal, and VT369 sound mode (LLE / firmware HLE) are also configurable under `F12 > General`.
 
+#### Interface Language
+
+YukiNES defaults to **English** on first launch and saves the active language (`Language`) in `config.json` for subsequent launches. Switch languages live without restarting via `Options > Language` (or `F12 > General > Language`). Translations are stored as external UTF-8 JSON files in `Locales/` (`en.json`, `zh.json`, `ja.json`); dropping additional `*.json` files into `Locales/` makes them selectable automatically.
+
 #### Desktop Skins
 
 Open the `Skin` menu to switch between bundled skins (`famicom-girl`, `snow-girl`) or load a custom skin via `Custom...`. While using a skin, click the monitor's power button or right-click any draggable area of the skin to open the menu, and press `Alt + Enter` to temporarily enter fullscreen.
@@ -173,7 +177,7 @@ cargo build --release -p yukines-desktop --no-default-features --features gl --l
 Pop-Location
 ```
 
-When built separately with the two commands above, each target compiles only its own graphics backend (with SDL3 statically linked; note that `--all-features` or combined workspace builds unify features) and automatically copies the required external `Shaders/` and `Skins/` folders beside the binary in `src/target/release/`.
+When built separately with the two commands above, each target compiles only its own graphics backend (with SDL3 statically linked; note that `--all-features` or combined workspace builds unify features) and automatically copies the required external `Shaders/`, `Skins/`, and `Locales/` folders beside the binary in `src/target/release/`.
 
 To assemble two clean standalone portable directories from the repository root (clearing any stale output first, copyable anywhere without `.NET` or `SDL3.dll`):
 
@@ -187,6 +191,7 @@ foreach ($variant in @(
     Copy-Item "src/target/release/$($variant.Exe)" $variant.Dir -Force
     Copy-Item "src/target/release/Shaders" $variant.Dir -Recurse -Force
     Copy-Item "src/target/release/Skins" $variant.Dir -Recurse -Force
+    Copy-Item "src/target/release/Locales" $variant.Dir -Recurse -Force
 }
 ```
 

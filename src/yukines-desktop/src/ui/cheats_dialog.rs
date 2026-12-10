@@ -4,6 +4,7 @@
 //! `GameGenie`, `ProActionRocky`); this module only owns the dialog state and
 //! the `.cht` file round-trip.
 
+use crate::i18n::{t, tf};
 use crate::ui::dialogs::{page_with_footer, single_page, SessionAction};
 use std::path::{Path, PathBuf};
 use yukines_bridge::tools::{Cheat, CheatFile, GameGenie, ProActionRocky};
@@ -50,15 +51,12 @@ pub enum CheatFormat {
 
 impl CheatFormat {
     pub fn labels() -> Vec<String> {
-        [
-            "Game Genie (6 letters)",
-            "Game Genie (8 letters)",
-            "Pro Action Rocky",
-            "RAM patch (address / value)",
+        vec![
+            t("cheats.format.gg6"),
+            t("cheats.format.gg8"),
+            t("cheats.format.par"),
+            t("cheats.format.ram"),
         ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect()
     }
 
     pub fn from_index(index: usize) -> Self {
@@ -146,14 +144,14 @@ impl CheatsState {
         let path = cheat_path_for(rom);
         let (cheats, status) = match path.as_deref() {
             Some(existing) if existing.exists() => match load_cheat_file(existing) {
-                Ok(cheats) => (cheats, format!("Loaded {}", existing.display())),
+                Ok(cheats) => {
+                    let display = existing.display().to_string();
+                    (cheats, tf("cheats.status_loaded", &[("path", &display)]))
+                }
                 Err(error) => (Vec::new(), error),
             },
-            Some(_) => (Vec::new(), "No saved .cht file yet".to_string()),
-            None => (
-                Vec::new(),
-                "Open a ROM to load or save a .cht file.".to_string(),
-            ),
+            Some(_) => (Vec::new(), t("cheats.status_no_file")),
+            None => (Vec::new(), t("cheats.status_no_rom")),
         };
         let mut model = DialogModel::new();
         model.define_index(ids::LIST, 0);
@@ -179,38 +177,39 @@ impl CheatsState {
                 DialogLayoutSpec::hstack(
                     8,
                     vec![
-                        DialogLayoutSpec::Control(DialogControlSpec::button(ids::ADD, "Add...", false)),
-                        DialogLayoutSpec::Control(DialogControlSpec::button(ids::EDIT, "Edit...", false)),
-                        DialogLayoutSpec::Control(DialogControlSpec::button(ids::DELETE, "Delete", false)),
-                        DialogLayoutSpec::Control(DialogControlSpec::button(ids::TOGGLE, "Enable / disable", false)),
+                        DialogLayoutSpec::Control(DialogControlSpec::button(ids::ADD, t("cheats.add"), false)),
+                        DialogLayoutSpec::Control(DialogControlSpec::button(ids::EDIT, t("cheats.edit"), false)),
+                        DialogLayoutSpec::Control(DialogControlSpec::button(ids::DELETE, t("cheats.delete"), false)),
+                        DialogLayoutSpec::Control(DialogControlSpec::button(ids::TOGGLE, t("cheats.toggle"), false)),
                     ],
                 ),
                 DialogLayoutSpec::hstack(
                     8,
                     vec![
-                        DialogLayoutSpec::Control(DialogControlSpec::button(ids::CLEAR_ALL, "Clear all", false)),
-                        DialogLayoutSpec::Control(DialogControlSpec::button(ids::IMPORT, "Import .cht...", false)),
-                        DialogLayoutSpec::Control(DialogControlSpec::button(ids::EXPORT, "Export .cht...", false)),
+                        DialogLayoutSpec::Control(DialogControlSpec::button(ids::CLEAR_ALL, t("cheats.clear_all"), false)),
+                        DialogLayoutSpec::Control(DialogControlSpec::button(ids::IMPORT, t("cheats.import"), false)),
+                        DialogLayoutSpec::Control(DialogControlSpec::button(ids::EXPORT, t("cheats.export"), false)),
                     ],
                 ),
                 DialogLayoutSpec::Control(DialogControlSpec::label(ids::HINT, self.status_line())),
             ],
         );
         page_with_footer(
-            "Cheats",
+            &t("cheats.title"),
             720,
             0,
             layout,
             vec![
-                DialogControlSpec::button(yukines_native_ui::dialog_ids::OK, "OK", true),
-                DialogControlSpec::button(yukines_native_ui::dialog_ids::CANCEL, "Cancel", false),
+                DialogControlSpec::button(yukines_native_ui::dialog_ids::OK, t("common.ok"), true),
+                DialogControlSpec::button(yukines_native_ui::dialog_ids::CANCEL, t("common.cancel"), false),
             ],
         )
     }
 
     /// Status line shown under the list ("2 cheat(s) - No saved .cht file yet").
     pub fn status_line(&self) -> String {
-        format!("{} cheat(s) - {}", self.cheats.len(), self.status)
+        let count = self.cheats.len().to_string();
+        tf("cheats.status_line", &[("count", &count), ("status", &self.status)])
     }
 
     pub fn list_items(&self) -> Vec<String> {
@@ -286,11 +285,13 @@ impl CheatsState {
     /// Saves the current list to `path` (or the ROM-derived `.cht` path).
     pub fn save(&mut self) -> Result<Vec<SessionAction>, String> {
         let Some(path) = self.path.clone() else {
-            return Err("Open a ROM before saving cheats.".to_string());
+            return Err(t("cheats.status_no_rom_save"));
         };
         save_cheat_file(&path, &self.cheats)?;
         self.dirty = false;
-        self.status = format!("Saved {} cheat(s) to {}", self.cheats.len(), path.display());
+        let count = self.cheats.len().to_string();
+        let display = path.display().to_string();
+        self.status = tf("cheats.status_saved", &[("count", &count), ("path", &display)]);
         Ok(vec![
             SessionAction::SetCheats(self.cheats.clone()),
             SessionAction::Status(self.status.clone()),
@@ -301,13 +302,17 @@ impl CheatsState {
         let mut cheats = load_cheat_file(path)?;
         self.cheats.append(&mut cheats);
         self.dirty = true;
-        self.status = format!("Imported {} cheat(s) from {}", self.cheats.len(), path.display());
+        let count = self.cheats.len().to_string();
+        let display = path.display().to_string();
+        self.status = tf("cheats.status_imported", &[("count", &count), ("path", &display)]);
         Ok(())
     }
 
     pub fn export(&mut self, path: &Path) -> Result<(), String> {
         save_cheat_file(path, &self.cheats)?;
-        self.status = format!("Exported {} cheat(s) to {}", self.cheats.len(), path.display());
+        let count = self.cheats.len().to_string();
+        let display = path.display().to_string();
+        self.status = tf("cheats.status_exported", &[("count", &count), ("path", &display)]);
         Ok(())
     }
 
@@ -320,12 +325,12 @@ impl CheatsState {
         self.model.mark_applied();
         match self.save() {
             Ok(mut actions) => {
-                actions.push(SessionAction::Status("Cheats applied".to_string()));
+                actions.push(SessionAction::Status(t("cheats.status_applied")));
                 Ok(actions)
             }
             Err(_) => Ok(vec![
                 SessionAction::SetCheats(self.cheats.clone()),
-                SessionAction::Status("Cheats applied (no .cht path)".to_string()),
+                SessionAction::Status(t("cheats.status_applied_no_path")),
             ]),
         }
     }
@@ -377,7 +382,7 @@ impl CheatEditState {
             vec![
                 DialogLayoutSpec::row_w(
                     CHEAT_LABEL_DIP,
-                    DialogControlSpec::label(9100, "Code format"),
+                    DialogControlSpec::label(9100, t("cheats.edit_format")),
                     DialogControlSpec::combo(
                         edit_ids::FORMAT,
                         CheatFormat::labels(),
@@ -387,7 +392,7 @@ impl CheatEditState {
                 ),
                 DialogLayoutSpec::row_w(
                     CHEAT_LABEL_DIP,
-                    DialogControlSpec::label(9101, "Code / address"),
+                    DialogControlSpec::label(9101, t("cheats.edit_code")),
                     DialogControlSpec::edit(
                         edit_ids::CODE,
                         self.model.text_at(edit_ids::CODE),
@@ -395,7 +400,7 @@ impl CheatEditState {
                 ),
                 DialogLayoutSpec::row_w(
                     CHEAT_LABEL_DIP,
-                    DialogControlSpec::label(9102, "CPU address (hex)"),
+                    DialogControlSpec::label(9102, t("cheats.edit_address")),
                     DialogControlSpec::spin(
                         edit_ids::ADDRESS,
                         self.model.int_at(edit_ids::ADDRESS, 0),
@@ -405,7 +410,7 @@ impl CheatEditState {
                 ),
                 DialogLayoutSpec::row_w(
                     CHEAT_LABEL_DIP,
-                    DialogControlSpec::label(9103, "Value (hex)"),
+                    DialogControlSpec::label(9103, t("cheats.edit_value")),
                     DialogControlSpec::spin(
                         edit_ids::VALUE,
                         self.model.int_at(edit_ids::VALUE, 0),
@@ -415,12 +420,12 @@ impl CheatEditState {
                 ),
                 DialogLayoutSpec::Control(DialogControlSpec::check(
                     edit_ids::HAS_COMPARE,
-                    "Require compare byte",
+                    t("cheats.edit_has_compare"),
                     self.model.bool_at(edit_ids::HAS_COMPARE, false),
                 )),
                 DialogLayoutSpec::row_w(
                     CHEAT_LABEL_DIP,
-                    DialogControlSpec::label(9104, "Compare (hex)"),
+                    DialogControlSpec::label(9104, t("cheats.edit_compare")),
                     DialogControlSpec::spin(
                         edit_ids::COMPARE,
                         self.model.int_at(edit_ids::COMPARE, 0),
@@ -430,12 +435,12 @@ impl CheatEditState {
                 ),
                 DialogLayoutSpec::Control(DialogControlSpec::check(
                     edit_ids::ENABLED,
-                    "Cheat enabled",
+                    t("cheats.edit_enabled"),
                     self.model.bool_at(edit_ids::ENABLED, true),
                 )),
                 DialogLayoutSpec::row_w(
                     CHEAT_LABEL_DIP,
-                    DialogControlSpec::label(9105, "Description"),
+                    DialogControlSpec::label(9105, t("cheats.edit_description")),
                     DialogControlSpec::edit(
                         edit_ids::DESCRIPTION,
                         self.model.text_at(edit_ids::DESCRIPTION),
@@ -444,24 +449,20 @@ impl CheatEditState {
                 DialogLayoutSpec::Control(DialogControlSpec::hint(
                     edit_ids::HINT,
                     if is_ram {
-                        "RAM patch: CPU address 0x000-0x7FF (mirrors handled by the core)."
+                        t("cheats.edit_hint_ram")
                     } else {
-                        "Game Genie uses letters A P Z L G I T Y E O X U K S V N."
+                        t("cheats.edit_hint_gg")
                     },
                 )),
                 DialogLayoutSpec::Control(DialogControlSpec::label(9106, self.error.clone())),
             ],
         );
-        single_page(
-            if self.index.is_some() {
-                "Edit cheat"
-            } else {
-                "Add cheat"
-            },
-            560,
-            0,
-            layout,
-        )
+        let title = if self.index.is_some() {
+            t("cheats.edit_title_edit")
+        } else {
+            t("cheats.edit_title_add")
+        };
+        single_page(&title, 560, 0, layout)
     }
 
     pub fn apply_value(&mut self, id: u16, value: DialogValue) -> Vec<SessionAction> {
@@ -506,18 +507,21 @@ impl CheatEditState {
         let code = self.model.text_at(edit_ids::CODE).trim().to_string();
         let mut cheat = match format {
             CheatFormat::GameGenie6 | CheatFormat::GameGenie8 => {
-                let decoded = GameGenie::decode(&code)
-                    .ok_or_else(|| format!("Invalid Game Genie code: {code:?}"))?;
+                let decoded = GameGenie::decode(&code).ok_or_else(|| {
+                    let quoted = format!("{code:?}");
+                    tf("cheats.edit_err_gg_invalid", &[("code", &quoted)])
+                })?;
                 let expected = if format == CheatFormat::GameGenie8 { 8 } else { 6 };
                 if code.len() != expected {
-                    return Err(format!(
-                        "Game Genie ({expected}-letter) code must have {expected} characters."
-                    ));
+                    let exp = expected.to_string();
+                    return Err(tf("cheats.edit_err_gg_len", &[("expected", &exp)]));
                 }
                 decoded
             }
-            CheatFormat::ProActionRocky => ProActionRocky::decode(&code)
-                .ok_or_else(|| format!("Invalid Pro Action Rocky code: {code:?}"))?,
+            CheatFormat::ProActionRocky => ProActionRocky::decode(&code).ok_or_else(|| {
+                let quoted = format!("{code:?}");
+                tf("cheats.edit_err_par_invalid", &[("code", &quoted)])
+            })?,
             CheatFormat::Ram => Cheat {
                 address: self.model.int_at(edit_ids::ADDRESS, 0).clamp(0, 0xFFFF) as u16,
                 value: self.model.int_at(edit_ids::VALUE, 0).clamp(0, 0xFF) as u8,

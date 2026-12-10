@@ -1,5 +1,6 @@
 use super::dialogs::{footer, page_with_footer};
 use crate::config::ParameterValues;
+use crate::i18n::t;
 use serde::Serialize;
 use std::path::{Component, Path, PathBuf};
 use yukines_native_ui::{DialogControlSpec as Control, DialogLayoutSpec as Layout};
@@ -249,7 +250,7 @@ impl ShaderParameterState {
         let source_abs = normalize_path(&self.path)?;
         let target_abs = normalize_path(&target)?;
         if same_path(&source_abs, &target_abs) {
-            return Err("Choose a new file path instead of overwriting the current preset.".into());
+            return Err(t("shader_params.err_overwrite"));
         }
         let reference = relative_reference(&target_abs, &source_abs);
         let mut content = format!("#reference \"{reference}\"\n");
@@ -267,13 +268,14 @@ impl ShaderParameterState {
         let mut top = Vec::new();
         if self.temporal {
             top.push(Layout::Control(Control::hint(
-                TEMPORAL_HINT, "When paused, changes appear on the next emulated frame.",
+                TEMPORAL_HINT,
+                t("shader_params.temporal_hint"),
             )));
         }
         let header = Layout::hstack(8, vec![
-            Layout::Control(Control::label(HEADER_NAME, "Parameter").fixed().with_width(NAME_COL_W)),
-            Layout::Control(Control::label(HEADER_VALUE, "Value").fixed().with_width(VALUE_COL_W)),
-            Layout::Control(Control::label(HEADER_RESET, "Reset").fixed().with_width(RESET_HDR_W)),
+            Layout::Control(Control::label(HEADER_NAME, t("shader_params.col_name")).fixed().with_width(NAME_COL_W)),
+            Layout::Control(Control::label(HEADER_VALUE, t("shader_params.col_value")).fixed().with_width(VALUE_COL_W)),
+            Layout::Control(Control::label(HEADER_RESET, t("shader_params.col_reset")).fixed().with_width(RESET_HDR_W)),
         ]);
         let mut table_rows = Vec::with_capacity(self.rows.len());
         for (index, row) in self.rows.iter().enumerate() {
@@ -308,19 +310,19 @@ impl ShaderParameterState {
         let viewport_h = if self.temporal { 306 } else { 330 };
         top.push(Layout::group(
             TABLE_GROUP,
-            "Parameters",
+            t("shader_params.group"),
             Layout::vstack(4, vec![
                 header,
                 Layout::scrollable(TABLE_SCROLL, viewport_h, Layout::vstack(4, table_rows)),
             ]),
         ));
         let mut buttons = vec![
-            Control::button(SAVE_PRESET, "Save as Preset...", false),
-            Control::button(RESET_ALL, "Reset to Defaults", false),
+            Control::button(SAVE_PRESET, t("shader_params.save_preset"), false),
+            Control::button(RESET_ALL, t("shader_params.reset_all"), false),
         ];
         buttons.extend(footer());
         page_with_footer(
-            "Shader Parameters",
+            &t("shader_params.title"),
             DIALOG_WIDTH_DIP,
             0,
             Layout::vstack(6, top),
