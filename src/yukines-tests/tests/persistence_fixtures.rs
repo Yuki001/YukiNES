@@ -4,8 +4,8 @@
 //! whole-machine save states in every historical layout (v5..v13) and battery
 //! `.sav` payloads straight out of the reference `Cartridge.SaveBattery()`.
 //! Each state fixture carries a manifest entry with the sha-256 of the bytes,
-//! the SHA-256 of the re-serialized v13 state and
-//! the framebuffer signature after replaying 30 frames from the loaded state.
+//! the SHA-256 of the re-serialized v13 state and the current Rust renderer's
+//! framebuffer signature after replaying 30 frames from the loaded state.
 //!
 //! These tests are the automated form of `module-and-mapper-map.md` §5.3:
 //! the Rust reader must accept every historical layout, reconstruct exactly the

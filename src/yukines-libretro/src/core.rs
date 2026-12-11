@@ -40,6 +40,7 @@ pub struct LibretroCore {
     pub video_scratch: Vec<u32>,
     pub sram_shadow: Vec<u8>,
     pub sram_hash: u64,
+    sram_used: usize,
     pub selected_disk: Option<u32>,
     pub initial_disk: Option<(u32, Option<String>)>,
     pub disk_ejected: bool,
@@ -67,6 +68,7 @@ impl Default for LibretroCore {
             video_scratch: Vec::new(),
             sram_shadow: Vec::new(),
             sram_hash: 0,
+            sram_used: 0,
             selected_disk: Some(0),
             initial_disk: None,
             disk_ejected: false,
@@ -228,13 +230,26 @@ impl LibretroCore {
         self.reported_geometry = self.geometry();
         self.applied_expansion = Some(self.session.boot_config().expansion_device);
         self.serialize_scratch = Vec::new();
+        // The frontend keeps the pointers and sizes obtained at load time.
+        // Reserve the largest sparse Flash image, but hash only live bytes.
+        let growth = if self
+            .session
+            .cart_info()
+            .is_some_and(|c| c.mapper_number == 342)
+        {
+            yukines_core::mappers::m256_399::mapper342::MAX_FLASH_PAYLOAD
+        } else {
+            0
+        };
         self.serialize_size = if self.session.media_kind() == MediaKind::Nsf {
             0
         } else {
             self.session
                 .save_state_into(&mut self.serialize_scratch)
                 .ok()
-                .map(|()| (self.serialize_scratch.len() + SERIALIZE_HEADROOM_BYTES + 15) & !15)
+                .map(|()| {
+                    (self.serialize_scratch.len() + SERIALIZE_HEADROOM_BYTES + growth + 15) & !15
+                })
                 .unwrap_or(0)
         };
         self.sram_shadow = if self.session.has_save_ram() && !self.session.has_direct_save_ram() {
@@ -243,6 +258,10 @@ impl LibretroCore {
             Vec::new()
         };
         self.sram_hash = hash(&self.sram_shadow);
+        self.sram_used = self.sram_shadow.len();
+        if self.sram_used != 0 {
+            self.sram_shadow.resize(self.sram_used + growth, 0);
+        }
         if let Some(status) = self.session.fds_status() {
             let mut target_side = status.current_side.max(0) as u32;
             if let Some((initial, initial_path)) = self.initial_disk.take() {
@@ -271,12 +290,13 @@ impl LibretroCore {
     }
 
     pub fn sync_sram_from_frontend(&mut self) {
-        if self.sram_shadow.is_empty() || hash(&self.sram_shadow) == self.sram_hash {
+        if self.sram_shadow.is_empty()
+            || hash(&self.sram_shadow[..self.sram_used]) == self.sram_hash
+        {
             return;
         }
-        let bytes = self.sram_shadow.clone();
-        let _ = self.session.import_battery_bytes(&bytes);
-        self.sram_hash = hash(&self.sram_shadow);
+        let _ = self.session.import_battery_bytes(&self.sram_shadow);
+        self.sram_hash = hash(&self.sram_shadow[..self.sram_used]);
     }
 
     pub fn update_sram_shadow(&mut self) {
@@ -284,9 +304,13 @@ impl LibretroCore {
             return;
         }
         if let Ok(bytes) = self.session.export_battery_bytes() {
-            if bytes.len() == self.sram_shadow.len() {
-                self.sram_shadow.copy_from_slice(&bytes);
-                self.sram_hash = hash(&self.sram_shadow);
+            if bytes.len() <= self.sram_shadow.len() {
+                if bytes.len() < self.sram_used {
+                    self.sram_shadow[bytes.len()..self.sram_used].fill(0);
+                }
+                self.sram_used = bytes.len();
+                self.sram_shadow[..self.sram_used].copy_from_slice(&bytes);
+                self.sram_hash = hash(&bytes);
             }
         }
     }

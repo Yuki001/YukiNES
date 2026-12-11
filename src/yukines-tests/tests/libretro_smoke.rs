@@ -2308,3 +2308,86 @@ fn overclock_preserves_apu_irq_dmc_epsm_timers_and_deferred_stereo_survives_load
     );
     retro_unload_game();
 }
+
+#[test]
+fn coolgirl_flash_keeps_frontend_memory_stable_and_reloads() {
+    let _guard = TestSessionGuard::acquire();
+    retro_set_environment(Some(environment));
+    retro_init();
+    let mut rom = build(Spec {
+        mapper: 342,
+        prg_banks16k: 2,
+        chr_banks8k: 0,
+        battery: true,
+        prg_ram_byte10: 0x90,
+        ..Default::default()
+    });
+    // Copy the Flash routine into $0200 before remapping the PRG window.
+    let mut routine = Vec::new();
+    for (a, v) in [
+        (0x5007u16, 4),
+        (0x5000, 255),
+        (0x5001, 254),
+        (0x8aaa, 170),
+        (0x8555, 85),
+        (0x8aaa, 160),
+        (0x8020, 0x5a),
+    ] {
+        if a == 0x8aaa && routine.len() == 15 {
+            // Remember the value before programming, for the next power cycle.
+            routine.extend([0xad, 0x20, 0x80, 0x85, 0x10]);
+        }
+        routine.extend([0xa9, v, 0x8d, a as u8, (a >> 8) as u8]);
+    }
+    routine.extend([0x4c, routine.len() as u8, 2]);
+    let boot = [
+        0xa2,
+        routine.len() as u8 - 1,
+        0xbd,
+        0,
+        0x81,
+        0x9d,
+        0,
+        2,
+        0xca,
+        0x10,
+        0xf7,
+        0x4c,
+        0,
+        2,
+    ];
+    rom[16..16 + boot.len()].copy_from_slice(&boot);
+    rom[272..272 + routine.len()].copy_from_slice(&routine);
+    rom[16 + 32768 - 4..16 + 32768 - 2].copy_from_slice(&[0, 128]);
+    let info = retro_game_info {
+        path: c"coolgirl.nes".as_ptr(),
+        data: rom.as_ptr().cast(),
+        size: rom.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&info));
+    let size = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+    let ptr = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM).cast::<u8>();
+    assert!(!ptr.is_null());
+    let mut state = vec![0u8; retro_serialize_size()];
+    retro_run();
+    assert_eq!(size, retro_get_memory_size(RETRO_MEMORY_SAVE_RAM));
+    assert_eq!(ptr, retro_get_memory_data(RETRO_MEMORY_SAVE_RAM).cast());
+    assert!(retro_serialize(state.as_mut_ptr().cast(), state.len()));
+    let ram = retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM).cast::<u8>();
+    assert!(!ram.is_null());
+    assert_eq!(unsafe { *ram.add(16) }, 0xff);
+    let save = unsafe { std::slice::from_raw_parts(ptr, size) }.to_vec();
+    retro_unload_game();
+    assert!(retro_load_game(&info));
+    assert_eq!(size, retro_get_memory_size(RETRO_MEMORY_SAVE_RAM));
+    let dest = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM).cast::<u8>();
+    assert!(!dest.is_null());
+    unsafe {
+        std::ptr::copy_nonoverlapping(save.as_ptr(), dest, size);
+    }
+    retro_run();
+    let ram = retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM).cast::<u8>();
+    assert!(!ram.is_null());
+    assert_eq!(unsafe { *ram.add(16) }, 0x5a);
+}

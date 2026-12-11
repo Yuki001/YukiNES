@@ -727,9 +727,9 @@ impl Ppu {
         gg: Option<&GameGenieBios>,
         regs: Option<&VtRegFile>,
     ) {
-        let shift_dot = (1..=257).contains(&self.dot) || (322..=337).contains(&self.dot);
-        // VT03's first pixel uses the tile already aligned by the prefetch.
-        if shift_dot && !(VT && self.extended.is_some() && self.dot == 1) {
+        // Prefetch aligns the first background bit. The first visible pixel is
+        // sampled at dot 2 before advancing the shifters.
+        if (2..=257).contains(&self.dot) || (322..=337).contains(&self.dot) {
             self.do_shifts_and_reloads::<VT>(regs);
         }
 

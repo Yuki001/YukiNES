@@ -109,11 +109,10 @@ fn empty_secondary_oam_slots_do_not_render_sprites() {
     let colors = fb.iter().collect::<std::collections::HashSet<_>>().len();
     let non_black = fb.iter().filter(|c| (**c & 0x00FF_FFFF) != 0).count();
     assert_eq!(18, colors);
-    // This frame renders 32365 non-black pixels; the
-    // wrapping-subtraction bug produced 32370 (five sprite pixels in column 255).
-    assert_eq!(32365, non_black);
-    // The five pixels the wrapping bug used to colour (column 255, rows 3 and
-    // 5..9) show this ROM's black backdrop instead.
+    // The results screen has 32299 non-black pixels with the first background
+    // bit aligned to the first visible pixel.
+    assert_eq!(32299, non_black);
+    // These samples in the rightmost column show this ROM's black backdrop.
     for y in [3usize, 5, 7, 9] {
         assert_eq!(0, fb[y * 256 + 255] & 0x00FF_FFFF, "row {y} drew a sprite");
     }

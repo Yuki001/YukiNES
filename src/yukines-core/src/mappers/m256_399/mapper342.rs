@@ -1,9 +1,8 @@
 //! Mapper 342 — COOLGIRL flash multicart register model.
 //!
 //! Split out of `mappers/nes2_w5a.rs`. The board keeps its own one-chip CIRAM
-//! (`nt_ram`/`nt_pages`), its `Coolgirl` register file with the two-cycle write
-//! blocker (`lreset`), the mapper-189 `$4120-$7FFF` low-window nibble OR and the
-//! mapper-`$14` MMC3 personality.
+//! (`nt_ram`/`nt_pages`) and its `Coolgirl` register file with the two-cycle
+//! write blocker (`lreset`).
 
 use crate::error::EmuResult;
 use crate::mappers::common::nes2_mmc3::{ChrSrc, LowMap, Nes2Mmc3Core, MMC3_TYPE_SHARP};
@@ -12,10 +11,15 @@ use crate::ppu::Mirroring;
 use crate::rom::CartData;
 use crate::savestate::{StateReader, StateWriter};
 
-/// COOLGIRL (`coolgirl.c`) register file.
-///
-/// `can_write_flash` (`$5800` D2) is latched by the reference model but never
-/// read back, and `ppu_latch1` is only ever cleared there, so both are dropped.
+mod flash;
+/// Maximum growth of a state or battery payload as Flash sectors are programmed.
+pub use flash::MAX_FLASH_PAYLOAD;
+mod inner;
+mod timer;
+
+use flash::Flash;
+use inner::Inner;
+
 #[derive(Clone, Copy, Debug, Default)]
 struct Coolgirl {
     sram_enabled: bool,
@@ -31,20 +35,10 @@ struct Coolgirl {
     prg_mask: u32,
     prg_mode: u8,
     prg_bank_6000: u8,
-    prg_bank_a: u8,
-    prg_bank_b: u8,
-    prg_bank_c: u8,
-    prg_bank_d: u8,
+    prg: [u8; 4],
     chr_mask: u32,
     chr_mode: u8,
-    chr_bank_a: u16,
-    chr_bank_b: u16,
-    chr_bank_c: u16,
-    chr_bank_d: u16,
-    chr_bank_e: u16,
-    chr_bank_f: u16,
-    chr_bank_g: u16,
-    chr_bank_h: u16,
+    chr: [u16; 8],
     tk_smir: [u8; 8],
     ppu_latch0: u8,
     mmc3_internal: u8,
@@ -64,6 +58,8 @@ pub struct Mapper342 {
     /// CPU cycle of the current write (`timestampbase + timestamp`).
     now: i64,
     cg: Coolgirl,
+    inner: Inner,
+    flash: Flash,
 }
 
 impl Mapper342 {
@@ -79,6 +75,8 @@ impl Mapper342 {
             lreset: -8,
             now: 0,
             cg: Coolgirl::default(),
+            inner: Inner::default(),
+            flash: Flash::default(),
         };
         Mapper::power_on(&mut board, cart);
         board
@@ -133,10 +131,10 @@ impl Mapper342 {
     /// `COOLGIRL_sync`: PRG/CHR windows and mirroring from the register file.
     fn sync(&mut self, cart: &mut CartData) {
         let mask_bits = ((!(self.cg.prg_mask >> 13)) & 0xFE) | 1;
-        let prg_a_mapped = (self.cg.prg_base >> 13) | (u32::from(self.cg.prg_bank_a) & mask_bits);
-        let prg_b_mapped = (self.cg.prg_base >> 13) | (u32::from(self.cg.prg_bank_b) & mask_bits);
-        let prg_c_mapped = (self.cg.prg_base >> 13) | (u32::from(self.cg.prg_bank_c) & mask_bits);
-        let prg_d_mapped = (self.cg.prg_base >> 13) | (u32::from(self.cg.prg_bank_d) & mask_bits);
+        let prg_a_mapped = (self.cg.prg_base >> 13) | (u32::from(self.cg.prg[0]) & mask_bits);
+        let prg_b_mapped = (self.cg.prg_base >> 13) | (u32::from(self.cg.prg[1]) & mask_bits);
+        let prg_c_mapped = (self.cg.prg_base >> 13) | (u32::from(self.cg.prg[2]) & mask_bits);
+        let prg_d_mapped = (self.cg.prg_base >> 13) | (u32::from(self.cg.prg[3]) & mask_bits);
         let bank_6000 = (self.cg.prg_base >> 13) | (u32::from(self.cg.prg_bank_6000) & mask_bits);
         match self.cg.prg_mode & 7 {
             1 => {
@@ -182,90 +180,80 @@ impl Mapper342 {
         let b = move |bank: u16| -> i32 { (i32::from(bank) >> shift_right) & chr_mask };
         match self.cg.chr_mode & 7 {
             1 => {
-                // `EXPREGS[1]` is never written on this board, so the 4 KiB
-                // base of CHR mode 1 stays zero.
-                let bank = 0;
+                let bank = i32::from(self.cg.ppu_latch0);
                 self.set_chr4(0, bank);
                 self.set_chr4(4, bank);
             }
             2 => {
                 // MMC3 stores 1 KiB bank numbers even for the aligned 2 KiB pairs.
-                self.set_chr2(0, b(self.cg.chr_bank_a) >> 1);
-                self.cg.tk_smir[0] = (self.cg.chr_bank_a >> 7) as u8;
+                self.set_chr2(0, b(self.cg.chr[0]) >> 1);
+                self.cg.tk_smir[0] = (self.cg.chr[0] >> 7) as u8;
                 self.cg.tk_smir[1] = self.cg.tk_smir[0];
-                self.set_chr2(2, b(self.cg.chr_bank_c) >> 1);
-                self.cg.tk_smir[2] = (self.cg.chr_bank_c >> 7) as u8;
+                self.set_chr2(2, b(self.cg.chr[2]) >> 1);
+                self.cg.tk_smir[2] = (self.cg.chr[2] >> 7) as u8;
                 self.cg.tk_smir[3] = self.cg.tk_smir[2];
-                let e = b(self.cg.chr_bank_e);
+                let e = b(self.cg.chr[4]);
                 self.set_chr_chip(4, e);
-                self.cg.tk_smir[4] = (self.cg.chr_bank_e >> 7) as u8;
-                let f = b(self.cg.chr_bank_f);
+                self.cg.tk_smir[4] = (self.cg.chr[4] >> 7) as u8;
+                let f = b(self.cg.chr[5]);
                 self.set_chr_chip(5, f);
-                self.cg.tk_smir[5] = (self.cg.chr_bank_f >> 7) as u8;
-                let g = b(self.cg.chr_bank_g);
+                self.cg.tk_smir[5] = (self.cg.chr[5] >> 7) as u8;
+                let g = b(self.cg.chr[6]);
                 self.set_chr_chip(6, g);
-                self.cg.tk_smir[6] = (self.cg.chr_bank_g >> 7) as u8;
-                let h = b(self.cg.chr_bank_h);
+                self.cg.tk_smir[6] = (self.cg.chr[6] >> 7) as u8;
+                let h = b(self.cg.chr[7]);
                 self.set_chr_chip(7, h);
-                self.cg.tk_smir[7] = (self.cg.chr_bank_h >> 7) as u8;
+                self.cg.tk_smir[7] = (self.cg.chr[7] >> 7) as u8;
             }
             3 => {
-                let e = b(self.cg.chr_bank_e);
+                let e = b(self.cg.chr[4]);
                 self.set_chr_chip(0, e);
-                self.cg.tk_smir[0] = (self.cg.chr_bank_e >> 7) as u8;
-                let f = b(self.cg.chr_bank_f);
+                self.cg.tk_smir[0] = (self.cg.chr[4] >> 7) as u8;
+                let f = b(self.cg.chr[5]);
                 self.set_chr_chip(1, f);
-                self.cg.tk_smir[1] = (self.cg.chr_bank_f >> 7) as u8;
-                let g = b(self.cg.chr_bank_g);
+                self.cg.tk_smir[1] = (self.cg.chr[5] >> 7) as u8;
+                let g = b(self.cg.chr[6]);
                 self.set_chr_chip(2, g);
-                self.cg.tk_smir[2] = (self.cg.chr_bank_g >> 7) as u8;
-                let h = b(self.cg.chr_bank_h);
+                self.cg.tk_smir[2] = (self.cg.chr[6] >> 7) as u8;
+                let h = b(self.cg.chr[7]);
                 self.set_chr_chip(3, h);
-                self.cg.tk_smir[3] = (self.cg.chr_bank_h >> 7) as u8;
-                self.set_chr2(4, b(self.cg.chr_bank_a) >> 1);
-                self.cg.tk_smir[4] = (self.cg.chr_bank_a >> 7) as u8;
+                self.cg.tk_smir[3] = (self.cg.chr[7] >> 7) as u8;
+                self.set_chr2(4, b(self.cg.chr[0]) >> 1);
+                self.cg.tk_smir[4] = (self.cg.chr[0] >> 7) as u8;
                 self.cg.tk_smir[5] = self.cg.tk_smir[4];
-                self.set_chr2(6, b(self.cg.chr_bank_c) >> 1);
-                self.cg.tk_smir[6] = (self.cg.chr_bank_c >> 7) as u8;
+                self.set_chr2(6, b(self.cg.chr[2]) >> 1);
+                self.cg.tk_smir[6] = (self.cg.chr[2] >> 7) as u8;
                 self.cg.tk_smir[7] = self.cg.tk_smir[6];
             }
             4 => {
-                self.set_chr4(0, b(self.cg.chr_bank_a) >> 2);
-                self.set_chr4(4, b(self.cg.chr_bank_e) >> 2);
+                self.set_chr4(0, b(self.cg.chr[0]) >> 2);
+                self.set_chr4(4, b(self.cg.chr[4]) >> 2);
             }
             5 => {
                 let low = if self.cg.ppu_latch0 == 0 {
-                    self.cg.chr_bank_a
+                    self.cg.chr[0]
                 } else {
-                    self.cg.chr_bank_b
+                    self.cg.chr[1]
                 };
-                // `ppu_latch1` is only ever cleared by the board, so the upper
-                // half always comes from `chr_bank_e`.
                 self.set_chr4(0, b(low) >> 2);
-                self.set_chr4(4, b(self.cg.chr_bank_e) >> 2);
+                self.set_chr4(
+                    4,
+                    b(self.cg.chr[4 + usize::from(self.inner.upper_latch)]) >> 2,
+                );
             }
             6 => {
-                self.set_chr2(0, b(self.cg.chr_bank_a) >> 1);
-                self.set_chr2(2, b(self.cg.chr_bank_c) >> 1);
-                self.set_chr2(4, b(self.cg.chr_bank_e) >> 1);
-                self.set_chr2(6, b(self.cg.chr_bank_g) >> 1);
+                self.set_chr2(0, b(self.cg.chr[0]) >> 1);
+                self.set_chr2(2, b(self.cg.chr[2]) >> 1);
+                self.set_chr2(4, b(self.cg.chr[4]) >> 1);
+                self.set_chr2(6, b(self.cg.chr[6]) >> 1);
             }
             7 => {
-                let banks = [
-                    self.cg.chr_bank_a,
-                    self.cg.chr_bank_b,
-                    self.cg.chr_bank_c,
-                    self.cg.chr_bank_d,
-                    self.cg.chr_bank_e,
-                    self.cg.chr_bank_f,
-                    self.cg.chr_bank_g,
-                    self.cg.chr_bank_h,
-                ];
+                let banks = self.cg.chr;
                 for (slot, bank) in banks.iter().enumerate() {
                     self.set_chr_chip(slot, b(*bank));
                 }
             }
-            _ => self.set_chr8(b(self.cg.chr_bank_a) >> 3),
+            _ => self.set_chr8(b(self.cg.chr[0]) >> 3),
         }
         if self.cg.four_screen {
             cart.mirroring = Mirroring::FourScreen;
@@ -283,18 +271,12 @@ impl Mapper342 {
 
     /// `COOLGIRL_Reset`'s register defaults.
     fn coolgirl_clear(&mut self) {
+        self.inner = Inner::default();
+        self.flash.reset();
         self.cg = Coolgirl {
             prg_mask: 0xF8 << 14,
-            prg_bank_b: 1,
-            prg_bank_c: !1,
-            prg_bank_d: !0,
-            chr_bank_b: 1,
-            chr_bank_c: 2,
-            chr_bank_d: 3,
-            chr_bank_e: 4,
-            chr_bank_f: 5,
-            chr_bank_g: 6,
-            chr_bank_h: 7,
+            prg: [0, 1, 0xfe, 0xff],
+            chr: [0, 1, 2, 3, 4, 5, 6, 7],
             ..Coolgirl::default()
         };
         self.core.irq_latch = 0;
@@ -350,7 +332,7 @@ impl Mapper342 {
                 3 => {
                     let bits = u32::from(value);
                     set_bits(&mut self.cg.prg_mode, &[2, 1, 0], bits >> 5);
-                    set_bits(&mut self.cg.chr_bank_a, &[7, 6, 5, 4, 3], bits & 0x1F);
+                    set_bits(&mut self.cg.chr[0], &[7, 6, 5, 4, 3], bits & 0x1F);
                 }
                 4 => {
                     let bits = u32::from(value);
@@ -359,8 +341,8 @@ impl Mapper342 {
                 }
                 5 => {
                     let bits = u32::from(value);
-                    set_bits(&mut self.cg.chr_bank_a, &[8], bits >> 7);
-                    set_bits(&mut self.cg.prg_bank_a, &[5, 4, 3, 2, 1], bits >> 2);
+                    set_bits(&mut self.cg.chr[0], &[8], bits >> 7);
+                    set_bits(&mut self.cg.prg[0], &[5, 4, 3, 2, 1], bits >> 2);
                     set_bits(&mut self.cg.sram_page, &[1, 0], bits);
                 }
                 6 => {
@@ -374,25 +356,78 @@ impl Mapper342 {
                     set_bits(&mut self.cg.mapper, &[5], bits >> 6);
                     self.cg.four_screen = (bits >> 5) & 1 != 0;
                     set_bits(&mut self.cg.mirroring, &[1, 0], bits >> 3);
+                    self.flash.set_enabled(bits & 4 != 0);
                     self.cg.can_write_chr = (bits >> 1) & 1 != 0;
                     self.cg.sram_enabled = bits & 1 != 0;
                     if self.cg.mapper == 0x11 {
-                        self.cg.prg_bank_b = !2;
+                        self.cg.prg[1] = !2;
                     }
                     if self.cg.mapper == 0x17 {
                         self.cg.map_rom_on_6000 = true;
                     }
                     if self.cg.mapper == 0x0E {
-                        self.cg.prg_bank_b = 1;
+                        self.cg.prg[1] = 1;
                     }
                 }
             }
+        }
+        if addr < 0x8000 {
+            self.write_low_register(addr, value);
+        } else if self.flash.enabled {
+            self.flash
+                .write(self.core.prg8[usize::from(addr >> 13) & 3], addr, value);
         }
         // Mapper #189: low-window PRG nibble OR.
         if self.cg.mapper == 0x14 && (self.cg.flags & 2) != 0 && (0x4120..0x8000).contains(&addr) {
             let low = u32::from(value & 0x0F);
             let high = u32::from(value >> 4);
-            set_bits(&mut self.cg.prg_bank_a, &[5, 4, 3, 2], high | low);
+            set_bits(&mut self.cg.prg[0], &[5, 4, 3, 2], high | low);
+        }
+        // The inner mapper registers remain writable after the outer registers lock.
+        if addr >= 0x8000 {
+            let bits = u32::from(value);
+            match self.cg.mapper {
+                0x01 => {
+                    if self.cg.flags & 1 != 0 && addr & 0x7000 == 0x1000 {
+                        // The Camerica variant uses $9000-$9FFF for single-screen mirroring.
+                        self.cg.mirroring = 2 | ((value >> 4) & 1);
+                    } else {
+                        set_bits(&mut self.cg.prg[0], &[5, 4, 3, 2, 1], bits);
+                        // The legacy UNROM-512 profile shares UxROM's selector
+                        // but declares exactly four writable 8 KiB CHR pages.
+                        if self.cg.flags & 2 != 0
+                            || (self.cg.flags == 0
+                                && self.cg.can_write_chr
+                                && self.cg_chr_mask == 31
+                                && self.cg.chr_mode == 0)
+                        {
+                            // CHR mode 0 indexes 8 KiB pages, unlike the 1 KiB layout.
+                            if self.cg.chr_mode == 0 {
+                                set_bits(&mut self.cg.chr[0], &[4, 3], bits >> 5);
+                            } else {
+                                set_bits(&mut self.cg.chr[0], &[1, 0], bits >> 5);
+                            }
+                            if self.cg.flags & 2 != 0 {
+                                self.cg.mirroring = 2 | (value >> 7);
+                            }
+                        }
+                    }
+                }
+                0x02 => set_bits(&mut self.cg.chr[0], &[7, 6, 5, 4, 3], bits),
+                // AxROM / BNROM. BNROM keeps the mirroring set by the outer register.
+                0x08 => {
+                    set_bits(&mut self.cg.prg[0], &[5, 4, 3, 2], bits);
+                    if self.cg.flags & 1 == 0 {
+                        self.cg.mirroring = 2 | ((value >> 4) & 1);
+                    }
+                }
+                // GxROM latches both the 32 KiB PRG bank and the 8 KiB CHR bank.
+                0x0B => {
+                    set_bits(&mut self.cg.prg[0], &[3, 2], bits >> 4);
+                    set_bits(&mut self.cg.chr[0], &[4, 3], bits);
+                }
+                _ => self.write_high_register(addr, value),
+            }
         }
         // MMC3 personality of mapper `$14`.
         if addr >= 0x8000 && self.cg.mapper == 0x14 {
@@ -413,39 +448,39 @@ impl Mapper342 {
                 }
                 1 => match self.cg.mmc3_internal & 7 {
                     0 => set_bits(
-                        &mut self.cg.chr_bank_a,
+                        &mut self.cg.chr[0],
                         &[7, 6, 5, 4, 3, 2, 1, 0],
                         u32::from(value),
                     ),
                     1 => set_bits(
-                        &mut self.cg.chr_bank_c,
+                        &mut self.cg.chr[2],
                         &[7, 6, 5, 4, 3, 2, 1, 0],
                         u32::from(value),
                     ),
                     2 => set_bits(
-                        &mut self.cg.chr_bank_e,
+                        &mut self.cg.chr[4],
                         &[7, 6, 5, 4, 3, 2, 1, 0],
                         u32::from(value),
                     ),
                     3 => set_bits(
-                        &mut self.cg.chr_bank_f,
+                        &mut self.cg.chr[5],
                         &[7, 6, 5, 4, 3, 2, 1, 0],
                         u32::from(value),
                     ),
                     4 => set_bits(
-                        &mut self.cg.chr_bank_g,
+                        &mut self.cg.chr[6],
                         &[7, 6, 5, 4, 3, 2, 1, 0],
                         u32::from(value),
                     ),
                     5 => set_bits(
-                        &mut self.cg.chr_bank_h,
+                        &mut self.cg.chr[7],
                         &[7, 6, 5, 4, 3, 2, 1, 0],
                         u32::from(value),
                     ),
                     6 => {
                         if (self.cg.flags & 2) == 0 {
                             set_bits(
-                                &mut self.cg.prg_bank_a,
+                                &mut self.cg.prg[0],
                                 &[7, 6, 5, 4, 3, 2, 1, 0],
                                 u32::from(value),
                             );
@@ -454,7 +489,7 @@ impl Mapper342 {
                     _ => {
                         if (self.cg.flags & 2) == 0 {
                             set_bits(
-                                &mut self.cg.prg_bank_b,
+                                &mut self.cg.prg[1],
                                 &[7, 6, 5, 4, 3, 2, 1, 0],
                                 u32::from(value),
                             );
@@ -498,7 +533,7 @@ impl Mapper342 {
 
     fn read_low(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if self.cg.map_rom_on_6000 {
-            return self.core.read_prg(cart, addr);
+            return self.read_bank(cart, addr);
         }
         if !self.cg.sram_enabled {
             return ctx.open_bus;
@@ -513,11 +548,15 @@ impl Mapper342 {
     }
 
     fn read_exp(&self, addr: u16, ctx: &CpuBusCtx) -> u8 {
-        if self.cg.mapper == 0 && (0x5000..0x6000).contains(&addr) {
-            0
-        } else {
-            ctx.open_bus
+        self.inner
+            .read(&self.cg, addr, ctx.open_bus, self.core.irq_asserted)
+    }
+    fn read_exp_live(&mut self, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        let value = self.read_exp(addr, ctx);
+        if self.cg.mapper == 0x0f && addr == 0x5204 {
+            self.core.irq_asserted = false;
         }
+        value
     }
 
     fn read_chr_slot(&self, cart: &CartData, addr: u16) -> u8 {
@@ -553,6 +592,22 @@ impl Mapper for Mapper342 {
         self.core.irq_asserted
     }
 
+    fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {
+        self.inner
+            .timer
+            .tick(self.cg.mapper, &mut self.core.irq_asserted);
+    }
+
+    fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
+        vec![self.wram.clone(), self.flash.encode()]
+    }
+    fn set_battery_blocks(&mut self, blocks: &[Vec<u8>]) {
+        if let Some(data) = blocks.first() {
+            let n = self.wram.len().min(data.len());
+            self.wram[..n].copy_from_slice(&data[..n]);
+        }
+        self.flash.restore(blocks.get(1).map_or(&[], Vec::as_slice));
+    }
     fn wants_cpu_tick(&self) -> bool {
         true
     }
@@ -590,12 +645,12 @@ impl Mapper for Mapper342 {
 
     fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if addr < 0x6000 {
-            return self.read_exp(addr, ctx);
+            return self.read_exp_live(addr, ctx);
         }
         if addr < 0x8000 {
             return self.read_low(cart, addr, ctx);
         }
-        self.core.read_prg(cart, addr)
+        self.read_bank(cart, addr)
     }
 
     fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
@@ -605,7 +660,7 @@ impl Mapper for Mapper342 {
         if addr < 0x8000 {
             return self.read_low(cart, addr, ctx);
         }
-        self.core.read_prg(cart, addr)
+        self.read_bank(cart, addr)
     }
 
     fn cpu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, ctx: &CpuBusCtx) {
@@ -614,7 +669,7 @@ impl Mapper for Mapper342 {
     }
 
     fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
-        self.read_exp(addr, ctx)
+        self.read_exp_live(addr, ctx)
     }
 
     fn cpu_write_exp(&mut self, cart: &mut CartData, addr: u16, val: u8, ctx: &CpuBusCtx) {
@@ -632,7 +687,29 @@ impl Mapper for Mapper342 {
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
-        self.read_chr_slot(cart, addr)
+        let value = self.read_chr_slot(cart, addr);
+        if self.cg.mapper == 0x11 && self.cg.chr_mode == 5 {
+            let high = addr & 0x1000 != 0;
+            let mask = if high || self.cg.flags & 1 != 0 {
+                0xff8
+            } else {
+                0xfff
+            };
+            let latch = match addr & mask {
+                0xfd8 => false,
+                0xfe8 => true,
+                _ => return value,
+            };
+            if high {
+                self.inner.upper_latch = latch;
+            } else {
+                self.cg.ppu_latch0 = u8::from(latch);
+            }
+            let slot = if high { 4 } else { 0 };
+            let bank = i32::from(self.cg.chr[slot + usize::from(latch)]) & self.cg_chr_mask;
+            self.set_chr4(slot, bank >> 2);
+        }
+        value
     }
 
     fn ppu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &PpuBusCtx) {
@@ -641,7 +718,9 @@ impl Mapper for Mapper342 {
 
     fn ppu_clock(&mut self, cart: &mut CartData, addr_bus: u16, ctx: &PpuBusCtx) {
         let page = usize::from((addr_bus & 0x1FFF) >> 10);
-        self.cg.ppu_latch0 = (page & 7) as u8;
+        if self.cg.mapper == 0x0f {
+            self.inner.rendering = ctx.render_enabled && (0..240).contains(&ctx.scanline);
+        }
         if self.cg.mapper == 0x14 && (self.cg.flags & 1) != 0 {
             let mirroring = if self.cg.tk_smir[page & 7] != 0 {
                 Mirroring::SingleHigh
@@ -652,7 +731,21 @@ impl Mapper for Mapper342 {
             self.nt_pages = pages_from_mirroring(mirroring);
         }
         if ctx.rendered_hblank() {
-            self.clock_scanline();
+            match self.cg.mapper {
+                0x06 if matches!(ctx.scanline, 127 | 239) => {
+                    self.cg.ppu_latch0 = u8::from(ctx.scanline == 127);
+                    if self.cg.chr_mode == 1 {
+                        self.sync(cart);
+                    }
+                }
+                0x0f if self.inner.timer.control != 0
+                    && ctx.scanline + 1 == i32::from(self.inner.timer.latch) =>
+                {
+                    self.core.irq_asserted = true
+                }
+                0x14 | 0x16 | 0x0d => self.clock_scanline(),
+                _ => {}
+            }
         }
     }
 
@@ -688,27 +781,18 @@ impl Mapper for Mapper342 {
         w.write_u32(self.cg.prg_mask);
         w.write_u8(self.cg.prg_mode);
         w.write_u8(self.cg.prg_bank_6000);
-        w.write_u8(self.cg.prg_bank_a);
-        w.write_u8(self.cg.prg_bank_b);
-        w.write_u8(self.cg.prg_bank_c);
-        w.write_u8(self.cg.prg_bank_d);
+        w.write_bytes(&self.cg.prg);
         w.write_u32(self.cg.chr_mask);
         w.write_u8(self.cg.chr_mode);
-        for bank in [
-            self.cg.chr_bank_a,
-            self.cg.chr_bank_b,
-            self.cg.chr_bank_c,
-            self.cg.chr_bank_d,
-            self.cg.chr_bank_e,
-            self.cg.chr_bank_f,
-            self.cg.chr_bank_g,
-            self.cg.chr_bank_h,
-        ] {
+        for bank in self.cg.chr {
             w.write_u16(bank);
         }
         w.write_bytes(&self.cg.tk_smir);
         w.write_u8(self.cg.ppu_latch0);
-        w.write_u8(self.cg.mmc3_internal);
+        // Bit 7 is outside the three-bit MMC3 selector. Older states end here.
+        w.write_u8(self.cg.mmc3_internal | 0x80);
+        self.inner.save(w);
+        self.flash.save(w);
     }
 
     fn load_state(
@@ -742,23 +826,24 @@ impl Mapper for Mapper342 {
         self.cg.prg_mask = r.read_u32()?;
         self.cg.prg_mode = r.read_u8()?;
         self.cg.prg_bank_6000 = r.read_u8()?;
-        self.cg.prg_bank_a = r.read_u8()?;
-        self.cg.prg_bank_b = r.read_u8()?;
-        self.cg.prg_bank_c = r.read_u8()?;
-        self.cg.prg_bank_d = r.read_u8()?;
+        r.read_into(&mut self.cg.prg)?;
         self.cg.chr_mask = r.read_u32()?;
         self.cg.chr_mode = r.read_u8()?;
-        self.cg.chr_bank_a = r.read_u16()?;
-        self.cg.chr_bank_b = r.read_u16()?;
-        self.cg.chr_bank_c = r.read_u16()?;
-        self.cg.chr_bank_d = r.read_u16()?;
-        self.cg.chr_bank_e = r.read_u16()?;
-        self.cg.chr_bank_f = r.read_u16()?;
-        self.cg.chr_bank_g = r.read_u16()?;
-        self.cg.chr_bank_h = r.read_u16()?;
+        for bank in &mut self.cg.chr {
+            *bank = r.read_u16()?;
+        }
         r.read_into(&mut self.cg.tk_smir)?;
         self.cg.ppu_latch0 = r.read_u8()?;
-        self.cg.mmc3_internal = r.read_u8()?;
+        let selector = r.read_u8()?;
+        self.cg.mmc3_internal = selector & 7;
+        if selector & 0x80 != 0 {
+            self.inner = Inner::load(r)?;
+            self.flash.load(r)?;
+        } else {
+            self.inner = Inner::default();
+            self.flash.reset();
+            self.cg.ppu_latch0 = 0;
+        }
         self.sync(cart);
         Ok(())
     }
