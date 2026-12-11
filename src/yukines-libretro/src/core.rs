@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
 use yukines_bridge::config::PortDevice;
-use yukines_bridge::{tools, HostSession};
+use yukines_bridge::{
+    tools, ConsoleKind, ExpansionDevice, HostSession, MediaKind, Vt03PaletteStyle, Vt369SoundMode,
+};
 use yukines_core::input::ControllerMode;
 use yukines_core::ppu::Palette;
 use yukines_core::rom::Cheat;
@@ -9,6 +11,12 @@ use yukines_core::Machine;
 
 use crate::options::CoreOptions;
 use crate::sys::*;
+
+pub const DEFAULT_SAMPLE_RATE: i32 = 48_000;
+/// Headroom reserved above the initial save-state size so dynamic peripheral
+/// buffers (e.g. 8 KiB Turbo File + 512 B Battle Box + protocol state) fit
+/// within the load-time `retro_serialize_size()` contract.
+const SERIALIZE_HEADROOM_BYTES: usize = 16 * 1024;
 
 #[derive(Clone, Copy, Default)]
 pub struct Callbacks {
@@ -29,6 +37,7 @@ pub struct LibretroCore {
     pub loaded: bool,
     pub serialize_size: usize,
     pub serialize_scratch: Vec<u8>,
+    pub video_scratch: Vec<u32>,
     pub sram_shadow: Vec<u8>,
     pub sram_hash: u64,
     pub selected_disk: Option<u32>,
@@ -37,12 +46,17 @@ pub struct LibretroCore {
     pub frame_counter: u32,
     pub fds_shortcuts: u8,
     pub reported_geometry: retro_game_geometry,
+    pub applied_expansion: Option<ExpansionDevice>,
 }
 
 impl Default for LibretroCore {
     fn default() -> Self {
+        let mut session = HostSession::new();
+        let mut live = session.live_config().clone();
+        live.sample_rate = DEFAULT_SAMPLE_RATE;
+        let _ = session.set_live_config(live);
         Self {
-            session: HostSession::new(),
+            session,
             callbacks: Callbacks::default(),
             options: CoreOptions::default(),
             ports: [0; 4],
@@ -50,6 +64,7 @@ impl Default for LibretroCore {
             loaded: false,
             serialize_size: 0,
             serialize_scratch: Vec::new(),
+            video_scratch: Vec::new(),
             sram_shadow: Vec::new(),
             sram_hash: 0,
             selected_disk: Some(0),
@@ -58,6 +73,7 @@ impl Default for LibretroCore {
             frame_counter: 0,
             fds_shortcuts: 0,
             reported_geometry: retro_game_geometry::default(),
+            applied_expansion: None,
         }
     }
 }
@@ -76,28 +92,58 @@ impl LibretroCore {
             "random" => 2,
             _ => 0,
         };
+        boot.power_up_alignment = match self.options.power_up_alignment.as_str() {
+            "random" => 1,
+            _ => 0,
+        };
+        boot.enable_game_genie = self.options.game_genie;
         boot.port1_device = port_device(self.ports[0]);
         boot.port2_device = port_device(self.ports[1]);
+        let desired_expansion = expansion_device(&self.options.expansion_device);
+        let expansion_changed = self.applied_expansion != Some(desired_expansion);
+        boot.expansion_device = desired_expansion;
         self.session.set_boot_config(boot);
 
         let mut live = self.session.live_config().clone();
+        live.sample_rate = DEFAULT_SAMPLE_RATE;
         live.overclock_extra_lines = self.options.overclock;
         live.fds_write_protected = self.options.fds_write_protect;
         live.unlimited_sprites = self.options.unlimited_sprites;
         live.stereo = self.options.stereo;
         live.stereo_delay_ms = self.options.stereo_delay_ms;
         live.enable_expansion = self.options.expansion_audio;
+        live.epsm_volume = self.options.epsm_volume;
         live.swap_duty_cycles = self.options.swap_duty_cycles;
         live.reverse_dmc_bits = self.options.reverse_dmc_bits;
-        live.controller_mode = if self.options.fourscore == "enabled"
-            || (self.options.fourscore == "auto"
-                && (self.ports[2] != RETRO_DEVICE_NONE || self.ports[3] != RETRO_DEVICE_NONE))
-        {
-            ControllerMode::FourScore
-        } else {
-            ControllerMode::Nes
+        live.controller_mode = match self.options.controller_mode.as_str() {
+            "nes" => ControllerMode::Nes,
+            "famicom" => ControllerMode::Famicom,
+            "fourscore" => ControllerMode::FourScore,
+            "famicom_4p" => ControllerMode::FamicomFourPlayer,
+            _ => {
+                if self.ports[2] != RETRO_DEVICE_NONE || self.ports[3] != RETRO_DEVICE_NONE {
+                    ControllerMode::FourScore
+                } else {
+                    ControllerMode::Nes
+                }
+            }
+        };
+        live.vt03_palette_style = match self.options.vt03_palette_style.as_str() {
+            "hardware" => Vt03PaletteStyle::Hardware,
+            "emuvt" => Vt03PaletteStyle::EmuVt,
+            _ => Vt03PaletteStyle::Ntsc,
+        };
+        live.vt32_remove_blueish_cast = self.options.vt32_remove_blueish_cast;
+        live.vt369_sound_mode = match self.options.vt369_sound_mode.as_str() {
+            "hle" => Vt369SoundMode::Hle,
+            _ => Vt369SoundMode::Lle,
         };
         let _ = self.session.set_live_config(live);
+
+        if self.loaded && expansion_changed {
+            self.session.reconnect_devices();
+        }
+        self.applied_expansion = Some(desired_expansion);
 
         let palette_id = match self.options.palette.as_str() {
             "sony_cxa2025" => 1,
@@ -120,22 +166,34 @@ impl LibretroCore {
         self.session.set_palette(palette);
     }
 
-    pub fn overscan(&self, width: u32, height: u32) -> (u32, u32) {
+    pub fn display_snapshot(&self) -> (retro_environment_t, MediaKind, Option<ConsoleKind>, bool) {
         (
-            self.options.overscan_h as u32 * width / 256,
-            self.options.overscan_v as u32 * height / 240,
+            self.callbacks.environment,
+            self.session.media_kind(),
+            self.session.cart_info().map(|info| info.console_kind),
+            self.options.stereo,
+        )
+    }
+
+    /// Returns `(left, right, top, bottom)` overscan pixels scaled to the given frame size.
+    pub fn overscan_edges(&self, width: u32, height: u32) -> (u32, u32, u32, u32) {
+        (
+            self.options.overscan_left as u32 * width / 256,
+            self.options.overscan_right as u32 * width / 256,
+            self.options.overscan_top as u32 * height / 240,
+            self.options.overscan_bottom as u32 * height / 240,
         )
     }
 
     pub fn geometry(&self) -> retro_game_geometry {
         let (width, height) = self.session.framebuffer_size();
         let (width, height) = (width as u32, height as u32);
-        let (horizontal, vertical) = self.overscan(width, height);
-        let width = width - horizontal * 2;
-        let height = height - vertical * 2;
+        let (left, right, top, bottom) = self.overscan_edges(width, height);
+        let width = width.saturating_sub(left + right).max(1);
+        let height = height.saturating_sub(top + bottom).max(1);
         let aspect_ratio = match self.options.aspect_ratio.as_str() {
-            "8:7" => 8.0 / 7.0,
-            "auto" => width as f32 / height as f32,
+            "8:7" => (width as f32 * 8.0) / (height as f32 * 7.0),
+            "1:1" | "auto" => width as f32 / height as f32,
             _ => 4.0 / 3.0,
         };
         retro_game_geometry {
@@ -149,14 +207,15 @@ impl LibretroCore {
 
     pub fn initialize_after_load(&mut self) {
         self.reported_geometry = self.geometry();
+        self.applied_expansion = Some(self.session.boot_config().expansion_device);
         self.serialize_scratch = Vec::new();
-        self.serialize_size = if self.session.media_kind() == yukines_bridge::MediaKind::Nsf {
+        self.serialize_size = if self.session.media_kind() == MediaKind::Nsf {
             0
         } else {
             self.session
                 .save_state_into(&mut self.serialize_scratch)
                 .ok()
-                .map(|()| (self.serialize_scratch.len() + 4096 + 15) & !15)
+                .map(|()| (self.serialize_scratch.len() + SERIALIZE_HEADROOM_BYTES + 15) & !15)
                 .unwrap_or(0)
         };
         self.sram_shadow = if self.session.has_save_ram() && !self.session.has_direct_save_ram() {
@@ -247,6 +306,15 @@ fn port_device(device: u32) -> PortDevice {
         RETRO_DEVICE_LIGHTGUN => PortDevice::Zapper,
         RETRO_DEVICE_POINTER => PortDevice::Arkanoid,
         _ => PortDevice::StandardPad,
+    }
+}
+
+fn expansion_device(name: &str) -> ExpansionDevice {
+    match name {
+        "none" => ExpansionDevice::None,
+        "konami_hyper_shot" => ExpansionDevice::KonamiHyperShot,
+        "city_patrolman" => ExpansionDevice::CityPatrolmanLightgun,
+        _ => ExpansionDevice::Auto,
     }
 }
 

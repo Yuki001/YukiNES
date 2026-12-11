@@ -17,11 +17,21 @@ pub const RETRO_ENVIRONMENT_GET_LOG_INTERFACE: u32 = 27;
 pub const RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: u32 = 31;
 pub const RETRO_ENVIRONMENT_SET_CONTROLLER_INFO: u32 = 35;
 pub const RETRO_ENVIRONMENT_SET_GEOMETRY: u32 = 37;
+pub const RETRO_ENVIRONMENT_GET_LANGUAGE: u32 = 39;
 pub const RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS: u32 = 42 | RETRO_ENVIRONMENT_EXPERIMENTAL;
 pub const RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION: u32 = 52;
 pub const RETRO_ENVIRONMENT_SET_CORE_OPTIONS: u32 = 53;
+pub const RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL: u32 = 54;
+pub const RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY: u32 = 55;
 pub const RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE: u32 = 58;
 pub const RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2: u32 = 67;
+pub const RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL: u32 = 68;
+pub const RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK: u32 = 69;
+
+pub const RETRO_LANGUAGE_ENGLISH: u32 = 0;
+pub const RETRO_LANGUAGE_JAPANESE: u32 = 1;
+pub const RETRO_LANGUAGE_CHINESE_TRADITIONAL: u32 = 11;
+pub const RETRO_LANGUAGE_CHINESE_SIMPLIFIED: u32 = 12;
 
 pub const RETRO_NUM_CORE_OPTION_VALUES_MAX: usize = 128;
 
@@ -52,6 +62,7 @@ pub const RETRO_DEVICE_ID_LIGHTGUN_TRIGGER: u32 = 2;
 pub const RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X: u32 = 13;
 pub const RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y: u32 = 14;
 pub const RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN: u32 = 15;
+pub const RETRO_DEVICE_ID_LIGHTGUN_RELOAD: u32 = 16;
 pub const RETRO_DEVICE_ID_POINTER_X: u32 = 0;
 pub const RETRO_DEVICE_ID_POINTER_Y: u32 = 1;
 pub const RETRO_DEVICE_ID_POINTER_PRESSED: u32 = 2;
@@ -150,6 +161,19 @@ pub struct retro_core_option_definition {
 }
 
 #[repr(C)]
+pub struct retro_core_options_intl {
+    pub us: *mut retro_core_option_definition,
+    pub local: *mut retro_core_option_definition,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct retro_core_option_display {
+    pub key: *const c_char,
+    pub visible: bool,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct retro_core_option_v2_category {
     pub key: *const c_char,
@@ -174,6 +198,20 @@ pub struct retro_core_option_v2_definition {
 pub struct retro_core_options_v2 {
     pub categories: *mut retro_core_option_v2_category,
     pub definitions: *mut retro_core_option_v2_definition,
+}
+
+#[repr(C)]
+pub struct retro_core_options_v2_intl {
+    pub us: *mut retro_core_options_v2,
+    pub local: *mut retro_core_options_v2,
+}
+
+pub type retro_core_options_update_display_callback_t = Option<unsafe extern "C" fn() -> bool>;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct retro_core_options_update_display_callback {
+    pub callback: retro_core_options_update_display_callback_t,
 }
 
 pub type retro_set_eject_state_t = Option<unsafe extern "C" fn(bool) -> bool>;

@@ -234,6 +234,9 @@ pub struct Apu {
     pub enable_noise: bool,
     pub enable_dmc: bool,
     pub enable_expansion: bool,
+    /// When true (during extra overclock scanlines), hardware timers/DMA/IRQs keep
+    /// running normally while audio sample accumulation and emission are suppressed.
+    pub suppress_audio_output: bool,
 }
 
 impl Default for Apu {
@@ -350,6 +353,7 @@ impl Apu {
             enable_noise: true,
             enable_dmc: true,
             enable_expansion: true,
+            suppress_audio_output: false,
         };
         apu.p0.period_cnt = 1;
         apu.p1.period_cnt = 1;
@@ -1024,6 +1028,7 @@ impl Apu {
             level += cart.mix_expansion_audio(&self.expansion_gains) as f64;
         }
 
+        let suppress = self.suppress_audio_output;
         if VT {
             let ext = self.extension.as_deref_mut().and_then(ApuExtension::onebus_mut).unwrap();
             let extra = ext.mix(
@@ -1032,7 +1037,7 @@ impl Apu {
                 self.channel_volumes[4],
             );
             level += extra;
-            if self.stereo {
+            if self.stereo && !suppress {
                 ext.stereo_accum += extra;
             }
         }
@@ -1041,7 +1046,7 @@ impl Apu {
             let ext = self.vt32_mut().unwrap();
             let extra = ext.clock(&cart.data.prg);
             level += extra;
-            if stereo {
+            if stereo && !suppress {
                 ext.stereo_accum += extra;
             }
         }
@@ -1053,25 +1058,27 @@ impl Apu {
             mute_base = audio.mute_base;
             let dac = if enable_expansion { audio.dac } else { 0.0 };
             level = if mute_base { dac } else { level + dac };
-            if stereo {
+            if stereo && !suppress {
                 // A muted PSG removes the normal -1.0 mixer bias as well.
                 let bias = if mute_base { 1.0 } else { 0.0 };
                 audio.stereo_accum += dac + bias;
             }
         }
-        if self.stereo && !(VT369 && mute_base) {
-            self.acc_p0 += p0v as f32;
-            self.acc_p1 += p1v as f32;
-            self.acc_t += tv as f32;
-            self.acc_n += nv as f32;
-            self.acc_d += dv as f32;
-        }
-        self.accum += level;
-        self.accum_count += 1;
-        self.sample_phase += self.sample_rate as f64;
-        if self.sample_phase >= cpu_rate(self.machine) {
-            self.sample_phase -= cpu_rate(self.machine);
-            self.emit_sample::<VT, VT32, VT369>(cart);
+        if !suppress {
+            if self.stereo && !(VT369 && mute_base) {
+                self.acc_p0 += p0v as f32;
+                self.acc_p1 += p1v as f32;
+                self.acc_t += tv as f32;
+                self.acc_n += nv as f32;
+                self.acc_d += dv as f32;
+            }
+            self.accum += level;
+            self.accum_count += 1;
+            self.sample_phase += self.sample_rate as f64;
+            if self.sample_phase >= cpu_rate(self.machine) {
+                self.sample_phase -= cpu_rate(self.machine);
+                self.emit_sample::<VT, VT32, VT369>(cart);
+            }
         }
     }
 
@@ -1114,6 +1121,9 @@ impl Apu {
     }
 
     pub(crate) fn accumulate_epsm(&mut self, sample: [i32; 2]) {
+        if self.suppress_audio_output {
+            return;
+        }
         let accum = self.epsm_accum.get_or_insert([0.0; 2]);
         if self.enable_expansion {
             // Average the held chip output over each host sample window.

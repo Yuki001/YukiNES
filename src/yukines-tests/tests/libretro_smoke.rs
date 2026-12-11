@@ -77,6 +77,7 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
             }
             true
         }
+        RETRO_ENVIRONMENT_GET_LANGUAGE => false,
         RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2 => {
             if data.is_null() {
                 record_error(false);
@@ -88,23 +89,33 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
                 return false;
             }
             let mut cat_count = 0usize;
-            while cat_count <= 4 {
+            while cat_count <= 8 {
                 let entry = unsafe { &*options.categories.add(cat_count) };
                 if entry.key.is_null() {
                     break;
                 }
                 record_error(!entry.desc.is_null());
+                record_error(!entry.info.is_null());
                 cat_count += 1;
             }
             let mut def_count = 0usize;
-            while def_count <= 16 {
+            while def_count <= 64 {
                 let entry = unsafe { &*options.definitions.add(def_count) };
                 if entry.key.is_null() {
                     break;
                 }
                 record_error(!entry.desc.is_null());
+                record_error(!entry.desc_categorized.is_null());
+                record_error(!entry.info.is_null());
+                record_error(!entry.info_categorized.is_null());
                 record_error(!entry.default_value.is_null());
                 record_error(entry.values.iter().any(|v| v.value.is_null()));
+                for val in &entry.values {
+                    if val.value.is_null() {
+                        break;
+                    }
+                    record_error(!val.label.is_null());
+                }
                 def_count += 1;
             }
             OPTIONS_V2_CATEGORIES.store(cat_count, Ordering::Relaxed);
@@ -189,6 +200,7 @@ unsafe extern "C" fn env_v2_no_categories(command: u32, data: *mut c_void) -> bo
             }
             true
         }
+        RETRO_ENVIRONMENT_GET_LANGUAGE => false,
         RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2 => {
             V2_NOCAT_V2_CALLS.fetch_add(1, Ordering::Relaxed);
             // Returning false here means categories are disabled, NOT that V2 failed.
@@ -210,6 +222,7 @@ unsafe extern "C" fn env_v1_only(command: u32, data: *mut c_void) -> bool {
             }
             true
         }
+        RETRO_ENVIRONMENT_GET_LANGUAGE => false,
         RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2 => {
             record_error(false);
             false
@@ -221,12 +234,13 @@ unsafe extern "C" fn env_v1_only(command: u32, data: *mut c_void) -> bool {
             }
             let ptr = data.cast::<retro_core_option_definition>();
             let mut count = 0usize;
-            while count <= 16 {
+            while count <= 64 {
                 let entry = unsafe { &*ptr.add(count) };
                 if entry.key.is_null() {
                     break;
                 }
                 record_error(!entry.desc.is_null());
+                record_error(!entry.info.is_null());
                 count += 1;
             }
             FALLBACK_V1_COUNT.store(count, Ordering::Relaxed);
@@ -250,7 +264,7 @@ unsafe extern "C" fn env_legacy_only(command: u32, data: *mut c_void) -> bool {
             }
             let ptr = data.cast::<retro_variable>();
             let mut count = 0usize;
-            while count <= 16 {
+            while count <= 64 {
                 let entry = unsafe { &*ptr.add(count) };
                 if entry.key.is_null() {
                     record_error(entry.value.is_null());
@@ -290,20 +304,43 @@ unsafe extern "C" fn input_state(_port: u32, _device: u32, _index: u32, _id: u32
 fn libretro_abi_constants_and_struct_layouts_match_official_header() {
     assert_eq!(1, RETRO_PIXEL_FORMAT_XRGB8888);
     assert_eq!(16, RETRO_ENVIRONMENT_SET_VARIABLES);
+    assert_eq!(39, RETRO_ENVIRONMENT_GET_LANGUAGE);
     assert_eq!(52, RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION);
     assert_eq!(53, RETRO_ENVIRONMENT_SET_CORE_OPTIONS);
+    assert_eq!(54, RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL);
+    assert_eq!(55, RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY);
     assert_eq!(67, RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2);
+    assert_eq!(68, RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL);
+    assert_eq!(
+        69,
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK
+    );
     assert_eq!(42 | 0x10000, RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS);
+    assert_eq!(1, RETRO_LANGUAGE_JAPANESE);
+    assert_eq!(12, RETRO_LANGUAGE_CHINESE_SIMPLIFIED);
 
     assert_eq!(2, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER);
     assert_eq!(13, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X);
     assert_eq!(14, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y);
     assert_eq!(15, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN);
+    assert_eq!(16, RETRO_DEVICE_ID_LIGHTGUN_RELOAD);
 
     assert_eq!(128, RETRO_NUM_CORE_OPTION_VALUES_MAX);
     assert_eq!(
         2 * std::mem::size_of::<*mut c_void>(),
         std::mem::size_of::<retro_core_options_v2>()
+    );
+    assert_eq!(
+        2 * std::mem::size_of::<*mut c_void>(),
+        std::mem::size_of::<retro_core_options_v2_intl>()
+    );
+    assert_eq!(
+        2 * std::mem::size_of::<*mut c_void>(),
+        std::mem::size_of::<retro_core_options_intl>()
+    );
+    assert_eq!(
+        std::mem::size_of::<retro_core_options_update_display_callback_t>(),
+        std::mem::size_of::<retro_core_options_update_display_callback>()
     );
     assert!(
         std::mem::offset_of!(retro_disk_control_ext_callback, get_image_index)
@@ -351,8 +388,8 @@ fn mock_frontend_drives_complete_lifecycle() {
             .unwrap()
     );
     assert_eq!(4, CONTROLLER_PORTS.load(Ordering::Relaxed));
-    assert_eq!(4, OPTIONS_V2_CATEGORIES.load(Ordering::Relaxed));
-    assert_eq!(16, OPTIONS_V2_DEFINITIONS.load(Ordering::Relaxed));
+    assert_eq!(5, OPTIONS_V2_CATEGORIES.load(Ordering::Relaxed));
+    assert_eq!(26, OPTIONS_V2_DEFINITIONS.load(Ordering::Relaxed));
     assert!(ACHIEVEMENTS_SEEN.load(Ordering::Relaxed));
     assert!(DISK_EXT_SEEN.load(Ordering::Relaxed));
 
@@ -403,7 +440,7 @@ fn mock_frontend_drives_complete_lifecycle() {
     assert_eq!(256, av.geometry.base_width);
     assert_eq!(224, av.geometry.base_height);
     assert!(av.timing.fps > 60.0);
-    assert_eq!(44_100.0, av.timing.sample_rate);
+    assert_eq!(48_000.0, av.timing.sample_rate);
 
     for _ in 0..10 {
         retro_run();
@@ -559,11 +596,11 @@ fn core_options_version_negotiation_matches_libretro_spec() {
 
     // Version 1 frontend: registers via SET_CORE_OPTIONS only.
     retro_set_environment(Some(env_v1_only));
-    assert_eq!(16, FALLBACK_V1_COUNT.load(Ordering::Relaxed));
+    assert_eq!(26, FALLBACK_V1_COUNT.load(Ordering::Relaxed));
 
     // Version 0 / unsupported version query: registers via SET_VARIABLES only.
     retro_set_environment(Some(env_legacy_only));
-    assert_eq!(16, FALLBACK_LEGACY_COUNT.load(Ordering::Relaxed));
+    assert_eq!(26, FALLBACK_LEGACY_COUNT.load(Ordering::Relaxed));
     assert_eq!(0, CALLBACK_ERRORS.load(Ordering::Relaxed));
 }
 
@@ -820,4 +857,1352 @@ fn libretro_notifies_geometry_before_native_frames_and_exports_full_vt_ram() {
     retro_unload_game();
     assert_eq!(retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM), 0);
     assert!(retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM).is_null());
+}
+
+
+use std::collections::BTreeMap;
+
+static INTL_TEST_LANG: AtomicU32 = AtomicU32::new(0);
+static INTL_TEST_VERSION: AtomicU32 = AtomicU32::new(2);
+static INTL_V2_CALLS: AtomicUsize = AtomicUsize::new(0);
+static INTL_V1_CALLS: AtomicUsize = AtomicUsize::new(0);
+static INTL_LOCAL_FIRST_CAT_DESC: Mutex<String> = Mutex::new(String::new());
+static INTL_LOCAL_FIRST_OPT_DESC: Mutex<String> = Mutex::new(String::new());
+
+unsafe extern "C" fn env_intl_frontend(command: u32, data: *mut c_void) -> bool {
+    match command {
+        RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION => {
+            if !data.is_null() {
+                unsafe { *data.cast::<u32>() = INTL_TEST_VERSION.load(Ordering::Relaxed) };
+            }
+            true
+        }
+        RETRO_ENVIRONMENT_GET_LANGUAGE => {
+            if !data.is_null() {
+                unsafe { *data.cast::<u32>() = INTL_TEST_LANG.load(Ordering::Relaxed) };
+            }
+            true
+        }
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL => {
+            if data.is_null() {
+                record_error(false);
+                return false;
+            }
+            let intl = unsafe { &*data.cast::<retro_core_options_v2_intl>() };
+            if intl.us.is_null() || intl.local.is_null() {
+                record_error(false);
+                return false;
+            }
+            let us = unsafe { &*intl.us };
+            let local = unsafe { &*intl.local };
+
+            let mut cats = 0usize;
+            while cats <= 16 {
+                let c_us = unsafe { &*us.categories.add(cats) };
+                let c_loc = unsafe { &*local.categories.add(cats) };
+                if c_us.key.is_null() {
+                    record_error(c_loc.key.is_null());
+                    break;
+                }
+                record_error(!c_loc.key.is_null());
+                record_error(unsafe { CStr::from_ptr(c_us.key) == CStr::from_ptr(c_loc.key) });
+                record_error(!c_loc.desc.is_null() && !c_loc.info.is_null());
+                if cats == 0 {
+                    *INTL_LOCAL_FIRST_CAT_DESC.lock().unwrap() =
+                        unsafe { CStr::from_ptr(c_loc.desc) }
+                            .to_string_lossy()
+                            .into_owned();
+                }
+                cats += 1;
+            }
+            record_error(cats == 5);
+
+            let mut defs = 0usize;
+            while defs <= 64 {
+                let d_us = unsafe { &*us.definitions.add(defs) };
+                let d_loc = unsafe { &*local.definitions.add(defs) };
+                if d_us.key.is_null() {
+                    record_error(d_loc.key.is_null());
+                    break;
+                }
+                record_error(!d_loc.key.is_null());
+                record_error(unsafe { CStr::from_ptr(d_us.key) == CStr::from_ptr(d_loc.key) });
+                record_error(!d_loc.desc.is_null() && !d_loc.info.is_null());
+                if defs == 0 {
+                    *INTL_LOCAL_FIRST_OPT_DESC.lock().unwrap() =
+                        unsafe { CStr::from_ptr(d_loc.desc) }
+                            .to_string_lossy()
+                            .into_owned();
+                }
+                for (v_us, v_loc) in d_us.values.iter().zip(d_loc.values.iter()) {
+                    if v_us.value.is_null() {
+                        record_error(v_loc.value.is_null());
+                        break;
+                    }
+                    record_error(!v_loc.value.is_null() && !v_loc.label.is_null());
+                    record_error(unsafe {
+                        CStr::from_ptr(v_us.value) == CStr::from_ptr(v_loc.value)
+                    });
+                }
+                defs += 1;
+            }
+            record_error(defs == 26);
+            INTL_V2_CALLS.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL => {
+            if data.is_null() {
+                record_error(false);
+                return false;
+            }
+            let intl = unsafe { &*data.cast::<retro_core_options_intl>() };
+            if intl.us.is_null() || intl.local.is_null() {
+                record_error(false);
+                return false;
+            }
+            let mut defs = 0usize;
+            while defs <= 64 {
+                let d_us = unsafe { &*intl.us.add(defs) };
+                let d_loc = unsafe { &*intl.local.add(defs) };
+                if d_us.key.is_null() {
+                    record_error(d_loc.key.is_null());
+                    break;
+                }
+                record_error(unsafe { CStr::from_ptr(d_us.key) == CStr::from_ptr(d_loc.key) });
+                record_error(!d_loc.desc.is_null() && !d_loc.info.is_null());
+                defs += 1;
+            }
+            record_error(defs == 26);
+            INTL_V1_CALLS.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+        _ => true,
+    }
+}
+
+#[test]
+fn core_options_v2_and_v1_intl_provide_aligned_zh_and_ja_translations() {
+    let _guard = TestSessionGuard::acquire();
+    CALLBACK_ERRORS.store(0, Ordering::Relaxed);
+    INTL_V2_CALLS.store(0, Ordering::Relaxed);
+    INTL_V1_CALLS.store(0, Ordering::Relaxed);
+
+    INTL_TEST_VERSION.store(2, Ordering::Relaxed);
+    INTL_TEST_LANG.store(RETRO_LANGUAGE_CHINESE_SIMPLIFIED, Ordering::Relaxed);
+    retro_set_environment(Some(env_intl_frontend));
+    assert_eq!(1, INTL_V2_CALLS.load(Ordering::Relaxed));
+    assert_eq!("系统", *INTL_LOCAL_FIRST_CAT_DESC.lock().unwrap());
+    assert!(INTL_LOCAL_FIRST_OPT_DESC.lock().unwrap().contains("区域"));
+
+    INTL_TEST_LANG.store(RETRO_LANGUAGE_JAPANESE, Ordering::Relaxed);
+    retro_set_environment(Some(env_intl_frontend));
+    assert_eq!(2, INTL_V2_CALLS.load(Ordering::Relaxed));
+    assert_eq!("システム", *INTL_LOCAL_FIRST_CAT_DESC.lock().unwrap());
+    assert!(INTL_LOCAL_FIRST_OPT_DESC.lock().unwrap().contains("リージョン"));
+
+    INTL_TEST_VERSION.store(1, Ordering::Relaxed);
+    INTL_TEST_LANG.store(RETRO_LANGUAGE_CHINESE_SIMPLIFIED, Ordering::Relaxed);
+    retro_set_environment(Some(env_intl_frontend));
+    assert_eq!(1, INTL_V1_CALLS.load(Ordering::Relaxed));
+    assert_eq!(0, CALLBACK_ERRORS.load(Ordering::Relaxed));
+}
+
+static DISPLAY_STATES: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+static DISPLAY_CALLBACK: Mutex<retro_core_options_update_display_callback_t> = Mutex::new(None);
+static STEREO_VAR_ENABLED: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" fn env_display_frontend(command: u32, data: *mut c_void) -> bool {
+    match command {
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK => {
+            if !data.is_null() {
+                let cb = unsafe { *data.cast::<retro_core_options_update_display_callback>() };
+                *DISPLAY_CALLBACK.lock().unwrap() = cb.callback;
+            }
+            true
+        }
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY => {
+            if !data.is_null() {
+                let entry = unsafe { *data.cast::<retro_core_option_display>() };
+                if !entry.key.is_null() {
+                    let key = unsafe { CStr::from_ptr(entry.key) }
+                        .to_string_lossy()
+                        .into_owned();
+                    DISPLAY_STATES.lock().unwrap().insert(key, entry.visible);
+                }
+            }
+            true
+        }
+        RETRO_ENVIRONMENT_GET_VARIABLE => {
+            if data.is_null() {
+                return false;
+            }
+            let var = unsafe { &mut *data.cast::<retro_variable>() };
+            if !var.key.is_null()
+                && unsafe { CStr::from_ptr(var.key) } == c"yukines_audio_stereo"
+            {
+                var.value = if STEREO_VAR_ENABLED.load(Ordering::Relaxed) {
+                    c"enabled".as_ptr()
+                } else {
+                    c"disabled".as_ptr()
+                };
+                return true;
+            }
+            false
+        }
+        _ => unsafe { environment(command, data) },
+    }
+}
+
+#[test]
+fn core_options_dynamic_display_tracks_media_console_and_stereo_state() {
+    let _guard = TestSessionGuard::acquire();
+    DISPLAY_STATES.lock().unwrap().clear();
+    *DISPLAY_CALLBACK.lock().unwrap() = None;
+    STEREO_VAR_ENABLED.store(false, Ordering::Relaxed);
+
+    retro_set_environment(Some(env_display_frontend));
+    retro_set_video_refresh(Some(video));
+    retro_set_audio_sample_batch(Some(audio_batch));
+    retro_set_input_poll(Some(input_poll));
+    retro_set_input_state(Some(input_state));
+    retro_init();
+
+    let update_cb = (*DISPLAY_CALLBACK.lock().unwrap())
+        .expect("core must register SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK");
+
+    let load_rom = |rom: &[u8], name: &CStr| {
+        DISPLAY_STATES.lock().unwrap().clear();
+        let info = retro_game_info {
+            path: name.as_ptr(),
+            data: rom.as_ptr().cast(),
+            size: rom.len(),
+            meta: std::ptr::null(),
+        };
+        assert!(retro_load_game(&info));
+    };
+
+    // 1. Standard NES cartridge: Game Genie visible; FDS / Stereo Delay / EPSM / VT hidden.
+    let std_rom = build(Spec {
+        prg_banks16k: 2,
+        ..Default::default()
+    });
+    load_rom(&std_rom, c"standard.nes");
+    {
+        let states = DISPLAY_STATES.lock().unwrap();
+        assert_eq!(states.get("yukines_game_genie"), Some(&true));
+        assert_eq!(states.get("yukines_fds_write_protect"), Some(&false));
+        assert_eq!(states.get("yukines_stereo_delay_ms"), Some(&false));
+        assert_eq!(states.get("yukines_epsm_volume"), Some(&false));
+        assert_eq!(states.get("yukines_vt03_palette_style"), Some(&false));
+        assert_eq!(states.get("yukines_vt32_remove_blueish_cast"), Some(&false));
+        assert_eq!(states.get("yukines_vt369_sound_mode"), Some(&false));
+    }
+
+    // Toggle Stereo Audio in frontend menu and invoke update_display_callback.
+    STEREO_VAR_ENABLED.store(true, Ordering::Relaxed);
+    assert!(unsafe { update_cb() });
+    assert_eq!(
+        DISPLAY_STATES.lock().unwrap().get("yukines_stereo_delay_ms"),
+        Some(&true)
+    );
+    // Calling again with no change must report false.
+    assert!(!unsafe { update_cb() });
+    retro_unload_game();
+
+    // 2. VT03 ROM: only VT03 palette option visible in VT group.
+    let vt03_rom = yukines_tests::vt_test_rom(7, 256, 0, &[0x4C, 0x00, 0xE0]);
+    load_rom(&vt03_rom, c"vt03.nes");
+    {
+        let states = DISPLAY_STATES.lock().unwrap();
+        assert_eq!(states.get("yukines_vt03_palette_style"), Some(&true));
+        assert_eq!(states.get("yukines_vt32_remove_blueish_cast"), Some(&false));
+        assert_eq!(states.get("yukines_vt369_sound_mode"), Some(&false));
+    }
+    retro_unload_game();
+
+    // 3. VT32 ROM: only VT32 blueish cast correction visible in VT group.
+    let vt32_rom = yukines_tests::vt_test_rom(9, 296, 0, &[0x4C, 0x00, 0xE0]);
+    load_rom(&vt32_rom, c"vt32.nes");
+    {
+        let states = DISPLAY_STATES.lock().unwrap();
+        assert_eq!(states.get("yukines_vt03_palette_style"), Some(&false));
+        assert_eq!(states.get("yukines_vt32_remove_blueish_cast"), Some(&true));
+        assert_eq!(states.get("yukines_vt369_sound_mode"), Some(&false));
+    }
+    retro_unload_game();
+
+    // 4. VT369 ROM: only VT369 sound engine visible in VT group.
+    let vt369_rom = yukines_tests::vt369_frame_rom(false);
+    load_rom(&vt369_rom, c"vt369.nes");
+    {
+        let states = DISPLAY_STATES.lock().unwrap();
+        assert_eq!(states.get("yukines_vt03_palette_style"), Some(&false));
+        assert_eq!(states.get("yukines_vt32_remove_blueish_cast"), Some(&false));
+        assert_eq!(states.get("yukines_vt369_sound_mode"), Some(&true));
+    }
+    retro_unload_game();
+
+    // 5. EPSM ROM (NES 2.0 extended console type 4): EPSM volume visible.
+    let mut epsm_rom = build(Spec {
+        prg_banks16k: 2,
+        nes2: true,
+        ..Default::default()
+    });
+    epsm_rom[7] = (epsm_rom[7] & !0x03) | 0x03;
+    epsm_rom[13] = 0x04;
+    load_rom(&epsm_rom, c"epsm.nes");
+    {
+        let states = DISPLAY_STATES.lock().unwrap();
+        assert_eq!(states.get("yukines_epsm_volume"), Some(&true));
+        assert_eq!(states.get("yukines_vt03_palette_style"), Some(&false));
+    }
+    retro_unload_game();
+}
+
+static ALLOW_OPPOSITE_VAR: AtomicBool = AtomicBool::new(false);
+static VAR_UPDATED_ONCE: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" fn env_four_edge_and_dpad(command: u32, data: *mut c_void) -> bool {
+    match command {
+        RETRO_ENVIRONMENT_GET_VARIABLE => {
+            if data.is_null() {
+                return false;
+            }
+            let var = unsafe { &mut *data.cast::<retro_variable>() };
+            if var.key.is_null() {
+                return false;
+            }
+            match unsafe { CStr::from_ptr(var.key) }.to_bytes() {
+                b"yukines_overscan_top" => {
+                    var.value = c"4".as_ptr();
+                    true
+                }
+                b"yukines_overscan_bottom" => {
+                    var.value = c"12".as_ptr();
+                    true
+                }
+                b"yukines_overscan_left" => {
+                    var.value = c"8".as_ptr();
+                    true
+                }
+                b"yukines_overscan_right" => {
+                    var.value = c"0".as_ptr();
+                    true
+                }
+                b"yukines_aspect_ratio" => {
+                    var.value = c"8:7".as_ptr();
+                    true
+                }
+                b"yukines_allow_opposite_directions" => {
+                    var.value = if ALLOW_OPPOSITE_VAR.load(Ordering::Relaxed) {
+                        c"enabled".as_ptr()
+                    } else {
+                        c"disabled".as_ptr()
+                    };
+                    true
+                }
+                _ => false,
+            }
+        }
+        RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE => {
+            if !data.is_null() {
+                unsafe {
+                    *data.cast::<bool>() = VAR_UPDATED_ONCE.swap(false, Ordering::Relaxed);
+                }
+            }
+            true
+        }
+        _ => unsafe { environment(command, data) },
+    }
+}
+
+unsafe extern "C" fn input_state_left_right_both(
+    port: u32,
+    device: u32,
+    _index: u32,
+    id: u32,
+) -> i16 {
+    if port == 0
+        && device == RETRO_DEVICE_JOYPAD
+        && (id == RETRO_DEVICE_ID_JOYPAD_LEFT || id == RETRO_DEVICE_ID_JOYPAD_RIGHT)
+    {
+        1
+    } else {
+        0
+    }
+}
+
+#[test]
+fn four_edge_overscan_8_7_par_and_opposing_dpad_filter_work() {
+    let _guard = TestSessionGuard::acquire();
+    ALLOW_OPPOSITE_VAR.store(false, Ordering::Relaxed);
+    VAR_UPDATED_ONCE.store(false, Ordering::Relaxed);
+
+    retro_set_environment(Some(env_four_edge_and_dpad));
+    retro_set_video_refresh(Some(video));
+    retro_set_audio_sample_batch(Some(audio_batch));
+    retro_set_input_poll(Some(input_poll));
+    retro_set_input_state(Some(input_state_left_right_both));
+    retro_init();
+
+    // Reads pad 1 via $4016 strobe into $30, then publishes the completed 8-bit
+    // snapshot to $31 so frame boundaries never observe a mid-shift byte.
+    // Loop:
+    //   LDA #$01; STA $4016; LDA #$00; STA $4016
+    //   LDX #$08; LDA #$00; STA $30
+    // next:
+    //   LDA $4016; LSR A; ROR $30; DEX; BNE next
+    //   LDA $30; STA $31
+    //   JMP $8000
+    let mut rom = build(Spec {
+        prg_banks16k: 2,
+        ..Default::default()
+    });
+    let code: &[u8] = &[
+        0xA9, 0x01, 0x8D, 0x16, 0x40, 0xA9, 0x00, 0x8D, 0x16, 0x40, 0xA2, 0x08, 0xA9, 0x00, 0x85,
+        0x30, 0xAD, 0x16, 0x40, 0x4A, 0x66, 0x30, 0xCA, 0xD0, 0xF7, 0xA5, 0x30, 0x85, 0x31, 0x4C,
+        0x00, 0x80,
+    ];
+    rom[16..16 + code.len()].copy_from_slice(code);
+    let reset = 16 + 32768 - 4;
+    rom[reset] = 0x00;
+    rom[reset + 1] = 0x80;
+
+    let info = retro_game_info {
+        path: c"overscan_dpad.nes".as_ptr(),
+        data: rom.as_ptr().cast(),
+        size: rom.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&info));
+
+    let mut av = retro_system_av_info::default();
+    retro_get_system_av_info(&mut av);
+    assert_eq!(248, av.geometry.base_width);
+    assert_eq!(224, av.geometry.base_height);
+    let expected_par = (248.0f32 * 8.0) / (224.0f32 * 7.0);
+    assert!(
+        (av.geometry.aspect_ratio - expected_par).abs() < 1e-5,
+        "expected 8:7 PAR {expected_par}, got {}",
+        av.geometry.aspect_ratio
+    );
+
+    // With allow_opposite_directions = disabled, Left+Right (bits 6 & 7) are cancelled.
+    retro_run();
+    let ram = retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM).cast::<u8>();
+    assert_eq!(0x00, unsafe { *ram.add(0x31) });
+
+    // Enable allow_opposite_directions and notify variable update.
+    ALLOW_OPPOSITE_VAR.store(true, Ordering::Relaxed);
+    VAR_UPDATED_ONCE.store(true, Ordering::Relaxed);
+    retro_run();
+    assert_eq!(0xC0, unsafe { *ram.add(0x31) });
+
+    retro_unload_game();
+}
+
+
+static REENTRY_CALLBACK: Mutex<retro_core_options_update_display_callback_t> = Mutex::new(None);
+static REENTRY_CALL_COUNT: AtomicUsize = AtomicUsize::new(0);
+static REENTRY_FLAG_CLEARED: AtomicBool = AtomicBool::new(false);
+static REENTRY_TOP_CROP: AtomicU32 = AtomicU32::new(8);
+
+unsafe extern "C" fn env_reentry_and_flag_clear(command: u32, data: *mut c_void) -> bool {
+    match command {
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK => {
+            if !data.is_null() {
+                let cb = unsafe { *data.cast::<retro_core_options_update_display_callback>() };
+                *REENTRY_CALLBACK.lock().unwrap() = cb.callback;
+                // Synchronously invoke display callback during registration.
+                if let Some(f) = cb.callback {
+                    REENTRY_CALL_COUNT.fetch_add(1, Ordering::Relaxed);
+                    let _ = unsafe { f() };
+                }
+            }
+            true
+        }
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY => {
+            // Re-entrantly invoke display callback from inside SET_CORE_OPTIONS_DISPLAY.
+            if let Some(f) = *REENTRY_CALLBACK.lock().unwrap() {
+                REENTRY_CALL_COUNT.fetch_add(1, Ordering::Relaxed);
+                assert!(!unsafe { f() }, "recursive display sync must return false");
+            }
+            true
+        }
+        RETRO_ENVIRONMENT_SET_PIXEL_FORMAT => {
+            // Invoke display callback synchronously while CORE is held inside retro_load_game.
+            if let Some(f) = *REENTRY_CALLBACK.lock().unwrap() {
+                REENTRY_CALL_COUNT.fetch_add(1, Ordering::Relaxed);
+                let _ = unsafe { f() };
+            }
+            !data.is_null() && unsafe { *data.cast::<u32>() } == RETRO_PIXEL_FORMAT_XRGB8888
+        }
+        RETRO_ENVIRONMENT_GET_VARIABLE => {
+            // Simulate a frontend that clears GET_VARIABLE_UPDATE on every GET_VARIABLE read.
+            REENTRY_FLAG_CLEARED.store(true, Ordering::Relaxed);
+            if data.is_null() {
+                return false;
+            }
+            let var = unsafe { &mut *data.cast::<retro_variable>() };
+            if var.key.is_null() {
+                return false;
+            }
+            match unsafe { CStr::from_ptr(var.key) }.to_bytes() {
+                b"yukines_overscan_top" => {
+                    var.value = match REENTRY_TOP_CROP.load(Ordering::Relaxed) {
+                        0 => c"0".as_ptr(),
+                        4 => c"4".as_ptr(),
+                        _ => c"8".as_ptr(),
+                    };
+                    true
+                }
+                b"yukines_overscan_bottom" => {
+                    var.value = c"0".as_ptr();
+                    true
+                }
+                b"yukines_overscan_left" => {
+                    var.value = c"8".as_ptr();
+                    true
+                }
+                b"yukines_overscan_right" => {
+                    var.value = c"0".as_ptr();
+                    true
+                }
+                _ => false,
+            }
+        }
+        RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE => {
+            if !data.is_null() {
+                // Report false once GET_VARIABLE cleared it, testing the core's dirty latch.
+                let pending = !REENTRY_FLAG_CLEARED.load(Ordering::Relaxed);
+                unsafe { *data.cast::<bool>() = pending };
+            }
+            true
+        }
+        _ => unsafe { environment(command, data) },
+    }
+}
+
+unsafe extern "C" fn video_reentry_check(
+    data: *const c_void,
+    width: u32,
+    height: u32,
+    pitch: usize,
+) {
+    // Invoke display callback synchronously from inside retro_run's video callback.
+    if let Some(f) = *REENTRY_CALLBACK.lock().unwrap() {
+        REENTRY_CALL_COUNT.fetch_add(1, Ordering::Relaxed);
+        let _ = unsafe { f() };
+    }
+    unsafe { video(data, width, height, pitch) };
+    // Verify packed span covers pitch * height cleanly (no OOB past source slice).
+    assert!(pitch >= width as usize * 4);
+    if !data.is_null() && height > 0 {
+        let last_row = unsafe { data.cast::<u8>().add((height as usize - 1) * pitch) };
+        let _last_byte = unsafe { *last_row.add(pitch - 1) };
+    }
+}
+
+#[test]
+fn display_callback_reentry_dirty_latch_and_packed_left_crop_buffer_are_safe() {
+    let _guard = TestSessionGuard::acquire();
+    *REENTRY_CALLBACK.lock().unwrap() = None;
+    REENTRY_CALL_COUNT.store(0, Ordering::Relaxed);
+    REENTRY_FLAG_CLEARED.store(false, Ordering::Relaxed);
+    REENTRY_TOP_CROP.store(8, Ordering::Relaxed);
+    LAST_WIDTH.store(0, Ordering::Relaxed);
+    LAST_HEIGHT.store(0, Ordering::Relaxed);
+    LAST_PITCH.store(0, Ordering::Relaxed);
+
+    retro_set_environment(Some(env_reentry_and_flag_clear));
+    retro_set_video_refresh(Some(video_reentry_check));
+    retro_set_audio_sample_batch(Some(audio_batch));
+    retro_set_input_poll(Some(input_poll));
+    retro_set_input_state(Some(input_state));
+    retro_init();
+
+    // Sample rate must already be 48000 Hz before any game is loaded.
+    let mut pre_av = retro_system_av_info::default();
+    retro_get_system_av_info(&mut pre_av);
+    assert_eq!(48_000.0, pre_av.timing.sample_rate);
+
+    // Load VT369 frame ROM with left=8, bottom=0 so both 256x240 and 512x480 must pack.
+    let rom = yukines_tests::vt369_frame_rom(false);
+    let info = retro_game_info {
+        path: c"reentry_vt369.nes".as_ptr(),
+        data: rom.as_ptr().cast(),
+        size: rom.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&info));
+
+    // left=8, right=0, top=8, bottom=0 => 248x232, packed pitch = 248 * 4 = 992.
+    retro_run();
+    assert_eq!(248, LAST_WIDTH.load(Ordering::Relaxed));
+    assert_eq!(232, LAST_HEIGHT.load(Ordering::Relaxed));
+    assert_eq!(248 * 4, LAST_PITCH.load(Ordering::Relaxed));
+
+    // Change a non-stereo option and let display callback clear GET_VARIABLE_UPDATE.
+    REENTRY_TOP_CROP.store(0, Ordering::Relaxed);
+    REENTRY_FLAG_CLEARED.store(false, Ordering::Relaxed);
+    let cb = (*REENTRY_CALLBACK.lock().unwrap()).unwrap();
+    let _ = unsafe { cb() };
+    assert!(REENTRY_FLAG_CLEARED.load(Ordering::Relaxed));
+    // Core's dirty latch must still pick up top=0 on next retro_run -> 248x240 packed.
+    retro_run();
+    assert_eq!(248, LAST_WIDTH.load(Ordering::Relaxed));
+    assert_eq!(240, LAST_HEIGHT.load(Ordering::Relaxed));
+    assert_eq!(248 * 4, LAST_PITCH.load(Ordering::Relaxed));
+
+    // Switch VT369 into 512x480 hi-res: left=16, bottom=0 => 496x480 packed pitch = 496 * 4.
+    let ram = retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM).cast::<u8>();
+    unsafe { ram.add(0xFFF).write(4) };
+    retro_run();
+    retro_run();
+    assert_eq!(496, LAST_WIDTH.load(Ordering::Relaxed));
+    assert_eq!(480, LAST_HEIGHT.load(Ordering::Relaxed));
+    assert_eq!(496 * 4, LAST_PITCH.load(Ordering::Relaxed));
+
+    // Verify soft reset and unload keep 48 kHz and do not deadlock.
+    retro_reset();
+    let mut post_av = retro_system_av_info::default();
+    retro_get_system_av_info(&mut post_av);
+    assert_eq!(48_000.0, post_av.timing.sample_rate);
+    assert!(REENTRY_CALL_COUNT.load(Ordering::Relaxed) >= 4);
+
+    retro_unload_game();
+}
+
+static GG_FDS_SYS_DIR: AtomicPtr<c_char> = AtomicPtr::new(std::ptr::null_mut());
+
+unsafe extern "C" fn env_gg_enabled_fds(command: u32, data: *mut c_void) -> bool {
+    match command {
+        RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY => {
+            if !data.is_null() {
+                unsafe {
+                    *data.cast::<*const c_char>() = GG_FDS_SYS_DIR.load(Ordering::Relaxed);
+                }
+            }
+            true
+        }
+        RETRO_ENVIRONMENT_GET_VARIABLE => {
+            if data.is_null() {
+                return false;
+            }
+            let var = unsafe { &mut *data.cast::<retro_variable>() };
+            if !var.key.is_null()
+                && unsafe { CStr::from_ptr(var.key) } == c"yukines_game_genie"
+            {
+                var.value = c"enabled".as_ptr();
+                return true;
+            }
+            false
+        }
+        _ => unsafe { env_display_frontend(command, data) },
+    }
+}
+
+#[test]
+fn game_genie_enabled_does_not_block_fds_and_visibility_resets_on_unload() {
+    let _guard = TestSessionGuard::acquire();
+    DISPLAY_STATES.lock().unwrap().clear();
+    let dir = std::env::temp_dir().join(format!("yukines_fds_gg_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Minimal 8 KiB FDS BIOS (`disksys.rom`); intentionally omit `gamegenie.nes`.
+    let mut bios = vec![0xEAu8; 8192];
+    bios[0x1FFC] = 0x00;
+    bios[0x1FFD] = 0xE0;
+    std::fs::write(dir.join("disksys.rom"), &bios).unwrap();
+    let dir_c = CString::new(dir.to_string_lossy().as_ref()).unwrap();
+    GG_FDS_SYS_DIR.store(dir_c.as_ptr().cast_mut(), Ordering::Relaxed);
+
+    retro_set_environment(Some(env_gg_enabled_fds));
+    retro_set_video_refresh(Some(video));
+    retro_set_audio_sample_batch(Some(audio_batch));
+    retro_set_input_poll(Some(input_poll));
+    retro_set_input_state(Some(input_state));
+    retro_init();
+
+    // Initial no-content snapshot should already have been published during set_environment.
+    assert_eq!(
+        DISPLAY_STATES.lock().unwrap().get("yukines_fds_write_protect"),
+        Some(&false)
+    );
+
+    // Minimal 1-side headered FDS image (16-byte header + 65500-byte side).
+    let mut fds = vec![0u8; 16 + 65_500];
+    fds[0..4].copy_from_slice(b"FDS\x1A");
+    fds[4] = 1;
+    fds[16] = 1;
+    fds[17..31].copy_from_slice(b"*NINTENDO-HVC*");
+    let info = retro_game_info {
+        path: c"test.fds".as_ptr(),
+        data: fds.as_ptr().cast(),
+        size: fds.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(
+        retro_load_game(&info),
+        "FDS must load even when yukines_game_genie is enabled without gamegenie.nes"
+    );
+    {
+        let states = DISPLAY_STATES.lock().unwrap();
+        assert_eq!(states.get("yukines_game_genie"), Some(&false));
+        assert_eq!(states.get("yukines_fds_write_protect"), Some(&true));
+    }
+
+    // Unloading must reset FDS visibility back to no-content defaults.
+    retro_unload_game();
+    {
+        let states = DISPLAY_STATES.lock().unwrap();
+        assert_eq!(states.get("yukines_fds_write_protect"), Some(&false));
+        assert_eq!(states.get("yukines_game_genie"), Some(&true));
+    }
+
+    // VS System ROM hides Game Genie; VT09 shows VT03 palette curve.
+    let mut vs_rom = build(Spec {
+        prg_banks16k: 2,
+        nes2: true,
+        ..Default::default()
+    });
+    vs_rom[7] = (vs_rom[7] & !0x03) | 0x01;
+    let vs_info = retro_game_info {
+        path: c"vs.nes".as_ptr(),
+        data: vs_rom.as_ptr().cast(),
+        size: vs_rom.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&vs_info));
+    assert_eq!(
+        DISPLAY_STATES.lock().unwrap().get("yukines_game_genie"),
+        Some(&false)
+    );
+    retro_unload_game();
+
+    let vt09_rom = yukines_tests::vt_test_rom(8, 256, 0, &[0x4C, 0x00, 0xE0]);
+    let vt09_info = retro_game_info {
+        path: c"vt09.nes".as_ptr(),
+        data: vt09_rom.as_ptr().cast(),
+        size: vt09_rom.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&vt09_info));
+    assert_eq!(
+        DISPLAY_STATES
+            .lock()
+            .unwrap()
+            .get("yukines_vt03_palette_style"),
+        Some(&true)
+    );
+    retro_unload_game();
+
+    GG_FDS_SYS_DIR.store(std::ptr::null_mut(), Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+static OVERLAP_UNLOAD_ON_GET_VAR: AtomicBool = AtomicBool::new(false);
+static OVERLAP_REJECT_PIXEL_FMT: AtomicBool = AtomicBool::new(false);
+static OVERLAP_INITIAL_STEREO: AtomicBool = AtomicBool::new(false);
+static OVERLAP_OVERCLOCK: AtomicBool = AtomicBool::new(false);
+static OVERLAP_EXPANSION_NONE: AtomicBool = AtomicBool::new(false);
+static OVERLAP_EXPANSION_CITY: AtomicBool = AtomicBool::new(false);
+static OVERLAP_EXPANSION_HYPER: AtomicBool = AtomicBool::new(false);
+static OVERLAP_VAR_DIRTY: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" fn env_second_round_fixes(command: u32, data: *mut c_void) -> bool {
+    match command {
+        RETRO_ENVIRONMENT_SET_PIXEL_FORMAT => {
+            if OVERLAP_REJECT_PIXEL_FMT.load(Ordering::Relaxed) {
+                return false;
+            }
+            !data.is_null() && unsafe { *data.cast::<u32>() } == RETRO_PIXEL_FORMAT_XRGB8888
+        }
+        RETRO_ENVIRONMENT_GET_VARIABLE => {
+            if OVERLAP_UNLOAD_ON_GET_VAR.swap(false, Ordering::AcqRel) {
+                // Simulate an unload overlapping an in-flight display callback GET_VARIABLE.
+                retro_unload_game();
+            }
+            if data.is_null() {
+                return false;
+            }
+            let var = unsafe { &mut *data.cast::<retro_variable>() };
+            if var.key.is_null() {
+                return false;
+            }
+            match unsafe { CStr::from_ptr(var.key) }.to_bytes() {
+                b"yukines_audio_stereo" if OVERLAP_INITIAL_STEREO.load(Ordering::Relaxed) => {
+                    var.value = c"enabled".as_ptr();
+                    true
+                }
+                b"yukines_overclock" if OVERLAP_OVERCLOCK.load(Ordering::Relaxed) => {
+                    var.value = c"400".as_ptr();
+                    true
+                }
+                b"yukines_expansion_device" => {
+                    if OVERLAP_EXPANSION_NONE.load(Ordering::Relaxed) {
+                        var.value = c"none".as_ptr();
+                        true
+                    } else if OVERLAP_EXPANSION_CITY.load(Ordering::Relaxed) {
+                        var.value = c"city_patrolman".as_ptr();
+                        true
+                    } else if OVERLAP_EXPANSION_HYPER.load(Ordering::Relaxed) {
+                        var.value = c"konami_hyper_shot".as_ptr();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            }
+        }
+        RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE => {
+            if !data.is_null() {
+                unsafe {
+                    *data.cast::<bool>() = OVERLAP_VAR_DIRTY.swap(false, Ordering::AcqRel);
+                }
+            }
+            true
+        }
+        _ => unsafe { env_display_frontend(command, data) },
+    }
+}
+
+static CITY_TRIGGER_PRESSED: AtomicBool = AtomicBool::new(false);
+static CITY_RELOAD_PRESSED: AtomicBool = AtomicBool::new(false);
+static CITY_OFFSCREEN_SENTINEL: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" fn input_state_city_patrolman(
+    port: u32,
+    device: u32,
+    _index: u32,
+    id: u32,
+) -> i16 {
+    if port == 0 && device == RETRO_DEVICE_LIGHTGUN {
+        match id {
+            RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN => 0,
+            RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X => {
+                if CITY_OFFSCREEN_SENTINEL.load(Ordering::Relaxed) {
+                    i16::MIN
+                } else {
+                    0
+                }
+            }
+            RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y => {
+                if CITY_OFFSCREEN_SENTINEL.load(Ordering::Relaxed) {
+                    i16::MIN
+                } else {
+                    0
+                }
+            }
+            RETRO_DEVICE_ID_LIGHTGUN_TRIGGER => i16::from(CITY_TRIGGER_PRESSED.load(Ordering::Relaxed)),
+            RETRO_DEVICE_ID_LIGHTGUN_RELOAD => i16::from(CITY_RELOAD_PRESSED.load(Ordering::Relaxed)),
+            _ => 0,
+        }
+    } else if port == 0 && device == RETRO_DEVICE_JOYPAD && id == RETRO_DEVICE_ID_JOYPAD_A {
+        1
+    } else {
+        0
+    }
+}
+
+#[test]
+fn overlapping_unload_initial_stereo_rejected_load_and_overclock_audio_pacing() {
+    let _guard = TestSessionGuard::acquire();
+    DISPLAY_STATES.lock().unwrap().clear();
+    *DISPLAY_CALLBACK.lock().unwrap() = None;
+    OVERLAP_UNLOAD_ON_GET_VAR.store(false, Ordering::Relaxed);
+    OVERLAP_REJECT_PIXEL_FMT.store(false, Ordering::Relaxed);
+    OVERLAP_INITIAL_STEREO.store(true, Ordering::Relaxed);
+    OVERLAP_OVERCLOCK.store(false, Ordering::Relaxed);
+    OVERLAP_EXPANSION_NONE.store(false, Ordering::Relaxed);
+    OVERLAP_EXPANSION_CITY.store(false, Ordering::Relaxed);
+    OVERLAP_EXPANSION_HYPER.store(false, Ordering::Relaxed);
+    OVERLAP_VAR_DIRTY.store(false, Ordering::Relaxed);
+
+    // 1. Initial registration must preserve saved stereo=enabled visibility.
+    retro_set_environment(Some(env_second_round_fixes));
+    retro_set_video_refresh(Some(video));
+    retro_set_audio_sample_batch(Some(audio_batch));
+    retro_set_input_poll(Some(input_poll));
+    retro_set_input_state(Some(input_state));
+    retro_init();
+    assert_eq!(
+        DISPLAY_STATES.lock().unwrap().get("yukines_stereo_delay_ms"),
+        Some(&true)
+    );
+
+    // 2. Rejected pixel-format negotiation must still report 48 kHz when unloaded.
+    OVERLAP_REJECT_PIXEL_FMT.store(true, Ordering::Relaxed);
+    let std_rom = build(Spec {
+        prg_banks16k: 2,
+        ..Default::default()
+    });
+    let info = retro_game_info {
+        path: c"reject.nes".as_ptr(),
+        data: std_rom.as_ptr().cast(),
+        size: std_rom.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(!retro_load_game(&info));
+    let mut av = retro_system_av_info::default();
+    retro_get_system_av_info(&mut av);
+    assert_eq!(48_000.0, av.timing.sample_rate);
+    OVERLAP_REJECT_PIXEL_FMT.store(false, Ordering::Relaxed);
+
+    // 3. Overlapping unload during display callback GET_VARIABLE must leave no-content visibility.
+    let vt369_rom = yukines_tests::vt369_frame_rom(false);
+    let vt_info = retro_game_info {
+        path: c"overlap_vt369.nes".as_ptr(),
+        data: vt369_rom.as_ptr().cast(),
+        size: vt369_rom.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&vt_info));
+    assert_eq!(
+        DISPLAY_STATES.lock().unwrap().get("yukines_vt369_sound_mode"),
+        Some(&true)
+    );
+    let update_cb = (*DISPLAY_CALLBACK.lock().unwrap()).unwrap();
+    OVERLAP_UNLOAD_ON_GET_VAR.store(true, Ordering::Release);
+    let _ = unsafe { update_cb() };
+    assert_eq!(
+        DISPLAY_STATES.lock().unwrap().get("yukines_vt369_sound_mode"),
+        Some(&false),
+        "stale VT369 visibility must not overwrite concurrent unload"
+    );
+    assert_eq!(
+        DISPLAY_STATES.lock().unwrap().get("yukines_game_genie"),
+        Some(&true)
+    );
+
+    // 4. Overclock +400 must preserve stock ~800 samples/frame at 48 kHz NTSC.
+    OVERLAP_INITIAL_STEREO.store(false, Ordering::Relaxed);
+    OVERLAP_OVERCLOCK.store(true, Ordering::Relaxed);
+    let mut oc_rom = build(Spec {
+        prg_banks16k: 2,
+        ..Default::default()
+    });
+    let loop_code: &[u8] = &[0x4C, 0x00, 0x80];
+    oc_rom[16..16 + loop_code.len()].copy_from_slice(loop_code);
+    let reset = 16 + 32768 - 4;
+    oc_rom[reset] = 0x00;
+    oc_rom[reset + 1] = 0x80;
+    let oc_info = retro_game_info {
+        path: c"overclock400.nes".as_ptr(),
+        data: oc_rom.as_ptr().cast(),
+        size: oc_rom.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&oc_info));
+    // Warm up one frame so the measurement covers 10 full steady-state frames.
+    retro_run();
+    AUDIO_FRAMES.store(0, Ordering::Relaxed);
+    for _ in 0..10 {
+        retro_run();
+    }
+    let frames = AUDIO_FRAMES.load(Ordering::Relaxed);
+    assert!(
+        (7980..=8030).contains(&frames),
+        "expected ~8008 audio frames over 10 steady NTSC frames at +400 overclock, got {frames}"
+    );
+    retro_unload_game();
+}
+
+#[test]
+fn city_patrolman_trigger_reload_and_unserialize_expansion_reconcile() {
+    let _guard = TestSessionGuard::acquire();
+    OVERLAP_UNLOAD_ON_GET_VAR.store(false, Ordering::Relaxed);
+    OVERLAP_REJECT_PIXEL_FMT.store(false, Ordering::Relaxed);
+    OVERLAP_INITIAL_STEREO.store(false, Ordering::Relaxed);
+    OVERLAP_OVERCLOCK.store(false, Ordering::Relaxed);
+    OVERLAP_EXPANSION_NONE.store(false, Ordering::Relaxed);
+    OVERLAP_EXPANSION_CITY.store(true, Ordering::Relaxed);
+    OVERLAP_EXPANSION_HYPER.store(false, Ordering::Relaxed);
+    OVERLAP_VAR_DIRTY.store(false, Ordering::Relaxed);
+    CITY_TRIGGER_PRESSED.store(false, Ordering::Relaxed);
+    CITY_RELOAD_PRESSED.store(false, Ordering::Relaxed);
+    CITY_OFFSCREEN_SENTINEL.store(false, Ordering::Relaxed);
+
+    retro_set_environment(Some(env_second_round_fixes));
+    retro_set_video_refresh(Some(video));
+    retro_set_audio_sample_batch(Some(audio_batch));
+    retro_set_input_poll(Some(input_poll));
+    retro_set_input_state(Some(input_state_city_patrolman));
+    retro_init();
+    retro_set_controller_port_device(0, RETRO_DEVICE_LIGHTGUN);
+
+    // Polls City Patrolman once per NMI (spaced > 8192 cycles apart):
+    //   LDA #$02; STA $4016 (latches report)
+    //   8 reads of $4016 (coords), 9th read -> $30 (bit0=trigger, bit1=reload), 10th read -> $31 (bit0=onscreen)
+    let mut rom = build(Spec {
+        prg_banks16k: 2,
+        ..Default::default()
+    });
+    // Reset at $8000: enable NMI ($80 -> $2000), idle loop.
+    let reset_code: &[u8] = &[0xA9, 0x80, 0x8D, 0x00, 0x20, 0x4C, 0x05, 0x80];
+    rom[16..16 + reset_code.len()].copy_from_slice(reset_code);
+    // NMI at $8100:
+    //   LDA #$02; STA $4016
+    //   LDX #$08; loop: LDA $4016; DEX; BNE loop
+    //   LDA $4016; AND #$03; STA $30
+    //   LDA $4016; AND #$01; STA $31
+    //   RTI
+    let nmi_code: &[u8] = &[
+        0xA9, 0x02, 0x8D, 0x16, 0x40, 0xA2, 0x08, 0xAD, 0x16, 0x40, 0xCA, 0xD0, 0xFA, 0xAD, 0x16,
+        0x40, 0x29, 0x03, 0x85, 0x30, 0xAD, 0x16, 0x40, 0x29, 0x01, 0x85, 0x31, 0x40,
+    ];
+    rom[16 + 0x100..16 + 0x100 + nmi_code.len()].copy_from_slice(nmi_code);
+    let vec_base = 16 + 32768 - 6;
+    rom[vec_base] = 0x00;
+    rom[vec_base + 1] = 0x81; // NMI -> $8100
+    rom[vec_base + 2] = 0x00;
+    rom[vec_base + 3] = 0x80; // RESET -> $8000
+
+    let info = retro_game_info {
+        path: c"city_patrolman.nes".as_ptr(),
+        data: rom.as_ptr().cast(),
+        size: rom.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&info));
+    let ram = retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM).cast::<u8>();
+
+    // Warm up two frames for NMI.
+    retro_run();
+    retro_run();
+    assert_eq!(0x00, unsafe { *ram.add(0x30) });
+    assert_eq!(0x01, unsafe { *ram.add(0x31) });
+
+    // Trigger only -> bit 0 set.
+    CITY_TRIGGER_PRESSED.store(true, Ordering::Relaxed);
+    CITY_RELOAD_PRESSED.store(false, Ordering::Relaxed);
+    retro_run();
+    assert_eq!(0x01, unsafe { *ram.add(0x30) });
+
+    // Reload only -> bit 1 set.
+    CITY_TRIGGER_PRESSED.store(false, Ordering::Relaxed);
+    CITY_RELOAD_PRESSED.store(true, Ordering::Relaxed);
+    retro_run();
+    assert_eq!(0x02, unsafe { *ram.add(0x30) });
+
+    // Off-screen sentinel i16::MIN with IS_OFFSCREEN=0 must report off-screen (bit 0 = 0).
+    CITY_OFFSCREEN_SENTINEL.store(true, Ordering::Relaxed);
+    retro_run();
+    assert_eq!(0x00, unsafe { *ram.add(0x31) });
+
+    // Save state with City Patrolman connected, switch menu to None, then load state:
+    // retro_unserialize must reconcile active expansion device back to None.
+    let mut state = vec![0u8; retro_serialize_size()];
+    assert!(retro_serialize(state.as_mut_ptr().cast(), state.len()));
+    OVERLAP_EXPANSION_CITY.store(false, Ordering::Relaxed);
+    OVERLAP_EXPANSION_NONE.store(true, Ordering::Relaxed);
+    OVERLAP_VAR_DIRTY.store(true, Ordering::Relaxed);
+    retro_run();
+    // Restore state while menu still asks for None.
+    assert!(retro_unserialize(state.as_ptr().cast(), state.len()));
+    CITY_TRIGGER_PRESSED.store(true, Ordering::Relaxed);
+    CITY_RELOAD_PRESSED.store(true, Ordering::Relaxed);
+    CITY_OFFSCREEN_SENTINEL.store(false, Ordering::Relaxed);
+    retro_run();
+    // Without City Patrolman connected, $4016 reads standard port 0 (bit 1 = 0, no reload bit).
+    assert_eq!(0x00, unsafe { *ram.add(0x30) } & 0x02);
+
+    retro_unload_game();
+}
+
+
+static COMBINED_VIDEO_TRIGGER: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" fn video_combined_reentry(
+    data: *const c_void,
+    width: u32,
+    height: u32,
+    pitch: usize,
+) {
+    unsafe { video(data, width, height, pitch) };
+    if COMBINED_VIDEO_TRIGGER.swap(false, Ordering::AcqRel) {
+        // Trigger display callback while CORE is held inside retro_run's video callback;
+        // arm unload-on-GET_VARIABLE so the deferred drain runs unload safely after CORE unlocks.
+        OVERLAP_UNLOAD_ON_GET_VAR.store(true, Ordering::Release);
+        if let Some(cb) = *DISPLAY_CALLBACK.lock().unwrap() {
+            let _ = unsafe { cb() };
+        }
+    }
+}
+
+#[test]
+fn video_to_display_to_unload_combined_reentry_does_not_deadlock() {
+    let _guard = TestSessionGuard::acquire();
+    DISPLAY_STATES.lock().unwrap().clear();
+    *DISPLAY_CALLBACK.lock().unwrap() = None;
+    COMBINED_VIDEO_TRIGGER.store(false, Ordering::Relaxed);
+    OVERLAP_UNLOAD_ON_GET_VAR.store(false, Ordering::Relaxed);
+    OVERLAP_REJECT_PIXEL_FMT.store(false, Ordering::Relaxed);
+    OVERLAP_INITIAL_STEREO.store(false, Ordering::Relaxed);
+    OVERLAP_OVERCLOCK.store(false, Ordering::Relaxed);
+    OVERLAP_EXPANSION_NONE.store(false, Ordering::Relaxed);
+    OVERLAP_EXPANSION_CITY.store(false, Ordering::Relaxed);
+    OVERLAP_EXPANSION_HYPER.store(false, Ordering::Relaxed);
+
+    retro_set_environment(Some(env_second_round_fixes));
+    retro_set_video_refresh(Some(video_combined_reentry));
+    retro_set_audio_sample_batch(Some(audio_batch));
+    retro_set_input_poll(Some(input_poll));
+    retro_set_input_state(Some(input_state));
+    retro_init();
+
+    let vt369_rom = yukines_tests::vt369_frame_rom(false);
+    let info = retro_game_info {
+        path: c"combined_reentry.nes".as_ptr(),
+        data: vt369_rom.as_ptr().cast(),
+        size: vt369_rom.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&info));
+    assert_eq!(
+        DISPLAY_STATES.lock().unwrap().get("yukines_vt369_sound_mode"),
+        Some(&true)
+    );
+
+    COMBINED_VIDEO_TRIGGER.store(true, Ordering::Release);
+    retro_run();
+
+    // Deferred drain ran after CORE released, triggered unload inside GET_VARIABLE,
+    // and resynced visibility to no-content without deadlocking.
+    assert_eq!(0, retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM));
+    assert_eq!(
+        DISPLAY_STATES.lock().unwrap().get("yukines_vt369_sound_mode"),
+        Some(&false)
+    );
+    assert_eq!(
+        DISPLAY_STATES.lock().unwrap().get("yukines_game_genie"),
+        Some(&true)
+    );
+}
+
+#[test]
+fn overclock_scanlines_keep_cpu_visible_hardware_running_and_expansion_reconciles_auto_and_mat() {
+    use yukines_bridge::{ExpansionDevice, HostSession};
+    use yukines_core::Emulator;
+
+    // 1. VT32 ALU $4136 busy counter must complete during an inserted overclock scanline.
+    let vt32_rom = yukines_tests::vt_test_rom(9, 296, 0, &[0x4C, 0x00, 0xE0]);
+    let mut emu = Emulator::new();
+    emu.load_rom_from_bytes(&vt32_rom, "vt32_oc.nes").unwrap();
+    emu.bus_mut().ppu.overclock_extra_lines = 100;
+    emu.bus_mut().ppu.scanline = 265;
+    assert!(emu.bus().ppu.is_overclock_scanline());
+    emu.bus_mut().cpu_write(0x4134, 6, 0);
+    emu.bus_mut().cpu_write(0x4135, 0, 0);
+    assert!(emu.bus_mut().cpu_read(0x4136, 0) > 0);
+    for _ in 0..20 {
+        emu.bus_mut().tick_apu();
+    }
+    assert_eq!(
+        0,
+        emu.bus_mut().cpu_read(0x4136, 0),
+        "VT32 ALU busy counter must decrement during overclock scanlines"
+    );
+
+    // 2. EPSM $4016 writes must commit during overclock scanlines and strobe phase matches stock.
+    let mut epsm_rom = build(Spec {
+        prg_banks16k: 2,
+        nes2: true,
+        ..Default::default()
+    });
+    epsm_rom[7] = (epsm_rom[7] & !0x03) | 0x03;
+    epsm_rom[13] = 0x04;
+    let mut epsm_emu = Emulator::new();
+    epsm_emu
+        .load_rom_from_bytes(&epsm_rom, "epsm_oc.nes")
+        .unwrap();
+    epsm_emu.bus_mut().ppu.overclock_extra_lines = 100;
+    epsm_emu.bus_mut().ppu.scanline = 265;
+    // Start on GET cycle (`put_cycle == false`), latch controller strobe and queue EPSM out pin.
+    epsm_emu.bus_mut().apu.put_cycle = false;
+    epsm_emu.bus_mut().input.controller1.set_buttons(0x01);
+    epsm_emu.bus_mut().cpu_write(0x4016, 0x01, 0);
+    epsm_emu.bus_mut().tick_apu();
+    assert!(
+        epsm_emu.bus().input.controller_strobed,
+        "controller strobe must latch on GET cycle before put_cycle flips"
+    );
+    assert!(epsm_emu.bus().apu.put_cycle);
+    // No extra audio samples should be emitted during overclock scanlines.
+    assert_eq!(0, epsm_emu.bus().apu.available());
+
+    // 3. `expansion_matches_config` detects both Auto vs None-saved Hyper Shot and Family Trainer.
+    let mut hyper_rom = build(Spec {
+        prg_banks16k: 2,
+        nes2: true,
+        ..Default::default()
+    });
+    hyper_rom[15] = 0x12; // Konami Hyper Shot
+    let mut session = HostSession::new();
+    let mut boot = session.boot_config().clone();
+    boot.expansion_device = ExpansionDevice::None;
+    session.set_boot_config(boot);
+    session.load_bytes(&hyper_rom, "hyper.nes").unwrap();
+    let saved_with_none = session.save_state().unwrap();
+
+    let mut boot = session.boot_config().clone();
+    boot.expansion_device = ExpansionDevice::Auto;
+    session.set_boot_config(boot);
+    session.reconnect_devices();
+    assert!(session.expansion_matches_config());
+    session.load_state(&saved_with_none).unwrap();
+    assert!(
+        !session.expansion_matches_config(),
+        "Auto must detect a state saved with None overriding a header-selected Hyper Shot"
+    );
+
+    let mut mat_rom = build(Spec {
+        prg_banks16k: 2,
+        nes2: true,
+        ..Default::default()
+    });
+    mat_rom[15] = 0x0D; // Family Trainer Mat
+    let mut mat_session = HostSession::new();
+    mat_session.load_bytes(&mat_rom, "mat.nes").unwrap();
+    let saved_with_mat = mat_session.save_state().unwrap();
+    let mut boot = mat_session.boot_config().clone();
+    boot.expansion_device = ExpansionDevice::None;
+    mat_session.set_boot_config(boot);
+    mat_session.load_state(&saved_with_mat).unwrap();
+    assert!(
+        !mat_session.expansion_matches_config(),
+        "None must detect a Family Trainer restored from save state"
+    );
+}
+
+
+static STEREO_DURING_LOAD_ENABLE: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" fn env_stereo_during_load(command: u32, data: *mut c_void) -> bool {
+    match command {
+        RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS => {
+            // Simulate frontend enabling stereo and triggering the display callback
+            // during retro_load_game (while CORE is held).
+            STEREO_DURING_LOAD_ENABLE.store(true, Ordering::Release);
+            if let Some(cb) = *DISPLAY_CALLBACK.lock().unwrap() {
+                let _ = unsafe { cb() };
+            }
+            true
+        }
+        RETRO_ENVIRONMENT_GET_VARIABLE => {
+            if data.is_null() {
+                return false;
+            }
+            let var = unsafe { &mut *data.cast::<retro_variable>() };
+            if !var.key.is_null()
+                && unsafe { CStr::from_ptr(var.key) } == c"yukines_audio_stereo"
+            {
+                var.value = if STEREO_DURING_LOAD_ENABLE.load(Ordering::Acquire) {
+                    c"enabled".as_ptr()
+                } else {
+                    c"disabled".as_ptr()
+                };
+                return true;
+            }
+            false
+        }
+        _ => unsafe { env_display_frontend(command, data) },
+    }
+}
+
+#[test]
+fn overclock_preserves_apu_irq_dmc_epsm_timers_and_deferred_stereo_survives_load() {
+    use yukines_core::Emulator;
+
+    // 1. $4015 frame-IRQ ack, DMC DMA start, and EPSM timer IRQ all work inside overclock scanlines.
+    let mut epsm_rom = build(Spec {
+        prg_banks16k: 2,
+        nes2: true,
+        ..Default::default()
+    });
+    epsm_rom[7] = (epsm_rom[7] & !0x03) | 0x03;
+    epsm_rom[13] = 0x04;
+    let mut emu = Emulator::new();
+    emu.load_rom_from_bytes(&epsm_rom, "epsm_full_oc.nes")
+        .unwrap();
+    emu.bus_mut().ppu.overclock_extra_lines = 100;
+    emu.bus_mut().ppu.scanline = 265;
+    assert!(emu.bus().ppu.is_overclock_scanline());
+
+    // $4015 read acknowledges pending frame IRQ on PUT cycle.
+    emu.bus_mut().apu.frame_irq = true;
+    emu.bus_mut().apu.put_cycle = false;
+    let status = emu.bus_mut().cpu_read(0x4015, 0);
+    assert_ne!(0, status & 0x40);
+    emu.bus_mut().tick_apu(); // GET
+    emu.bus_mut().tick_apu(); // PUT -> clears frame_irq
+    assert!(
+        !emu.bus().apu.frame_irq,
+        "$4015 frame IRQ ack must complete on PUT cycle during overclock"
+    );
+
+    // Writing $4015 bit 4 starts DMC and arms DMC DMA within a few CPU cycles.
+    emu.bus_mut().cpu_write(0x4013, 1, 0);
+    emu.bus_mut().cpu_write(0x4015, 0x10, 0);
+    for _ in 0..8 {
+        emu.bus_mut().tick_apu();
+    }
+    assert!(
+        emu.bus().apu.dmc_dma_running,
+        "DMC DMA countdown must fire during overclock scanlines"
+    );
+
+    // EPSM Timer A (max reload = 1023 -> 1 tick to overflow) must fire IRQ during overclock.
+    emu.bus_mut().cpu_write(0x401C, 0x24, 0);
+    emu.bus_mut().cpu_write(0x401D, 0xFF, 0);
+    emu.bus_mut().cpu_write(0x401C, 0x25, 0);
+    emu.bus_mut().cpu_write(0x401D, 0x03, 0);
+    emu.bus_mut().cpu_write(0x401C, 0x27, 0);
+    emu.bus_mut().cpu_write(0x401D, 0x15, 0); // load + enable + reset Timer A
+    let mut fired = false;
+    for _ in 0..2000 {
+        emu.bus_mut().tick_apu();
+        if emu.bus().irq_line() {
+            fired = true;
+            break;
+        }
+    }
+    assert!(fired, "EPSM Timer A IRQ must still expire during overclock scanlines");
+    assert_eq!(
+        0,
+        emu.bus().apu.available(),
+        "no audio samples may be emitted during overclock scanlines"
+    );
+
+    // 2. Stereo enabled + display callback during retro_load_game must stay visible before retro_run.
+    let _guard = TestSessionGuard::acquire();
+    DISPLAY_STATES.lock().unwrap().clear();
+    *DISPLAY_CALLBACK.lock().unwrap() = None;
+    STEREO_DURING_LOAD_ENABLE.store(false, Ordering::Relaxed);
+
+    retro_set_environment(Some(env_stereo_during_load));
+    retro_set_video_refresh(Some(video));
+    retro_set_audio_sample_batch(Some(audio_batch));
+    retro_set_input_poll(Some(input_poll));
+    retro_set_input_state(Some(input_state));
+    retro_init();
+
+    let std_rom = build(Spec {
+        prg_banks16k: 2,
+        ..Default::default()
+    });
+    let info = retro_game_info {
+        path: c"stereo_during_load.nes".as_ptr(),
+        data: std_rom.as_ptr().cast(),
+        size: std_rom.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&info));
+    assert_eq!(
+        DISPLAY_STATES.lock().unwrap().get("yukines_stereo_delay_ms"),
+        Some(&true),
+        "deferred stereo update during load must not be overwritten before first frame"
+    );
+    retro_unload_game();
 }

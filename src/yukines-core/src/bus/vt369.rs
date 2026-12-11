@@ -171,6 +171,7 @@ impl Bus {
     }
 
     pub(crate) fn tick_vt369_apu(&mut self) {
+        self.apu.suppress_audio_output = self.ppu.is_overclock_scanline();
         self.input.tick_peripherals(self.machine);
         let regs = self.vt_regs.as_deref_mut().unwrap();
         let offset = (usize::from(regs.relative8k)

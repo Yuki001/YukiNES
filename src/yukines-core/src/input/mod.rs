@@ -318,6 +318,43 @@ impl InputPorts {
         }
     }
 
+    /// True when the active expansion-port wiring matches `expansion` resolved
+    /// against `cart_input_device`.
+    pub fn matches_expansion_config(
+        &self,
+        cart_input_device: u8,
+        expansion: ExpansionDevice,
+    ) -> bool {
+        let expansion_auto = expansion == ExpansionDevice::Auto;
+        let exp_id = if expansion_auto {
+            cart_input_device
+        } else {
+            expansion as u8
+        };
+        let keyboard = KeyboardKind::from_id(exp_id);
+        let expected_storage = match exp_id {
+            0x21 => Some(ExpansionDevice::AsciiTurboFile),
+            0x22 => Some(ExpansionDevice::BattleBox),
+            _ => None,
+        };
+        self.expansion_auto == expansion_auto
+            && self.header_famicom_four_player == (exp_id == 0x03)
+            && self.family_trainer.is_some() == matches!(exp_id, 0x0D..=0x0E)
+            && self.famicom_arkanoid[0].is_some() == matches!(exp_id, 0x10..=0x11)
+            && self.famicom_arkanoid[1].is_some() == (exp_id == 0x11)
+            && self.oeka_tablet.is_some() == (exp_id == 0x17)
+            && self.bandai_hyper_shot.is_some() == (exp_id == 0x0A)
+            && self.expansion.keyboard.as_ref().map(|k| k.kind) == keyboard
+            && self.expansion.sharp_c1 == (exp_id == 0x30)
+            && self.expansion.tape_available
+                == (keyboard.is_some() || matches!(exp_id, 0x11 | 0x20 | 0x30))
+            && self.expansion.classic.as_ref().map(|c| c.device() as u8)
+                == ClassicController::from_id(exp_id).map(|c| c.device() as u8)
+            && self.expansion.barcode.is_some() == (exp_id == 0x18)
+            && self.expansion.city_patrolman.is_some() == (exp_id == 0x2f)
+            && self.expansion.storage.device() == expected_storage
+    }
+
     pub fn snes_ports(&self) -> [bool; 2] {
         self.snes_pads.each_ref().map(Option::is_some)
     }

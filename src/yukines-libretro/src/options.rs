@@ -1,65 +1,379 @@
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{c_void, CStr, CString};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
+use yukines_bridge::{ConsoleKind, MediaKind};
+
+use crate::options_data::{OptionLocale, CATEGORIES, OPTIONS};
 use crate::sys::*;
 
-pub const KEYS: &[&[u8]] = &[
-    b"yukines_region\0",
-    b"yukines_initial_ram\0",
-    b"yukines_overclock\0",
-    b"yukines_fds_write_protect\0",
-    b"yukines_palette\0",
-    b"yukines_unlimited_sprites\0",
-    b"yukines_overscan_h\0",
-    b"yukines_overscan_v\0",
-    b"yukines_aspect_ratio\0",
-    b"yukines_audio_stereo\0",
-    b"yukines_stereo_delay_ms\0",
-    b"yukines_expansion_audio\0",
-    b"yukines_swap_duty_cycles\0",
-    b"yukines_reverse_dmc_bits\0",
-    b"yukines_fourscore\0",
-    b"yukines_turbo_period\0",
+const LEGACY_OVERSCAN_H_KEY: &CStr = c"yukines_overscan_h";
+const LEGACY_OVERSCAN_V_KEY: &CStr = c"yukines_overscan_v";
+const LEGACY_FOURSCORE_KEY: &CStr = c"yukines_fourscore";
+
+const DYNAMIC_KEYS: [&CStr; 7] = [
+    c"yukines_game_genie",
+    c"yukines_fds_write_protect",
+    c"yukines_stereo_delay_ms",
+    c"yukines_epsm_volume",
+    c"yukines_vt03_palette_style",
+    c"yukines_vt32_remove_blueish_cast",
+    c"yukines_vt369_sound_mode",
 ];
+
+/// Tracks whether the display callback read a variable via `GET_VARIABLE`, which
+/// clears `GET_VARIABLE_UPDATE` on frontends that do not preserve that flag.
+static OPTIONS_DIRTY_FROM_DISPLAY: AtomicBool = AtomicBool::new(false);
+
+static DISPLAY_STATE: Mutex<DisplaySyncState> = Mutex::new(DisplaySyncState::new());
+
+struct DisplaySyncState {
+    environment: retro_environment_t,
+    media: MediaKind,
+    console: Option<ConsoleKind>,
+    stereo_fallback: bool,
+    last: Option<[bool; 7]>,
+    generation: u64,
+    pending_sync: bool,
+    pending_force_all: bool,
+    pending_read_stereo: bool,
+    pending_mark_dirty: bool,
+    in_progress: bool,
+}
+
+impl DisplaySyncState {
+    const fn new() -> Self {
+        Self {
+            environment: None,
+            media: MediaKind::None,
+            console: None,
+            stereo_fallback: false,
+            last: None,
+            generation: 0,
+            pending_sync: false,
+            pending_force_all: false,
+            pending_read_stereo: false,
+            pending_mark_dirty: false,
+            in_progress: false,
+        }
+    }
+}
+
+/// Panic-safety guard; normal exits clear `in_progress` atomically inside the
+/// final retry check critical section so no concurrent update can slip in.
+struct InProgressPanicGuard {
+    active: bool,
+}
+
+impl InProgressPanicGuard {
+    fn disarm(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for InProgressPanicGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let mut state = DISPLAY_STATE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.in_progress = false;
+        }
+    }
+}
+
+pub fn set_display_environment(environment: retro_environment_t) {
+    let mut state = DISPLAY_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.environment = environment;
+    state.last = None;
+    state.generation = state.generation.wrapping_add(1);
+    state.pending_force_all = true;
+}
+
+pub fn update_display_context(
+    environment: retro_environment_t,
+    media: MediaKind,
+    console: Option<ConsoleKind>,
+    stereo_fallback: bool,
+    reset_cache: bool,
+) {
+    let mut state = DISPLAY_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.environment = environment;
+    state.media = media;
+    state.console = console;
+    state.stereo_fallback = stereo_fallback;
+    state.generation = state.generation.wrapping_add(1);
+    state.pending_sync = true;
+    if reset_cache {
+        state.last = None;
+        state.pending_force_all = true;
+    }
+}
+
+/// Defers a display callback invoked while `CORE` is held on the current thread.
+/// No frontend environment callbacks are executed until `CORE` is released and
+/// [`drain_pending_display`] runs.
+pub fn defer_display_refresh() {
+    let mut state = DISPLAY_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.pending_sync = true;
+    state.pending_read_stereo = true;
+    state.pending_mark_dirty = true;
+}
+
+/// Runs a display sync only if a deferred or context-updated refresh is queued.
+pub fn drain_pending_display() {
+    let needs_sync = {
+        let state = DISPLAY_STATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        !state.in_progress
+            && state.environment.is_some()
+            && (state.pending_sync || state.pending_force_all || state.pending_read_stereo)
+    };
+    if needs_sync {
+        sync_option_display(false, false, false);
+    }
+}
+
+pub fn reset_display_state() {
+    let mut state = DISPLAY_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *state = DisplaySyncState::new();
+    OPTIONS_DIRTY_FROM_DISPLAY.store(false, Ordering::Release);
+}
+
+pub fn take_dirty_from_display() -> bool {
+    OPTIONS_DIRTY_FROM_DISPLAY.swap(false, Ordering::AcqRel)
+}
+
+/// Computes and pushes dynamic option visibility to the frontend without holding
+/// any lock during frontend environment callbacks. Safe against synchronous
+/// re-entry, overlapping context transitions (e.g. unload during `GET_VARIABLE`),
+/// and never acquires `CORE`.
+pub fn sync_option_display(
+    force_all: bool,
+    read_stereo_from_env: bool,
+    mark_dirty: bool,
+) -> bool {
+    let (mut cur_force, mut cur_read_stereo, mut cur_mark_dirty) = {
+        let mut state = DISPLAY_STATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.in_progress {
+            if force_all {
+                state.pending_force_all = true;
+            }
+            return false;
+        }
+        if state.environment.is_none() {
+            return false;
+        }
+        state.in_progress = true;
+        let f = force_all || state.pending_force_all;
+        let r = read_stereo_from_env || state.pending_read_stereo;
+        let d = mark_dirty || state.pending_mark_dirty;
+        state.pending_sync = false;
+        state.pending_force_all = false;
+        state.pending_read_stereo = false;
+        state.pending_mark_dirty = false;
+        (f, r, d)
+    };
+    let mut guard = InProgressPanicGuard { active: true };
+    let mut any_changed = false;
+
+    loop {
+        let (snapped_gen, environment, media, console, stereo_fallback, effective_force) = {
+            let mut state = DISPLAY_STATE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(env) = state.environment else {
+                state.in_progress = false;
+                guard.disarm();
+                break;
+            };
+            let force = cur_force || state.pending_force_all;
+            state.pending_force_all = false;
+            (
+                state.generation,
+                env,
+                state.media,
+                state.console,
+                state.stereo_fallback,
+                force,
+            )
+        };
+        cur_force = false;
+
+        let stereo_enabled = if cur_read_stereo {
+            if cur_mark_dirty {
+                OPTIONS_DIRTY_FROM_DISPLAY.store(true, Ordering::Release);
+            }
+            variable(Some(environment), c"yukines_audio_stereo")
+                .map_or(stereo_fallback, |value| value == "enabled")
+        } else {
+            stereo_fallback
+        };
+
+        let desired = [
+            !matches!(media, MediaKind::Fds | MediaKind::Nsf | MediaKind::StudyBox)
+                && console != Some(ConsoleKind::VsSystem)
+                && !console.is_some_and(ConsoleKind::is_vt),
+            media == MediaKind::Fds,
+            stereo_enabled,
+            console == Some(ConsoleKind::Epsm),
+            matches!(console, Some(ConsoleKind::Vt03 | ConsoleKind::Vt09)),
+            console == Some(ConsoleKind::Vt32),
+            console == Some(ConsoleKind::Vt369),
+        ];
+
+        let mut updates = [None; 7];
+        let mut stale = false;
+        {
+            let mut state = DISPLAY_STATE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if state.generation != snapped_gen {
+                stale = true;
+            } else {
+                let previous = state.last;
+                for (index, (&key, &visible)) in
+                    DYNAMIC_KEYS.iter().zip(desired.iter()).enumerate()
+                {
+                    let differs = previous.is_none_or(|prev| prev[index] != visible);
+                    if effective_force || differs {
+                        updates[index] = Some((key, visible));
+                    }
+                    if differs {
+                        any_changed = true;
+                    }
+                }
+                state.last = Some(desired);
+            }
+        }
+        if stale {
+            // A concurrent load/unload/env update arrived while querying the frontend;
+            // discard stale results and immediately resync with the latest context.
+            cur_read_stereo = false;
+            cur_mark_dirty = false;
+            continue;
+        }
+
+        for (key, visible) in updates.into_iter().flatten() {
+            let mut display = retro_core_option_display {
+                key: key.as_ptr(),
+                visible,
+            };
+            unsafe {
+                environment(
+                    RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY,
+                    (&mut display as *mut retro_core_option_display).cast::<c_void>(),
+                );
+            }
+        }
+
+        // Check for concurrent transitions and clear `in_progress` inside the
+        // same critical section so no update can slip between check and exit.
+        let retry = {
+            let mut state = DISPLAY_STATE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if state.generation != snapped_gen
+                || state.pending_sync
+                || state.pending_force_all
+                || state.pending_read_stereo
+            {
+                cur_read_stereo = state.pending_read_stereo;
+                cur_mark_dirty = state.pending_mark_dirty;
+                state.pending_sync = false;
+                state.pending_read_stereo = false;
+                state.pending_mark_dirty = false;
+                true
+            } else {
+                state.in_progress = false;
+                guard.disarm();
+                false
+            }
+        };
+        if retry {
+            continue;
+        }
+        break;
+    }
+
+    any_changed
+}
 
 #[derive(Clone, Debug)]
 pub struct CoreOptions {
+    // System
     pub region: String,
-    pub initial_ram: String,
     pub overclock: i32,
+    pub game_genie: bool,
     pub fds_write_protect: bool,
+    pub initial_ram: String,
+    pub power_up_alignment: String,
+    // Video
     pub palette: String,
-    pub unlimited_sprites: bool,
-    pub overscan_h: usize,
-    pub overscan_v: usize,
     pub aspect_ratio: String,
+    pub unlimited_sprites: bool,
+    pub overscan_top: usize,
+    pub overscan_bottom: usize,
+    pub overscan_left: usize,
+    pub overscan_right: usize,
+    // Audio
     pub stereo: bool,
     pub stereo_delay_ms: i32,
     pub expansion_audio: bool,
+    pub epsm_volume: i32,
     pub swap_duty_cycles: bool,
     pub reverse_dmc_bits: bool,
-    pub fourscore: String,
+    // Input
+    pub controller_mode: String,
+    pub expansion_device: String,
     pub turbo_period: u32,
+    pub allow_opposite_directions: bool,
+    // VT / OneBus
+    pub vt03_palette_style: String,
+    pub vt32_remove_blueish_cast: bool,
+    pub vt369_sound_mode: String,
 }
 
 impl Default for CoreOptions {
     fn default() -> Self {
         Self {
             region: "auto".to_string(),
-            initial_ram: "00".to_string(),
             overclock: 0,
+            game_genie: false,
             fds_write_protect: false,
+            initial_ram: "00".to_string(),
+            power_up_alignment: "default".to_string(),
             palette: "default".to_string(),
-            unlimited_sprites: false,
-            overscan_h: 0,
-            overscan_v: 8,
             aspect_ratio: "4:3".to_string(),
+            unlimited_sprites: false,
+            overscan_top: 8,
+            overscan_bottom: 8,
+            overscan_left: 0,
+            overscan_right: 0,
             stereo: false,
             stereo_delay_ms: 15,
             expansion_audio: true,
+            epsm_volume: 100,
             swap_duty_cycles: false,
             reverse_dmc_bits: false,
-            fourscore: "auto".to_string(),
+            controller_mode: "auto".to_string(),
+            expansion_device: "auto".to_string(),
             turbo_period: 4,
+            allow_opposite_directions: false,
+            vt03_palette_style: "ntsc".to_string(),
+            vt32_remove_blueish_cast: true,
+            vt369_sound_mode: "lle".to_string(),
         }
     }
 }
@@ -67,43 +381,119 @@ impl Default for CoreOptions {
 impl CoreOptions {
     pub fn read(environment: retro_environment_t) -> Self {
         let mut options = Self::default();
-        for key in KEYS {
-            let Some(value) = variable(environment, key) else {
+        let mut saw_top = false;
+        let mut saw_bottom = false;
+        let mut saw_left = false;
+        let mut saw_right = false;
+        let mut saw_controller_mode = false;
+
+        for spec in OPTIONS {
+            let Some(value) = variable(environment, spec.key) else {
                 continue;
             };
-            match *key {
-                b"yukines_region\0" => options.region = value,
-                b"yukines_initial_ram\0" => options.initial_ram = value,
-                b"yukines_overclock\0" => options.overclock = value.parse().unwrap_or(0),
-                b"yukines_fds_write_protect\0" => options.fds_write_protect = value == "enabled",
-                b"yukines_palette\0" => options.palette = value,
-                b"yukines_unlimited_sprites\0" => options.unlimited_sprites = value == "enabled",
-                b"yukines_overscan_h\0" => options.overscan_h = value.parse().unwrap_or(0),
-                b"yukines_overscan_v\0" => options.overscan_v = value.parse().unwrap_or(8),
-                b"yukines_aspect_ratio\0" => options.aspect_ratio = value,
-                b"yukines_audio_stereo\0" => options.stereo = value == "enabled",
-                b"yukines_stereo_delay_ms\0" => {
-                    options.stereo_delay_ms = value.parse().unwrap_or(15)
+            match spec.key.to_bytes() {
+                b"yukines_region" => options.region = value,
+                b"yukines_overclock" => options.overclock = value.parse().unwrap_or(0),
+                b"yukines_game_genie" => options.game_genie = value == "enabled",
+                b"yukines_fds_write_protect" => options.fds_write_protect = value == "enabled",
+                b"yukines_initial_ram" => options.initial_ram = value,
+                b"yukines_power_up_alignment" => options.power_up_alignment = value,
+                b"yukines_palette" => options.palette = value,
+                b"yukines_aspect_ratio" => options.aspect_ratio = value,
+                b"yukines_unlimited_sprites" => options.unlimited_sprites = value == "enabled",
+                b"yukines_overscan_top" => {
+                    options.overscan_top = value.parse().unwrap_or(8);
+                    saw_top = true;
                 }
-                b"yukines_expansion_audio\0" => options.expansion_audio = value != "disabled",
-                b"yukines_swap_duty_cycles\0" => options.swap_duty_cycles = value == "enabled",
-                b"yukines_reverse_dmc_bits\0" => options.reverse_dmc_bits = value == "enabled",
-                b"yukines_fourscore\0" => options.fourscore = value,
-                b"yukines_turbo_period\0" => options.turbo_period = value.parse().unwrap_or(4),
+                b"yukines_overscan_bottom" => {
+                    options.overscan_bottom = value.parse().unwrap_or(8);
+                    saw_bottom = true;
+                }
+                b"yukines_overscan_left" => {
+                    options.overscan_left = value.parse().unwrap_or(0);
+                    saw_left = true;
+                }
+                b"yukines_overscan_right" => {
+                    options.overscan_right = value.parse().unwrap_or(0);
+                    saw_right = true;
+                }
+                b"yukines_audio_stereo" => options.stereo = value == "enabled",
+                b"yukines_stereo_delay_ms" => {
+                    options.stereo_delay_ms = value.parse().unwrap_or(15);
+                }
+                b"yukines_expansion_audio" => options.expansion_audio = value != "disabled",
+                b"yukines_epsm_volume" => options.epsm_volume = value.parse().unwrap_or(100),
+                b"yukines_swap_duty_cycles" => options.swap_duty_cycles = value == "enabled",
+                b"yukines_reverse_dmc_bits" => options.reverse_dmc_bits = value == "enabled",
+                b"yukines_controller_mode" => {
+                    options.controller_mode = value;
+                    saw_controller_mode = true;
+                }
+                b"yukines_expansion_device" => options.expansion_device = value,
+                b"yukines_turbo_period" => options.turbo_period = value.parse().unwrap_or(4),
+                b"yukines_allow_opposite_directions" => {
+                    options.allow_opposite_directions = value == "enabled";
+                }
+                b"yukines_vt03_palette_style" => options.vt03_palette_style = value,
+                b"yukines_vt32_remove_blueish_cast" => {
+                    options.vt32_remove_blueish_cast = value != "disabled";
+                }
+                b"yukines_vt369_sound_mode" => options.vt369_sound_mode = value,
                 _ => {}
             }
         }
-        options.overscan_h = options.overscan_h.min(8);
-        options.overscan_v = options.overscan_v.min(8);
+
+        // Best-effort fallbacks for frontends that expose unregistered legacy keys.
+        if !saw_top || !saw_bottom {
+            if let Some(legacy_v) = variable(environment, LEGACY_OVERSCAN_V_KEY) {
+                if let Ok(px) = legacy_v.parse::<usize>() {
+                    if !saw_top {
+                        options.overscan_top = px;
+                    }
+                    if !saw_bottom {
+                        options.overscan_bottom = px;
+                    }
+                }
+            }
+        }
+        if !saw_left || !saw_right {
+            if let Some(legacy_h) = variable(environment, LEGACY_OVERSCAN_H_KEY) {
+                if let Ok(px) = legacy_h.parse::<usize>() {
+                    if !saw_left {
+                        options.overscan_left = px;
+                    }
+                    if !saw_right {
+                        options.overscan_right = px;
+                    }
+                }
+            }
+        }
+        if !saw_controller_mode {
+            if let Some(legacy_fs) = variable(environment, LEGACY_FOURSCORE_KEY) {
+                options.controller_mode = match legacy_fs.as_str() {
+                    "enabled" => "fourscore".to_string(),
+                    "disabled" => "nes".to_string(),
+                    _ => "auto".to_string(),
+                };
+            }
+        }
+
+        options.overclock = options.overclock.clamp(0, 1000);
+        options.overscan_top = options.overscan_top.min(16);
+        options.overscan_bottom = options.overscan_bottom.min(16);
+        options.overscan_left = options.overscan_left.min(16);
+        options.overscan_right = options.overscan_right.min(16);
+        options.stereo_delay_ms = options.stereo_delay_ms.clamp(0, 100);
+        options.epsm_volume = options.epsm_volume.clamp(0, 200);
         options.turbo_period = options.turbo_period.max(2);
         options
     }
 }
 
-fn variable(environment: retro_environment_t, key: &'static [u8]) -> Option<String> {
+fn variable(environment: retro_environment_t, key: &'static CStr) -> Option<String> {
     let environment = environment?;
     let mut variable = retro_variable {
-        key: key.as_ptr().cast::<c_char>(),
+        key: key.as_ptr(),
         value: std::ptr::null(),
     };
     let present = unsafe {
@@ -122,6 +512,24 @@ fn variable(environment: retro_environment_t, key: &'static [u8]) -> Option<Stri
     )
 }
 
+fn query_locale(environment: unsafe extern "C" fn(u32, *mut c_void) -> bool) -> OptionLocale {
+    let mut language: u32 = RETRO_LANGUAGE_ENGLISH;
+    let ok = unsafe {
+        environment(
+            RETRO_ENVIRONMENT_GET_LANGUAGE,
+            (&mut language as *mut u32).cast::<c_void>(),
+        )
+    };
+    if !ok {
+        return OptionLocale::En;
+    }
+    match language {
+        RETRO_LANGUAGE_CHINESE_SIMPLIFIED => OptionLocale::ZhCn,
+        RETRO_LANGUAGE_JAPANESE => OptionLocale::Ja,
+        _ => OptionLocale::En,
+    }
+}
+
 pub fn register(environment: retro_environment_t) {
     let Some(environment) = environment else {
         return;
@@ -137,38 +545,72 @@ pub fn register(environment: retro_environment_t) {
         version = 0;
     }
 
-    let mut categories = option_categories();
-    let mut definitions_v2 = option_definitions_v2();
+    let locale = query_locale(environment);
+    let mut categories_us = build_categories(OptionLocale::En);
+    let mut definitions_v2_us = build_definitions_v2(OptionLocale::En);
 
     if version >= 2 {
-        let mut options = retro_core_options_v2 {
-            categories: categories.as_mut_ptr(),
-            definitions: definitions_v2.as_mut_ptr(),
+        let mut options_us = retro_core_options_v2 {
+            categories: categories_us.as_mut_ptr(),
+            definitions: definitions_v2_us.as_mut_ptr(),
         };
-        // Per libretro.h, a `false` return here only means categories are
-        // disabled/unsupported by the frontend while the options themselves
-        // are still registered — do not re-register via V1.
-        unsafe {
-            environment(
-                RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2,
-                (&mut options as *mut retro_core_options_v2).cast::<c_void>(),
-            );
+        if locale != OptionLocale::En {
+            let mut categories_local = build_categories(locale);
+            let mut definitions_v2_local = build_definitions_v2(locale);
+            let mut options_local = retro_core_options_v2 {
+                categories: categories_local.as_mut_ptr(),
+                definitions: definitions_v2_local.as_mut_ptr(),
+            };
+            let mut intl = retro_core_options_v2_intl {
+                us: &mut options_us,
+                local: &mut options_local,
+            };
+            // Per libretro.h, a `false` return only means categories are
+            // disabled/unsupported while the options themselves are registered.
+            unsafe {
+                environment(
+                    RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL,
+                    (&mut intl as *mut retro_core_options_v2_intl).cast::<c_void>(),
+                );
+            }
+        } else {
+            unsafe {
+                environment(
+                    RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2,
+                    (&mut options_us as *mut retro_core_options_v2).cast::<c_void>(),
+                );
+            }
         }
         return;
     }
 
     if version >= 1 {
-        let mut definitions_v1 = option_definitions_v1(&definitions_v2);
-        unsafe {
-            environment(
-                RETRO_ENVIRONMENT_SET_CORE_OPTIONS,
-                definitions_v1.as_mut_ptr().cast::<c_void>(),
-            );
+        let mut definitions_v1_us = build_definitions_v1(&definitions_v2_us);
+        if locale != OptionLocale::En {
+            let definitions_v2_local = build_definitions_v2(locale);
+            let mut definitions_v1_local = build_definitions_v1(&definitions_v2_local);
+            let mut intl = retro_core_options_intl {
+                us: definitions_v1_us.as_mut_ptr(),
+                local: definitions_v1_local.as_mut_ptr(),
+            };
+            unsafe {
+                environment(
+                    RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL,
+                    (&mut intl as *mut retro_core_options_intl).cast::<c_void>(),
+                );
+            }
+        } else {
+            unsafe {
+                environment(
+                    RETRO_ENVIRONMENT_SET_CORE_OPTIONS,
+                    definitions_v1_us.as_mut_ptr().cast::<c_void>(),
+                );
+            }
         }
         return;
     }
 
-    register_legacy_variables(environment, &definitions_v2);
+    register_legacy_variables(environment, &definitions_v2_us);
 }
 
 fn register_legacy_variables(
@@ -223,164 +665,51 @@ fn register_legacy_variables(
     }
 }
 
-fn option_categories() -> Vec<retro_core_option_v2_category> {
-    vec![
-        retro_core_option_v2_category {
-            key: c"system".as_ptr(),
-            desc: c"System".as_ptr(),
-            info: c"Region, initial RAM, overclocking, and FDS settings.".as_ptr(),
-        },
-        retro_core_option_v2_category {
-            key: c"video".as_ptr(),
-            desc: c"Video".as_ptr(),
-            info: c"Palette, sprite limit, overscan, and aspect ratio.".as_ptr(),
-        },
-        retro_core_option_v2_category {
-            key: c"audio".as_ptr(),
-            desc: c"Audio".as_ptr(),
-            info: c"Stereo mixing, expansion audio, and APU quirks.".as_ptr(),
-        },
-        retro_core_option_v2_category {
-            key: c"input".as_ptr(),
-            desc: c"Input".as_ptr(),
-            info: c"Four Score and turbo button cadence.".as_ptr(),
-        },
-        retro_core_option_v2_category {
-            key: std::ptr::null(),
-            desc: std::ptr::null(),
-            info: std::ptr::null(),
-        },
-    ]
+fn build_categories(locale: OptionLocale) -> Vec<retro_core_option_v2_category> {
+    let mut out = Vec::with_capacity(CATEGORIES.len() + 1);
+    for cat in CATEGORIES {
+        out.push(retro_core_option_v2_category {
+            key: cat.key.as_ptr(),
+            desc: cat.desc.get(locale).as_ptr(),
+            info: cat.info.get(locale).as_ptr(),
+        });
+    }
+    out.push(retro_core_option_v2_category {
+        key: std::ptr::null(),
+        desc: std::ptr::null(),
+        info: std::ptr::null(),
+    });
+    out
 }
 
-fn option_definitions_v2() -> Vec<retro_core_option_v2_definition> {
-    let mut defs = vec![
-        definition_v2(
-            KEYS[0],
-            b"Region\0",
-            b"system\0",
-            &[b"auto\0", b"ntsc\0", b"pal\0", b"dendy\0"],
-            b"auto\0",
-        ),
-        definition_v2(
-            KEYS[1],
-            b"Initial RAM\0",
-            b"system\0",
-            &[b"00\0", b"ff\0", b"random\0"],
-            b"00\0",
-        ),
-        definition_v2(
-            KEYS[2],
-            b"Overclock extra lines\0",
-            b"system\0",
-            &[b"0\0", b"50\0", b"100\0", b"200\0", b"400\0"],
-            b"0\0",
-        ),
-        definition_v2(
-            KEYS[3],
-            b"FDS write protect\0",
-            b"system\0",
-            &[b"disabled\0", b"enabled\0"],
-            b"disabled\0",
-        ),
-        definition_v2(
-            KEYS[4],
-            b"Palette\0",
-            b"video\0",
-            &[
-                b"default\0",
-                b"sony_cxa2025\0",
-                b"fbx_nostalgia\0",
-                b"fbx_yuv\0",
-                b"monochrome\0",
-                b"green\0",
-                b"custom\0",
-            ],
-            b"default\0",
-        ),
-        definition_v2(
-            KEYS[5],
-            b"Unlimited sprites\0",
-            b"video\0",
-            &[b"disabled\0", b"enabled\0"],
-            b"disabled\0",
-        ),
-        definition_v2(
-            KEYS[6],
-            b"Horizontal overscan\0",
-            b"video\0",
-            &[b"0\0", b"8\0"],
-            b"0\0",
-        ),
-        definition_v2(
-            KEYS[7],
-            b"Vertical overscan\0",
-            b"video\0",
-            &[b"0\0", b"8\0"],
-            b"8\0",
-        ),
-        definition_v2(
-            KEYS[8],
-            b"Aspect ratio\0",
-            b"video\0",
-            &[b"4:3\0", b"8:7\0", b"auto\0"],
-            b"4:3\0",
-        ),
-        definition_v2(
-            KEYS[9],
-            b"Stereo audio\0",
-            b"audio\0",
-            &[b"disabled\0", b"enabled\0"],
-            b"disabled\0",
-        ),
-        definition_v2(
-            KEYS[10],
-            b"Stereo delay (ms)\0",
-            b"audio\0",
-            &[b"0\0", b"5\0", b"10\0", b"15\0", b"20\0"],
-            b"15\0",
-        ),
-        definition_v2(
-            KEYS[11],
-            b"Expansion audio\0",
-            b"audio\0",
-            &[b"enabled\0", b"disabled\0"],
-            b"enabled\0",
-        ),
-        definition_v2(
-            KEYS[12],
-            b"Swap duty cycles\0",
-            b"audio\0",
-            &[b"disabled\0", b"enabled\0"],
-            b"disabled\0",
-        ),
-        definition_v2(
-            KEYS[13],
-            b"Reverse DMC bits\0",
-            b"audio\0",
-            &[b"disabled\0", b"enabled\0"],
-            b"disabled\0",
-        ),
-        definition_v2(
-            KEYS[14],
-            b"Four Score\0",
-            b"input\0",
-            &[b"auto\0", b"enabled\0", b"disabled\0"],
-            b"auto\0",
-        ),
-        definition_v2(
-            KEYS[15],
-            b"Turbo period (frames)\0",
-            b"input\0",
-            &[b"2\0", b"4\0", b"6\0", b"8\0"],
-            b"4\0",
-        ),
-    ];
-    defs.push(empty_definition_v2());
-    defs
+fn build_definitions_v2(locale: OptionLocale) -> Vec<retro_core_option_v2_definition> {
+    let mut out = Vec::with_capacity(OPTIONS.len() + 1);
+    for spec in OPTIONS {
+        let mut raw_values = [empty_option_value(); RETRO_NUM_CORE_OPTION_VALUES_MAX];
+        for (target, val) in raw_values.iter_mut().zip(spec.values.iter()) {
+            *target = retro_core_option_value {
+                value: val.value.as_ptr(),
+                label: val.label.get(locale).as_ptr(),
+            };
+        }
+        let desc = spec.desc.get(locale).as_ptr();
+        let info = spec.info.get(locale).as_ptr();
+        out.push(retro_core_option_v2_definition {
+            key: spec.key.as_ptr(),
+            desc,
+            desc_categorized: desc,
+            info,
+            info_categorized: info,
+            category_key: spec.category_key.as_ptr(),
+            values: raw_values,
+            default_value: spec.default_value.as_ptr(),
+        });
+    }
+    out.push(empty_definition_v2());
+    out
 }
 
-fn option_definitions_v1(
+fn build_definitions_v1(
     definitions: &[retro_core_option_v2_definition],
 ) -> Vec<retro_core_option_definition> {
     let mut out = Vec::with_capacity(definitions.len());
@@ -423,31 +752,5 @@ fn empty_definition_v2() -> retro_core_option_v2_definition {
         category_key: std::ptr::null(),
         values: [empty_option_value(); RETRO_NUM_CORE_OPTION_VALUES_MAX],
         default_value: std::ptr::null(),
-    }
-}
-
-fn definition_v2(
-    key: &'static [u8],
-    desc: &'static [u8],
-    category_key: &'static [u8],
-    values: &[&'static [u8]],
-    default: &'static [u8],
-) -> retro_core_option_v2_definition {
-    let mut raw_values = [empty_option_value(); RETRO_NUM_CORE_OPTION_VALUES_MAX];
-    for (target, value) in raw_values.iter_mut().zip(values.iter()) {
-        *target = retro_core_option_value {
-            value: value.as_ptr().cast::<c_char>(),
-            label: std::ptr::null(),
-        };
-    }
-    retro_core_option_v2_definition {
-        key: key.as_ptr().cast::<c_char>(),
-        desc: desc.as_ptr().cast::<c_char>(),
-        desc_categorized: desc.as_ptr().cast::<c_char>(),
-        info: std::ptr::null(),
-        info_categorized: std::ptr::null(),
-        category_key: category_key.as_ptr().cast::<c_char>(),
-        values: raw_values,
-        default_value: default.as_ptr().cast::<c_char>(),
     }
 }

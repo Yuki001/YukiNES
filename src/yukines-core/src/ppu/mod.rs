@@ -372,6 +372,15 @@ impl Ppu {
         (if self.machine == Machine::Ntsc { 261 } else { 311 }) + self.overclock_extra_lines
     }
 
+    /// True while inside extra post-VBlank overclock scanlines.
+    #[inline]
+    pub fn is_overclock_scanline(&self) -> bool {
+        let base_pre = if self.machine == Machine::Ntsc { 261 } else { 311 };
+        self.overclock_extra_lines > 0
+            && self.scanline >= base_pre
+            && self.scanline < base_pre + self.overclock_extra_lines
+    }
+
     /// True on the pre-render scanline.
     #[inline]
     pub fn is_pre_render_line(&self) -> bool {

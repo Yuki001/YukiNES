@@ -1,4 +1,4 @@
-use yukines_bridge::{FrameInput, PointerInput};
+use yukines_bridge::{ExpansionDevice, FrameInput, PointerInput};
 
 use crate::core::LibretroCore;
 use crate::sys::*;
@@ -27,6 +27,17 @@ pub fn poll(core: &mut LibretroCore) -> FrameInput {
         input.pointer_x = primary.x;
         input.pointer_y = primary.y;
         input.pointer_trigger = primary.trigger;
+        if core.ports[port] == RETRO_DEVICE_LIGHTGUN
+            && core.session.expansion_device() == Some(ExpansionDevice::CityPatrolmanLightgun)
+        {
+            input.mouse_right = state(
+                callbacks.input_state,
+                port as u32,
+                RETRO_DEVICE_LIGHTGUN,
+                0,
+                RETRO_DEVICE_ID_LIGHTGUN_RELOAD,
+            ) != 0;
+        }
     }
 
     input.mic_active = pressed(callbacks.input_state, 0, RETRO_DEVICE_ID_JOYPAD_L3);
@@ -66,10 +77,12 @@ fn pointer(core: &LibretroCore, port: usize) -> PointerInput {
                 0,
                 RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y,
             );
-            // Zapper samples the PPU's 256×240 coordinate space in both modes.
-            let (left, top) = core.overscan(256, 240);
-            pointer.x = normalize(x, 256 - 2 * left) + left as i32;
-            pointer.y = normalize(y, 240 - 2 * top) + top as i32;
+            if x != i16::MIN && y != i16::MIN {
+                // Zapper samples the PPU's 256×240 coordinate space in both modes.
+                let (left, right, top, bottom) = core.overscan_edges(256, 240);
+                pointer.x = normalize(x, 256 - left - right) + left as i32;
+                pointer.y = normalize(y, 240 - top - bottom) + top as i32;
+            }
         }
         pointer.trigger = state(
             input,
@@ -124,6 +137,13 @@ fn joypad(core: &LibretroCore, port: u32) -> u8 {
     }
     if turbo_active && pressed(input, port, RETRO_DEVICE_ID_JOYPAD_Y) {
         buttons |= 0x02;
+    }
+    if !core.options.allow_opposite_directions {
+        for mask in [0x30u8, 0xC0u8] {
+            if buttons & mask == mask {
+                buttons &= !mask;
+            }
+        }
     }
     buttons
 }

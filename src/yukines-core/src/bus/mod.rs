@@ -805,6 +805,7 @@ impl Bus {
 
     #[inline]
     pub(crate) fn tick_base_apu(&mut self) {
+        self.apu.suppress_audio_output = self.ppu.is_overclock_scanline();
         let machine = self.machine;
         if let Some(epsm) = &mut self.epsm {
             self.apu.accumulate_epsm(epsm.tick(machine));

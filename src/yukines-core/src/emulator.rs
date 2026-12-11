@@ -623,7 +623,11 @@ impl Emulator {
     }
 
     fn create_game_genie(&self, cart: &Cartridge) -> EmuResult<Option<GameGenieBios>> {
-        if !self.config.enable_game_genie || cart.data.console_type == 1 {
+        if !self.config.enable_game_genie
+            || cart.data.console_type == 1
+            || cart.data.console_kind.is_vt()
+            || matches!(cart.data.mapper_number, 20 | 186)
+        {
             return Ok(None);
         }
         GameGenieBios::load(std::path::Path::new(&self.config.game_genie_bios_path)).map(Some)

@@ -1,3 +1,4 @@
+use yukines_core::rom::ConsoleKind;
 use yukines_core::Machine;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -23,6 +24,7 @@ pub struct CartInfo {
     pub nes2: bool,
     pub input_device: u8,
     pub console_type: u8,
+    pub console_kind: ConsoleKind,
     pub machine_kind: Machine,
     pub media_kind: MediaKind,
     pub rom_crc32: u32,

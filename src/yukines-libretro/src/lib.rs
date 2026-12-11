@@ -12,8 +12,10 @@ mod core;
 mod disk;
 mod input;
 mod options;
+mod options_data;
 pub mod sys;
 
+use std::cell::Cell;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::{Mutex, MutexGuard};
 
@@ -25,6 +27,29 @@ use crate::core::LibretroCore;
 use crate::sys::*;
 
 static CORE: Mutex<Option<LibretroCore>> = Mutex::new(None);
+
+thread_local! {
+    static CORE_HELD_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+struct CoreHeldGuard;
+
+impl CoreHeldGuard {
+    fn enter() -> Self {
+        CORE_HELD_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        Self
+    }
+}
+
+impl Drop for CoreHeldGuard {
+    fn drop(&mut self) {
+        CORE_HELD_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+fn core_is_held_on_current_thread() -> bool {
+    CORE_HELD_DEPTH.with(|depth| depth.get() > 0)
+}
 
 #[macro_export]
 macro_rules! retro_guard {
@@ -41,14 +66,21 @@ pub(crate) fn lock_core() -> MutexGuard<'static, Option<LibretroCore>> {
 }
 
 pub(crate) fn with_core<T>(default: T, operation: impl FnOnce(&mut LibretroCore) -> T) -> T {
-    let mut guard = lock_core();
-    if guard.is_none() {
-        *guard = Some(LibretroCore::default());
+    let result = {
+        let mut guard = lock_core();
+        let _held = CoreHeldGuard::enter();
+        if guard.is_none() {
+            *guard = Some(LibretroCore::default());
+        }
+        match guard.as_mut() {
+            Some(core) => operation(core),
+            None => default,
+        }
+    };
+    if !core_is_held_on_current_thread() {
+        options::drain_pending_display();
     }
-    match guard.as_mut() {
-        Some(core) => operation(core),
-        None => default,
-    }
+    result
 }
 
 #[no_mangle]
@@ -80,6 +112,7 @@ pub extern "C" fn retro_get_system_info(info: *mut retro_system_info) {
 pub extern "C" fn retro_set_environment(callback: retro_environment_t) {
     retro_guard!((), {
         with_core((), |core| core.callbacks.environment = callback);
+        options::set_display_environment(callback);
         if let Some(environment) = callback {
             let mut no_game = false;
             unsafe {
@@ -98,8 +131,35 @@ pub extern "C" fn retro_set_environment(callback: retro_environment_t) {
         }
         register_controllers(callback);
         options::register(callback);
+        register_option_display_callback(callback);
+        // Publish an initial no-content visibility snapshot honoring saved stereo state.
+        options::sync_option_display(true, true, false);
         disk::register(callback);
     });
+}
+
+unsafe extern "C" fn update_core_options_display() -> bool {
+    retro_guard!(false, {
+        if core_is_held_on_current_thread() {
+            options::defer_display_refresh();
+            return false;
+        }
+        options::sync_option_display(false, true, true)
+    })
+}
+
+fn register_option_display_callback(environment: retro_environment_t) {
+    if let Some(environment) = environment {
+        let mut cb = retro_core_options_update_display_callback {
+            callback: Some(update_core_options_display),
+        };
+        unsafe {
+            environment(
+                RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK,
+                (&mut cb as *mut retro_core_options_update_display_callback).cast::<c_void>(),
+            );
+        }
+    }
 }
 
 #[repr(transparent)]
@@ -181,6 +241,7 @@ pub extern "C" fn retro_init() {
 pub extern "C" fn retro_deinit() {
     retro_guard!((), {
         *lock_core() = None;
+        options::reset_display_state();
     });
 }
 
@@ -241,11 +302,16 @@ pub extern "C" fn retro_load_game(info: *const retro_game_info) -> bool {
             return false;
         }
         let info = unsafe { &*info };
-        with_core(false, |core| {
+        let loaded = with_core(false, |core| {
             core.loaded = false;
             core.serialize_size = 0;
             core.serialize_scratch = Vec::new();
+            core.video_scratch = Vec::new();
+            core.applied_expansion = None;
             core.session = HostSession::new();
+            let mut live = core.session.live_config().clone();
+            live.sample_rate = core::DEFAULT_SAMPLE_RATE;
+            let _ = core.session.set_live_config(live);
             core.session.set_battery_mode(BatteryMode::HostManaged);
             core.options = options::CoreOptions::read(core.callbacks.environment);
 
@@ -301,9 +367,14 @@ pub extern "C" fn retro_load_game(info: *const retro_game_info) -> bool {
             }
             core.loaded = true;
             core.initialize_after_load();
+            let (env, media, console, stereo) = core.display_snapshot();
+            // Publish context while still holding CORE; the outer `with_core`
+            // unlock performs a single display sync (honoring any deferred read).
+            options::update_display_context(env, media, console, stereo, true);
             set_input_descriptors(core.callbacks.environment);
             true
-        })
+        });
+        loaded
     })
 }
 
@@ -366,8 +437,13 @@ pub extern "C" fn retro_unload_game() {
             core.loaded = false;
             core.serialize_size = 0;
             core.serialize_scratch = Vec::new();
+            core.video_scratch = Vec::new();
+            core.applied_expansion = None;
             core.sram_shadow.clear();
             core.sram_hash = 0;
+            let (env, media, console, stereo) = core.display_snapshot();
+            // Publish under CORE; the outer `with_core` unlock drains once.
+            options::update_display_context(env, media, console, stereo, true);
         });
     });
 }
@@ -399,9 +475,12 @@ pub extern "C" fn retro_run() {
                     );
                 }
             }
-            if options_updated {
+            let dirty_from_display = options::take_dirty_from_display();
+            if options_updated || dirty_from_display {
                 core.options = options::CoreOptions::read(core.callbacks.environment);
                 core.apply_options();
+                let (env, media, console, stereo) = core.display_snapshot();
+                options::update_display_context(env, media, console, stereo, false);
             }
 
             core.sync_sram_from_frontend();
@@ -426,16 +505,39 @@ pub extern "C" fn retro_run() {
             }
             if let Some(video) = core.callbacks.video {
                 if let Ok(frame) = core.session.frame_view() {
-                    let (left, top) = core.overscan(frame.width, frame.height);
+                    let (left, _right, top, _bottom) =
+                        core.overscan_edges(frame.width, frame.height);
                     let stride = frame.pitch_pixels as usize;
+                    let width = geometry.base_width as usize;
+                    let height = geometry.base_height as usize;
                     let offset = top as usize * stride + left as usize;
-                    let pointer = frame.pixels[offset..].as_ptr();
+                    let required_span = height.saturating_mul(stride);
+                    let (pointer, pitch_bytes) =
+                        if offset.saturating_add(required_span) <= frame.pixels.len() {
+                            (
+                                frame.pixels[offset..].as_ptr(),
+                                stride * std::mem::size_of::<u32>(),
+                            )
+                        } else {
+                            core.video_scratch.clear();
+                            core.video_scratch.reserve(width * height);
+                            for row in 0..height {
+                                let row_start = (top as usize + row) * stride + left as usize;
+                                core.video_scratch.extend_from_slice(
+                                    &frame.pixels[row_start..row_start + width],
+                                );
+                            }
+                            (
+                                core.video_scratch.as_ptr(),
+                                width * std::mem::size_of::<u32>(),
+                            )
+                        };
                     unsafe {
                         video(
                             pointer.cast::<c_void>(),
                             geometry.base_width,
                             geometry.base_height,
-                            stride * std::mem::size_of::<u32>(),
+                            pitch_bytes,
                         );
                     }
                 }
@@ -464,7 +566,7 @@ pub extern "C" fn retro_get_system_av_info(info: *mut retro_system_av_info) {
             } else {
                 retro_system_timing {
                     fps: 39_375_000.0 / 655_171.0,
-                    sample_rate: f64::from(core.session.sample_rate()),
+                    sample_rate: f64::from(core::DEFAULT_SAMPLE_RATE),
                 }
             };
             unsafe {
@@ -523,7 +625,14 @@ pub extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
                 return false;
             }
             let state = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) };
-            core.session.load_state(state).is_ok()
+            let ok = core.session.load_state(state).is_ok();
+            if ok {
+                if !core.session.expansion_matches_config() {
+                    core.session.reconnect_devices();
+                }
+                core.applied_expansion = Some(core.session.boot_config().expansion_device);
+            }
+            ok
         })
     })
 }

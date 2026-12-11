@@ -185,6 +185,16 @@ impl HostSession {
         self.emu.machine.as_ref()?.bus.input.expansion_device()
     }
 
+    pub fn expansion_matches_config(&self) -> bool {
+        let Some(core) = self.emu.machine.as_ref() else {
+            return true;
+        };
+        core.bus.input.matches_expansion_config(
+            core.bus.cart.data.input_device,
+            self.boot_cfg.expansion_device,
+        )
+    }
+
     pub fn snes_ports(&self) -> [bool; 2] {
         self.emu.machine.as_ref().map_or([false; 2], |core| core.bus.input.snes_ports())
     }
@@ -444,6 +454,7 @@ impl HostSession {
             nes2: data.nes2,
             input_device: data.input_device,
             console_type: data.console_type,
+            console_kind: data.console_kind,
             machine_kind: machine.bus.machine,
             media_kind: self.media_kind(),
             rom_crc32: data.rom_crc32,
