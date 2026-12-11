@@ -204,6 +204,33 @@ pub trait Mapper: Send {
     fn change_fds_disk(&mut self, _side: i32) -> Result<(), EmuError> {
         Err(EmuError::invalid_rom("Not an FDS image."))
     }
+    /// True while the FDS disk drive is actively reading/writing or cycling a disk change.
+    fn fds_is_loading(&self) -> bool {
+        false
+    }
+    /// True while the FDS disk drive is writing to the disk image.
+    fn fds_is_writing(&self) -> bool {
+        false
+    }
+    /// True when automatic FDS disk-side switching is enabled.
+    fn fds_auto_insert(&self) -> bool {
+        false
+    }
+    /// Enables or disables automatic FDS disk-side switching.
+    fn set_fds_auto_insert(&mut self, _enabled: bool) {}
+    /// Notifies the FDS mapper when the BIOS enters `$E445` (`CheckDiskHeader`)
+    /// with the 10-byte expected header read from `($00)`.
+    fn fds_observe_bios_header_check(&mut self, _expected: &[u8; 10]) {}
+    /// Advances per-frame FDS auto-insert timers (outside the hardware cycle path).
+    fn fds_end_frame(&mut self, _frame_count: u64) {}
+    /// Clears transient host-side FDS auto-insert timers after a legacy save-state load.
+    fn fds_reset_auto_insert_runtime(&mut self) {}
+    /// Saves host-side FDS manual-eject / auto-insert runtime state.
+    fn save_fds_auto_state(&self, _w: &mut StateWriter) {}
+    /// Restores host-side FDS manual-eject / auto-insert runtime state.
+    fn load_fds_auto_state(&mut self, _r: &mut StateReader<'_>) -> Result<(), EmuError> {
+        Ok(())
+    }
     /// Sets the machine mode a board may need for timing (FDS disk change).
     fn set_machine_hint(&mut self, _machine: Machine) {}
     /// Restores the FDS bank window from the header (NSF playback only).

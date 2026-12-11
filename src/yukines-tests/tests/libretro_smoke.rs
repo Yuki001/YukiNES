@@ -389,7 +389,7 @@ fn mock_frontend_drives_complete_lifecycle() {
     );
     assert_eq!(4, CONTROLLER_PORTS.load(Ordering::Relaxed));
     assert_eq!(5, OPTIONS_V2_CATEGORIES.load(Ordering::Relaxed));
-    assert_eq!(26, OPTIONS_V2_DEFINITIONS.load(Ordering::Relaxed));
+    assert_eq!(29, OPTIONS_V2_DEFINITIONS.load(Ordering::Relaxed));
     assert!(ACHIEVEMENTS_SEEN.load(Ordering::Relaxed));
     assert!(DISK_EXT_SEEN.load(Ordering::Relaxed));
 
@@ -596,11 +596,11 @@ fn core_options_version_negotiation_matches_libretro_spec() {
 
     // Version 1 frontend: registers via SET_CORE_OPTIONS only.
     retro_set_environment(Some(env_v1_only));
-    assert_eq!(26, FALLBACK_V1_COUNT.load(Ordering::Relaxed));
+    assert_eq!(29, FALLBACK_V1_COUNT.load(Ordering::Relaxed));
 
     // Version 0 / unsupported version query: registers via SET_VARIABLES only.
     retro_set_environment(Some(env_legacy_only));
-    assert_eq!(26, FALLBACK_LEGACY_COUNT.load(Ordering::Relaxed));
+    assert_eq!(29, FALLBACK_LEGACY_COUNT.load(Ordering::Relaxed));
     assert_eq!(0, CALLBACK_ERRORS.load(Ordering::Relaxed));
 }
 
@@ -946,7 +946,7 @@ unsafe extern "C" fn env_intl_frontend(command: u32, data: *mut c_void) -> bool 
                 }
                 defs += 1;
             }
-            record_error(defs == 26);
+            record_error(defs == 29);
             INTL_V2_CALLS.fetch_add(1, Ordering::Relaxed);
             true
         }
@@ -972,7 +972,7 @@ unsafe extern "C" fn env_intl_frontend(command: u32, data: *mut c_void) -> bool 
                 record_error(!d_loc.desc.is_null() && !d_loc.info.is_null());
                 defs += 1;
             }
-            record_error(defs == 26);
+            record_error(defs == 29);
             INTL_V1_CALLS.fetch_add(1, Ordering::Relaxed);
             true
         }
@@ -1473,14 +1473,28 @@ fn display_callback_reentry_dirty_latch_and_packed_left_crop_buffer_are_safe() {
     retro_unload_game();
 }
 
-static GG_FDS_SYS_DIR: AtomicPtr<c_char> = AtomicPtr::new(std::ptr::null_mut());
+static FDS_SYS_DIR: AtomicPtr<c_char> = AtomicPtr::new(std::ptr::null_mut());
+static FDS_DISK_INTERFACE: AtomicPtr<retro_disk_control_ext_callback> =
+    AtomicPtr::new(std::ptr::null_mut());
 
 unsafe extern "C" fn env_gg_enabled_fds(command: u32, data: *mut c_void) -> bool {
+    unsafe { env_fds_with_option(command, data, c"yukines_game_genie") }
+}
+
+unsafe extern "C" fn env_auto_insert_fds(command: u32, data: *mut c_void) -> bool {
+    unsafe { env_fds_with_option(command, data, c"yukines_fds_auto_insert") }
+}
+
+unsafe fn env_fds_with_option(command: u32, data: *mut c_void, enabled_key: &CStr) -> bool {
     match command {
+        RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE => {
+            FDS_DISK_INTERFACE.store(data.cast(), Ordering::Relaxed);
+            true
+        }
         RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY => {
             if !data.is_null() {
                 unsafe {
-                    *data.cast::<*const c_char>() = GG_FDS_SYS_DIR.load(Ordering::Relaxed);
+                    *data.cast::<*const c_char>() = FDS_SYS_DIR.load(Ordering::Relaxed);
                 }
             }
             true
@@ -1490,9 +1504,7 @@ unsafe extern "C" fn env_gg_enabled_fds(command: u32, data: *mut c_void) -> bool
                 return false;
             }
             let var = unsafe { &mut *data.cast::<retro_variable>() };
-            if !var.key.is_null()
-                && unsafe { CStr::from_ptr(var.key) } == c"yukines_game_genie"
-            {
+            if !var.key.is_null() && unsafe { CStr::from_ptr(var.key) } == enabled_key {
                 var.value = c"enabled".as_ptr();
                 return true;
             }
@@ -1500,6 +1512,74 @@ unsafe extern "C" fn env_gg_enabled_fds(command: u32, data: *mut c_void) -> bool
         }
         _ => unsafe { env_display_frontend(command, data) },
     }
+}
+
+fn two_sided_fds_image() -> Vec<u8> {
+    let mut fds = vec![0u8; 16 + 2 * 65_500];
+    fds[0..4].copy_from_slice(b"FDS\x1A");
+    fds[4] = 2;
+    for (side, bytes) in fds[16..].chunks_exact_mut(65_500).enumerate() {
+        bytes[0] = 1;
+        bytes[1..15].copy_from_slice(b"*NINTENDO-HVC*");
+        bytes[21] = side as u8;
+    }
+    fds
+}
+
+#[test]
+fn fds_auto_insert_updates_disk_control_after_unserialize() {
+    let _guard = TestSessionGuard::acquire();
+    let dir = std::env::temp_dir().join(format!("yukines_fds_auto_insert_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bios_path = dir.join("disksys.rom");
+    let mut bios = vec![0xEAu8; 8192];
+    // Poll $4032 continuously so the mapper schedules an automatic swap.
+    bios[..6].copy_from_slice(&[0xAD, 0x32, 0x40, 0x4C, 0x00, 0xE0]);
+    bios[0x1FFC..0x1FFE].copy_from_slice(&[0x00, 0xE0]);
+    std::fs::write(&bios_path, bios).unwrap();
+    let dir_c = CString::new(dir.to_string_lossy().as_ref()).unwrap();
+    FDS_SYS_DIR.store(dir_c.as_ptr().cast_mut(), Ordering::Relaxed);
+
+    retro_set_environment(Some(env_auto_insert_fds));
+    retro_init();
+    let fds = two_sided_fds_image();
+    let info = retro_game_info {
+        path: c"test.fds".as_ptr(),
+        data: fds.as_ptr().cast(),
+        size: fds.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&info));
+    let disk = FDS_DISK_INTERFACE.load(Ordering::Relaxed);
+    assert!(!disk.is_null());
+    let disk = unsafe { &*disk };
+    let get_eject_state = disk.get_eject_state.unwrap();
+    let get_image_index = disk.get_image_index.unwrap();
+    let set_image_index = disk.set_image_index.unwrap();
+    for _ in 0..24 {
+        retro_run();
+    }
+    assert!(unsafe { get_eject_state() });
+    let mut state = vec![0; retro_serialize_size()];
+    assert!(retro_serialize(state.as_mut_ptr().cast(), state.len()));
+    for _ in 0..77 {
+        retro_run();
+    }
+    assert!(!unsafe { get_eject_state() });
+
+    assert!(retro_unserialize(state.as_ptr().cast(), state.len()));
+    assert!(unsafe { get_eject_state() });
+    for _ in 0..77 {
+        retro_run();
+    }
+    assert!(!unsafe { get_eject_state() });
+    assert_eq!(unsafe { get_image_index() }, 0);
+    assert!(!unsafe { set_image_index(1) });
+
+    retro_unload_game();
+    FDS_SYS_DIR.store(std::ptr::null_mut(), Ordering::Relaxed);
+    std::fs::remove_file(bios_path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }
 
 #[test]
@@ -1514,7 +1594,7 @@ fn game_genie_enabled_does_not_block_fds_and_visibility_resets_on_unload() {
     bios[0x1FFD] = 0xE0;
     std::fs::write(dir.join("disksys.rom"), &bios).unwrap();
     let dir_c = CString::new(dir.to_string_lossy().as_ref()).unwrap();
-    GG_FDS_SYS_DIR.store(dir_c.as_ptr().cast_mut(), Ordering::Relaxed);
+    FDS_SYS_DIR.store(dir_c.as_ptr().cast_mut(), Ordering::Relaxed);
 
     retro_set_environment(Some(env_gg_enabled_fds));
     retro_set_video_refresh(Some(video));
@@ -1529,12 +1609,7 @@ fn game_genie_enabled_does_not_block_fds_and_visibility_resets_on_unload() {
         Some(&false)
     );
 
-    // Minimal 1-side headered FDS image (16-byte header + 65500-byte side).
-    let mut fds = vec![0u8; 16 + 65_500];
-    fds[0..4].copy_from_slice(b"FDS\x1A");
-    fds[4] = 1;
-    fds[16] = 1;
-    fds[17..31].copy_from_slice(b"*NINTENDO-HVC*");
+    let fds = two_sided_fds_image();
     let info = retro_game_info {
         path: c"test.fds".as_ptr(),
         data: fds.as_ptr().cast(),
@@ -1549,6 +1624,32 @@ fn game_genie_enabled_does_not_block_fds_and_visibility_resets_on_unload() {
         let states = DISPLAY_STATES.lock().unwrap();
         assert_eq!(states.get("yukines_game_genie"), Some(&false));
         assert_eq!(states.get("yukines_fds_write_protect"), Some(&true));
+    }
+
+    // Loading a state with side B inserted updates the frontend's disk status.
+    let disk = FDS_DISK_INTERFACE.load(Ordering::Relaxed);
+    assert!(!disk.is_null());
+    let disk = unsafe { &*disk };
+    let set_eject_state = disk.set_eject_state.unwrap();
+    let set_image_index = disk.set_image_index.unwrap();
+    let get_eject_state = disk.get_eject_state.unwrap();
+    let get_image_index = disk.get_image_index.unwrap();
+    unsafe {
+        assert!(set_eject_state(true));
+        assert!(set_image_index(1));
+        assert!(set_eject_state(false));
+    }
+    let mut state = vec![0; retro_serialize_size()];
+    assert!(retro_serialize(state.as_mut_ptr().cast(), state.len()));
+    unsafe {
+        assert!(set_eject_state(true));
+        assert!(set_image_index(0));
+        assert!(get_eject_state());
+    }
+    assert!(retro_unserialize(state.as_ptr().cast(), state.len()));
+    unsafe {
+        assert!(!get_eject_state());
+        assert_eq!(get_image_index(), 1);
     }
 
     // Unloading must reset FDS visibility back to no-content defaults.
@@ -1596,7 +1697,8 @@ fn game_genie_enabled_does_not_block_fds_and_visibility_resets_on_unload() {
     );
     retro_unload_game();
 
-    GG_FDS_SYS_DIR.store(std::ptr::null_mut(), Ordering::Relaxed);
+    FDS_SYS_DIR.store(std::ptr::null_mut(), Ordering::Relaxed);
+    FDS_DISK_INTERFACE.store(std::ptr::null_mut(), Ordering::Relaxed);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

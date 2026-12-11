@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::{Vt03PaletteStyle, Vt369SoundMode};
+use crate::{CompositeVideoMode, Vt03PaletteStyle, Vt369SoundMode};
 use yukines_core::input::{ControllerMode, ExpansionDevice};
 use yukines_core::EmulatorConfig;
 
@@ -116,6 +116,7 @@ pub struct BootConfig {
     pub expansion_device: ExpansionDevice,
     pub rewind_interval: i32,
     pub rewind_capacity: usize,
+    pub dip_switch: Option<u8>,
 }
 
 impl Default for BootConfig {
@@ -133,6 +134,7 @@ impl Default for BootConfig {
             expansion_device: core.expansion_device,
             rewind_interval: core.rewind_interval,
             rewind_capacity: core.rewind_capacity,
+            dip_switch: core.dip_switch,
         }
     }
 }
@@ -161,6 +163,11 @@ pub struct LiveConfig {
     pub unlimited_sprites: bool,
     pub overclock_extra_lines: i32,
     pub fds_write_protected: bool,
+    pub fds_auto_insert_disk: bool,
+    pub fds_fast_forward_on_load: bool,
+    pub composite_mode: CompositeVideoMode,
+    pub composite_merge_fields: bool,
+    pub run_ahead_frames: u8,
     pub vt03_palette_style: Vt03PaletteStyle,
     pub vt32_remove_blueish_cast: bool,
     pub vt369_sound_mode: Vt369SoundMode,
@@ -193,6 +200,11 @@ impl Default for LiveConfig {
             unlimited_sprites: false,
             overclock_extra_lines: 0,
             fds_write_protected: false,
+            fds_auto_insert_disk: false,
+            fds_fast_forward_on_load: false,
+            composite_mode: CompositeVideoMode::Off,
+            composite_merge_fields: false,
+            run_ahead_frames: 0,
             vt03_palette_style: core.vt03_palette_style,
             vt32_remove_blueish_cast: core.vt32_remove_blueish_cast,
             vt369_sound_mode: core.vt369_sound_mode,

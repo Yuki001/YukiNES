@@ -1,6 +1,6 @@
 display_name = "Nintendo - NES / Famicom (YukiNES)"
 authors = "YukiNES Contributors"
-supported_extensions = "nes|fds|unf|unif|nsf|nsfe|studybox"
+supported_extensions = "nes|fds|qd|unf|unif|nsf|nsfe|studybox"
 corename = "YukiNES"
 categories = "Emulator"
 systemname = "NES / Famicom"

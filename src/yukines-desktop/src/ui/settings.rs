@@ -7,7 +7,7 @@ use crate::app_session::palette;
 use crate::config::{Config, ShaderSource};
 use crate::i18n::{self, t, tf, LanguageInfo};
 use crate::ui::dialogs::{footer, index_of, nearest_index, SessionAction};
-use crate::ui::menus::palette_display_label;
+use crate::ui::menus::{composite_label, palette_display_label};
 use std::path::{Path, PathBuf};
 use yukines_bridge::tools::Palette;
 use yukines_native_ui::{
@@ -92,8 +92,13 @@ pub mod ids {
     pub const LANGUAGE: u16 = 1025;
     pub const EPSM_ROM: u16 = 1026;
     pub const EPSM_BROWSE: u16 = 1027;
+    pub const RUN_AHEAD: u16 = 1028;
+    pub const FDS_AUTO_INSERT: u16 = 1029;
+    pub const FDS_FAST_FORWARD: u16 = 1030;
 
     pub const FILTER: u16 = 1101;
+    pub const COMPOSITE_VIDEO: u16 = 1135;
+    pub const COMPOSITE_MERGE: u16 = 1136;
     pub const SMOOTH: u16 = 1102;
     pub const INTEGER_PIXEL: u16 = 1103;
     pub const ASPECT: u16 = 1104;
@@ -177,7 +182,7 @@ pub const TAB_SHORTCUTS: usize = 4;
 pub const TAB_ABOUT: usize = 5;
 
 /// Shortcut actions shown on the Shortcuts tab (Hold actions are annotated).
-pub const SHORTCUT_ACTIONS: [(&str, &str); 13] = [
+pub const SHORTCUT_ACTIONS: [(&str, &str); 17] = [
     ("Pause", "Pause / resume"),
     ("FrameAdvance", "Advance one frame"),
     ("FastForwardToggle", "Fast-forward toggle"),
@@ -191,6 +196,10 @@ pub const SHORTCUT_ACTIONS: [(&str, &str); 13] = [
     ("SlotNext", "Next save slot"),
     ("SlotPrev", "Previous save slot"),
     ("Microphone", "Microphone (hold)"),
+    ("FdsNextSide", "FDS next disk side"),
+    ("VsInsertCoin1", "VS insert coin 1"),
+    ("VsInsertCoin2", "VS insert coin 2"),
+    ("VsServiceButton", "VS service button"),
 ];
 
 
@@ -198,7 +207,7 @@ pub const SHORTCUT_ACTIONS: [(&str, &str); 13] = [
 pub use crate::config::{CRT_SHADER, DEFAULT_SHADER};
 
 /// Shortcut defaults, matching `MainForm.DefaultShortcuts` / `input.rs`.
-pub const SHORTCUT_DEFAULTS: [(&str, &str); 13] = [
+pub const SHORTCUT_DEFAULTS: [(&str, &str); 17] = [
     ("Pause", "P"),
     ("FrameAdvance", "OemPeriod"),
     ("FastForwardToggle", "Oemtilde"),
@@ -212,6 +221,10 @@ pub const SHORTCUT_DEFAULTS: [(&str, &str); 13] = [
     ("SlotNext", "PageUp"),
     ("SlotPrev", "PageDown"),
     ("Microphone", "M"),
+    ("FdsNextSide", "None"),
+    ("VsInsertCoin1", "None"),
+    ("VsInsertCoin2", "None"),
+    ("VsServiceButton", "None"),
 ];
 
 /// Human-readable key name for the shortcut list.
@@ -486,6 +499,12 @@ impl SettingsState {
         model.define_text(ids::GG_BIOS, config.text("GameGenieBiosPath", ""));
         model.define_bool(ids::GG_ENABLE, flag("EnableGameGenie", false));
         model.define_bool(ids::FDS_WRITE_PROTECT, flag("FdsWriteProtected", false));
+        model.define_bool(ids::FDS_AUTO_INSERT, flag("FdsAutoInsertDisk", false));
+        model.define_bool(ids::FDS_FAST_FORWARD, flag("FdsFastForwardOnLoad", false));
+        model.define_index(
+            ids::RUN_AHEAD,
+            nearest_index(&[0, 1, 2, 3, 4], int("RunAheadFrames", 0)),
+        );
         model.define_text(ids::CONFIG_PATH, "");
         model.define_index(
             ids::VT03_PALETTE,
@@ -520,6 +539,17 @@ impl SettingsState {
         model.define_index(
             ids::FILTER,
             nearest_index(&[0, 1, 2, 3], int("FilterMode", 0)),
+        );
+        model.define_index(
+            ids::COMPOSITE_VIDEO,
+            index_of(
+                &crate::ui::menus::ids::COMPOSITE_MODES,
+                &config.text("CompositeVideo", "Off"),
+            ),
+        );
+        model.define_bool(
+            ids::COMPOSITE_MERGE,
+            flag("CompositeMergeFields", false),
         );
         let mut shader_presets = discover_shader_presets();
         define_shader_controls(&mut model, &mut shader_presets, config.effective_shader(None));
@@ -914,6 +944,21 @@ impl SettingsState {
                             t("settings.general.auto_patch"),
                             m.bool_at(ids::AUTO_PATCH, false),
                         )),
+                        labels.row(
+                            &t("settings.general.run_ahead"),
+                            DialogControlSpec::combo(
+                                ids::RUN_AHEAD,
+                                vec![
+                                    t("option.run_ahead.off"),
+                                    t("option.run_ahead.1"),
+                                    t("option.run_ahead.2"),
+                                    t("option.run_ahead.3"),
+                                    t("option.run_ahead.4"),
+                                ],
+                                m.index_at(ids::RUN_AHEAD, 0),
+                                170,
+                            ),
+                        ),
                     ],
                 ),
             ),
@@ -1055,6 +1100,21 @@ impl SettingsState {
                                     ids::FDS_WRITE_PROTECT,
                                     t("settings.general.fds_write_protect"),
                                     m.bool_at(ids::FDS_WRITE_PROTECT, false),
+                                )),
+                            ],
+                        ),
+                        DialogLayoutSpec::hstack(
+                            8,
+                            vec![
+                                DialogLayoutSpec::Control(DialogControlSpec::check(
+                                    ids::FDS_FAST_FORWARD,
+                                    t("settings.general.fds_fast_forward"),
+                                    m.bool_at(ids::FDS_FAST_FORWARD, false),
+                                )),
+                                DialogLayoutSpec::Control(DialogControlSpec::check(
+                                    ids::FDS_AUTO_INSERT,
+                                    t("settings.general.fds_auto_insert"),
+                                    m.bool_at(ids::FDS_AUTO_INSERT, false),
                                 )),
                             ],
                         ),
@@ -1207,6 +1267,24 @@ impl SettingsState {
                                 170,
                             ),
                         ),
+                        labels.row_w(
+                            126,
+                            &t("settings.video.composite_video"),
+                            DialogControlSpec::combo(
+                                ids::COMPOSITE_VIDEO,
+                                crate::ui::menus::ids::COMPOSITE_MODES
+                                    .iter()
+                                    .map(|mode| composite_label(mode))
+                                    .collect(),
+                                m.index_at(ids::COMPOSITE_VIDEO, 0),
+                                170,
+                            ),
+                        ),
+                        DialogLayoutSpec::Control(DialogControlSpec::check(
+                            ids::COMPOSITE_MERGE,
+                            t("settings.video.composite_merge"),
+                            m.bool_at(ids::COMPOSITE_MERGE, false),
+                        )),
                         labels.row_w(
                             126,
                             &if self.shader_skin.is_some() {
@@ -2177,6 +2255,15 @@ impl SettingsState {
             "FdsWriteProtected",
             m.bool_at(ids::FDS_WRITE_PROTECT, false),
         );
+        config.set(
+            "FdsAutoInsertDisk",
+            m.bool_at(ids::FDS_AUTO_INSERT, false),
+        );
+        config.set(
+            "FdsFastForwardOnLoad",
+            m.bool_at(ids::FDS_FAST_FORWARD, false),
+        );
+        config.set("RunAheadFrames", m.index_at(ids::RUN_AHEAD, 0).min(4) as i32);
 
         let dirty = m.dirty_controls();
         if dirty.contains(&ids::PRESENTATION_SHADER) || dirty.contains(&ids::CUSTOM_SHADER) {
@@ -2200,6 +2287,17 @@ impl SettingsState {
             config.set_shader_source(self.shader_skin.as_deref(), &source);
         }
         config.set("FilterMode", m.index_at(ids::FILTER, 0) as i32);
+        let comp_idx = m
+            .index_at(ids::COMPOSITE_VIDEO, 0)
+            .min(crate::ui::menus::ids::COMPOSITE_MODES.len() - 1);
+        config.set(
+            "CompositeVideo",
+            crate::ui::menus::ids::COMPOSITE_MODES[comp_idx],
+        );
+        config.set(
+            "CompositeMergeFields",
+            m.bool_at(ids::COMPOSITE_MERGE, false),
+        );
         config.set("SmoothFilter", m.bool_at(ids::SMOOTH, false));
         config.set("IntegerPixelSize", m.bool_at(ids::INTEGER_PIXEL, false));
         if !self.aspect_locked {

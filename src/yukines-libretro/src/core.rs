@@ -108,6 +108,15 @@ impl LibretroCore {
         live.sample_rate = DEFAULT_SAMPLE_RATE;
         live.overclock_extra_lines = self.options.overclock;
         live.fds_write_protected = self.options.fds_write_protect;
+        live.fds_auto_insert_disk = self.options.fds_auto_insert;
+        live.composite_mode = match self.options.composite_video.as_str() {
+            "auto" => yukines_bridge::CompositeVideoMode::Auto,
+            "ntsc_composite" => yukines_bridge::CompositeVideoMode::NtscComposite,
+            "ntsc_svideo" => yukines_bridge::CompositeVideoMode::NtscSVideo,
+            "pal_composite" => yukines_bridge::CompositeVideoMode::PalComposite,
+            _ => yukines_bridge::CompositeVideoMode::Off,
+        };
+        live.composite_merge_fields = self.options.composite_merge_fields;
         live.unlimited_sprites = self.options.unlimited_sprites;
         live.stereo = self.options.stereo;
         live.stereo_delay_ms = self.options.stereo_delay_ms;
@@ -166,12 +175,19 @@ impl LibretroCore {
         self.session.set_palette(palette);
     }
 
-    pub fn display_snapshot(&self) -> (retro_environment_t, MediaKind, Option<ConsoleKind>, bool) {
+    pub fn display_snapshot(
+        &self,
+    ) -> (retro_environment_t, MediaKind, Option<ConsoleKind>, bool, bool) {
+        let composite_merge = matches!(
+            self.options.composite_video.as_str(),
+            "auto" | "ntsc_composite" | "pal_composite"
+        );
         (
             self.callbacks.environment,
             self.session.media_kind(),
             self.session.cart_info().map(|info| info.console_kind),
             self.options.stereo,
+            composite_merge,
         )
     }
 
@@ -186,14 +202,17 @@ impl LibretroCore {
     }
 
     pub fn geometry(&self) -> retro_game_geometry {
-        let (width, height) = self.session.framebuffer_size();
-        let (width, height) = (width as u32, height as u32);
-        let (left, right, top, bottom) = self.overscan_edges(width, height);
-        let width = width.saturating_sub(left + right).max(1);
-        let height = height.saturating_sub(top + bottom).max(1);
+        let (full_w, full_h) = self.session.framebuffer_size();
+        let (full_w, full_h) = (full_w as u32, full_h as u32);
+        let (left, right, top, bottom) = self.overscan_edges(full_w, full_h);
+        let width = full_w.saturating_sub(left + right).max(1);
+        let height = full_h.saturating_sub(top + bottom).max(1);
+        // Preserve logical 256x240 aspect ratio under non-uniform horizontal oversampling (e.g. 512x240 composite).
+        let logical_w = (width as f32) * (256.0 / full_w.max(1) as f32);
+        let logical_h = (height as f32) * (240.0 / full_h.max(1) as f32);
         let aspect_ratio = match self.options.aspect_ratio.as_str() {
-            "8:7" => (width as f32 * 8.0) / (height as f32 * 7.0),
-            "1:1" | "auto" => width as f32 / height as f32,
+            "8:7" => (logical_w * 8.0) / (logical_h * 7.0),
+            "1:1" | "auto" => logical_w / logical_h,
             _ => 4.0 / 3.0,
         };
         retro_game_geometry {

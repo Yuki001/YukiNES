@@ -100,7 +100,7 @@ pub extern "C" fn retro_get_system_info(info: *mut retro_system_info) {
                 library_version: concat!(env!("CARGO_PKG_VERSION"), "\0")
                     .as_ptr()
                     .cast::<c_char>(),
-                valid_extensions: c"nes|fds|unf|unif|nsf|nsfe|studybox".as_ptr(),
+                valid_extensions: c"nes|fds|qd|unf|unif|nsf|nsfe|studybox".as_ptr(),
                 need_fullpath: false,
                 block_extract: false,
             };
@@ -367,10 +367,10 @@ pub extern "C" fn retro_load_game(info: *const retro_game_info) -> bool {
             }
             core.loaded = true;
             core.initialize_after_load();
-            let (env, media, console, stereo) = core.display_snapshot();
+            let (env, media, console, stereo, comp_merge) = core.display_snapshot();
             // Publish context while still holding CORE; the outer `with_core`
             // unlock performs a single display sync (honoring any deferred read).
-            options::update_display_context(env, media, console, stereo, true);
+            options::update_display_context(env, media, console, stereo, comp_merge, true);
             set_input_descriptors(core.callbacks.environment);
             true
         });
@@ -441,9 +441,9 @@ pub extern "C" fn retro_unload_game() {
             core.applied_expansion = None;
             core.sram_shadow.clear();
             core.sram_hash = 0;
-            let (env, media, console, stereo) = core.display_snapshot();
+            let (env, media, console, stereo, comp_merge) = core.display_snapshot();
             // Publish under CORE; the outer `with_core` unlock drains once.
-            options::update_display_context(env, media, console, stereo, true);
+            options::update_display_context(env, media, console, stereo, comp_merge, true);
         });
     });
 }
@@ -479,8 +479,8 @@ pub extern "C" fn retro_run() {
             if options_updated || dirty_from_display {
                 core.options = options::CoreOptions::read(core.callbacks.environment);
                 core.apply_options();
-                let (env, media, console, stereo) = core.display_snapshot();
-                options::update_display_context(env, media, console, stereo, false);
+                let (env, media, console, stereo, comp_merge) = core.display_snapshot();
+                options::update_display_context(env, media, console, stereo, comp_merge, false);
             }
 
             core.sync_sram_from_frontend();
@@ -627,6 +627,7 @@ pub extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
             let state = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) };
             let ok = core.session.load_state(state).is_ok();
             if ok {
+                disk::sync_after_load_state(core);
                 if !core.session.expansion_matches_config() {
                     core.session.reconnect_devices();
                 }

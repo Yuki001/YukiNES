@@ -112,6 +112,9 @@ pub struct CartData {
     pub rom_path: String,
     /// Active cheat list for this cartridge (patched at CPU-read time).
     pub cheats: Vec<crate::rom::cheats::Cheat>,
+    /// True when the cartridge came from a Nintendo QuickDisk (`.qd`) image,
+    /// including `.qd` images extracted from an archive.
+    pub is_qd: bool,
     /// True when the cartridge came from a UNIF image (board metadata in the
     /// container, no header mirroring/PCB hints).
     pub from_unif: bool,
@@ -149,6 +152,7 @@ impl Default for CartData {
             dip_switch: 0,
             rom_path: String::new(),
             cheats: Vec::new(),
+            is_qd: false,
             from_unif: false,
             unif_board: None,
         }
@@ -453,12 +457,39 @@ impl Cartridge {
         cart.load_battery_bytes(data, mapper.as_mut())
     }
 
+    /// Battery save path beside a ROM. QuickDisk (`.qd`) images (whether loaded
+    /// directly or from an archive) use `.qd.sav` so a side-by-side `game.fds`
+    /// and `game.qd` cannot overwrite each other.
+    pub fn battery_path_for_kind(rom_path: &str, is_qd: bool) -> std::path::PathBuf {
+        let path = std::path::Path::new(rom_path);
+        let qd = is_qd
+            || path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("qd"));
+        if qd {
+            path.with_extension("qd.sav")
+        } else {
+            path.with_extension("sav")
+        }
+    }
+
+    /// Battery save path inferred from a ROM path's extension.
+    pub fn battery_path_for(rom_path: &str) -> std::path::PathBuf {
+        Self::battery_path_for_kind(rom_path, false)
+    }
+
+    /// Battery save path for this cartridge, respecting detected image format.
+    pub fn battery_path(&self) -> std::path::PathBuf {
+        Self::battery_path_for_kind(&self.data.rom_path, self.data.is_qd)
+    }
+
     /// Saves the battery payload next to the ROM.
     pub fn save_battery(&self) -> Option<std::path::PathBuf> {
         if !self.data.battery || self.data.rom_path.is_empty() {
             return None;
         }
-        let path = std::path::Path::new(&self.data.rom_path).with_extension("sav");
+        let path = self.battery_path();
         let bytes = self.battery_bytes();
         std::fs::write(&path, bytes).ok().map(|_| path)
     }

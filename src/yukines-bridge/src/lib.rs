@@ -14,4 +14,4 @@ pub use session::HostSession;
 pub use yukines_core::input::{ControllerMode, ExpansionDevice, Key, KeyboardState, TapeFormat, TapeStatus};
 pub use yukines_core::rom::ConsoleKind;
 pub use yukines_core::vt::{palette::Vt03PaletteStyle, Vt369SoundMode};
-pub use yukines_core::FrameView;
+pub use yukines_core::{CompositeVideoMode, FrameView, COMPOSITE_HEIGHT, COMPOSITE_WIDTH};

@@ -1,5 +1,6 @@
 use std::ffi::{c_char, c_void, CString};
 
+use crate::core::LibretroCore;
 use crate::sys::*;
 use crate::{retro_guard, with_core};
 
@@ -16,30 +17,66 @@ pub static DISK_INTERFACE: retro_disk_control_ext_callback = retro_disk_control_
     get_image_label: Some(get_image_label),
 };
 
+pub(crate) fn is_ejected(core: &LibretroCore) -> bool {
+    if let Some(status) = core.session.fds_status() {
+        core.disk_ejected || (status.current_side < 0 && status.pending_side < 0)
+    } else {
+        core.disk_ejected
+    }
+}
+
+pub(crate) fn sync_after_load_state(core: &mut LibretroCore) {
+    if let Some(status) = core.session.fds_status() {
+        let side = status.pending_side.max(status.current_side);
+        // With no current or pending side, loading denotes an automatic insertion timer.
+        core.disk_ejected = side < 0 && !core.session.is_fds_loading();
+        if side >= 0 {
+            core.selected_disk = Some(side as u32);
+        }
+    }
+}
+
+pub(crate) fn apply_eject_state(core: &mut LibretroCore, ejected: bool) -> bool {
+    if !core.loaded {
+        return false;
+    }
+    let Some(status) = core.session.fds_status() else {
+        return false;
+    };
+    let result = if ejected {
+        // Keep the frontend's selected side synced with any automatic side swap
+        // that occurred while the drive was closed.
+        let active = if status.pending_side >= 0 {
+            Some(status.pending_side as u32)
+        } else if status.current_side >= 0 {
+            Some(status.current_side as u32)
+        } else {
+            core.selected_disk
+        };
+        core.selected_disk = active;
+        core.session.fds_eject_disk()
+    } else if let Some(side) = core.selected_disk {
+        core.session.fds_insert_disk(side as i32)
+    } else {
+        core.session.fds_eject_disk()
+    };
+    if result.is_err() {
+        return false;
+    }
+    core.disk_ejected = ejected;
+    true
+}
+
 unsafe extern "C" fn set_eject_state(ejected: bool) -> bool {
     retro_guard!(false, {
-        with_core(false, |core| {
-            if !core.loaded || core.session.fds_status().is_none() {
-                return false;
-            }
-            let result = if ejected {
-                core.session.fds_eject_disk()
-            } else if let Some(side) = core.selected_disk {
-                core.session.fds_insert_disk(side as i32)
-            } else {
-                core.session.fds_eject_disk()
-            };
-            if result.is_err() {
-                return false;
-            }
-            core.disk_ejected = ejected;
-            true
-        })
+        with_core(false, |core| apply_eject_state(core, ejected))
     })
 }
 
 unsafe extern "C" fn get_eject_state() -> bool {
-    retro_guard!(false, { with_core(false, |core| core.disk_ejected) })
+    retro_guard!(false, {
+        with_core(false, |core| is_ejected(core))
+    })
 }
 
 unsafe extern "C" fn set_image_index(index: u32) -> bool {
@@ -48,8 +85,14 @@ unsafe extern "C" fn set_image_index(index: u32) -> bool {
             let Some(status) = core.session.fds_status() else {
                 return false;
             };
-            if !core.disk_ejected {
+            if !is_ejected(core) {
                 return false;
+            }
+            // If the drive is currently ejected due to an automatic swap timer,
+            // cancel the pending auto-insert so the frontend's selection sticks.
+            if !core.disk_ejected {
+                let _ = core.session.fds_eject_disk();
+                core.disk_ejected = true;
             }
             // Per libretro.h, an index >= get_num_images() selects "no disk".
             if index as usize >= status.side_count {

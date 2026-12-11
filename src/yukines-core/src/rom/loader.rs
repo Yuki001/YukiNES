@@ -353,12 +353,13 @@ pub fn load_fds_with_battery(
         chr_ram_size: 8192,
         mirroring: Mirroring::Vertical,
         battery: true,
+        is_qd: image.is_qd,
         ..CartData::default()
     };
     let mapper = crate::mappers::m000_099::mapper020::MapperFds::new(image.sides, image.fingerprint);
     let mut cart = Cartridge::new(cart_data, Box::new(mapper));
     if load_battery_from_disk {
-        let save = std::path::Path::new(path).with_extension("sav");
+        let save = cart.battery_path();
         if save.exists() {
             cart.load_battery(&save)?;
         }

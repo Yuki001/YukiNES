@@ -37,7 +37,13 @@ pub mod ids {
     pub const TURN_OFF: u16 = 1205;
     pub const FDS: u16 = 1206;
     pub const FDS_EJECT: u16 = 1250;
+    pub const FDS_NEXT_SIDE: u16 = 1251;
     pub const FDS_SIDE: u16 = 1252;
+    pub const VS_SYSTEM: u16 = 1227;
+    pub const VS_COIN1: u16 = 1228;
+    pub const VS_COIN2: u16 = 1229;
+    pub const VS_SERVICE: u16 = 1230;
+    pub const DIP_SWITCHES: u16 = 1231;
     pub const STUDYBOX: u16 = 1207;
     pub const TAPE_INSERT: u16 = 1270;
     pub const TAPE_EJECT: u16 = 1271;
@@ -71,6 +77,10 @@ pub mod ids {
     pub const FULLSCREEN: u16 = 1401;
     pub const FILTER: u16 = 1402;
     pub const FILTER_ITEM: u16 = 1430;
+    pub const COMPOSITE: u16 = 1416;
+    pub const COMPOSITE_ITEM: u16 = 1434;
+    pub const COMPOSITE_ITEM_END: u16 = COMPOSITE_ITEM + 4;
+    pub const COMPOSITE_MERGE: u16 = 1439;
     pub const ASPECT: u16 = 1403;
     pub const ASPECT_ITEM: u16 = 1440;
     pub const PALETTE: u16 = 1404;
@@ -141,6 +151,13 @@ pub mod ids {
         "Monochrome",
         "Green",
     ];
+    pub const COMPOSITE_MODES: [&str; 5] = [
+        "Off",
+        "Auto",
+        "NtscComposite",
+        "NtscSVideo",
+        "PalComposite",
+    ];
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,6 +178,7 @@ pub struct MenuSnapshot {
     pub fds_sides: i32,
     pub fds_current: i32,
     pub fds_pending: i32,
+    pub is_vs_system: bool,
     pub is_studybox: bool,
     pub has_tape: bool,
     pub has_barcode_reader: bool,
@@ -176,6 +194,8 @@ pub struct MenuSnapshot {
     pub fullscreen: bool,
     pub filter: i32,
     pub filter_xbrz_available: bool,
+    pub composite_mode: String,
+    pub composite_merge_fields: bool,
     pub aspect: i32,
     pub aspect_locked: bool,
     pub palette: String,
@@ -305,11 +325,18 @@ fn fds_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
         let letter = if side % 2 == 0 { "A" } else { "B" };
         tf("menu.emu.fds_disk_side", &[("disk", &disk), ("side", letter)])
     };
-    let mut items = vec![action(
-        ids::FDS_EJECT,
-        t("menu.emu.fds_eject_disk"),
-        snapshot.fds_current >= 0 || snapshot.fds_pending >= 0,
-    )];
+    let mut items = vec![
+        action(
+            ids::FDS_NEXT_SIDE,
+            t("menu.emu.fds_next_side"),
+            snapshot.fds_sides > 1,
+        ),
+        action(
+            ids::FDS_EJECT,
+            t("menu.emu.fds_eject_disk"),
+            snapshot.fds_current >= 0 || snapshot.fds_pending >= 0,
+        ),
+    ];
     if snapshot.fds_pending >= 0 {
         let pending = side_name(snapshot.fds_pending);
         items.push(action(
@@ -561,6 +588,17 @@ fn emulation_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
         action(ids::HARD_RESET, t("menu.emu.hard_reset"), snapshot.has_media),
         action(ids::TURN_OFF, t("menu.emu.turn_off"), snapshot.has_media),
         submenu(ids::FDS, t("menu.emu.fds"), fds_items(snapshot)),
+        MenuItemSpec::Submenu {
+            id: ids::VS_SYSTEM,
+            text: t("menu.emu.vs_system"),
+            enabled: snapshot.is_vs_system,
+            items: vs_items(snapshot),
+        },
+        action(
+            ids::DIP_SWITCHES,
+            t("menu.emu.dip_switches"),
+            snapshot.has_media && !snapshot.is_nsf && !snapshot.is_studybox && !snapshot.is_fds,
+        ),
         submenu(ids::STUDYBOX, t("menu.emu.studybox"), studybox_items(snapshot)),
         MenuItemSpec::Submenu {
             id: ids::DATA_RECORDER,
@@ -692,6 +730,11 @@ pub fn build_menu(snapshot: &MenuSnapshot, popup: bool) -> MenuSpec {
                         .collect(),
                 ),
                 submenu(
+                    ids::COMPOSITE,
+                    t("menu.options.composite"),
+                    composite_items(snapshot),
+                ),
+                submenu(
                     ids::ASPECT,
                     t("menu.options.aspect"),
                     (0..4)
@@ -773,13 +816,62 @@ fn data_recorder_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
     ]
 }
 
+fn vs_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
+    vec![
+        action(ids::VS_COIN1, t("menu.emu.vs_coin1"), snapshot.is_vs_system),
+        action(ids::VS_COIN2, t("menu.emu.vs_coin2"), snapshot.is_vs_system),
+        SEPARATOR,
+        action(ids::VS_SERVICE, t("menu.emu.vs_service"), snapshot.is_vs_system),
+    ]
+}
+
+pub fn composite_label(mode: &str) -> String {
+    match mode {
+        "Auto" => t("option.composite.auto"),
+        "NtscComposite" => t("option.composite.ntsc"),
+        "NtscSVideo" => t("option.composite.ntsc_svideo"),
+        "PalComposite" => t("option.composite.pal"),
+        _ => t("option.composite.off"),
+    }
+}
+
+fn composite_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
+    let active = if snapshot.composite_mode.is_empty() {
+        "Off"
+    } else {
+        snapshot.composite_mode.as_str()
+    };
+    let mut items: Vec<MenuItemSpec> = ids::COMPOSITE_MODES
+        .iter()
+        .enumerate()
+        .map(|(index, mode)| {
+            radio(
+                ids::COMPOSITE_ITEM + index as u16,
+                composite_label(mode),
+                active == *mode,
+                true,
+            )
+        })
+        .collect();
+    items.push(SEPARATOR);
+    items.push(check(
+        ids::COMPOSITE_MERGE,
+        t("menu.options.composite_merge"),
+        snapshot.composite_merge_fields,
+        active != "Off" && active != "NtscSVideo",
+    ));
+    items
+}
+
 fn dynamic_items(snapshot: &MenuSnapshot, id: u16) -> Option<Vec<MenuItemSpec>> {
     Some(match id {
         ids::RECENT => recent_items(snapshot),
         ids::SLOT => slot_items(snapshot),
         ids::FDS => fds_items(snapshot),
+        ids::VS_SYSTEM => vs_items(snapshot),
         ids::STUDYBOX => studybox_items(snapshot),
         ids::DATA_RECORDER => data_recorder_items(snapshot),
+        ids::COMPOSITE => composite_items(snapshot),
         ids::SKIN_ROOT => skin_items(snapshot),
         ids::SHADER => shader_items(snapshot),
         ids::LANGUAGE => language_items(snapshot),
@@ -798,6 +890,7 @@ pub fn apply_snapshot(
 ) -> Result<(), String> {
     if popup_hmenu == 0 || handle.popup_id(popup_hmenu) == Some(ids::EMU_ROOT) {
         handle.set_submenu_enabled(ids::DATA_RECORDER, snapshot.has_data_recorder);
+        handle.set_submenu_enabled(ids::VS_SYSTEM, snapshot.is_vs_system);
     }
     if let Some(id) = handle.popup_id(popup_hmenu) {
         if let Some(items) = dynamic_items(snapshot, id) {

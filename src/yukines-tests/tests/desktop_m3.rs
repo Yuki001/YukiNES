@@ -129,6 +129,7 @@ fn emulation_menu_refresh_tracks_loaded_media() {
             ids::SOFT_RESET,
             ids::HARD_RESET,
             ids::TURN_OFF,
+            ids::DIP_SWITCHES,
             ids::SAVE_STATE,
             ids::LOAD_STATE,
             ids::SAVE_STATE_AS,

@@ -249,6 +249,12 @@ impl Engine {
         self.reset_runtime_state(VideoUpdate::Refresh)
     }
 
+    pub fn refresh_frame(&mut self) {
+        if self.app.host.is_loaded() {
+            self.publish_current(VideoUpdate::Refresh);
+        }
+    }
+
     fn reset_runtime_state(&mut self, update: VideoUpdate) -> Result<(), String> {
         self.frame_advance = false;
         self.advance_limit = None;
@@ -403,6 +409,16 @@ impl Engine {
             self.report_error(error);
         }
         self.app.host.rewind_update().map_err(|e| e.to_string())?;
+        let is_recording = self
+            .queue
+            .inner
+            .lock()
+            .expect("record queue poisoned")
+            .recording;
+        self.app
+            .host
+            .compute_run_ahead(playback && !self.frame_advance && !is_recording)
+            .map_err(|e| e.to_string())?;
         self.app.media.tape_status = self.app.host.tape_status();
         if self.app.media.fds.is_some() {
             self.app.media.fds = self.app.host.fds_status();
@@ -442,12 +458,14 @@ impl Engine {
             let input = *self.input.lock().expect("input poisoned");
             let active =
                 self.app.host.is_loaded() && (!self.pause.is_paused() || self.frame_advance);
-            let unlimited = input.fast && self.fast_speed == 0;
+            let fds_fast = active && self.app.host.fds_fast_forward_active();
+            let effective_fast = input.fast || fds_fast;
+            let unlimited = (input.fast && self.fast_speed == 0) || fds_fast;
             waiter.set_active(active && !unlimited);
             if was_fast_or_rewind.1 != input.rewind {
                 self.publish_current(VideoUpdate::Discontinuity);
             }
-            if was_active != active || was_fast_or_rewind != (input.fast, input.rewind) {
+            if was_active != active || was_fast_or_rewind != (effective_fast, input.rewind) {
                 if let Err(error) = self.clear_audio() {
                     self.report_error(error);
                 }
@@ -457,7 +475,7 @@ impl Engine {
                     prevent_sleep(active);
                 }
                 was_active = active;
-                was_fast_or_rewind = (input.fast, input.rewind);
+                was_fast_or_rewind = (effective_fast, input.rewind);
             }
             if !active {
                 thread::park_timeout(Duration::from_millis(25));
@@ -496,7 +514,7 @@ impl Engine {
             };
             let start = Instant::now();
             let lateness = start.saturating_duration_since(self.deadline);
-            let playback = !input.fast && !input.rewind && !self.frame_advance;
+            let playback = !effective_fast && !input.rewind && !self.frame_advance;
             let input = {
                 let mut latest = self.input.lock().expect("input poisoned");
                 let input = *latest;

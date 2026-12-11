@@ -85,6 +85,24 @@ struct Pulse {
     len_reload_flag: bool,
 }
 
+/// Transient audio output filter / delay-line state preserved across run-ahead rollbacks.
+#[derive(Clone, Debug)]
+pub(crate) struct ApuFilterSnapshot {
+    acc_p0: f32,
+    acc_p1: f32,
+    acc_t: f32,
+    acc_n: f32,
+    acc_d: f32,
+    accum: f64,
+    accum_count: i32,
+    epsm_accum: Option<[f64; 2]>,
+    high_pass_input: [f64; 2],
+    high_pass_output: [f64; 2],
+    high_pass_initialized: [bool; 2],
+    delay_line: Vec<i16>,
+    delay_pos: usize,
+}
+
 /// 2A03 Audio Processing Unit.
 pub struct Apu {
     extension: Option<Box<ApuExtension>>,
@@ -1443,6 +1461,48 @@ impl Apu {
     }
 
     /// Clears buffered output samples and resets filter/delay-line state.
+    /// Discards queued PCM samples without disturbing resampling phase or filters.
+    pub fn discard_buffered_samples(&mut self) {
+        self.write_pos = 0;
+        self.available = 0;
+    }
+
+    /// Captures transient resampling, high-pass filter and stereo delay-line
+    /// state so speculative run-ahead rollbacks leave real-frame audio identical.
+    pub(crate) fn snapshot_filter_state(&self) -> ApuFilterSnapshot {
+        ApuFilterSnapshot {
+            acc_p0: self.acc_p0,
+            acc_p1: self.acc_p1,
+            acc_t: self.acc_t,
+            acc_n: self.acc_n,
+            acc_d: self.acc_d,
+            accum: self.accum,
+            accum_count: self.accum_count,
+            epsm_accum: self.epsm_accum,
+            high_pass_input: self.high_pass_input,
+            high_pass_output: self.high_pass_output,
+            high_pass_initialized: self.high_pass_initialized,
+            delay_line: self.delay_line.clone(),
+            delay_pos: self.delay_pos,
+        }
+    }
+
+    pub(crate) fn restore_filter_state(&mut self, snap: ApuFilterSnapshot) {
+        self.acc_p0 = snap.acc_p0;
+        self.acc_p1 = snap.acc_p1;
+        self.acc_t = snap.acc_t;
+        self.acc_n = snap.acc_n;
+        self.acc_d = snap.acc_d;
+        self.accum = snap.accum;
+        self.accum_count = snap.accum_count;
+        self.epsm_accum = snap.epsm_accum;
+        self.high_pass_input = snap.high_pass_input;
+        self.high_pass_output = snap.high_pass_output;
+        self.high_pass_initialized = snap.high_pass_initialized;
+        self.delay_line = snap.delay_line;
+        self.delay_pos = snap.delay_pos;
+    }
+
     pub fn clear_samples(&mut self) {
         self.write_pos = 0;
         self.available = 0;

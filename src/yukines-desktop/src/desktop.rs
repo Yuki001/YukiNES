@@ -22,6 +22,7 @@ use yukines_desktop::skin::manager;
 use yukines_desktop::ui::barcode_dialog::{self, BarcodeState};
 use yukines_desktop::ui::cheats_dialog::{CheatEditState, CheatsState};
 use yukines_desktop::ui::dialogs::SessionAction;
+use yukines_desktop::ui::dip_dialog::{self, DipState};
 use yukines_desktop::ui::header_dialog::HeaderState;
 use yukines_desktop::ui::input_dialog::{self, InputState};
 use yukines_desktop::ui::log_dialog::{LogState, NsfState};
@@ -138,6 +139,7 @@ enum BusinessWindow {
     Stereo(StereoState),
     Header(HeaderState),
     Barcode(BarcodeState),
+    DipSwitches(DipState),
     PeripheralGuide(PeripheralGuideState),
     Log(LogState),
     Nsf(NsfState),
@@ -155,6 +157,7 @@ impl BusinessWindow {
             Self::Stereo(state) => state.spec(),
             Self::Header(state) => state.spec(),
             Self::Barcode(state) => state.spec(),
+            Self::DipSwitches(state) => state.spec(),
             Self::PeripheralGuide(state) => state.spec(),
             Self::Log(state) => state.spec(),
             Self::Nsf(state) => state.spec(),
@@ -172,6 +175,7 @@ impl BusinessWindow {
             Self::Stereo(state) => &state.model,
             Self::Header(state) => &state.model,
             Self::Barcode(state) => &state.model,
+            Self::DipSwitches(state) => &state.model,
             Self::PeripheralGuide(state) => &state.model,
             Self::Log(state) => &state.model,
             Self::Nsf(state) => &state.model,
@@ -199,6 +203,10 @@ impl BusinessWindow {
                 state.model.set(id, value);
                 Vec::new()
             }
+            Self::DipSwitches(state) => {
+                state.model.set(id, value);
+                Vec::new()
+            }
             Self::Log(state) => state.apply_value(id, value),
             Self::PeripheralGuide(_) => Vec::new(),
             Self::Nsf(state) => state.apply_value(id, value),
@@ -215,7 +223,10 @@ impl BusinessWindow {
             Self::Palette(state) => state.apply(),
             Self::Stereo(state) => state.apply(),
             Self::Header(state) => state.apply(),
-            Self::Log(_) | Self::Barcode(_) | Self::PeripheralGuide(_) => Ok(Vec::new()),
+            Self::Log(_)
+            | Self::Barcode(_)
+            | Self::DipSwitches(_)
+            | Self::PeripheralGuide(_) => Ok(Vec::new()),
             Self::Nsf(state) => state.select(),
             Self::ShaderParameters(_) => Ok(Vec::new()),
         }
@@ -230,7 +241,10 @@ impl BusinessWindow {
             Self::Palette(state) => state.cancel(),
             Self::Stereo(state) => state.cancel(),
             Self::Header(state) => state.cancel(),
-            Self::Log(_) | Self::Barcode(_) | Self::PeripheralGuide(_) => Vec::new(),
+            Self::Log(_)
+            | Self::Barcode(_)
+            | Self::DipSwitches(_)
+            | Self::PeripheralGuide(_) => Vec::new(),
             Self::Nsf(state) => state.cancel(),
             Self::ShaderParameters(_) => Vec::new(),
         }
@@ -259,6 +273,7 @@ impl BusinessWindow {
             Self::Stereo(_) => "StereoSetup",
             Self::Header(_) => "HeaderEditor",
             Self::Barcode(_) => "BarcodeReader",
+            Self::DipSwitches(_) => "DipSwitches",
             Self::PeripheralGuide(_) => "PeripheralGuide",
             Self::Log(_) => "Log",
             Self::Nsf(_) => "NsfTrackList",
@@ -571,6 +586,8 @@ fn fill_config_snapshot(
     let _ = sample_rate;
     snapshot.scale = cfg.int("Scale", 3).clamp(1, 6);
     snapshot.filter = cfg.int("FilterMode", 0).clamp(0, 3);
+    snapshot.composite_mode = cfg.text("CompositeVideo", "Off").to_string();
+    snapshot.composite_merge_fields = cfg.flag("CompositeMergeFields", false);
     snapshot.show_fps = cfg.flag("ShowFpsOsd", false);
     snapshot.show_input = cfg.flag("ShowInputOsd", false);
     snapshot.vsync = cfg.flag("VideoVSync", false);
@@ -1163,6 +1180,24 @@ impl Desktop {
                     native.focus_control(barcode_dialog::CODE);
                 }
             }
+            ("DipSwitches", dip_dialog::ALL_OFF) => {
+                if let Some(BusinessWindow::DipSwitches(state)) =
+                    self.window_mut(dialog_id).map(|window| &mut window.window)
+                {
+                    state.clear_all();
+                }
+                self.sync_native(dialog_id)?;
+                self.update_dip_summary(dialog_id);
+            }
+            ("DipSwitches", dip_dialog::APPLY_RESET) => {
+                if let Some(BusinessWindow::DipSwitches(state)) =
+                    self.window_of(dialog_id).map(|window| &window.window)
+                {
+                    let value = state.value();
+                    self.apply_dip_switch(value, true)?;
+                }
+                self.close_dialog(dialog_id, false)?;
+            }
             ("PeripheralGuide", peripheral_guide::COPY) => {
                 yukines_native_ui::win32::set_clipboard_text(&peripheral_guide::guide_text());
             }
@@ -1565,6 +1600,9 @@ impl Desktop {
                 );
             }
         }
+        if matches!(self.dialogs[index].window, BusinessWindow::DipSwitches(_)) {
+            self.update_dip_summary(dialog_id);
+        }
         let _ = self.run_actions(actions);
     }
 
@@ -1653,6 +1691,9 @@ impl Desktop {
                     }
                     return Ok(());
                 }
+            } else if let BusinessWindow::DipSwitches(state) = &window.window {
+                let value = state.value();
+                self.apply_dip_switch(value, false)?;
             }
         }
         // Close nested windows first (they hold the same modal stack level).
@@ -1999,6 +2040,56 @@ impl Desktop {
                     engine.app.host.fds_eject_disk().map_err(|e| e.to_string())
                 })?;
             }
+            ids::FDS_NEXT_SIDE => {
+                let err_msg = t("status.err_open_fds");
+                let side = self.worker.call(move |engine| {
+                    if engine.app.host.fds_status().is_none() {
+                        return Err(err_msg);
+                    }
+                    engine
+                        .app
+                        .host
+                        .fds_switch_next_side()
+                        .map_err(|e| e.to_string())
+                })?;
+                let disk = (side / 2 + 1).to_string();
+                let letter = if side % 2 == 0 { "A" } else { "B" };
+                let label = tf("menu.emu.fds_disk_side", &[("disk", &disk), ("side", letter)]);
+                self.status = tf("status.fds_switched", &[("side", &label)]);
+            }
+            ids::VS_COIN1 => {
+                self.worker.call(|engine| {
+                    engine.app.host.insert_vs_coin(0);
+                    Ok(())
+                })?;
+                self.status = t("status.vs_coin1");
+            }
+            ids::VS_COIN2 => {
+                self.worker.call(|engine| {
+                    engine.app.host.insert_vs_coin(1);
+                    Ok(())
+                })?;
+                self.status = t("status.vs_coin2");
+            }
+            ids::VS_SERVICE => {
+                self.worker.call(|engine| {
+                    engine.app.host.press_vs_service_button();
+                    Ok(())
+                })?;
+                self.status = t("status.vs_service");
+            }
+            ids::DIP_SWITCHES => {
+                let media = self.media();
+                if media.path.is_some()
+                    && media.song.is_none()
+                    && !media.study_box
+                    && media.fds.is_none()
+                    && self.window_of_kind("DipSwitches").is_none()
+                {
+                    let state = DipState::new(media.dip_switch, media.is_vs_system);
+                    self.open_window(BusinessWindow::DipSwitches(state), None, false)?;
+                }
+            }
             ids::FDS_SIDE..=ids::FDS_SIDE_END => {
                 let side = i32::from(id - ids::FDS_SIDE);
                 let err_msg = t("status.err_open_fds");
@@ -2205,6 +2296,19 @@ impl Desktop {
                 self.save_preferences();
                 self.apply_video();
             }
+            ids::COMPOSITE_ITEM..=ids::COMPOSITE_ITEM_END => {
+                let mode = ids::COMPOSITE_MODES[(id - ids::COMPOSITE_ITEM) as usize];
+                self.store.values.set("CompositeVideo", mode);
+                self.apply_live()?;
+                self.apply_video();
+                self.save_preferences();
+            }
+            ids::COMPOSITE_MERGE => {
+                let merge = !self.store.values.flag("CompositeMergeFields", false);
+                self.store.values.set("CompositeMergeFields", merge);
+                self.apply_live()?;
+                self.save_preferences();
+            }
             ids::ASPECT_ITEM..=ids::ASPECT_ITEM_END => {
                 if self.aspect_locked() {
                     self.log(t("status.aspect_locked"));
@@ -2372,6 +2476,10 @@ impl Desktop {
             "SlotPrev" => ids::SLOT_PREV,
             "FrameAdvance" => ids::FRAME_ADVANCE,
             "FastForwardToggle" => ids::FAST_FORWARD,
+            "FdsNextSide" => ids::FDS_NEXT_SIDE,
+            "VsInsertCoin1" => ids::VS_COIN1,
+            "VsInsertCoin2" => ids::VS_COIN2,
+            "VsServiceButton" => ids::VS_SERVICE,
             _ => return Ok(()),
         };
         self.command(id)
@@ -2597,8 +2705,55 @@ impl Desktop {
                 .app
                 .host
                 .set_live_config(live)
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            engine.refresh_frame();
+            Ok(())
         })
+    }
+
+    fn update_dip_summary(&self, dialog_id: u32) {
+        if let Some(window) = self.window_of(dialog_id) {
+            if let (BusinessWindow::DipSwitches(state), Some(native)) =
+                (&window.window, window.native.as_ref())
+            {
+                let val = state.value();
+                let summary = tf(
+                    "dip.value_summary",
+                    &[("hex", &format!("0x{val:02X}")), ("bin", &format!("{val:08b}"))],
+                );
+                native.set_control_text(dip_dialog::SUMMARY_LABEL, &summary);
+            }
+        }
+    }
+
+    fn apply_dip_switch(&mut self, value: u8, hard_reset: bool) -> Result<(), String> {
+        if let Some(key) = self
+            .media()
+            .path
+            .as_deref()
+            .map(yukines_desktop::config::dip_game_key)
+        {
+            let mut map = self
+                .store
+                .values
+                .value("PerGameDipSwitches")
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            map.insert(key, serde_json::json!(value));
+            self.store.values.set("PerGameDipSwitches", map);
+            self.save_preferences();
+        }
+        self.worker.call(move |engine| {
+            engine.app.host.set_dip_switch(value);
+            if hard_reset {
+                engine.app.host.reset().map_err(|e| e.to_string())?;
+                engine.after_reset()?;
+            }
+            Ok(())
+        })?;
+        self.status = tf("status.dip_applied", &[("hex", &format!("0x{value:02X}"))]);
+        Ok(())
     }
 
     fn show_skin(&mut self, saved: &Path) -> Result<(), String> {
@@ -2969,6 +3124,7 @@ impl Desktop {
         snapshot.has_media = media.path.is_some();
         snapshot.patched = media.patched;
         snapshot.is_fds = media.fds.is_some();
+        snapshot.is_vs_system = media.is_vs_system;
         if let Some(fds) = media.fds {
             snapshot.fds_sides = fds.side_count as i32;
             snapshot.fds_current = fds.current_side;

@@ -49,9 +49,36 @@ pub struct MapperFds {
     write_protected: bool,
     mirroring: Mirroring,
     machine: Machine,
+    // Host-side FDS convenience state (saved in optional FDSA trailing block).
+    manual_ejected: bool,
+    auto_insert_enabled: bool,
+    auto_insert_disabled_ambiguous: bool,
+    auto_eject_frames: i32,
+    auto_switch_frames: i32,
+    auto_restart_frames: i32,
+    last_4032_frame: u64,
+    successive_4032_checks: u32,
+    current_frame: u64,
 }
 
 impl MapperFds {
+    /// Extracts the 10-byte BIOS header comparison signature (manufacturer,
+    /// game name, type, revision, side, disk number, disk type, unknown) from
+    /// an expanded disk-side byte stream.
+    fn extract_side_header(stream: &[u8]) -> [u8; 10] {
+        let mut out = [0u8; 10];
+        if let Some(pos) = stream
+            .windows(16)
+            .position(|w| w[0] == 0x80 && w[1] == 0x01 && &w[2..16] == b"*NINTENDO-HVC*")
+        {
+            let start = pos + 16;
+            if start + 10 <= stream.len() {
+                out.copy_from_slice(&stream[start..start + 10]);
+            }
+        }
+        out
+    }
+
     /// Creates an FDS board from expanded sides and the image fingerprint.
     pub fn new(sides: Vec<Vec<u8>>, fingerprint: [u8; 32]) -> MapperFds {
         let mut board = MapperFds {
@@ -90,6 +117,15 @@ impl MapperFds {
             write_protected: false,
             mirroring: Mirroring::Vertical,
             machine: Machine::Ntsc,
+            manual_ejected: false,
+            auto_insert_enabled: false,
+            auto_insert_disabled_ambiguous: false,
+            auto_eject_frames: 0,
+            auto_switch_frames: -1,
+            auto_restart_frames: -1,
+            last_4032_frame: 0,
+            successive_4032_checks: 0,
+            current_frame: 0,
         };
         board.stop_drive();
         board
@@ -125,12 +161,25 @@ impl MapperFds {
         self.machine = machine;
     }
 
-    /// Ejects the current disk.
-    pub fn eject_disk(&mut self) {
+    fn cancel_auto_insert_timers(&mut self) {
+        self.auto_eject_frames = 0;
+        self.auto_switch_frames = -1;
+        self.auto_restart_frames = -1;
+        self.successive_4032_checks = 0;
+    }
+
+    fn eject_disk_inner(&mut self, manual: bool) {
+        self.cancel_auto_insert_timers();
+        self.manual_ejected = manual;
         self.pending_side = -1;
         self.change_delay = 0;
         self.side = -1;
         self.stop_drive();
+    }
+
+    /// Ejects the current disk manually (blocks auto-insert until user re-inserts).
+    pub fn eject_disk(&mut self) {
+        self.eject_disk_inner(true);
     }
 
     /// Inserts a side immediately.
@@ -138,6 +187,8 @@ impl MapperFds {
         if side < 0 || side as usize >= self.sides.len() {
             return Err(EmuError::invalid_rom("FDS side out of range."));
         }
+        self.cancel_auto_insert_timers();
+        self.manual_ejected = false;
         self.pending_side = -1;
         self.change_delay = 0;
         self.side = side;
@@ -151,6 +202,8 @@ impl MapperFds {
         if side < 0 || side as usize >= self.sides.len() {
             return Err(EmuError::invalid_rom("FDS side out of range."));
         }
+        self.cancel_auto_insert_timers();
+        self.manual_ejected = false;
         if self.side == side {
             return Ok(());
         }
@@ -161,7 +214,7 @@ impl MapperFds {
         if self.side < 0 {
             return self.insert_disk(side);
         }
-        self.eject_disk();
+        self.eject_disk_inner(false);
         self.pending_side = side;
         self.change_delay = match self.machine {
             Machine::Pal => 2660171,
@@ -327,6 +380,13 @@ impl Mapper for MapperFds {
         cart.mirroring = Mirroring::Vertical;
         self.mirroring = Mirroring::Vertical;
         self.audio = FdsAudio::new();
+        self.auto_insert_disabled_ambiguous = false;
+        self.auto_eject_frames = 0;
+        self.auto_switch_frames = -1;
+        self.auto_restart_frames = -1;
+        self.last_4032_frame = 0;
+        self.successive_4032_checks = 0;
+        self.current_frame = 0;
         self.stop_drive();
     }
 
@@ -409,6 +469,36 @@ impl Mapper for MapperFds {
                 self.read_data
             }
             0x4032 => {
+                if self.auto_insert_enabled
+                    && !self.manual_ejected
+                    && !self.auto_insert_disabled_ambiguous
+                    && !self.motor
+                    && !self.fds_is_writing()
+                    && self.pending_side < 0
+                    && self.side >= 0
+                    && self.sides.len() > 1
+                    && self.current_frame != self.last_4032_frame
+                {
+                    if self.current_frame.saturating_sub(self.last_4032_frame) < 100 {
+                        self.successive_4032_checks = self.successive_4032_checks.saturating_add(1);
+                    } else {
+                        self.successive_4032_checks = 1;
+                    }
+                    self.last_4032_frame = self.current_frame;
+
+                    if self.successive_4032_checks > 20
+                        && self.auto_eject_frames == 0
+                        && self.auto_switch_frames < 0
+                    {
+                        self.last_4032_frame = 0;
+                        self.successive_4032_checks = 0;
+                        self.pending_side = -1;
+                        self.change_delay = 0;
+                        self.side = -1;
+                        self.stop_drive();
+                        self.auto_switch_frames = 77;
+                    }
+                }
                 (open & 0xF8)
                     | if self.side < 0 {
                         5
@@ -503,6 +593,123 @@ impl Mapper for MapperFds {
 
     fn change_fds_disk(&mut self, side: i32) -> EmuResult<()> {
         self.change_disk(side)
+    }
+
+    fn fds_is_loading(&self) -> bool {
+        (self.motor && self.side >= 0 && (self.scanning || self.delay > 0))
+            || self.pending_side >= 0
+            || self.auto_switch_frames > 0
+    }
+
+    fn fds_is_writing(&self) -> bool {
+        self.motor && self.side >= 0 && !self.read_mode && !self.write_protected
+    }
+
+    fn fds_auto_insert(&self) -> bool {
+        self.auto_insert_enabled
+    }
+
+    fn set_fds_auto_insert(&mut self, enabled: bool) {
+        self.auto_insert_enabled = enabled;
+        if !enabled {
+            self.auto_eject_frames = 0;
+            self.auto_restart_frames = -1;
+            self.successive_4032_checks = 0;
+        }
+    }
+
+    fn fds_observe_bios_header_check(&mut self, expected: &[u8; 10]) {
+        if !self.auto_insert_enabled
+            || self.manual_ejected
+            || self.auto_insert_disabled_ambiguous
+            || self.pending_side >= 0
+            || self.fds_is_writing()
+        {
+            return;
+        }
+        let mut match_count = 0usize;
+        let mut match_index = -1i32;
+        for (idx, stream) in self.sides.iter().enumerate() {
+            let header = Self::extract_side_header(stream);
+            let matched = expected
+                .iter()
+                .zip(header.iter())
+                .all(|(&exp, &got)| exp == 0xFF || exp == got);
+            if matched {
+                match_count += 1;
+                match_index = if match_count > 1 { -1 } else { idx as i32 };
+            }
+        }
+        if match_count > 1 {
+            self.auto_insert_disabled_ambiguous = true;
+        } else if match_index >= 0 && self.side != match_index {
+            let _ = self.insert_disk(match_index);
+        }
+        self.auto_switch_frames = -1;
+        self.auto_restart_frames = -1;
+        self.auto_eject_frames = 34;
+    }
+
+    fn fds_end_frame(&mut self, frame_count: u64) {
+        self.current_frame = frame_count;
+        if self.manual_ejected || self.auto_insert_disabled_ambiguous {
+            return;
+        }
+        // Finish an in-flight insertion even when auto-insert has been turned off.
+        if self.auto_switch_frames > 0 {
+            self.auto_switch_frames -= 1;
+            if self.auto_switch_frames == 0 {
+                // Side 0 lets the BIOS resume its `$E445` header check.
+                let _ = self.insert_disk(0);
+                if self.auto_insert_enabled {
+                    self.auto_restart_frames = 200;
+                }
+            }
+            return;
+        }
+        if !self.auto_insert_enabled {
+            return;
+        }
+        if self.auto_eject_frames > 0 {
+            self.auto_eject_frames -= 1;
+        } else if self.auto_restart_frames > 0 {
+            self.auto_restart_frames -= 1;
+            if self.auto_restart_frames == 0 {
+                self.auto_restart_frames = -1;
+                self.auto_eject_frames = 34;
+            }
+        }
+    }
+
+    fn fds_reset_auto_insert_runtime(&mut self) {
+        self.cancel_auto_insert_timers();
+        self.last_4032_frame = 0;
+        self.current_frame = 0;
+        self.manual_ejected = false;
+        self.auto_insert_disabled_ambiguous = false;
+    }
+
+    fn save_fds_auto_state(&self, w: &mut StateWriter) {
+        w.write_bool(self.manual_ejected);
+        w.write_bool(self.auto_insert_disabled_ambiguous);
+        w.write_i32(self.auto_eject_frames);
+        w.write_i32(self.auto_switch_frames);
+        w.write_i32(self.auto_restart_frames);
+        w.write_i64(self.last_4032_frame as i64);
+        w.write_u32(self.successive_4032_checks);
+        w.write_i64(self.current_frame as i64);
+    }
+
+    fn load_fds_auto_state(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
+        self.manual_ejected = r.read_bool()?;
+        self.auto_insert_disabled_ambiguous = r.read_bool()?;
+        self.auto_eject_frames = r.read_i32()?;
+        self.auto_switch_frames = r.read_i32()?;
+        self.auto_restart_frames = r.read_i32()?;
+        self.last_4032_frame = r.read_i64()? as u64;
+        self.successive_4032_checks = r.read_u32()?;
+        self.current_frame = r.read_i64()? as u64;
+        Ok(())
     }
 
     fn set_machine_hint(&mut self, machine: Machine) {

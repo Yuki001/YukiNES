@@ -6,7 +6,9 @@ use crate::input::{ExpansionDevice, TapeImage, TapeStatus};
 use crate::machine::Machine;
 use crate::machine_core::MachineCore;
 use crate::media::nsf::NsfPlayer;
-use crate::ppu::{FB_HEIGHT, FB_WIDTH};
+use crate::ppu::{
+    CompositeDecoder, CompositeVideoMode, COMPOSITE_HEIGHT, COMPOSITE_WIDTH, FB_HEIGHT, FB_WIDTH,
+};
 use crate::rewind::RewindBuffer;
 use crate::rom::loader;
 use crate::rom::{Cartridge, GameGenieBios};
@@ -17,6 +19,11 @@ use crate::savestate::{
 
 use crate::vt::{palette::Vt03PaletteStyle, vt369_spu::BIOS_SIZE, Vt369SoundMode};
 use std::sync::Arc;
+
+/// Optional trailing save-state tag for VS System board protection registers.
+const VS_PROT_STATE_TAG: &[u8; 4] = b"VSPR";
+/// Optional trailing save-state tag for FDS manual-eject / auto-insert state.
+const FDS_AUTO_STATE_TAG: &[u8; 4] = b"FDSA";
 
 /// Borrowed ARGB8888 pixels and their matching dimensions and stride.
 #[derive(Clone, Copy, Debug)]
@@ -61,6 +68,15 @@ pub struct EmulatorConfig {
     pub vt03_palette_style: Vt03PaletteStyle,
     pub vt32_remove_blueish_cast: bool,
     pub vt369_sound_mode: Vt369SoundMode,
+    /// Composite NTSC/PAL signal simulation mode (Off = clean RGB).
+    pub composite_mode: CompositeVideoMode,
+    /// When true, averages adjacent subcarrier field phases to reduce dot crawl flicker.
+    pub composite_merge_fields: bool,
+    /// Optional power-on DIP switch override for VS System and multicart boards.
+    /// `None` keeps each board's power-on default.
+    pub dip_switch: Option<u8>,
+    /// Automatically eject/insert matching FDS disk sides when the BIOS requests a swap.
+    pub fds_auto_insert_disk: bool,
 }
 
 impl Default for EmulatorConfig {
@@ -85,6 +101,10 @@ impl Default for EmulatorConfig {
             vt03_palette_style: Vt03PaletteStyle::default(),
             vt32_remove_blueish_cast: true,
             vt369_sound_mode: Vt369SoundMode::default(),
+            composite_mode: CompositeVideoMode::Off,
+            composite_merge_fields: false,
+            dip_switch: None,
+            fds_auto_insert_disk: false,
         }
     }
 }
@@ -128,9 +148,15 @@ pub struct Emulator {
     buttons1: u8,
     buttons2: u8,
     vs_coin_frames: i32,
+    vs_coin2_frames: i32,
+    vs_service_frames: i32,
     alignment_counter: u32,
     ram_rng: SplitMix64,
     vt369_bios: Option<Arc<[u8; BIOS_SIZE]>>,
+    composite_decoder: Option<CompositeDecoder>,
+    composite_active: bool,
+    run_ahead_fb: Vec<u32>,
+    run_ahead_raw: Vec<u16>,
 }
 
 impl Default for Emulator {
@@ -150,9 +176,15 @@ impl Emulator {
             buttons1: 0,
             buttons2: 0,
             vs_coin_frames: 0,
+            vs_coin2_frames: 0,
+            vs_service_frames: 0,
             alignment_counter: 0,
             vt369_bios: None,
             ram_rng: SplitMix64::new(0x2545_F491_4F6C_DD1D),
+            composite_decoder: None,
+            composite_active: false,
+            run_ahead_fb: Vec::new(),
+            run_ahead_raw: Vec::new(),
         }
     }
 
@@ -201,13 +233,27 @@ impl Emulator {
 
     /// Dimensions of the native frame returned by [Self::frame_view].
     pub fn framebuffer_size(&self) -> (usize, usize) {
+        if self.composite_active && self.composite_decoder.is_some() {
+            return (COMPOSITE_WIDTH, COMPOSITE_HEIGHT);
+        }
         self.machine.as_ref().map_or((FB_WIDTH, FB_HEIGHT), |core| {
             core.bus.ppu.vt369_dimensions()
         })
     }
 
-    /// Borrows a native frame. VT369 resolution changes publish at frame completion.
+    /// Borrows a native frame. VT369 resolution changes publish at frame completion,
+    /// and composite NTSC/PAL modes publish a 512×240 decoded frame.
     pub fn frame_view(&self) -> FrameView<'_> {
+        if self.composite_active {
+            if let Some(decoder) = self.composite_decoder.as_ref() {
+                return FrameView {
+                    pixels: decoder.pixels(),
+                    width: COMPOSITE_WIDTH as u32,
+                    height: COMPOSITE_HEIGHT as u32,
+                    pitch_pixels: COMPOSITE_WIDTH as u32,
+                };
+            }
+        }
         let (width, height) = self.framebuffer_size();
         let ppu = &self.bus().ppu;
         let pixels: &[u32] = match ppu.vt369_video() {
@@ -220,6 +266,50 @@ impl Emulator {
             height: height as u32,
             pitch_pixels: width as u32,
         }
+    }
+
+    /// True when the active media supports 2C02/2C07 composite video synthesis.
+    pub fn can_use_composite(&self) -> bool {
+        self.config.composite_mode != CompositeVideoMode::Off
+            && self.nsf.is_none()
+            && self.machine.as_ref().is_some_and(|core| {
+                let data = &core.bus.cart.data;
+                data.console_type != 1
+                    && !data.console_kind.is_vt()
+                    && core.bus.ppu.vt369_video().is_none()
+            })
+    }
+
+    /// Re-decodes the current raw PPU output into the composite framebuffer
+    /// (or disables it when `composite_mode == Off` or media is RGB/VT/NSF).
+    pub fn refresh_composite_frame(&mut self) {
+        if !self.can_use_composite() {
+            self.composite_active = false;
+            return;
+        }
+        let mode = self.config.composite_mode;
+        let merge_fields = self.config.composite_merge_fields;
+        let core = self.machine.as_ref().expect("machine");
+        let machine = core.bus.machine;
+        let phase = core.bus.ppu.composite_phase;
+        let prev_phase = core.bus.ppu.prev_composite_phase;
+        let decoder = self.composite_decoder.get_or_insert_with(CompositeDecoder::new);
+        decoder.decode(
+            &core.bus.ppu.raw_pixels,
+            mode,
+            machine,
+            phase,
+            prev_phase,
+            merge_fields,
+        );
+        self.composite_active = true;
+    }
+
+    /// Updates the composite video simulation settings and refreshes the current frame.
+    pub fn set_composite_video(&mut self, mode: CompositeVideoMode, merge_fields: bool) {
+        self.config.composite_mode = mode;
+        self.config.composite_merge_fields = merge_fields;
+        self.refresh_composite_frame();
     }
 
     /// Supplies the optional 4 KiB VT369-00.BIN firmware, or clears it with None.
@@ -594,6 +684,46 @@ impl Emulator {
         Ok(())
     }
 
+    /// Switches to the next FDS side in circular order (`0 -> 1 -> ... -> 0`).
+    pub fn switch_next_fds_side(&mut self) -> EmuResult<i32> {
+        let Some((count, current, pending, _)) = self.fds_info() else {
+            return Err(EmuError::invalid_rom("Open an FDS image first."));
+        };
+        if count == 0 {
+            return Err(EmuError::invalid_rom("FDS image has no disk sides."));
+        }
+        let active = if pending >= 0 { pending } else { current };
+        let next = if active < 0 {
+            0
+        } else {
+            ((active as usize + 1) % count) as i32
+        };
+        self.change_fds_disk(next)?;
+        Ok(next)
+    }
+
+    /// True while the FDS disk drive is actively reading/writing or cycling a disk swap.
+    pub fn is_fds_loading(&self) -> bool {
+        self.machine
+            .as_ref()
+            .is_some_and(|m| m.bus.cart.mapper.fds_is_loading())
+    }
+
+    /// True while the FDS disk drive is writing to the disk image.
+    pub fn is_fds_writing(&self) -> bool {
+        self.machine
+            .as_ref()
+            .is_some_and(|m| m.bus.cart.mapper.fds_is_writing())
+    }
+
+    /// Enables or disables automatic FDS disk-side switching.
+    pub fn set_fds_auto_insert(&mut self, enabled: bool) {
+        self.config.fds_auto_insert_disk = enabled;
+        if let Some(machine) = self.machine.as_mut() {
+            machine.bus.cart.mapper.set_fds_auto_insert(enabled);
+        }
+    }
+
     /// Loads a UNIF image from a file.
     pub fn load_unif(&mut self, path: &str) -> EmuResult<()> {
         self.save_battery();
@@ -615,9 +745,15 @@ impl Emulator {
         let machine = self.resolve_machine();
         self.core_mut().bus.set_machine(machine);
         self.core_mut().bus.cart.mapper.set_machine_hint(machine);
+        let auto_insert = self.config.fds_auto_insert_disk;
+        self.core_mut().bus.cart.mapper.set_fds_auto_insert(auto_insert);
         self.connect_devices();
+        if let Some(dip) = self.config.dip_switch {
+            self.set_dip_switch(dip);
+        }
         self.power_on();
         self.apply_power_up_alignment();
+        self.composite_active = false;
         self.rewind.clear();
         Ok(())
     }
@@ -661,6 +797,41 @@ impl Emulator {
             .as_ref()
             .map(|m| m.bus.cart.data.dip_switch)
             .unwrap_or(0)
+    }
+
+    /// True when the loaded cartridge is configured as a VS System cabinet.
+    pub fn is_vs_system(&self) -> bool {
+        self.machine.as_ref().is_some_and(|m| {
+            let data = &m.bus.cart.data;
+            data.console_type == 1 || matches!(data.input_device, 4..=7)
+        })
+    }
+
+    /// Pulses VS System coin slot 1 (`slot == 0`) or slot 2 (`slot != 0`).
+    pub fn insert_vs_coin(&mut self, slot: u8) {
+        if self.machine.is_none() {
+            return;
+        }
+        let has_coin = self.is_vs_system() || self.cart().data.mapper_number == 124;
+        if !has_coin {
+            return;
+        }
+        if slot == 0 {
+            self.vs_coin_frames = 4;
+            self.core_mut().bus.input.vs_coin = true;
+        } else {
+            self.vs_coin2_frames = 4;
+            self.core_mut().bus.input.vs_coin2 = true;
+        }
+    }
+
+    /// Pulses the VS System cabinet service button (`$4016` bit 2).
+    pub fn press_vs_service_button(&mut self) {
+        if !self.is_vs_system() {
+            return;
+        }
+        self.vs_service_frames = 4;
+        self.core_mut().bus.input.vs_service = true;
     }
 
     /// Reconnects the configured controller-port devices on the current bus.
@@ -759,7 +930,17 @@ impl Emulator {
 
     fn power_on(&mut self) {
         self.vs_coin_frames = 0;
-        self.core_mut().bus.input.vs_coin = false;
+        self.vs_coin2_frames = 0;
+        self.vs_service_frames = 0;
+        self.composite_active = false;
+        {
+            let bus = &mut self.core_mut().bus;
+            bus.input.vs_coin = false;
+            bus.input.vs_coin2 = false;
+            bus.input.vs_service = false;
+            bus.vs_protection_counter = 0;
+            bus.vs_xev_select = false;
+        }
         self.fill_ram();
         self.install_power_on_ram();
         {
@@ -844,6 +1025,9 @@ impl Emulator {
         self.nsf = None;
         self.rewind.clear();
         self.vs_coin_frames = 0;
+        self.vs_coin2_frames = 0;
+        self.vs_service_frames = 0;
+        self.composite_active = false;
         self.buttons1 = 0;
         self.buttons2 = 0;
     }
@@ -869,7 +1053,25 @@ impl Emulator {
         self.core_mut().bus.input.preserve_media(old_input);
         self.connect_devices();
         self.vs_coin_frames = 0;
-        self.core_mut().bus.input.vs_coin = false;
+        self.vs_coin2_frames = 0;
+        self.vs_service_frames = 0;
+        self.composite_active = false;
+        {
+            let auto_insert = self.config.fds_auto_insert_disk;
+            let dip = self.config.dip_switch;
+            let bus = &mut self.core_mut().bus;
+            bus.input.vs_coin = false;
+            bus.input.vs_coin2 = false;
+            bus.input.vs_service = false;
+            bus.vs_protection_counter = 0;
+            bus.vs_xev_select = false;
+            bus.cart.mapper.set_fds_auto_insert(auto_insert);
+            if let Some(dip) = dip {
+                bus.cart.data.dip_switch = dip;
+                let Cartridge { data, mapper } = &mut bus.cart;
+                let _ = mapper.set_dip_switch(data, dip);
+            }
+        }
         self.apply_power_up_alignment();
         self.fill_ram();
         self.install_power_on_ram();
@@ -903,6 +1105,8 @@ impl Emulator {
             core.bus.apu.clear_epsm_mix();
         }
         core.bus.ppu.soft_reset();
+        core.bus.vs_protection_counter = 0;
+        core.bus.vs_xev_select = false;
         core.bus.cart.reset();
         core.bus.reset_vt(false);
         for addr in core.bus.cart.mapper.reset_cpu_ram_pokes() {
@@ -922,12 +1126,14 @@ impl Emulator {
     /// Mirrors the copier/DIP handling of multicart boards; returns false when
     /// the loaded board has no accessible DIP field.
     pub fn set_dip_switch(&mut self, value: u8) -> bool {
+        self.config.dip_switch = Some(value);
+        let is_vs = self.is_vs_system();
         let Some(core) = self.machine.as_mut() else {
             return false;
         };
         core.bus.cart.data.dip_switch = value;
         let Cartridge { data, mapper } = &mut core.bus.cart;
-        mapper.set_dip_switch(data, value)
+        mapper.set_dip_switch(data, value) || is_vs
     }
 
     /// Applies a host keyboard key event to boards with a keyboard adapter
@@ -996,6 +1202,15 @@ impl Emulator {
             w.write_bytes(crate::audio::epsm::STATE_TAG);
             epsm.save(&mut w);
             core.bus.apu.save_epsm_mix(&mut w);
+        }
+        if core.bus.cart.data.vs_hardware_type != 0 {
+            w.write_bytes(VS_PROT_STATE_TAG);
+            w.write_u8(core.bus.vs_protection_counter);
+            w.write_bool(core.bus.vs_xev_select);
+        }
+        if core.bus.cart.data.mapper_number == 20 {
+            w.write_bytes(FDS_AUTO_STATE_TAG);
+            core.bus.cart.mapper.save_fds_auto_state(&mut w);
         }
         if kind.is_vt() {
             let caps = crate::vt::VtCapabilities::for_console(kind);
@@ -1101,6 +1316,18 @@ impl Emulator {
                 core.bus.apu.clear_epsm_mix();
             }
         }
+        if r.consume_prefix(VS_PROT_STATE_TAG) {
+            core.bus.vs_protection_counter = r.read_u8()?;
+            core.bus.vs_xev_select = r.read_bool()?;
+        } else {
+            core.bus.vs_protection_counter = 0;
+            core.bus.vs_xev_select = false;
+        }
+        if r.consume_prefix(FDS_AUTO_STATE_TAG) {
+            core.bus.cart.mapper.load_fds_auto_state(&mut r)?;
+        } else {
+            core.bus.cart.mapper.fds_reset_auto_insert_runtime();
+        }
         if let Some(mut vt_state) = vt_state {
             core.bus.ram[0x800..].copy_from_slice(vt_state.high_ram);
             if let (Some(old), Some(new)) = (&mut core.bus.vt_regs, &mut vt_state.regs) {
@@ -1162,6 +1389,16 @@ impl Emulator {
         if kind == crate::rom::ConsoleKind::Vt32 {
             self.config.vt32_remove_blueish_cast = corrected;
         }
+        self.vs_coin_frames = 0;
+        self.vs_coin2_frames = 0;
+        self.vs_service_frames = 0;
+        {
+            let bus = &mut self.core_mut().bus;
+            bus.input.vs_coin = false;
+            bus.input.vs_coin2 = false;
+            bus.input.vs_service = false;
+        }
+        self.composite_active = false;
         Ok(())
     }
 
@@ -1172,12 +1409,124 @@ impl Emulator {
             nsf.step_frame(self.core_mut());
             self.nsf = Some(nsf);
         } else {
-            self.core_mut().step_frame();
+            let core = self.core_mut();
+            core.step_frame();
+            let frame_count = core.bus.ppu.frame_count as u64;
+            core.bus.cart.mapper.fds_end_frame(frame_count);
         }
         if self.vs_coin_frames > 0 {
             self.vs_coin_frames -= 1;
             self.core_mut().bus.input.vs_coin = self.vs_coin_frames > 0;
         }
+        if self.vs_coin2_frames > 0 {
+            self.vs_coin2_frames -= 1;
+            self.core_mut().bus.input.vs_coin2 = self.vs_coin2_frames > 0;
+        }
+        if self.vs_service_frames > 0 {
+            self.vs_service_frames -= 1;
+            self.core_mut().bus.input.vs_service = self.vs_service_frames > 0;
+        }
+        self.refresh_composite_frame();
+    }
+
+    /// Runs `frames` speculative frames ahead using the current input state,
+    /// copies the resulting display frame into `out_pixels`, and rolls the
+    /// machine back to the exact state captured before speculation.
+    ///
+    /// Callers should drain audio and update rewind for the real frame before
+    /// invoking this method. Returns `Ok(Some((width, height)))` when a
+    /// speculative frame was produced, or `Ok(None)` when run-ahead was skipped
+    /// (e.g. `frames == 0`, NSF playback, tape activity, or active FDS write).
+    pub fn speculate_run_ahead(
+        &mut self,
+        frames: u8,
+        state_scratch: &mut Vec<u8>,
+        out_pixels: &mut Vec<u32>,
+    ) -> EmuResult<Option<(u32, u32)>> {
+        if frames == 0
+            || self.machine.is_none()
+            || self.nsf.is_some()
+            || self.is_fds()
+            || self.tape_status() != TapeStatus::Stopped
+            || self.core().bus.ppu.vt369_video().is_some()
+        {
+            return Ok(None);
+        }
+        let saved_vs_coin = self.vs_coin_frames;
+        let saved_vs_coin2 = self.vs_coin2_frames;
+        let saved_vs_service = self.vs_service_frames;
+        let (
+            saved_input_vs,
+            saved_vs_prot,
+            saved_vs_xev,
+            saved_dot_accum,
+            saved_open_bus_stamp,
+            saved_composite_phases,
+            saved_fs_indices,
+            saved_expansion_transient,
+            saved_apu_filters,
+        ) = {
+            let core = self.machine.as_ref().expect("no media loaded");
+            let input = &core.bus.input;
+            self.run_ahead_fb.clear();
+            self.run_ahead_fb.extend_from_slice(&core.bus.ppu.framebuffer[..]);
+            self.run_ahead_raw.clear();
+            self.run_ahead_raw.extend_from_slice(&core.bus.ppu.raw_pixels[..]);
+            (
+                (input.vs_coin, input.vs_coin2, input.vs_service),
+                core.bus.vs_protection_counter,
+                core.bus.vs_xev_select,
+                core.cpu.dot_accum(),
+                core.bus.ppu.open_bus_stamp(),
+                (core.bus.ppu.composite_phase, core.bus.ppu.prev_composite_phase),
+                input.four_score_indices(),
+                input.snapshot_expansion_transient(),
+                core.bus.apu.snapshot_filter_state(),
+            )
+        };
+
+        self.save_state_into(state_scratch)?;
+        let count = frames.min(4);
+        for _ in 0..count {
+            self.step_frame();
+            self.core_mut().bus.apu.discard_buffered_samples();
+        }
+        let view = self.frame_view();
+        let dims = (view.width, view.height);
+        out_pixels.clear();
+        out_pixels.extend_from_slice(view.pixels);
+
+        let restore = self.load_state(state_scratch);
+        self.vs_coin_frames = saved_vs_coin;
+        self.vs_coin2_frames = saved_vs_coin2;
+        self.vs_service_frames = saved_vs_service;
+        {
+            let core = self.machine.as_mut().expect("no media loaded");
+            core.cpu.set_dot_accum(saved_dot_accum);
+            core.bus.ppu.set_open_bus_stamp(saved_open_bus_stamp);
+            (core.bus.ppu.composite_phase, core.bus.ppu.prev_composite_phase) =
+                saved_composite_phases;
+            if self.run_ahead_fb.len() == core.bus.ppu.framebuffer.len() {
+                core.bus.ppu.framebuffer.copy_from_slice(&self.run_ahead_fb);
+            }
+            if self.run_ahead_raw.len() == core.bus.ppu.raw_pixels.len() {
+                core.bus.ppu.raw_pixels.copy_from_slice(&self.run_ahead_raw);
+            }
+            core.bus.input.vs_coin = saved_input_vs.0;
+            core.bus.input.vs_coin2 = saved_input_vs.1;
+            core.bus.input.vs_service = saved_input_vs.2;
+            core.bus.input.set_four_score_indices(saved_fs_indices);
+            core.bus
+                .input
+                .restore_expansion_transient(saved_expansion_transient);
+            core.bus.vs_protection_counter = saved_vs_prot;
+            core.bus.vs_xev_select = saved_vs_xev;
+            core.bus.apu.restore_filter_state(saved_apu_filters);
+            core.bus.apu.discard_buffered_samples();
+        }
+        self.refresh_composite_frame();
+        restore?;
+        Ok(Some(dims))
     }
 
     /// Executes one CPU instruction.
@@ -1346,6 +1695,9 @@ fn is_fds_bytes(data: &[u8], path: &str) -> bool {
         || (has_extension(path, "fds")
             && !data.is_empty()
             && data.len() % crate::rom::fds::SIDE_SIZE == 0)
+        || (has_extension(path, "qd")
+            && !data.is_empty()
+            && data.len() % crate::rom::fds::QD_SIDE_SIZE == 0)
 }
 
 fn swap_start_select(buttons: u8) -> u8 {

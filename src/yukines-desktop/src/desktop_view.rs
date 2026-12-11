@@ -370,6 +370,11 @@ impl DesktopView {
             3 => 11.0 / 8.0,
             _ => 1.0,
         };
+        // Non-uniform oversampling (e.g., 512x240 composite video) keeps the logical
+        // 256x240 display aspect while preserving full horizontal sample resolution.
+        let effective_aspect = aspect
+            * (f64::from(NES_SIZE.0) / f64::from(self.source_size.0.max(1)))
+            * (f64::from(self.source_size.1.max(1)) / f64::from(NES_SIZE.1));
         let rotation = match cfg.int("Rotation", 0) {
             90 => 1,
             180 => 2,
@@ -377,13 +382,14 @@ impl DesktopView {
             n @ 0..=3 => n as u32,
             _ => 0,
         };
-        self.display_size = VideoLayout::display_size(crop.width, crop.height, aspect, rotation);
+        self.display_size =
+            VideoLayout::display_size(crop.width, crop.height, effective_aspect, rotation);
         self.layout = VideoLayout::compute(
             width,
             height,
             crop.width,
             crop.height,
-            aspect,
+            effective_aspect,
             rotation,
             cfg.flag("FlipHorizontal", false),
             self.stretch,

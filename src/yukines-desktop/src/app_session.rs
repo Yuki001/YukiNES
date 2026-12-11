@@ -10,7 +10,7 @@ use yukines_bridge::{
     TapeStatus,
 };
 
-pub const MEDIA_FILTER: &str = "*.nes;*.unf;*.unif;*.fds;*.nsf;*.nsfe;*.studybox;*.zip;*.7z";
+pub const MEDIA_FILTER: &str = "*.nes;*.unf;*.unif;*.fds;*.qd;*.nsf;*.nsfe;*.studybox;*.zip;*.7z";
 
 #[derive(Clone, Default)]
 pub struct MediaStatus {
@@ -20,6 +20,8 @@ pub struct MediaStatus {
     pub target_fps: f64,
     pub region: String,
     pub fds: Option<FdsStatus>,
+    pub is_vs_system: bool,
+    pub dip_switch: u8,
     pub study_box: bool,
     pub tape: bool,
     pub has_barcode_reader: bool,
@@ -175,6 +177,8 @@ impl AppSession {
             .map(|machine| format!("{machine:?}"))
             .unwrap_or_default();
         self.media.fds = self.host.fds_status();
+        self.media.is_vs_system = self.host.is_vs_system();
+        self.media.dip_switch = self.host.dip_switch();
         self.media.study_box = self.host.media_kind() == MediaKind::StudyBox;
         self.media.tape = self.host.has_study_box_tape();
         self.media.has_barcode_reader = self.host.has_barcode_reader();
@@ -295,7 +299,7 @@ fn is_rom_entry(name: &str) -> bool {
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| {
-            ["nes", "unf", "unif", "fds", "nsf", "nsfe", "studybox"]
+            ["nes", "unf", "unif", "fds", "qd", "nsf", "nsfe", "studybox"]
                 .iter()
                 .any(|kind| ext.eq_ignore_ascii_case(kind))
         })

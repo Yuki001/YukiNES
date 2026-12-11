@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use yukines_bridge::config::resolve_epsm_adpcm_path;
-use yukines_bridge::{BiosConfig, BootConfig, ExpansionDevice, LiveConfig, PortDevice};
+use yukines_bridge::{
+    BiosConfig, BootConfig, CompositeVideoMode, ExpansionDevice, LiveConfig, PortDevice,
+};
 
 pub(crate) const EXPANSION_DEVICES: &[(&str, ExpansionDevice, &str)] = &[
     ("Auto", ExpansionDevice::Auto, "option.expansion.auto"),
@@ -472,6 +474,7 @@ impl Config {
         for name in [
             "SkinOverrides",
             "PerGameSettings",
+            "PerGameDipSwitches",
             "ShortcutKeys",
             "ShortcutJoyButtons",
             "FourScorePad3",
@@ -563,6 +566,10 @@ impl Config {
             expansion_device: EXPANSION_DEVICES.iter()
                 .find(|(name, _, _)| *name == self.text("ExpansionDevice", "Auto"))
                 .map_or(ExpansionDevice::Auto, |(_, device, _)| *device),
+            dip_switch: self
+                .value("DipSwitch")
+                .as_i64()
+                .map(|value| value.clamp(0, 255) as u8),
             ..BootConfig::default()
         }
     }
@@ -605,6 +612,11 @@ impl Config {
             unlimited_sprites: self.flag("UnlimitedSprites", false),
             overclock_extra_lines: self.int("OverclockScanlines", 0).clamp(0, 1000),
             fds_write_protected: self.flag("FdsWriteProtected", false),
+            fds_auto_insert_disk: self.flag("FdsAutoInsertDisk", false),
+            fds_fast_forward_on_load: self.flag("FdsFastForwardOnLoad", false),
+            composite_mode: parse_composite_mode(self.text("CompositeVideo", "Off")),
+            composite_merge_fields: self.flag("CompositeMergeFields", false),
+            run_ahead_frames: self.int("RunAheadFrames", 0).clamp(0, 4) as u8,
             vt03_palette_style: match self.int("Vt03PaletteStyle", 0) {
                 1 => Vt03PaletteStyle::Hardware,
                 2 => Vt03PaletteStyle::EmuVt,
@@ -641,6 +653,14 @@ impl Config {
                 }
                 if let Some(palette) = fields.palette {
                     result.set("PaletteName", palette);
+                }
+            }
+            if let Some(rom_path) = rom {
+                let dip_map = self.value("PerGameDipSwitches");
+                let key = dip_game_key(rom_path);
+                let dip = dip_map[&key].as_u64().or_else(|| dip_map[stem].as_u64());
+                if let Some(dip) = dip {
+                    result.set("DipSwitch", (dip.min(255)) as i32);
                 }
             }
         }
@@ -709,5 +729,34 @@ fn shader_name(name: &str) -> String {
     match normalized.as_str() {
         "crt.display.wgsl" => CRT_SHADER.into(),
         _ => normalized,
+    }
+}
+
+pub fn dip_game_key(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    if cfg!(windows) {
+        raw.to_lowercase()
+    } else {
+        raw
+    }
+}
+
+pub fn parse_composite_mode(name: &str) -> CompositeVideoMode {
+    match name {
+        "Auto" => CompositeVideoMode::Auto,
+        "NtscComposite" => CompositeVideoMode::NtscComposite,
+        "NtscSVideo" => CompositeVideoMode::NtscSVideo,
+        "PalComposite" => CompositeVideoMode::PalComposite,
+        _ => CompositeVideoMode::Off,
+    }
+}
+
+pub fn composite_mode_name(mode: CompositeVideoMode) -> &'static str {
+    match mode {
+        CompositeVideoMode::Off => "Off",
+        CompositeVideoMode::Auto => "Auto",
+        CompositeVideoMode::NtscComposite => "NtscComposite",
+        CompositeVideoMode::NtscSVideo => "NtscSVideo",
+        CompositeVideoMode::PalComposite => "PalComposite",
     }
 }

@@ -5,9 +5,11 @@
 //! pin and sprite fetch state) and receives `&mut Cartridge` plus an optional
 //! Game Genie BIOS per call. Mapper accesses go through a stack `PpuBusCtx`.
 
+pub mod composite;
 pub mod palette;
 mod vt369;
 
+pub use composite::{CompositeDecoder, CompositeVideoMode, COMPOSITE_HEIGHT, COMPOSITE_WIDTH};
 pub use palette::Palette;
 
 use crate::vt::{
@@ -185,6 +187,13 @@ pub struct Ppu {
 
     /// ARGB8888 framebuffer (`0xAARRGGBB`).
     pub framebuffer: Box<[u32; FB_WIDTH * FB_HEIGHT]>,
+    /// Raw 9-bit PPU output (`color_index | (emphasis << 6)`) for composite
+    /// NTSC/PAL waveform synthesis.
+    pub raw_pixels: Box<[u16; FB_WIDTH * FB_HEIGHT]>,
+    /// Subcarrier phase (0..12) at the start of the current frame.
+    pub composite_phase: u8,
+    /// Subcarrier phase at the start of the previous frame.
+    pub prev_composite_phase: u8,
 
     /// Debug/display overrides: suppress background/sprite pixel output without
     /// affecting timing or sprite-0 hit evaluation.
@@ -303,6 +312,9 @@ impl Ppu {
             palette_ram,
             addr_bus: 0,
             framebuffer: Box::new([0u32; FB_WIDTH * FB_HEIGHT]),
+            raw_pixels: Box::new([0u16; FB_WIDTH * FB_HEIGHT]),
+            composite_phase: 0,
+            prev_composite_phase: 0,
             hide_background: false,
             hide_sprites: false,
             unlimited_sprites: false,
@@ -521,6 +533,19 @@ impl Ppu {
                 self.addr_bus = self.v & 0x3FFF;
             } else if self.scanline == self.pre_render_scanline() + 1 {
                 self.scanline = 0;
+                let phase_delta: u8 = match self.machine {
+                    // 2C07 PAL has 312 * 341 = 106,392 dots/frame; 106,392 * 10 mod 12 = 0.
+                    Machine::Pal | Machine::Dendy => 0,
+                    Machine::Ntsc => {
+                        if self.skip_at_frame_end {
+                            8
+                        } else {
+                            4
+                        }
+                    }
+                };
+                self.prev_composite_phase = self.composite_phase;
+                self.composite_phase = (self.composite_phase + phase_delta) % 12;
                 if self.skip_at_frame_end {
                     self.dot += 1;
                 }
@@ -999,12 +1024,14 @@ impl Ppu {
             }
         }
         let color = self.palette_ram[pal_index & 0x1F] & self.grayscale_color_mask;
+        let idx = pixel as usize + (self.scanline as usize) * 256;
+        self.raw_pixels[idx] = u16::from(color & 0x3F) | (u16::from(self.tint_bits & 7) << 6);
         let rgb = if cart.data.console_type == 1 {
             Palette::lookup_vs(color, self.tint_bits, cart.data.vs_ppu_model)
         } else {
             self.palette.lookup(color, self.tint_bits)
         };
-        self.framebuffer[pixel as usize + (self.scanline as usize) * 256] = rgb;
+        self.framebuffer[idx] = rgb;
     }
 
     fn get_sprite_pixel<const VT: bool>(
@@ -2177,6 +2204,17 @@ impl Ppu {
         self.skip_at_frame_end = false;
         self.ext_count = 0;
         self.framebuffer.fill(0);
+        self.raw_pixels.fill(0);
+        self.composite_phase = 0;
+        self.prev_composite_phase = 0;
+    }
+
+    pub(crate) fn open_bus_stamp(&self) -> [i64; 8] {
+        self.open_bus_stamp
+    }
+
+    pub(crate) fn set_open_bus_stamp(&mut self, stamp: [i64; 8]) {
+        self.open_bus_stamp = stamp;
     }
 
     /// Restores the PPU state written by [`Ppu::save_state`].
@@ -2258,6 +2296,8 @@ impl Ppu {
         r.read_into(&mut self.palette_ram)?;
         self.addr_bus = r.read_u16()?;
         self.ext_scanline = -1; // unlimited-sprites cache is per-scanline
+        self.composite_phase = 0;
+        self.prev_composite_phase = 0;
         Ok(())
     }
 }

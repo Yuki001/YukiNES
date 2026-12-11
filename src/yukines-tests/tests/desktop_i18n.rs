@@ -313,6 +313,14 @@ fn all_dialogs_fit_without_clipping_in_en_zh_ja_across_dpis() {
             "ShaderParameters",
             preview::shader_parameter_demo(16).spec(),
         ));
+        specs.push((
+            "DipSwitchesVs",
+            yukines_desktop::ui::dip_dialog::DipState::new(0xA5, true).spec(),
+        ));
+        specs.push((
+            "DipSwitchesCart",
+            yukines_desktop::ui::dip_dialog::DipState::new(0x00, false).spec(),
+        ));
         for (name, spec) in &specs {
             for dpi in [96u32, 144, 192] {
                 for tab in validate_spec(spec, dpi) {

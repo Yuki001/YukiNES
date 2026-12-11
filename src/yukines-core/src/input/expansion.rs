@@ -47,6 +47,16 @@ impl OekaKidsTablet {
         }
     }
 
+    pub(crate) fn snapshot_state(&self) -> (bool, bool, u32) {
+        (self.strobe, self.shift, self.state_buffer)
+    }
+
+    pub(crate) fn restore_state(&mut self, state: (bool, bool, u32)) {
+        self.strobe = state.0;
+        self.shift = state.1;
+        self.state_buffer = state.2;
+    }
+
     /// `$4017` contribution.
     pub fn read_4017(&self) -> u8 {
         if !self.strobe {
@@ -186,6 +196,15 @@ impl BandaiHyperShot {
     /// Installs the pad button state.
     pub fn set_buttons(&mut self, buttons: u8) {
         self.buttons = buttons;
+    }
+
+    pub(crate) fn snapshot_state(&self) -> (u8, bool) {
+        (self.shift, self.strobe)
+    }
+
+    pub(crate) fn restore_state(&mut self, state: (u8, bool)) {
+        self.shift = state.0;
+        self.strobe = state.1;
     }
 
     /// `$4016` write.

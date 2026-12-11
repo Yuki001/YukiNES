@@ -138,8 +138,12 @@ pub struct InputPorts {
     pub family_trainer: Option<FamilyTrainerMat>,
     pub power_pad: Option<PowerPad>,
     pub bandai_hyper_shot: Option<BandaiHyperShot>,
-    /// VS System coin pulse state.
+    /// VS System coin slot 1 pulse state (`$4016` bit 5).
     pub vs_coin: bool,
+    /// VS System coin slot 2 pulse state (`$4016` bit 6).
+    pub vs_coin2: bool,
+    /// VS System service button pulse state (`$4016` bit 2).
+    pub vs_service: bool,
     /// Famicom microphone noise detected (`$4017` bit 2 reads 0).
     pub mic_active: bool,
     pub controller_mode: ControllerMode,
@@ -176,6 +180,8 @@ impl Default for InputPorts {
             power_pad: None,
             bandai_hyper_shot: None,
             vs_coin: false,
+            vs_coin2: false,
+            vs_service: false,
             mic_active: false,
             controller_mode: ControllerMode::Nes,
             controller_strobing: false,
@@ -192,6 +198,14 @@ impl Default for InputPorts {
             fs_index2: 0,
         }
     }
+}
+
+/// Transient shift/latch state of unserialized expansion peripherals,
+/// preserved across Run-Ahead rollbacks.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ExpansionTransientSnapshot {
+    oeka: Option<(bool, bool, u32)>,
+    hyper: Option<(u8, bool)>,
 }
 
 impl InputPorts {
@@ -554,15 +568,60 @@ impl InputPorts {
         cart.console_type == 1 || matches!(cart.input_device, 4..=7)
     }
 
+    /// VS System `$4016` status lines: service button (D2), DIP 0..1 (D3..D4),
+    /// coin slot 1 (D5), and coin slot 2 (D6).
+    fn vs_4016_flags(&self, cart: &CartData) -> u8 {
+        let mut flags = 0u8;
+        if self.vs_service {
+            flags |= 0x04;
+        }
+        flags |= (cart.dip_switch & 0x03) << 3;
+        if self.vs_coin {
+            flags |= 0x20;
+        }
+        if self.vs_coin2 {
+            flags |= 0x40;
+        }
+        flags
+    }
+
+    pub(crate) fn four_score_indices(&self) -> (usize, usize) {
+        (self.fs_index1, self.fs_index2)
+    }
+
+    pub(crate) fn set_four_score_indices(&mut self, indices: (usize, usize)) {
+        self.fs_index1 = indices.0;
+        self.fs_index2 = indices.1;
+    }
+
+    pub(crate) fn snapshot_expansion_transient(&self) -> ExpansionTransientSnapshot {
+        ExpansionTransientSnapshot {
+            oeka: self.oeka_tablet.as_ref().map(|d| d.snapshot_state()),
+            hyper: self.bandai_hyper_shot.as_ref().map(|d| d.snapshot_state()),
+        }
+    }
+
+    pub(crate) fn restore_expansion_transient(&mut self, state: ExpansionTransientSnapshot) {
+        if let (Some(d), Some(s)) = (self.oeka_tablet.as_mut(), state.oeka) {
+            d.restore_state(s);
+        }
+        if let (Some(d), Some(s)) = (self.bandai_hyper_shot.as_mut(), state.hyper) {
+            d.restore_state(s);
+        }
+    }
+
     /// `$4016` read.
     pub fn read_4016(&mut self, open_bus: u8, cart: &CartData, scanline: i32, framebuffer: &[u32]) -> u8 {
         let mut v;
+        let vs = Self::vs_system(cart);
         let mode = self.effective_controller_mode();
         if let Some(zapper) = self.vs_zapper.as_mut() {
-            v = zapper.read(self.controller_strobing);
-            if self.vs_coin {
-                v |= 0x20;
-            }
+            let v = (zapper.read(self.controller_strobing) & 0x01) | self.vs_4016_flags(cart);
+            return v;
+        } else if vs {
+            let v = (self.controller1.read(open_bus) & 0x01) | self.vs_4016_flags(cart);
+            self.controller_strobed = false;
+            return v;
         } else if let Some(zapper) = self.header_zappers[0].as_ref() {
             v = (open_bus & 0xE0) | zapper.read_lines(scanline, framebuffer);
         } else if let Some(mouse) = &mut self.mice[0] {
@@ -579,12 +638,8 @@ impl InputPorts {
             v = zapper.read(open_bus, scanline, framebuffer);
         } else {
             v = self.controller1.read(open_bus);
-            let vs = Self::vs_system(cart);
-            if vs {
-                v &= 0x01;
-            }
-            // VS coin switch: Select is a practical keyboard mapping.
-            if vs && self.vs_coin {
+            if self.vs_coin {
+                // Non-VS boards with a coin input (e.g., mapper 124) still use bit 5.
                 v |= 0x20;
             }
             self.controller_strobed = false;
@@ -601,6 +656,11 @@ impl InputPorts {
 
     /// `$4017` read.
     pub fn read_4017(&mut self, open_bus: u8, cart: &CartData, scanline: i32, framebuffer: &[u32]) -> u8 {
+        if Self::vs_system(cart) {
+            let v = (self.controller2.read(open_bus) & 0x01) | (cart.dip_switch & 0xFC);
+            self.controller_strobed = false;
+            return v;
+        }
         let mut v;
         let mode = self.effective_controller_mode();
         let expansion_zapper = cart.input_device == 0x08
@@ -627,10 +687,10 @@ impl InputPorts {
         } else {
             v = self.controller2.read(open_bus);
             if Self::vs_system(cart) {
-                v &= 0x01;
+                v = (v & 0x01) | (cart.dip_switch & 0xFC);
             }
             self.controller_strobed = false;
-            if self.mic_active {
+            if self.mic_active && !Self::vs_system(cart) {
                 v &= 0xFB;
             }
         }

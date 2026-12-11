@@ -263,6 +263,14 @@ impl Cpu6502 {
         self.vt_dma_control = 0;
     }
 
+    pub(crate) fn dot_accum(&self) -> i32 {
+        self.dot_accum
+    }
+
+    pub(crate) fn set_dot_accum(&mut self, value: i32) {
+        self.dot_accum = value;
+    }
+
     /// Reset sequence (7 cycles).
     pub fn reset(&mut self, bus: &mut Bus) {
         bus.reset_vt32_encryption();
@@ -1216,6 +1224,10 @@ impl Cpu6502 {
         }
 
         self.begin_trace(bus.host_bus());
+
+        if self.pc == 0xE445 {
+            bus.host_bus().observe_fds_header_check_if_enabled();
+        }
 
         let op = self.fetch(bus);
         // OneBus boards scramble instruction bytes only: operand and data reads

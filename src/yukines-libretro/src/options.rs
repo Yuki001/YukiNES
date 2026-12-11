@@ -11,9 +11,11 @@ const LEGACY_OVERSCAN_H_KEY: &CStr = c"yukines_overscan_h";
 const LEGACY_OVERSCAN_V_KEY: &CStr = c"yukines_overscan_v";
 const LEGACY_FOURSCORE_KEY: &CStr = c"yukines_fourscore";
 
-const DYNAMIC_KEYS: [&CStr; 7] = [
+const DYNAMIC_KEYS: [&CStr; 9] = [
     c"yukines_game_genie",
     c"yukines_fds_write_protect",
+    c"yukines_fds_auto_insert",
+    c"yukines_composite_merge_fields",
     c"yukines_stereo_delay_ms",
     c"yukines_epsm_volume",
     c"yukines_vt03_palette_style",
@@ -32,7 +34,8 @@ struct DisplaySyncState {
     media: MediaKind,
     console: Option<ConsoleKind>,
     stereo_fallback: bool,
-    last: Option<[bool; 7]>,
+    composite_merge_fallback: bool,
+    last: Option<[bool; 9]>,
     generation: u64,
     pending_sync: bool,
     pending_force_all: bool,
@@ -48,6 +51,7 @@ impl DisplaySyncState {
             media: MediaKind::None,
             console: None,
             stereo_fallback: false,
+            composite_merge_fallback: false,
             last: None,
             generation: 0,
             pending_sync: false,
@@ -97,6 +101,7 @@ pub fn update_display_context(
     media: MediaKind,
     console: Option<ConsoleKind>,
     stereo_fallback: bool,
+    composite_merge_fallback: bool,
     reset_cache: bool,
 ) {
     let mut state = DISPLAY_STATE
@@ -106,6 +111,7 @@ pub fn update_display_context(
     state.media = media;
     state.console = console;
     state.stereo_fallback = stereo_fallback;
+    state.composite_merge_fallback = composite_merge_fallback;
     state.generation = state.generation.wrapping_add(1);
     state.pending_sync = true;
     if reset_cache {
@@ -189,7 +195,15 @@ pub fn sync_option_display(
     let mut any_changed = false;
 
     loop {
-        let (snapped_gen, environment, media, console, stereo_fallback, effective_force) = {
+        let (
+            snapped_gen,
+            environment,
+            media,
+            console,
+            stereo_fallback,
+            composite_merge_fallback,
+            effective_force,
+        ) = {
             let mut state = DISPLAY_STATE
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -206,26 +220,39 @@ pub fn sync_option_display(
                 state.media,
                 state.console,
                 state.stereo_fallback,
+                state.composite_merge_fallback,
                 force,
             )
         };
         cur_force = false;
 
-        let stereo_enabled = if cur_read_stereo {
+        let (stereo_enabled, composite_merge_enabled) = if cur_read_stereo {
             if cur_mark_dirty {
                 OPTIONS_DIRTY_FROM_DISPLAY.store(true, Ordering::Release);
             }
-            variable(Some(environment), c"yukines_audio_stereo")
-                .map_or(stereo_fallback, |value| value == "enabled")
+            let stereo = variable(Some(environment), c"yukines_audio_stereo")
+                .map_or(stereo_fallback, |value| value == "enabled");
+            let comp = variable(Some(environment), c"yukines_composite_video").map_or(
+                composite_merge_fallback,
+                |value| matches!(value.as_str(), "auto" | "ntsc_composite" | "pal_composite"),
+            );
+            (stereo, comp)
         } else {
-            stereo_fallback
+            (stereo_fallback, composite_merge_fallback)
         };
+
+        let composite_merge_visible = !matches!(media, MediaKind::Nsf)
+            && console != Some(ConsoleKind::VsSystem)
+            && !console.is_some_and(ConsoleKind::is_vt)
+            && composite_merge_enabled;
 
         let desired = [
             !matches!(media, MediaKind::Fds | MediaKind::Nsf | MediaKind::StudyBox)
                 && console != Some(ConsoleKind::VsSystem)
                 && !console.is_some_and(ConsoleKind::is_vt),
             media == MediaKind::Fds,
+            media == MediaKind::Fds,
+            composite_merge_visible,
             stereo_enabled,
             console == Some(ConsoleKind::Epsm),
             matches!(console, Some(ConsoleKind::Vt03 | ConsoleKind::Vt09)),
@@ -233,7 +260,7 @@ pub fn sync_option_display(
             console == Some(ConsoleKind::Vt369),
         ];
 
-        let mut updates = [None; 7];
+        let mut updates = [None; 9];
         let mut stale = false;
         {
             let mut state = DISPLAY_STATE
@@ -317,10 +344,13 @@ pub struct CoreOptions {
     pub overclock: i32,
     pub game_genie: bool,
     pub fds_write_protect: bool,
+    pub fds_auto_insert: bool,
     pub initial_ram: String,
     pub power_up_alignment: String,
     // Video
     pub palette: String,
+    pub composite_video: String,
+    pub composite_merge_fields: bool,
     pub aspect_ratio: String,
     pub unlimited_sprites: bool,
     pub overscan_top: usize,
@@ -352,9 +382,12 @@ impl Default for CoreOptions {
             overclock: 0,
             game_genie: false,
             fds_write_protect: false,
+            fds_auto_insert: false,
             initial_ram: "00".to_string(),
             power_up_alignment: "default".to_string(),
             palette: "default".to_string(),
+            composite_video: "off".to_string(),
+            composite_merge_fields: false,
             aspect_ratio: "4:3".to_string(),
             unlimited_sprites: false,
             overscan_top: 8,
@@ -396,9 +429,14 @@ impl CoreOptions {
                 b"yukines_overclock" => options.overclock = value.parse().unwrap_or(0),
                 b"yukines_game_genie" => options.game_genie = value == "enabled",
                 b"yukines_fds_write_protect" => options.fds_write_protect = value == "enabled",
+                b"yukines_fds_auto_insert" => options.fds_auto_insert = value == "enabled",
                 b"yukines_initial_ram" => options.initial_ram = value,
                 b"yukines_power_up_alignment" => options.power_up_alignment = value,
                 b"yukines_palette" => options.palette = value,
+                b"yukines_composite_video" => options.composite_video = value,
+                b"yukines_composite_merge_fields" => {
+                    options.composite_merge_fields = value == "enabled";
+                }
                 b"yukines_aspect_ratio" => options.aspect_ratio = value,
                 b"yukines_unlimited_sprites" => options.unlimited_sprites = value == "enabled",
                 b"yukines_overscan_top" => {

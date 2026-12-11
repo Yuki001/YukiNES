@@ -59,6 +59,12 @@ pub struct Bus {
     mapper_observes_ppu_bus: bool,
     /// True when the mapper snoops `$2000-$2007` writes (including OAM DMA).
     mapper_observes_ppu_writes: bool,
+    /// True when the loaded board is the FDS RAM adapter (mapper 20).
+    is_fds: bool,
+    /// Protection byte counter for VS System protection boards (RBI/TKO).
+    pub(crate) vs_protection_counter: u8,
+    /// Toggle latch for VS Super Xevious `$5567` protection reads.
+    pub(crate) vs_xev_select: bool,
     // ---- legacy save-state slots (kept for byte-compatible layouts) ----
     pub(crate) oam_dma_page: u8,
     pub(crate) oam_dma_pending: bool,
@@ -100,6 +106,9 @@ impl Bus {
             mapper_bus_engine: false,
             mapper_observes_ppu_bus: false,
             mapper_observes_ppu_writes: false,
+            is_fds: false,
+            vs_protection_counter: 0,
+            vs_xev_select: false,
             oam_dma_page: 0,
             oam_dma_pending: false,
             dmc_dma_requested: false,
@@ -132,6 +141,7 @@ impl Bus {
         bus.mapper_handles_ppu_regs = bus.cart.mapper.handles_ppu_regs();
         bus.mapper_handles_apu = bus.cart.mapper.handles_apu_regs();
         bus.mapper_bus_engine = bus.cart.mapper.has_bus_engine();
+        bus.is_fds = bus.cart.data.mapper_number == 20;
         bus.cart.power_on();
         bus.reset_vt(true);
         for (addr, value) in bus.cart.mapper.power_on_ram_pokes().to_vec() {
@@ -238,6 +248,11 @@ impl Bus {
     }
 
     fn read_expansion(&mut self, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if self.cart.data.console_type == 1 && matches!(self.cart.data.vs_hardware_type, 1..=3) {
+            if let Some(value) = self.read_vs_protection(addr) {
+                return value;
+            }
+        }
         if let Some(regs) = self.vt_regs.as_deref() {
             if let Some(value) = self.read_vt369(addr) {
                 return value;
@@ -412,6 +427,7 @@ impl Bus {
         let value = if addr < 0x0800 && self.cart.data.cheats.is_empty() {
             self.ram[(addr & self.ram_mask) as usize]
         } else if addr >= 0x8000
+            && !self.is_fds
             && self.vt_regs.is_none()
             && self.game_genie.is_none()
             && self.cart.data.cheats.is_empty()
@@ -892,5 +908,109 @@ impl Bus {
         self.input.controller_strobing = r.read_bool()?;
         self.input.controller_strobed = r.read_bool()?;
         Ok(())
+    }
+
+    /// Reads VS System board protection registers (`$5E00`/`$5E01` and `$5600`/`$5601`
+    /// mirror for RBI Baseball, `$5E00`/`$5E01` for TKO Boxing, and `$54FF`/`$5567`/
+    /// `$5678`/`$578F` latch protocol for Super Xevious).
+    fn read_vs_protection(&mut self, addr: u16) -> Option<u8> {
+        const VS_PROT_TKO: [u8; 32] = [
+            0xFF, 0xBF, 0xB7, 0x97, 0x97, 0x17, 0x57, 0x4F,
+            0x6F, 0x6B, 0xEB, 0xA9, 0xB1, 0x90, 0x94, 0x14,
+            0x56, 0x4E, 0x6F, 0x6B, 0xEB, 0xA9, 0xB1, 0x90,
+            0xD4, 0x5C, 0x3E, 0x26, 0x87, 0x83, 0x13, 0x00,
+        ];
+        const VS_PROT_RBI: [u8; 32] = [
+            0x00, 0x00, 0x00, 0x00, 0xB4, 0x00, 0x00, 0x00,
+            0x00, 0x6F, 0x00, 0x00, 0x00, 0x00, 0x94, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+
+        match self.cart.data.vs_hardware_type {
+            1 => match addr {
+                0x5600 | 0x5E00 => {
+                    self.vs_protection_counter = 0;
+                    Some(0)
+                }
+                0x5601 | 0x5E01 => {
+                    let idx = (self.vs_protection_counter & 0x1F) as usize;
+                    self.vs_protection_counter = self.vs_protection_counter.wrapping_add(1);
+                    Some(VS_PROT_RBI[idx])
+                }
+                _ => None,
+            },
+            2 => match addr {
+                0x5E00 => {
+                    self.vs_protection_counter = 0;
+                    Some(0)
+                }
+                0x5E01 => {
+                    let idx = (self.vs_protection_counter & 0x1F) as usize;
+                    self.vs_protection_counter = self.vs_protection_counter.wrapping_add(1);
+                    Some(VS_PROT_TKO[idx])
+                }
+                _ => None,
+            },
+            3 => match addr {
+                0x54FF => Some(0x05),
+                0x5678 => Some(if self.vs_xev_select { 0x00 } else { 0x01 }),
+                0x578F => Some(if self.vs_xev_select { 0xD1 } else { 0x89 }),
+                0x5567 => {
+                    self.vs_xev_select = !self.vs_xev_select;
+                    Some(if self.vs_xev_select { 0x37 } else { 0x3E })
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn peek_fds_byte(&self, addr: u16) -> u8 {
+        match addr {
+            0x0000..=0x1FFF => self.ram[(addr & self.ram_mask) as usize],
+            0x6000..=0xDFFF => self
+                .cart
+                .data
+                .wram
+                .get((addr - 0x6000) as usize)
+                .copied()
+                .unwrap_or(0),
+            0xE000..=0xFFFF => self
+                .cart
+                .data
+                .prg
+                .get((addr & 0x1FFF) as usize)
+                .copied()
+                .unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    /// Invoked on CPU opcode fetch at `$E445` (`CheckDiskHeader` in the FDS BIOS).
+    #[inline]
+    pub(crate) fn observe_fds_header_check_if_enabled(&mut self) {
+        if self.is_fds
+            && self.cart.mapper.fds_auto_insert()
+            && !self.cart.mapper.fds_is_writing()
+        {
+            self.observe_fds_header_check();
+        }
+    }
+
+    fn observe_fds_header_check(&mut self) {
+        let lo = self.ram[0];
+        let hi = self.ram[1];
+        let base = u16::from_le_bytes([lo, hi]);
+        let mut expected = [0u8; 10];
+        for (i, slot) in expected.iter_mut().enumerate() {
+            let target = base.wrapping_add(i as u16);
+            *slot = if target == 0xE445 {
+                0
+            } else {
+                self.peek_fds_byte(target)
+            };
+        }
+        self.cart.mapper.fds_observe_bios_header_check(&expected);
     }
 }

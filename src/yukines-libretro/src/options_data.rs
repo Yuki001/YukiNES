@@ -214,6 +214,22 @@ pub const OPTIONS: &[OptionSpec] = &[
         default_value: c"disabled",
     },
     OptionSpec {
+        key: c"yukines_fds_auto_insert",
+        category_key: c"system",
+        desc: text(
+            c"FDS Auto-Insert / Switch Disk Side",
+            c"FDS 自动插盘与换面",
+            c"FDS 自動ディスク切替",
+        ),
+        info: text(
+            c"Automatically eject and insert the matching disk side when an FDS game requests a swap.",
+            c"当 FDS 游戏提示换面时自动弹出并插入对应的磁碟盘面。",
+            c"FDS ソフトが面切替を要求した際に対応するディスク面を自動で挿入します。",
+        ),
+        values: OFF_ON,
+        default_value: c"disabled",
+    },
+    OptionSpec {
         key: c"yukines_initial_ram",
         category_key: c"system",
         desc: text(
@@ -282,6 +298,44 @@ pub const OPTIONS: &[OptionSpec] = &[
             ),
         ],
         default_value: c"default",
+    },
+    OptionSpec {
+        key: c"yukines_composite_video",
+        category_key: c"video",
+        desc: text(
+            c"Composite Video Simulation",
+            c"复合视频信号模拟",
+            c"コンポジット映像シミュレーション",
+        ),
+        info: text(
+            c"Simulate real 2C02/2C07 NTSC or PAL composite/S-Video signal encoding at 512x240.",
+            c"在 512x240 水平过采样下模拟真实 2C02/2C07 NTSC 或 PAL 复合/S-Video 视频信号。",
+            c"512x240 の水平オーバーサンプリングで実機 2C02/2C07 の NTSC/PAL 映像信号を再現します。",
+        ),
+        values: &[
+            val(c"off", c"Off (Clean RGB)", c"关闭（纯净 RGB）", c"オフ (RGB)"),
+            val(c"auto", c"Auto (NTSC / PAL)", c"自动（NTSC / PAL）", c"自動 (NTSC / PAL)"),
+            val(c"ntsc_composite", c"NTSC Composite", c"NTSC 复合视频", c"NTSC コンポジット"),
+            val(c"ntsc_svideo", c"NTSC S-Video", c"NTSC S-Video", c"NTSC S端子"),
+            val(c"pal_composite", c"PAL Composite", c"PAL 复合视频", c"PAL コンポジット"),
+        ],
+        default_value: c"off",
+    },
+    OptionSpec {
+        key: c"yukines_composite_merge_fields",
+        category_key: c"video",
+        desc: text(
+            c"Composite Merge Fields (Reduce Flicker)",
+            c"复合视频场合并（减少点爬行闪烁）",
+            c"コンポジットフィールド合成（ちらつき軽減）",
+        ),
+        info: text(
+            c"Average adjacent subcarrier phases to reduce NTSC/PAL dot-crawl shimmer while keeping composite color blending.",
+            c"平均相邻帧的副载波相位，在保留复合混色的同时减轻点爬行闪烁。",
+            c"隣接フィールドの副搬送波位相を平均化し、にじみを保ちつつドットクロールのちらつきを抑えます。",
+        ),
+        values: OFF_ON,
+        default_value: c"disabled",
     },
     OptionSpec {
         key: c"yukines_aspect_ratio",

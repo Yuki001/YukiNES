@@ -15,6 +15,10 @@ pub struct HostSession {
     palette: Palette,
     battery_mode: BatteryMode,
     stereo_scratch: Vec<i16>,
+    run_ahead_state: Vec<u8>,
+    run_ahead_pixels: Vec<u32>,
+    run_ahead_size: (u32, u32),
+    run_ahead_valid: bool,
 }
 
 impl Default for HostSession {
@@ -32,6 +36,10 @@ impl HostSession {
             palette: Palette::default(),
             battery_mode: BatteryMode::DiskBesideRom,
             stereo_scratch: Vec::new(),
+            run_ahead_state: Vec::new(),
+            run_ahead_pixels: Vec::new(),
+            run_ahead_size: (0, 0),
+            run_ahead_valid: false,
         }
     }
 
@@ -79,6 +87,10 @@ impl HostSession {
         self.emu.config.expansion_device = cfg.expansion_device;
         self.emu.config.rewind_interval = cfg.rewind_interval;
         self.emu.config.rewind_capacity = cfg.rewind_capacity;
+        self.emu.config.dip_switch = cfg.dip_switch;
+        self.emu.config.fds_auto_insert_disk = self.live_cfg.fds_auto_insert_disk;
+        self.emu.config.composite_mode = self.live_cfg.composite_mode;
+        self.emu.config.composite_merge_fields = self.live_cfg.composite_merge_fields;
         self.emu.config.vt03_palette_style = self.live_cfg.vt03_palette_style;
         self.emu.config.vt32_remove_blueish_cast = self.live_cfg.vt32_remove_blueish_cast;
         self.emu.config.vt369_sound_mode = self.live_cfg.vt369_sound_mode;
@@ -152,6 +164,14 @@ impl HostSession {
         bus.cart
             .mapper
             .set_fds_write_protected(cfg.fds_write_protected);
+        let auto_insert = cfg.fds_auto_insert_disk;
+        let composite_mode = cfg.composite_mode;
+        let composite_merge = cfg.composite_merge_fields;
+        self.emu.set_fds_auto_insert(auto_insert);
+        self.emu.set_composite_video(composite_mode, composite_merge);
+        // Any live display/config change invalidates a cached speculative frame so
+        // paused viewers immediately see the updated video output.
+        self.run_ahead_valid = false;
     }
 
     pub fn reconnect_devices(&mut self) {
@@ -236,6 +256,7 @@ impl HostSession {
     }
 
     pub fn load_file(&mut self, path: &str) -> EmuResult<()> {
+        self.run_ahead_valid = false;
         self.apply_boot_config();
         self.emu.load_rom(path)?;
         self.apply_live_state();
@@ -243,6 +264,7 @@ impl HostSession {
     }
 
     pub fn load_bytes(&mut self, data: &[u8], virtual_path: &str) -> EmuResult<()> {
+        self.run_ahead_valid = false;
         self.apply_boot_config();
         self.emu.load_rom_from_bytes(data, virtual_path)?;
         self.apply_live_state();
@@ -250,12 +272,14 @@ impl HostSession {
     }
 
     pub fn unload(&mut self) {
+        self.run_ahead_valid = false;
         self.emu.unload();
         self.stereo_scratch.clear();
     }
 
     pub fn reset(&mut self) -> EmuResult<()> {
         self.require_loaded()?;
+        self.run_ahead_valid = false;
         self.apply_boot_config();
         self.emu.reset();
         self.apply_live_state();
@@ -264,6 +288,7 @@ impl HostSession {
 
     pub fn soft_reset(&mut self) -> EmuResult<()> {
         self.require_loaded()?;
+        self.run_ahead_valid = false;
         self.emu.soft_reset();
         self.apply_live_state();
         Ok(())
@@ -291,17 +316,52 @@ impl HostSession {
 
     pub fn step_frame(&mut self) -> EmuResult<()> {
         self.require_loaded()?;
+        self.run_ahead_valid = false;
         self.emu.step_frame();
         Ok(())
     }
 
+    /// Generates a speculative run-ahead display frame for the current frame
+    /// (after the caller has drained real audio and updated rewind), then
+    /// rolls the emulator back cleanly to the real frame state.
+    pub fn compute_run_ahead(&mut self, allow: bool) -> EmuResult<bool> {
+        self.require_loaded()?;
+        self.run_ahead_valid = false;
+        let frames = self.live_cfg.run_ahead_frames.min(4);
+        if !allow || frames == 0 || self.fds_fast_forward_active() {
+            return Ok(false);
+        }
+        if let Some(size) = self.emu.speculate_run_ahead(
+            frames,
+            &mut self.run_ahead_state,
+            &mut self.run_ahead_pixels,
+        )? {
+            self.run_ahead_size = size;
+            self.run_ahead_valid = true;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     pub fn frame_view(&self) -> EmuResult<FrameView<'_>> {
         self.require_loaded()?;
+        if self.run_ahead_valid {
+            let (width, height) = self.run_ahead_size;
+            return Ok(FrameView {
+                pixels: &self.run_ahead_pixels,
+                width,
+                height,
+                pitch_pixels: width,
+            });
+        }
         Ok(self.emu.frame_view())
     }
 
     /// Uses the standard frame size before media is loaded.
     pub fn framebuffer_size(&self) -> (usize, usize) {
+        if self.run_ahead_valid {
+            return (self.run_ahead_size.0 as usize, self.run_ahead_size.1 as usize);
+        }
         self.emu.framebuffer_size()
     }
 
@@ -380,6 +440,7 @@ impl HostSession {
 
     pub fn load_state(&mut self, data: &[u8]) -> EmuResult<()> {
         self.require_loaded()?;
+        self.run_ahead_valid = false;
         self.emu.load_state(data)?;
         self.apply_live_state();
         Ok(())
@@ -393,6 +454,7 @@ impl HostSession {
 
     pub fn rewind_step(&mut self) -> EmuResult<bool> {
         self.require_loaded()?;
+        self.run_ahead_valid = false;
         let stepped = self.emu.rewind_step();
         if stepped {
             self.apply_live_state();
@@ -494,6 +556,40 @@ impl HostSession {
         self.require_loaded()?;
         self.emu.eject_fds_disk();
         Ok(())
+    }
+
+    pub fn fds_switch_next_side(&mut self) -> EmuResult<i32> {
+        self.require_loaded()?;
+        self.emu.switch_next_fds_side()
+    }
+
+    pub fn is_fds_loading(&self) -> bool {
+        self.emu.is_fds_loading()
+    }
+
+    pub fn fds_fast_forward_active(&self) -> bool {
+        self.live_cfg.fds_fast_forward_on_load && self.emu.is_fds_loading()
+    }
+
+    pub fn is_vs_system(&self) -> bool {
+        self.emu.is_vs_system()
+    }
+
+    pub fn dip_switch(&self) -> u8 {
+        self.emu.dip_switch()
+    }
+
+    pub fn set_dip_switch(&mut self, value: u8) -> bool {
+        self.boot_cfg.dip_switch = Some(value);
+        self.emu.set_dip_switch(value)
+    }
+
+    pub fn insert_vs_coin(&mut self, slot: u8) {
+        self.emu.insert_vs_coin(slot);
+    }
+
+    pub fn press_vs_service_button(&mut self) {
+        self.emu.press_vs_service_button();
     }
 
     pub fn has_study_box_tape(&self) -> bool {

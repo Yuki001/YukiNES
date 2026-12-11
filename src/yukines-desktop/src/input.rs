@@ -20,7 +20,7 @@ const SNES_EXTRA_KEYS: [[Key; 4]; 2] = [
     [Key::NumpadDot, Key::NumpadPlus, Key::NumpadMinus, Key::NumpadMultiply],
 ];
 
-const SHORTCUTS: [(&str, &str); 13] = [
+const SHORTCUTS: [(&str, &str); 17] = [
     ("Pause", "P"),
     ("FrameAdvance", "OemPeriod"),
     ("FastForwardToggle", "Oemtilde"),
@@ -34,6 +34,10 @@ const SHORTCUTS: [(&str, &str); 13] = [
     ("SlotNext", "PageUp"),
     ("SlotPrev", "PageDown"),
     ("Microphone", "M"),
+    ("FdsNextSide", "None"),
+    ("VsInsertCoin1", "None"),
+    ("VsInsertCoin2", "None"),
+    ("VsServiceButton", "None"),
 ];
 
 #[derive(Clone, Copy, Default)]

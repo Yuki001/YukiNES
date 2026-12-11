@@ -164,25 +164,31 @@ fn handle_fds_shortcuts(core: &mut LibretroCore, input: retro_input_state_t) {
     let Some(status) = core.session.fds_status() else {
         return;
     };
+    let active_side = if status.pending_side >= 0 {
+        status.pending_side as usize
+    } else {
+        status.current_side.max(0) as usize
+    };
     if newly_pressed & 1 != 0 {
-        let side = (status.current_side.max(0) as usize + 1) % status.side_count.max(1);
-        let _ = core.session.fds_change_disk(side as i32);
+        let side = (active_side + 1) % status.side_count.max(1);
+        if core.session.fds_change_disk(side as i32).is_ok() {
+            core.selected_disk = Some(side as u32);
+            core.disk_ejected = false;
+        }
     }
     if newly_pressed & 2 != 0 {
-        let side = (status.current_side.max(0) as usize + status.side_count.saturating_sub(1))
-            % status.side_count.max(1);
-        let _ = core.session.fds_change_disk(side as i32);
+        let side = (active_side + status.side_count.saturating_sub(1)) % status.side_count.max(1);
+        if core.session.fds_change_disk(side as i32).is_ok() {
+            core.selected_disk = Some(side as u32);
+            core.disk_ejected = false;
+        }
     }
     if newly_pressed & 4 != 0 {
-        if core.disk_ejected {
-            let side = core.selected_disk.unwrap_or(0);
-            let _ = core.session.fds_insert_disk(side as i32);
-            core.selected_disk = Some(side);
-            core.disk_ejected = false;
-        } else {
-            let _ = core.session.fds_eject_disk();
-            core.disk_ejected = true;
+        let ejected = crate::disk::is_ejected(core);
+        if ejected && core.selected_disk.is_none() {
+            core.selected_disk = Some(0);
         }
+        let _ = crate::disk::apply_eject_state(core, !ejected);
     }
 }
 
