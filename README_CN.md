@@ -52,7 +52,7 @@ YukiNES 通过了 AccuracyCoin（141/141）、`nestest` 及全套 blargg CPU/PPU
 
 ### 音频与扩展音源
 - **SDL3 音频管线与 12 声道独立混音**：支持自由选择音频输出设备、采样率（11.025–192 kHz）与缓冲延迟，支持全部 12 个内置与扩展声道的独立音量、静音开关与立体声声像设置，以及占空比交换和 DMC 反转选项。
-- **全扩展音源支持**：完整支持 **VRC6**、**VRC7 (YM2413)**、**Namco 163**、**Sunsoft 5B**、**MMC5**、**FDS** 与 **Study Box** PCM 语音。
+- **全扩展音源支持**：完整支持 **VRC6**、**VRC7 (YM2413)**、**Namco 163**、**Sunsoft 5B**、**MMC5**、**FDS**、**Study Box** PCM 语音，以及 **EPSM（Yamaha YMF288 / OPN3L）**（6 通道 4-Op FM、3 通道 SSG、6 通道 ADPCM-A 节奏音源与定时器 IRQ，支持 NES 2.0 扩展主机类型 `$04`）。
 - **NSF / NSFe 音乐播放器**：内置 GPU 渲染的可视化播放界面与实时频谱分析器，支持画面按钮点选控制、曲目列表窗口与快捷切歌。
 
 ### 输入与外设
@@ -136,6 +136,7 @@ YukiNES 不附带任何受版权保护的 BIOS 文件。如需使用以下扩展
 - **Study Box**：Mapper 186 BIOS `.nes`；配置后可直接打开 `.studybox` 磁带，换带位于 `Emulation > StudyBox`。
 - **Game Genie**：原版 Game Genie BIOS `.nes`；启用后可先进入 Game Genie 输码界面再透传启动游戏。
 - **VT369**：可选 4 KiB `VT369-00.BIN` 固件（用于未内嵌 4 KiB 固件块的 VT369 镜像）。VT03 调色板风格、VT32 去偏蓝校正与 VT369 声音模式（LLE / 固件 HLE）亦可在 `F12 > General` 中配置。
+- **EPSM（YMF288）**：可选 8 KiB ADPCM-A 节奏 ROM（`ymf288_adpcm_rom.bin` 或 `ym2608_adpcm_rom.bin`；留空时依次自动查找程序 BIOS 目录与游戏同目录，缺失时节奏 ROM 自动零填充降级，不影响 FM 与 SSG 发声）。
 
 #### 界面语言
 
@@ -159,10 +160,11 @@ YukiNES 提供独立单文件 Libretro 核心，无需额外运行库，也是**
 
 1. 将 `yukines_libretro.dll` 复制到 RetroArch 的 `cores/` 目录。
 2. 将 `yukines_libretro.info` 复制到 RetroArch 的 `info/` 目录。
-3. （可选）如需运行 FDS、Study Box 或 Game Genie，请将对应 BIOS 放入 RetroArch 的 `system/` 目录：
+3. （可选）如需运行 FDS、Study Box、Game Genie 或 EPSM 节奏音源，请将对应固件放入 RetroArch 的 `system/` 目录：
    - `disksys.rom`（FDS BIOS）
    - `studybox.nes`（Study Box BIOS）
    - `gamegenie.nes`（Game Genie BIOS）
+   - `ymf288_adpcm_rom.bin` 或 `ym2608_adpcm_rom.bin`（8 KiB EPSM ADPCM-A 节奏 ROM）
 
 ---
 
@@ -231,11 +233,12 @@ cargo test -p yukines-tests --locked
 
 YukiNES 在开发过程中参考了 NESdev 社区硬件资料以及以下开源模拟器与项目：
 
-- **[libretro-fceumm](https://github.com/libretro/libretro-fceumm)** 与 **[libretro-fceumm_next](https://github.com/negativeExponent/libretro-fceumm_next)** — iNES / NES 2.0 卡带 Mapper、UNIF 板卡与硬件行为参考
-- **[puNES](https://github.com/punesemu/puNES)** — PPU 开放总线衰减、APU 时序表、外设（Four Score、Arkanoid 旋钮桨）、调色板预设、过扫描默认值与桌面界面设计灵感
-- **[Mesen](https://github.com/SourMesen/Mesen)** / **[MesenCE](https://github.com/nesdev-org/MesenCE)** — NES 硬件时序与 Study Box 磁带协议参考
-- **[NintendulatorNRS](https://www.qmtpro.com/~nes/nintendulator/)** / **[Furbtendulator](https://github.com/FurblandChannel/Furbtendulator)** — V.R. Technology VT01–VT369（OneBus）SoC 硬件与扩展 Mapper 参考
+- **[libretro-fceumm](https://github.com/libretro/libretro-fceumm)** 与 **[libretro-fceumm_next](https://github.com/negativeExponent/libretro-fceumm_next)** — iNES / NES 2.0 卡带 Mapper、UNIF 板卡、外设与硬件行为参考
+- **[puNES](https://github.com/punesemu/puNES)** — PPU 开放总线衰减、APU 时序表、外设（Four Score、Arkanoid 旋钮桨、键盘、磁带机、Datach 条码）、调色板预设、过扫描默认值与桌面界面设计灵感
+- **[Mesen](https://github.com/SourMesen/Mesen)** / **[MesenCE](https://github.com/nesdev-org/MesenCE)** — NES 硬件时序、Study Box 磁带协议、EPSM 扩展口接线，以及键盘、鼠标、磁带记录仪、Turbo File、Battle Box、条码读取器与多款专用外设协议参考
+- **[NintendulatorNRS](https://www.qmtpro.com/~nes/nintendulator/)** / **[Furbtendulator](https://github.com/FurblandChannel/Furbtendulator)** — V.R. Technology VT01–VT369（OneBus）SoC 硬件、扩展 Mapper 与克隆学习机/专用外设参考
 - **[AprNes](https://github.com/erspicu/AprNes)** — CPU/PPU/APU 周期精度行为参考
+- **[ymfm](https://github.com/aaronsgiles/ymfm)**（Aaron Giles，BSD-3-Clause）— Yamaha YMF288（OPN3L）FM / SSG / ADPCM-A 音源合成算法（EPSM 纯 Rust 精简子集移植参考）
 - **[emu2413](https://github.com/digital-sound-antiques/emu2413)**（Mitsutaka Okazaki）— YM2413（OPLL）/ VRC7 音源合成算法
 - **[xBRZ](https://sourceforge.net/projects/xbrz/)**（Zenju）与 **hq2x**（Maxim Stepin）— 像素缩放滤镜算法
 - **荧光点 v3.2（Phosphor Dot v3.2）**（Roc-Y / 脑浆油条）— 内置 Slang 着色器预设（`Shaders/slangp/` 下的 `Scanline`、`Scanline (Diffusion)`、`CRT`、`CRT (Diffusion)`）改编自该项目

@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use yukines_bridge::config::resolve_epsm_adpcm_path;
 use yukines_bridge::{BiosConfig, BootConfig, ExpansionDevice, LiveConfig, PortDevice};
 
 pub(crate) const EXPANSION_DEVICES: &[(&str, ExpansionDevice, &str)] = &[
@@ -226,6 +227,7 @@ impl ConfigStore {
     fn write(&self) -> io::Result<()> {
         let mut values = self.values.clone();
         values.normalize();
+        values.0.entry("EpsmAdpcmRomPath").or_insert_with(|| json!(""));
         fs::create_dir_all(&self.dir)?;
         atomic_write(
             &self.dir.join(CONFIG_FILE),
@@ -553,6 +555,7 @@ impl Config {
                 },
                 study_box_bios_path: self.bios_path("StudyBoxBiosPath", dir, "studybox.nes"),
                 game_genie_bios_path: self.bios_path("GameGenieBiosPath", dir, "gamegenie.nes"),
+                epsm_adpcm_rom_path: resolve_epsm_adpcm_path(self.text("EpsmAdpcmRomPath", ""), dir),
                 system_dir: String::new(),
             },
             port1_device: port("Port1Device"),
@@ -587,6 +590,7 @@ impl Config {
             enable_noise: self.flag("EnableNoise", true),
             enable_dmc: self.flag("EnableDmc", true),
             enable_expansion: self.flag("EnableExpansionAudio", true),
+            epsm_volume: self.int("EpsmVolume", 100),
             channel_volumes: self.array("ChannelVolumes", [100; 12]),
             channel_enabled: self.array("ChannelEnabled", [true; 12]),
             channel_pans: self.array("ChannelPans", [-50, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),

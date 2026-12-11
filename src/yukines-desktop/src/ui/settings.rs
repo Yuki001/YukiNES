@@ -90,6 +90,8 @@ pub mod ids {
     pub const VT369_BIOS: u16 = 1023;
     pub const VT369_BROWSE: u16 = 1024;
     pub const LANGUAGE: u16 = 1025;
+    pub const EPSM_ROM: u16 = 1026;
+    pub const EPSM_BROWSE: u16 = 1027;
 
     pub const FILTER: u16 = 1101;
     pub const SMOOTH: u16 = 1102;
@@ -407,6 +409,12 @@ impl LabelBuilder {
     }
 }
 
+pub fn validate_epsm_rom(path: &Path) -> Result<(), String> {
+    yukines_bridge::tools::read_epsm_adpcm_rom(path)
+        .map(|_| ())
+        .map_err(|_| tf("settings.general.epsm_rom_invalid", &[("path", &path.to_string_lossy())]))
+}
+
 /// Editable settings snapshot + model.
 pub struct SettingsState {
     pub config: Config,
@@ -492,6 +500,7 @@ impl SettingsState {
             nearest_index(&[0, 1], int("Vt369SoundMode", 0)),
         );
         model.define_text(ids::VT369_BIOS, config.text("Vt369BiosPath", ""));
+        model.define_text(ids::EPSM_ROM, config.text("EpsmAdpcmRomPath", ""));
         let languages = i18n::available_languages();
         let active_lang = {
             let configured = config.text("Language", "").trim();
@@ -1005,28 +1014,34 @@ impl SettingsState {
                     6,
                     vec![
                         labels.browse_row(
-                            LABEL_COLUMN_SM_DIP,
+                            LABEL_COLUMN_DIP,
                             &t("settings.general.fds_bios"),
                             DialogControlSpec::edit(ids::FDS_BIOS, m.text_at(ids::FDS_BIOS)),
                             DialogControlSpec::button(ids::FDS_BROWSE, browse.clone(), false),
                         ),
                         labels.browse_row(
-                            LABEL_COLUMN_SM_DIP,
+                            LABEL_COLUMN_DIP,
                             &t("settings.general.gg_bios"),
                             DialogControlSpec::edit(ids::GG_BIOS, m.text_at(ids::GG_BIOS)),
                             DialogControlSpec::button(ids::GG_BROWSE, browse.clone(), false),
                         ),
                         labels.browse_row(
-                            LABEL_COLUMN_SM_DIP,
+                            LABEL_COLUMN_DIP,
                             &t("settings.general.study_bios"),
                             DialogControlSpec::edit(ids::STUDY_BIOS, m.text_at(ids::STUDY_BIOS)),
                             DialogControlSpec::button(ids::STUDY_BROWSE, browse.clone(), false),
                         ),
                         labels.browse_row(
-                            LABEL_COLUMN_SM_DIP,
+                            LABEL_COLUMN_DIP,
                             &t("settings.general.vt369_bios"),
                             DialogControlSpec::edit(ids::VT369_BIOS, m.text_at(ids::VT369_BIOS)),
-                            DialogControlSpec::button(ids::VT369_BROWSE, browse, false),
+                            DialogControlSpec::button(ids::VT369_BROWSE, browse.clone(), false),
+                        ),
+                        labels.browse_row(
+                            LABEL_COLUMN_DIP,
+                            &t("settings.general.epsm_rom"),
+                            DialogControlSpec::edit(ids::EPSM_ROM, m.text_at(ids::EPSM_ROM)),
+                            DialogControlSpec::button(ids::EPSM_BROWSE, browse, false),
                         ),
                         DialogLayoutSpec::hstack(
                             8,
@@ -2146,6 +2161,11 @@ impl SettingsState {
                 .map_err(|error| error.to_string())?;
         }
         config.set("Vt369BiosPath", vt_bios);
+        let epsm_rom = m.text_at(ids::EPSM_ROM).trim();
+        if !epsm_rom.is_empty() && m.dirty_controls().contains(&ids::EPSM_ROM) {
+            validate_epsm_rom(Path::new(epsm_rom))?;
+        }
+        config.set("EpsmAdpcmRomPath", epsm_rom);
         config.set("Vt03PaletteStyle", m.index_at(ids::VT03_PALETTE, 0));
         config.set(
             "Vt32RemoveBlueishCast",

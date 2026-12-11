@@ -6,6 +6,7 @@
 //! after the write, and the PPU owns its own `/NMI` line.
 
 use crate::apu::Apu;
+use crate::audio::epsm::Epsm;
 use crate::error::EmuResult;
 use crate::input::InputPorts;
 use crate::machine::Machine;
@@ -26,6 +27,7 @@ pub struct Bus {
     pub(crate) vt_dma_control: Option<u8>,
     pub ppu: Ppu,
     pub apu: Apu,
+    pub epsm: Option<Box<Epsm>>,
     pub cart: Cartridge,
     pub game_genie: Option<GameGenieBios>,
     pub input: InputPorts,
@@ -80,6 +82,7 @@ impl Bus {
                 .then_some(0),
             ppu: Ppu::new(machine),
             apu: Apu::new(),
+            epsm: (kind == ConsoleKind::Epsm).then(Box::default),
             cart,
             game_genie,
             input: InputPorts::new(),
@@ -139,6 +142,9 @@ impl Bus {
 
     /// Changes the region/timing mode and propagates it to PPU and APU.
     pub fn set_machine(&mut self, machine: Machine) {
+        if let Some(epsm) = &mut self.epsm {
+            epsm.change_region(self.machine, machine);
+        }
         self.machine = machine;
         self.ppu.machine = machine;
         self.apu.machine = machine;
@@ -381,9 +387,10 @@ impl Bus {
         }
     }
 
-    /// IRQ line: APU frame/DMC IRQs or the cartridge mapper IRQ.
+    /// IRQ line shared by the APU, EPSM and cartridge mapper.
     pub fn irq_line(&self) -> bool {
         self.apu.irq_line()
+            || self.epsm.as_deref().is_some_and(Epsm::irq_pending)
             || (self.game_genie.as_ref().map(|g| g.booting()) != Some(true) && self.cart.irq_line())
     }
 
@@ -581,6 +588,13 @@ impl Bus {
                 );
             }
         } else if addr < 0x4020 {
+            if let Some(epsm) = &mut self.epsm {
+                match addr {
+                    0x4016 => epsm.queue_out_pins(value),
+                    0x401c..=0x401f => epsm.chip.write((addr & 3) as u8, value),
+                    _ => {}
+                }
+            }
             // APU/IO block; the board may wrap (or consume) the write first.
             let mut value = value;
             let mut forwarded = true;
@@ -792,8 +806,18 @@ impl Bus {
     #[inline]
     pub(crate) fn tick_base_apu(&mut self) {
         let machine = self.machine;
+        if let Some(epsm) = &mut self.epsm {
+            self.apu.accumulate_epsm(epsm.tick(machine));
+        }
         self.input.tick_peripherals(machine);
         self.apu.tick(&mut self.input, &mut self.cart, machine);
+        // The APU just advanced the phase. The end of GET is the start of
+        // PUT, while open_bus still holds the last access's external data.
+        if let Some(epsm) = &mut self.epsm {
+            if self.apu.put_cycle {
+                epsm.commit_out_pins(self.open_bus);
+            }
+        }
     }
 
     /// Per-CPU-cycle mapper tick (IRQ timers).

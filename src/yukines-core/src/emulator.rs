@@ -48,6 +48,8 @@ pub struct EmulatorConfig {
     pub fds_bios_path: String,
     /// Study Box BIOS (mapper 186) path.
     pub study_box_bios_path: String,
+    /// Optional 8 KiB rhythm ROM. An empty path searches beside the game.
+    pub epsm_adpcm_rom_path: String,
     /// Controller port device names, including "SuborMouse", "SuborMouse24" and "SnesMouse".
     pub port1_device: String,
     pub port2_device: String,
@@ -74,6 +76,7 @@ impl Default for EmulatorConfig {
             game_genie_bios_path: String::new(),
             fds_bios_path: String::new(),
             study_box_bios_path: String::new(),
+            epsm_adpcm_rom_path: String::new(),
             port1_device: "StandardPad".to_string(),
             port2_device: "StandardPad".to_string(),
             expansion_device: ExpansionDevice::Auto,
@@ -606,6 +609,7 @@ impl Emulator {
         let gg = self.create_game_genie(&cart)?;
         let mut bus = Bus::new(cart, gg, Machine::Ntsc);
         self.configure_vt(&mut bus);
+        self.configure_epsm(&mut bus);
         self.nsf = None;
         self.machine = Some(MachineCore::new(bus));
         let machine = self.resolve_machine();
@@ -623,6 +627,15 @@ impl Emulator {
             return Ok(None);
         }
         GameGenieBios::load(std::path::Path::new(&self.config.game_genie_bios_path)).map(Some)
+    }
+
+    fn configure_epsm(&self, bus: &mut Bus) {
+        if let Some(epsm) = &mut bus.epsm {
+            epsm.load_firmware(
+                &self.config.epsm_adpcm_rom_path,
+                &bus.cart.data.rom_path,
+            );
+        }
     }
 
     fn resolve_machine(&self) -> Machine {
@@ -845,6 +858,7 @@ impl Emulator {
         let gg = self.create_game_genie(&cart).ok().flatten();
         let mut bus = Bus::new(cart, gg, Machine::Ntsc);
         self.configure_vt(&mut bus);
+        self.configure_epsm(&mut bus);
         self.machine = Some(MachineCore::new(bus));
         let machine = self.resolve_machine();
         self.core_mut().bus.set_machine(machine);
@@ -874,12 +888,16 @@ impl Emulator {
         self.rewind.clear();
     }
 
-    /// Soft reset (reset button): keep RAM, just reset the CPU/PPU/APU.
+    /// Soft reset (reset button), preserving RAM.
     pub fn soft_reset(&mut self) {
         let Some(core) = self.machine.as_mut() else {
             return;
         };
         core.bus.apu.soft_reset();
+        if let Some(epsm) = &mut core.bus.epsm {
+            epsm.reset();
+            core.bus.apu.clear_epsm_mix();
+        }
         core.bus.ppu.soft_reset();
         core.bus.cart.reset();
         core.bus.reset_vt(false);
@@ -969,6 +987,11 @@ impl Emulator {
         input.save_stage2(&mut w, stage3);
         if stage3 {
             input.save_stage3(&mut w);
+        }
+        if let Some(epsm) = &core.bus.epsm {
+            w.write_bytes(crate::audio::epsm::STATE_TAG);
+            epsm.save(&mut w);
+            core.bus.apu.save_epsm_mix(&mut w);
         }
         if kind.is_vt() {
             let caps = crate::vt::VtCapabilities::for_console(kind);
@@ -1065,6 +1088,15 @@ impl Emulator {
         }
         core.bus.input.load_stage2(&mut r, core.bus.cart.data.input_device)?;
         core.bus.input.load_stage3(&mut r)?;
+        if let Some(epsm) = &mut core.bus.epsm {
+            if r.consume_prefix(crate::audio::epsm::STATE_TAG) {
+                epsm.load(&mut r, core.bus.machine)?;
+                core.bus.apu.load_epsm_mix(&mut r)?;
+            } else {
+                epsm.reset();
+                core.bus.apu.clear_epsm_mix();
+            }
+        }
         if let Some(mut vt_state) = vt_state {
             core.bus.ram[0x800..].copy_from_slice(vt_state.high_ram);
             if let (Some(old), Some(new)) = (&mut core.bus.vt_regs, &mut vt_state.regs) {

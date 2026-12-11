@@ -52,7 +52,7 @@ Passing AccuracyCoin (141/141), `nestest`, and the full blargg CPU/PPU/APU suite
 
 ### Audio & Expansion Sound
 - **SDL3 Audio Pipeline & 12-Channel Mixer**: Selectable output playback device, configurable sample rate (11.025–192 kHz) and buffer latency, independent volume, mute toggles, and stereo panning for all 12 internal and expansion channels, plus duty-cycle swap and reverse DMC options.
-- **Full Expansion Audio**: Supports **VRC6**, **VRC7 (YM2413)**, **Namco 163**, **Sunsoft 5B**, **MMC5**, **FDS**, and **Study Box** PCM voice playback.
+- **Full Expansion Audio**: Supports **VRC6**, **VRC7 (YM2413)**, **Namco 163**, **Sunsoft 5B**, **MMC5**, **FDS**, **Study Box** PCM voice playback, and **EPSM (Yamaha YMF288 / OPN3L)** (6-channel 4-op FM, 3-channel SSG, 6-channel ADPCM-A rhythm, and timer IRQs for NES 2.0 extended console type `$04`).
 - **NSF / NSFe Music Player**: Built-in GPU-rendered player with real-time spectrum analyzer, clickable transport controls, tracklist window, and quick track switching.
 
 ### Input & Peripherals
@@ -136,6 +136,7 @@ YukiNES does not bundle any copyrighted BIOS files. To use the following hardwar
 - **Study Box**: Mapper 186 BIOS `.nes`. Once configured, `.studybox` cassettes can be opened directly; manage cassettes under `Emulation > StudyBox`.
 - **Game Genie**: Original Game Genie BIOS `.nes`. When enabled, games boot through the Game Genie code entry screen before launching.
 - **VT369**: Optional 4 KiB `VT369-00.BIN` firmware for VT369 ROMs that do not embed a 4 KiB firmware block. VT03 palette style, VT32 blueish-cast removal, and VT369 sound mode (LLE / firmware HLE) are also configurable under `F12 > General`.
+- **EPSM (YMF288)**: Optional 8 KiB ADPCM-A rhythm ROM (`ymf288_adpcm_rom.bin` or `ym2608_adpcm_rom.bin`; if left blank, YukiNES checks the application BIOS folder and then the ROM directory, or falls back to zero-filled rhythm ROM while keeping FM and SSG active).
 
 #### Interface Language
 
@@ -159,10 +160,11 @@ YukiNES ships as a standalone single-file Libretro core with no external DLL dep
 
 1. Copy `yukines_libretro.dll` into RetroArch's `cores/` directory.
 2. Copy `yukines_libretro.info` into RetroArch's `info/` directory.
-3. *(Optional)* For FDS, Study Box, or Game Genie support, place the corresponding BIOS files in RetroArch's `system/` directory:
+3. *(Optional)* For FDS, Study Box, Game Genie, or EPSM rhythm ROM support, place the corresponding files in RetroArch's `system/` directory:
    - `disksys.rom` (FDS BIOS)
    - `studybox.nes` (Study Box BIOS)
    - `gamegenie.nes` (Game Genie BIOS)
+   - `ymf288_adpcm_rom.bin` or `ym2608_adpcm_rom.bin` (8 KiB EPSM ADPCM-A rhythm ROM)
 
 ---
 
@@ -231,11 +233,12 @@ cargo test -p yukines-tests --locked
 
 YukiNES is developed with reference to hardware documentation from the NESdev community as well as the following open-source emulators and projects:
 
-- **[libretro-fceumm](https://github.com/libretro/libretro-fceumm)** & **[libretro-fceumm_next](https://github.com/negativeExponent/libretro-fceumm_next)** — Reference for iNES / NES 2.0 cartridge mappers, UNIF boards, and hardware behavior
-- **[puNES](https://github.com/punesemu/puNES)** — Reference for PPU open-bus decay, APU timing tables, peripherals (Four Score, Arkanoid Vaus), palette presets, overscan defaults, and desktop UI inspiration
-- **[Mesen](https://github.com/SourMesen/Mesen)** / **[MesenCE](https://github.com/nesdev-org/MesenCE)** — Reference for NES hardware timing and Study Box cassette protocol
-- **[NintendulatorNRS](https://www.qmtpro.com/~nes/nintendulator/)** / **[Furbtendulator](https://github.com/FurblandChannel/Furbtendulator)** — Reference for V.R. Technology VT01–VT369 (OneBus) SoC hardware and extended mappers
+- **[libretro-fceumm](https://github.com/libretro/libretro-fceumm)** & **[libretro-fceumm_next](https://github.com/negativeExponent/libretro-fceumm_next)** — Reference for iNES / NES 2.0 cartridge mappers, UNIF boards, peripherals, and hardware behavior
+- **[puNES](https://github.com/punesemu/puNES)** — Reference for PPU open-bus decay, APU timing tables, peripherals (Four Score, Arkanoid Vaus, keyboards, data recorder, Datach barcode), palette presets, overscan defaults, and desktop UI inspiration
+- **[Mesen](https://github.com/SourMesen/Mesen)** / **[MesenCE](https://github.com/nesdev-org/MesenCE)** — Reference for NES hardware timing, Study Box cassette protocol, EPSM bus/interface wiring, and expansion/input peripherals (keyboards, mice, data recorder, Turbo File, Battle Box, barcode readers, and specialized controllers)
+- **[NintendulatorNRS](https://www.qmtpro.com/~nes/nintendulator/)** / **[Furbtendulator](https://github.com/FurblandChannel/Furbtendulator)** — Reference for V.R. Technology VT01–VT369 (OneBus) SoC hardware, extended mappers, and Famicom clone/specialty peripherals
 - **[AprNes](https://github.com/erspicu/AprNes)** — Reference for cycle-accurate CPU/PPU/APU behavior
+- **[ymfm](https://github.com/aaronsgiles/ymfm)** (Aaron Giles, BSD-3-Clause) — Yamaha YMF288 (OPN3L) FM / SSG / ADPCM-A sound synthesis algorithm (ported as a minimal pure-Rust subset for EPSM)
 - **[emu2413](https://github.com/digital-sound-antiques/emu2413)** (Mitsutaka Okazaki) — YM2413 (OPLL) / VRC7 audio synthesis algorithm
 - **[xBRZ](https://sourceforge.net/projects/xbrz/)** (Zenju) & **hq2x** (Maxim Stepin) — Pixel-art scaling filter algorithms
 - **Phosphor Dot v3.2 (荧光点 v3.2)** (Roc-Y / 脑浆油条) — Built-in Slang shader presets (`Scanline`, `Scanline (Diffusion)`, `CRT`, `CRT (Diffusion)` under `Shaders/slangp/`) adapted from this project

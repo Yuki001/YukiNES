@@ -5,11 +5,13 @@
 //! mappers.
 
 pub mod channel;
+pub mod epsm;
 pub mod fds;
 pub mod mmc5;
 pub mod n163;
 pub mod opll;
 pub mod sunsoft5b;
 pub mod vrc6;
+pub mod ymf288;
 
 pub use channel::{calibration, AudioChannel};

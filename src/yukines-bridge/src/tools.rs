@@ -1,4 +1,5 @@
 pub use yukines_core::ppu::Palette;
+pub use yukines_core::audio::ymf288::read_adpcm_rom as read_epsm_adpcm_rom;
 pub use yukines_core::rom::{Cheat, CheatFile, GameGenie, ProActionRocky};
 
 pub use yukines_core::rom::patcher::try_auto_patch;

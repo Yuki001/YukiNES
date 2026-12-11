@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use crate::{Vt03PaletteStyle, Vt369SoundMode};
 use yukines_core::input::{ControllerMode, ExpansionDevice};
 use yukines_core::EmulatorConfig;
@@ -45,6 +47,7 @@ pub struct BiosConfig {
     pub fds_bios_path: String,
     pub study_box_bios_path: String,
     pub game_genie_bios_path: String,
+    pub epsm_adpcm_rom_path: String,
     pub system_dir: String,
 }
 
@@ -64,6 +67,26 @@ impl BiosConfig {
             "gamegenie.nes",
         )
     }
+
+    pub fn resolved_epsm_adpcm_path(&self) -> String {
+        resolve_epsm_adpcm_path(&self.epsm_adpcm_rom_path, Path::new(&self.system_dir))
+    }
+}
+
+/// Uses the explicit rhythm ROM path or the first candidate in the firmware directory.
+/// An empty result lets the emulator search beside the game ROM.
+pub fn resolve_epsm_adpcm_path(explicit: &str, dir: &Path) -> String {
+    if !explicit.trim().is_empty() {
+        return explicit.to_owned();
+    }
+    if dir.to_str().is_some_and(|path| path.trim().is_empty()) {
+        return String::new();
+    }
+    yukines_core::audio::ymf288::ADPCM_ROM_NAMES
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.is_file())
+        .map_or_else(String::new, |path| path.to_string_lossy().into_owned())
 }
 
 fn resolve_bios(explicit: &str, system_dir: &str, file_name: &str) -> String {
@@ -73,7 +96,7 @@ fn resolve_bios(explicit: &str, system_dir: &str, file_name: &str) -> String {
     if system_dir.trim().is_empty() {
         return String::new();
     }
-    std::path::Path::new(system_dir)
+    Path::new(system_dir)
         .join(file_name)
         .to_string_lossy()
         .into_owned()
@@ -128,6 +151,7 @@ pub struct LiveConfig {
     pub enable_noise: bool,
     pub enable_dmc: bool,
     pub enable_expansion: bool,
+    pub epsm_volume: i32,
     pub channel_volumes: [i32; 12],
     pub channel_enabled: [bool; 12],
     pub channel_pans: [i32; 12],
@@ -159,6 +183,7 @@ impl Default for LiveConfig {
             enable_noise: true,
             enable_dmc: true,
             enable_expansion: true,
+            epsm_volume: 100,
             channel_volumes: [100; 12],
             channel_enabled: [true; 12],
             channel_pans: [-50, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],

@@ -146,6 +146,9 @@ pub struct Apu {
     pub available: usize,
     accum: f64,
     accum_count: i32,
+    epsm_accum: Option<[f64; 2]>,
+    /// EPSM gain in percent. Kept separate from the mapper channel array.
+    pub epsm_volume: i32,
     sample_phase: f64,
     /// True when the cartridge mapper has expansion audio clocked per CPU cycle.
     pub exp_audio_clock: bool,
@@ -283,6 +286,8 @@ impl Apu {
             available: 0,
             accum: 0.0,
             accum_count: 0,
+            epsm_accum: None,
+            epsm_volume: 100,
             sample_phase: 0.0,
             exp_audio_clock: false,
             exp_audio_frame_clock: false,
@@ -1108,12 +1113,30 @@ impl Apu {
         level
     }
 
+    pub(crate) fn accumulate_epsm(&mut self, sample: [i32; 2]) {
+        let accum = self.epsm_accum.get_or_insert([0.0; 2]);
+        if self.enable_expansion {
+            // Average the held chip output over each host sample window.
+            // Half-scale at 100% leaves headroom for the 2A03 and mapper.
+            let gain = f64::from(self.epsm_volume.max(0)) / (100.0 * 65536.0);
+            for (sum, value) in accum.iter_mut().zip(sample) {
+                *sum += f64::from(value) * gain;
+            }
+        }
+    }
+
     fn emit_sample<const VT: bool, const VT32: bool, const VT369: bool>(
         &mut self,
         cart: &mut Cartridge,
     ) {
+        let epsm = self.epsm_accum.as_mut().map(std::mem::take);
         if !self.stereo {
-            let filtered = self.high_pass(self.accum / self.accum_count as f64, 0);
+            let c = self.accum_count as f64;
+            let mut mixed = self.accum / c;
+            if let Some([left, right]) = epsm {
+                mixed += (left + right) / (2.0 * c);
+            }
+            let filtered = self.high_pass(mixed, 0);
             let s = clamp_i16((filtered * 32767.0 * 0.75) as i32);
             self.accum = 0.0;
             self.accum_count = 0;
@@ -1151,10 +1174,16 @@ impl Apu {
         if VT || VT32 || VT369 {
             mixed_l += extra;
         }
+        if let Some([left, _]) = epsm {
+            mixed_l += left / c;
+        }
         let filtered_l = self.high_pass(mixed_l, 0);
         let mut mixed_r = self.side_mix(cart, false, levels);
         if VT || VT32 || VT369 {
             mixed_r += extra;
+        }
+        if let Some([_, right]) = epsm {
+            mixed_r += right / c;
         }
         let filtered_r = self.high_pass(mixed_r, 1);
         let l = clamp_i16((filtered_l * 32767.0 * 0.75) as i32);
@@ -1409,6 +1438,9 @@ impl Apu {
         self.available = 0;
         self.accum = 0.0;
         self.accum_count = 0;
+        if let Some(accum) = &mut self.epsm_accum {
+            *accum = [0.0; 2];
+        }
         self.sample_phase = 0.0;
         self.acc_p0 = 0.0;
         self.acc_p1 = 0.0;
@@ -1447,6 +1479,7 @@ impl Apu {
         fresh.enable_noise = self.enable_noise;
         fresh.enable_dmc = self.enable_dmc;
         fresh.enable_expansion = self.enable_expansion;
+        fresh.epsm_volume = self.epsm_volume;
         fresh.noise_period = i32::from(noise_periods(self.machine)[0]);
         fresh.dmc_period = i32::from(dmc_periods(self.machine)[0]);
         *self = fresh;
@@ -1481,6 +1514,66 @@ impl Apu {
     // ------------------------------------------------------------------
     // Persistence
     // ------------------------------------------------------------------
+
+    pub(crate) fn clear_epsm_mix(&mut self) {
+        let phase = self.sample_phase;
+        self.clear_samples();
+        self.sample_phase = phase;
+    }
+
+    // EPSM states carry the output resampler and filter history as well as the
+    // chip state, so the next host sample can resume inside a sample window.
+    pub(crate) fn save_epsm_mix(&self, w: &mut StateWriter) {
+        w.write_f64(self.accum);
+        w.write_i32(self.accum_count);
+        for value in [self.acc_p0, self.acc_p1, self.acc_t, self.acc_n, self.acc_d] {
+            w.write_f32(value);
+        }
+        for values in [
+            self.epsm_accum.unwrap_or_default(),
+            self.high_pass_input,
+            self.high_pass_output,
+        ] {
+            for value in values {
+                w.write_f64(value);
+            }
+        }
+        for initialized in self.high_pass_initialized {
+            w.write_bool(initialized);
+        }
+        w.write_u32(self.delay_pos as u32);
+        w.write_u32(self.delay_line.len() as u32);
+        for sample in &self.delay_line {
+            w.write_i16(*sample);
+        }
+    }
+
+    pub(crate) fn load_epsm_mix(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
+        self.accum = r.read_f64()?;
+        self.accum_count = r.read_i32()?;
+        self.acc_p0 = r.read_f32()?;
+        self.acc_p1 = r.read_f32()?;
+        self.acc_t = r.read_f32()?;
+        self.acc_n = r.read_f32()?;
+        self.acc_d = r.read_f32()?;
+        self.epsm_accum = Some([r.read_f64()?, r.read_f64()?]);
+        self.high_pass_input = [r.read_f64()?, r.read_f64()?];
+        self.high_pass_output = [r.read_f64()?, r.read_f64()?];
+        self.high_pass_initialized = [r.read_bool()?, r.read_bool()?];
+        let pos = r.read_u32()? as usize;
+        let len = r.read_u32()? as usize;
+        if len > r.remaining() / 2 || pos >= len.max(1) || self.accum_count < 0 {
+            return Err(crate::error::EmuError::corrupt_state("Invalid EPSM mixer state."));
+        }
+        self.delay_pos = pos;
+        self.delay_line.resize(len, 0);
+        for sample in &mut self.delay_line {
+            *sample = r.read_i16()?;
+        }
+        self.write_pos = 0;
+        self.available = 0;
+        Ok(())
+    }
 
     /// Serializes the APU state in canonical save-state order.
     pub fn save_state(&self, w: &mut StateWriter) {

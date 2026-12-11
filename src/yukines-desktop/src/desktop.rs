@@ -1288,6 +1288,21 @@ impl Desktop {
                     );
                 }
             }
+            ("Settings", settings::ids::EPSM_BROWSE) => {
+                if let Some(path) = self.pick(
+                    &t("dialog.file.epsm_rom_title"),
+                    &t("settings.general.epsm_rom"),
+                    "*.bin;*.rom",
+                    false,
+                )? {
+                    settings::validate_epsm_rom(&path)?;
+                    self.set_dialog_value(
+                        dialog_id,
+                        settings::ids::EPSM_ROM,
+                        DialogValue::Text(path.to_string_lossy().into_owned()),
+                    );
+                }
+            }
             ("Settings", settings::ids::SHADER_BROWSE | settings::ids::SHADER_CLEAR) => {
                 let Some(BusinessWindow::Settings(settings)) =
                     self.window_of(dialog_id).map(|window| &window.window)
@@ -2555,9 +2570,9 @@ impl Desktop {
         let devices = cfg.boot(&self.bios_dir);
         self.worker.call(move |engine| {
             let mut boot = engine.app.host.boot_config().clone();
-            if boot.expansion_device != devices.expansion_device
-                || boot.port1_device != devices.port1_device || boot.port2_device != devices.port2_device
-            {
+            let reconnect = boot.expansion_device != devices.expansion_device
+                || boot.port1_device != devices.port1_device || boot.port2_device != devices.port2_device;
+            if reconnect || boot.bios.epsm_adpcm_rom_path != devices.bios.epsm_adpcm_rom_path {
                 if boot.expansion_device != devices.expansion_device {
                     engine.app.stop_tape(None)?;
                     engine.app.host.save_peripheral_storage_disk().map_err(|e| e.to_string())?;
@@ -2565,7 +2580,10 @@ impl Desktop {
                 boot.expansion_device = devices.expansion_device;
                 boot.port1_device = devices.port1_device;
                 boot.port2_device = devices.port2_device;
+                boot.bios.epsm_adpcm_rom_path = devices.bios.epsm_adpcm_rom_path;
                 engine.app.host.set_boot_config(boot);
+            }
+            if reconnect {
                 engine.app.host.reconnect_devices();
             }
             let mut live = cfg.live();

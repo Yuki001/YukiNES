@@ -73,6 +73,7 @@ impl HostSession {
         self.emu.config.fds_bios_path = cfg.bios.resolved_fds_path();
         self.emu.config.study_box_bios_path = cfg.bios.resolved_study_box_path();
         self.emu.config.game_genie_bios_path = cfg.bios.resolved_game_genie_path();
+        self.emu.config.epsm_adpcm_rom_path = cfg.bios.resolved_epsm_adpcm_path();
         self.emu.config.port1_device = cfg.port1_device.as_core_name().to_string();
         self.emu.config.port2_device = cfg.port2_device.as_core_name().to_string();
         self.emu.config.expansion_device = cfg.expansion_device;
@@ -138,6 +139,7 @@ impl HostSession {
         bus.apu.enable_noise = cfg.enable_noise;
         bus.apu.enable_dmc = cfg.enable_dmc;
         bus.apu.enable_expansion = cfg.enable_expansion;
+        bus.apu.epsm_volume = cfg.epsm_volume;
         bus.apu.channel_volumes[..cfg.channel_volumes.len()].copy_from_slice(&cfg.channel_volumes);
         bus.apu.channel_enabled[..cfg.channel_enabled.len()].copy_from_slice(&cfg.channel_enabled);
         bus.apu.channel_pans[..cfg.channel_pans.len()].copy_from_slice(&cfg.channel_pans);
