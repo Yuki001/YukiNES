@@ -40,6 +40,8 @@ pub struct CpuBusCtx {
     pub mic_active: bool,
     /// Live first controller buttons, with A/B in bits 0/1.
     pub pad1: u8,
+    /// VT369 parallel mouse X, Y and button byte.
+    pub vt_mouse: [u8; 3],
 }
 
 /// Read-only PPU snapshot handed to mappers on PPU-bus accesses.
@@ -136,6 +138,11 @@ pub trait Mapper: Send {
     }
     /// Host keyboard input for the `Transformer` cassette/teletype adapter.
     fn set_keyboard_key(&mut self, _key: u8, _pressed: bool) {}
+
+    /// Drains the two PC-95 parallel outputs ($4900 and $4901), if present.
+    fn take_printer_output(&mut self) -> Option<[Vec<u8>; 2]> {
+        None
+    }
     /// True when the board decodes `$2010-$201F` itself (OneBus SoC boards).
     /// Non-OneBus mappers keep the standard `$2000-$3FFF` mirroring.
     fn handles_ppu_regs(&self) -> bool {

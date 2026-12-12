@@ -44,6 +44,7 @@ use crate::vt::VtRegFile;
 mod adpcm;
 mod gpio;
 mod mapper296;
+mod mapper496;
 mod vt;
 
 use crate::audio::AudioChannel;
@@ -76,6 +77,8 @@ pub enum OneBusKind {
     M427,
     /// `Mapper436_Init` + `Sync436`.
     M436,
+    /// VT369 with a parallel controller and EEPROM.
+    M496,
 }
 
 /// Where the 1 KiB CHR pages point.
@@ -263,7 +266,8 @@ impl MapperOneBus {
             },
             adpcm: (kind == OneBusKind::M419).then(Box::default),
             mapper296: (kind == OneBusKind::M296).then(Box::default),
-            gpio: (cart.console_kind == crate::rom::ConsoleKind::Vt369).then(Box::default),
+            gpio: (cart.console_kind == crate::rom::ConsoleKind::Vt369)
+                .then(|| Box::new(gpio::Gpio::new(cart))),
             native_window_bank: 0,
             native_chr_mask: 0,
             native_chr_outer: 0,
@@ -518,6 +522,10 @@ impl MapperOneBus {
             | OneBusKind::M427 => {
                 self.psync(0x0FFF, u32::from(self.outer_bank) << 12);
                 self.csync(0x7FFF, u32::from(self.outer_bank) << 15);
+            }
+            OneBusKind::M496 => {
+                self.psync(0x07ff, u32::from(self.outer_bank) << 11);
+                self.csync(0x3fff, u32::from(self.outer_bank) << 14);
             }
             OneBusKind::M270 => {
                 let or = match self.submapper {
@@ -990,7 +998,8 @@ impl MapperOneBus {
             | OneBusKind::M424
             | OneBusKind::M425
             | OneBusKind::M426
-            | OneBusKind::M427 => {}
+            | OneBusKind::M427
+            | OneBusKind::M496 => {}
         }
         self.sync(cart);
     }
@@ -1146,7 +1155,7 @@ impl Mapper for MapperOneBus {
         }
         if matches!(
             (self.kind, addr),
-            (OneBusKind::M423, 0x4150) | (OneBusKind::M424, 0x411E)
+            (OneBusKind::M423, 0x4150) | (OneBusKind::M424, 0x411E) | (OneBusKind::M496, 0x4142)
         ) {
             self.outer_bank = value;
             self.sync(cart);
@@ -1237,6 +1246,9 @@ impl Mapper for MapperOneBus {
             chip.tick();
         }
         if self.native_vt {
+            if let Some(gpio) = self.gpio.as_deref_mut() {
+                gpio.tick();
+            }
             match self.mapper296.as_deref_mut() {
                 Some(board) if board.mode == Mode296::Mmc1 => board.mmc1.cpu_tick(),
                 Some(board) if board.mode != Mode296::Mmc3 => {}
@@ -1274,7 +1286,7 @@ impl Mapper for MapperOneBus {
     fn reset_vt(&mut self, cart: &mut CartData, regs: &mut VtRegFile, hard: bool) {
         self.reset_native(cart, regs, hard);
         if let Some(gpio) = self.gpio.as_deref_mut() {
-            *gpio = gpio::Gpio::default();
+            *gpio = gpio::Gpio::new(cart);
         }
     }
 
@@ -1310,7 +1322,7 @@ impl Mapper for MapperOneBus {
         cart: &mut CartData,
         addr: u16,
         value: u8,
-        _ctx: &CpuBusCtx,
+        ctx: &CpuBusCtx,
         regs: &mut VtRegFile,
     ) {
         if let Some(chip) = self.adpcm.as_deref_mut().filter(|_| addr == 0x410F) {
@@ -1325,7 +1337,7 @@ impl Mapper for MapperOneBus {
             .as_deref_mut()
             .filter(|_| (0x4140..=0x415F).contains(&addr))
         {
-            gpio.write(addr, value, cart);
+            gpio.write(addr, value, cart, ctx);
         }
         self.write_native(cart, addr, value, regs);
     }
@@ -1442,7 +1454,9 @@ impl Mapper for MapperOneBus {
         w.write_u16(self.security_bitpos);
         w.write_u8(self.security_command);
         w.write_u8(self.security_output);
-        if !self.native_vt && matches!(self.kind, OneBusKind::M423 | OneBusKind::M424) {
+        if !self.native_vt
+            && matches!(self.kind, OneBusKind::M423 | OneBusKind::M424 | OneBusKind::M496)
+        {
             w.write_u8(self.outer_bank);
         }
         w.write_bytes(&self.shared);
@@ -1498,7 +1512,9 @@ impl Mapper for MapperOneBus {
         self.security_bitpos = r.read_u16()?;
         self.security_command = r.read_u8()?;
         self.security_output = r.read_u8()?;
-        if !self.native_vt && matches!(self.kind, OneBusKind::M423 | OneBusKind::M424) {
+        if !self.native_vt
+            && matches!(self.kind, OneBusKind::M423 | OneBusKind::M424 | OneBusKind::M496)
+        {
             self.outer_bank = r.read_u8()?;
         }
         r.read_into(&mut self.shared)?;

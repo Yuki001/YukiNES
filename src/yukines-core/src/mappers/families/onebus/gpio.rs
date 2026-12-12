@@ -242,9 +242,23 @@ pub(super) struct Gpio {
     serial: SerialRom,
     inverter: Inverter,
     eeprom: Eeprom,
+    parallel: Option<super::mapper496::Parallel>,
 }
 
 impl Gpio {
+    pub fn new(cart: &CartData) -> Self {
+        Self {
+            parallel: (cart.mapper_number == 496).then(Default::default),
+            ..Self::default()
+        }
+    }
+
+    pub fn tick(&mut self) {
+        if let Some(device) = &mut self.parallel {
+            device.tick();
+        }
+    }
+
     fn inverter_pins(cart: &CartData, port: usize) -> Option<(u8, u8)> {
         match (cart.mapper_number, cart.submapper, port) {
             (427, 0, 1) => Some((5, 4)),
@@ -268,6 +282,11 @@ impl Gpio {
             0 => port.mask,
             2 => port.latch,
             3 => {
+                if index == 1 {
+                    if let Some(device) = &self.parallel {
+                        return (device.input() & !port.mask) | (port.latch & port.mask);
+                    }
+                }
                 port.pins = !port.mask;
                 if index == 2
                     && cart.mapper_number == 426
@@ -290,7 +309,13 @@ impl Gpio {
         }
     }
 
-    pub fn write(&mut self, addr: u16, value: u8, cart: &mut CartData) {
+    pub fn write(
+        &mut self,
+        addr: u16,
+        value: u8,
+        cart: &mut CartData,
+        ctx: &crate::mappers::CpuBusCtx,
+    ) {
         let index = usize::from((addr >> 3) & 3);
         let port = &mut self.ports[index];
         match addr & 7 {
@@ -300,6 +325,11 @@ impl Gpio {
         }
         port.pins = (port.pins & !port.mask) | (port.latch & port.mask);
         let pins = port.pins;
+        if index == 1 && port.mask & 4 != 0 {
+            if let Some(device) = &mut self.parallel {
+                device.drive(pins, &mut cart.wram[..256], ctx);
+            }
+        }
         if index == 2 && cart.mapper_number == 426 {
             if let Some(rom) = cart.serial_rom_256() {
                 self.serial.drive(pins, rom);
@@ -341,6 +371,9 @@ impl Gpio {
         w.write_u16(self.eeprom.address);
         w.write_u8(self.eeprom.count);
         w.write_u8(self.eeprom.latch);
+        if let Some(device) = &self.parallel {
+            device.save(w);
+        }
     }
 
     pub fn load(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
@@ -377,6 +410,9 @@ impl Gpio {
         self.eeprom.address = r.read_u16()?;
         self.eeprom.count = r.read_u8()?;
         self.eeprom.latch = r.read_u8()?;
+        if let Some(device) = &mut self.parallel {
+            device.load(r)?;
+        }
         if self.serial.bits > 8
             || self.serial.position >= 2048
             || self.inverter.phase > 19

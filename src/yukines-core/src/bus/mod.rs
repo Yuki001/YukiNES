@@ -191,6 +191,7 @@ impl Bus {
             vs_coin: self.input.vs_coin,
             mic_active: self.input.mic_active,
             pad1: self.input.controller1.live_state(),
+            vt_mouse: self.input.vt_mouse.unwrap_or_default(),
         }
     }
 
@@ -806,6 +807,9 @@ impl Bus {
         let data = &self.cart.data;
         if let Some(dev) = &data.plug_through {
             return dev.read(addr, &data.wram);
+        }
+        if addr == 0x4902 && data.mapper_number == 365 {
+            return Some(self.cart.peek_cpu(addr, &self.cpu_ctx(0)));
         }
         if addr == 0x4906 && matches!(data.mapper_number, 365 | 531) {
             return Some(self.input.pc95_data());

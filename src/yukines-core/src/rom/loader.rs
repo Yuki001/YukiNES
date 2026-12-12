@@ -206,10 +206,11 @@ fn parse_ines_parts(header: &[u8; 16], payload: &[u8], path: &str) -> EmuResult<
     // Bad dumps such as Wild Ball (NROM with 8 KiB dummy CHR-ROM on a CHR-RAM board)
     // declare both CHR-ROM and CHR-RAM in NES 2.0; NROM has no CHR banking so the
     // board's CHR-RAM takes precedence.
-    let chr_ram_size = if mapper == 602 {
-        chr_ram_size.max(512 * 1024)
-    } else {
-        chr_ram_size
+    let chr_ram_size = match mapper {
+        // Subor LOGO needs six independent 4 KiB pages even without a RAM size hint.
+        497 if chr_size == 0 && chr_ram_size == 0 => 32 * 1024,
+        602 => chr_ram_size.max(512 * 1024),
+        _ => chr_ram_size,
     };
     let use_chr_ram = mapper == 602 || chr_size == 0 || (mapper == 0 && chr_ram_size > 0);
 

@@ -1,4 +1,4 @@
-//! Namco 163 (iNES mapper 19) and Namco 175/340 (iNES mapper 210).
+//! Namco 163 (mappers 19 and 532) and Namco 175/340 (iNES mapper 210).
 //!
 //!
 //! The sound registers live in the 128-byte internal RAM; wavetable synthesis
@@ -35,9 +35,22 @@ pub struct MapperNamco163 {
 }
 
 impl MapperNamco163 {
-    /// Creates mapper 19.
+    /// Creates the N163 board or CHINA_ER_SAN2.
     pub fn new(cart: &mut CartData) -> MapperNamco163 {
-        Self::with_mode(cart, false)
+        let mut board = Self::with_mode(cart, false);
+        if cart.mapper_number == 532 {
+            board.prg = [0x3c, 0x3d, 0x3e];
+            board.chr = [0, 1, 2, 3, 4, 5, 6, 7];
+            board.nta_page = [0xe0, 0xe1, 0xe0, 0xe1];
+            // With a dedicated CHR RAM chip the high pages address that chip
+            // instead of the two internal nametables.
+            if !cart.chr_is_ram && cart.chr_ram_size > 0 {
+                board.nta_ram.resize(cart.chr_ram_size.clamp(1024, 32768), 0);
+            }
+            board.gorfus = 0;
+            board.dopol = 0xff;
+        }
+        board
     }
 
     /// Namco 175/340 (mapper 210): a simplified mapper 19 without the nametable
@@ -72,11 +85,7 @@ impl MapperNamco163 {
     }
 
     fn nta_page_mask(&self) -> u8 {
-        if self.nta_ram.len() == 4096 {
-            3
-        } else {
-            1
-        }
+        (self.nta_ram.len() / 1024 - 1) as u8
     }
 
     fn board_audio_step(&self) -> f32 {
@@ -238,20 +247,23 @@ impl Mapper for MapperNamco163 {
         self.prg_read(cart, addr)
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if self.is210 {
             return 0xFF;
         }
         match addr & 0xF800 {
             0x4800 => self.read_4800(),
             0x5000 => self.irq_count as u8,
+            0x5800 if cart.mapper_number == 532 => {
+                (self.irq_count >> 8) as u8 | (u8::from(self.irq_enabled) << 7)
+            }
             0x5800 => (self.irq_count >> 8) as u8,
             _ => 0xFF,
         }
     }
 
     fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        if self.wram_page_writable(addr) {
+        if cart.mapper_number == 532 || self.wram_page_writable(addr) {
             cart.wram[usize::from(addr & 0x1FFF)]
         } else {
             0xFF
@@ -279,14 +291,14 @@ impl Mapper for MapperNamco163 {
         self.write_reg(cart, addr, value);
     }
 
-    fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {
-        if !self.irq_enabled {
+    fn cpu_tick(&mut self, cart: &mut CartData, _ctx: &CpuBusCtx) {
+        if !self.irq_enabled || (cart.mapper_number == 532 && self.irq_count == 0x7fff) {
             return;
         }
         self.irq_count += 1;
         if self.irq_count >= 0x7FFF {
             self.irq_asserted = true;
-            self.irq_enabled = false;
+            self.irq_enabled = cart.mapper_number == 532;
             self.irq_count = 0x7FFF;
         }
     }

@@ -351,6 +351,9 @@ impl Bus {
         self.vt369().unwrap().save(w);
         self.ppu.vt369_video().unwrap().save(w);
         self.apu.save_vt369_audio(w);
+        if let Some(mouse) = self.input.vt_mouse {
+            w.write_bytes(&mouse);
+        }
         self.cart.mapper.save_vt369_state(w);
     }
 
@@ -358,6 +361,9 @@ impl Bus {
         self.vt369_mut().unwrap().load(r)?;
         self.ppu.vt369_video_mut().unwrap().load(r)?;
         self.apu.load_vt369_audio(r)?;
+        if let Some(mouse) = &mut self.input.vt_mouse {
+            r.read_into(mouse)?;
+        }
         self.cart.mapper.load_vt369_state(r)
     }
 }

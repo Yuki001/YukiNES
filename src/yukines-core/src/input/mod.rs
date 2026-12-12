@@ -161,6 +161,7 @@ pub struct InputPorts {
     header_zappers: [Option<Zapper>; 2],
     famicom_arkanoid: [Option<FamicomArkanoid>; 2],
     pc95_keyboard: Option<KeyboardKind>,
+    pub(crate) vt_mouse: Option<[u8; 3]>,
     has_at_port: bool,
     pub(crate) um_mouse: Option<Box<um6578_mouse::UmMouse>>,
     pub(crate) at_keyboard: Option<Box<um6578_keyboard::AtKeyboard>>,
@@ -199,6 +200,7 @@ impl Default for InputPorts {
             header_zappers: [None, None],
             famicom_arkanoid: [None, None],
             pc95_keyboard: None,
+            vt_mouse: None,
             has_at_port: false,
             um_mouse: None,
             at_keyboard: None,
@@ -269,6 +271,11 @@ impl InputPorts {
         let mouse = (self.has_at_port && matches!(exp_id, 0x41 | 0x42)).then_some(exp_id == 0x42);
         if self.um_mouse.as_ref().map(|m| m.ps2) != mouse {
             self.um_mouse = mouse.map(|ps2| Box::new(um6578_mouse::UmMouse::new(ps2)));
+        }
+        if cart.mapper_number == 496 && cart.console_kind == crate::rom::ConsoleKind::Vt369 {
+            self.vt_mouse.get_or_insert([64, 64, 0]);
+        } else {
+            self.vt_mouse = None;
         }
         self.pc95_keyboard = match cart.mapper_number {
             365 => Some(KeyboardKind::Asder),
@@ -394,7 +401,8 @@ impl InputPorts {
     }
 
     pub fn has_mouse(&self) -> bool {
-        self.um_mouse.is_some()
+        self.vt_mouse.is_some()
+            || self.um_mouse.is_some()
             || self.mice.iter().any(Option::is_some)
             || self.expansion_device() == Some(ExpansionDevice::HoriTrack)
     }
@@ -511,6 +519,11 @@ impl InputPorts {
     }
 
     pub fn set_mouse(&mut self, dx: i32, dy: i32, left: bool, right: bool) {
+        if let Some([x, y, button]) = &mut self.vt_mouse {
+            *x = dx.saturating_add(i32::from(*x)).clamp(0, 255) as u8;
+            *y = dy.saturating_add(i32::from(*y)).clamp(0, 255) as u8;
+            *button = u8::from(left) << 7;
+        }
         if let Some(mouse) = &mut self.um_mouse {
             mouse.update(dx, dy, left, right);
         }

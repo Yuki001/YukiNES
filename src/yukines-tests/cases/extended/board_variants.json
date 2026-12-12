@@ -1,0 +1,166 @@
+{
+  "batch": "Legacy headers, multicarts and dedicated hardware",
+  "cases": [
+    {
+      "name": "m223_fs309",
+      "mapper": 223,
+      "description": "Legacy 199 wiring, separate expansion RAM and WRAM.",
+      "rom": {"mapper":223,"prg_16k":64,"chr_8k":0},
+      "steps": [
+        {"op":"cpu_write","addr":"0x5001","val":19},
+        {"op":"cpu_write","addr":"0x6001","val":42},
+        {"op":"cpu_read","addr":"0x5001","expect":19},
+        {"op":"cpu_read","addr":"0x6001","expect":42},
+        {"op":"cpu_write","addr":"0x8000","val":6},
+        {"op":"cpu_write","addr":"0x8001","val":66},
+        {"op":"cpu_read16","addr":"0x8000","expect":528},
+        {"op":"chr_write","addr":"0x1010","val":59},
+        {"op":"chr_read","addr":"0x1010","expect":59}
+      ]
+    },
+    {
+      "name": "m469_blazepro",
+      "mapper": 469,
+      "description": "Menu, RAM and BIOS windows, timer priority and IRQ acknowledgement.",
+      "rom": {"mapper":469,"prg_16k":32,"chr_8k":0,"prg_ram_kb":32},
+      "steps": [
+        {"op":"cpu_read16","addr":"0x8000","expect":480},
+        {"op":"cpu_write","addr":"0x5701","val":1},
+        {"op":"cpu_read16","addr":"0x8000","expect":32},
+        {"op":"cpu_write","addr":"0x5700","val":64},
+        {"op":"cpu_read16","addr":"0xE000","expect":312},
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_write","addr":"0x6000","val":25},
+        {"op":"cpu_write","addr":"0x8000","val":35},
+        {"op":"cpu_write","addr":"0xDFFF","val":45},
+        {"op":"cpu_read","addr":"0x6000","expect":25},
+        {"op":"cpu_read","addr":"0x8000","expect":35},
+        {"op":"cpu_read","addr":"0xDFFF","expect":45},
+        {"op":"cpu_write","addr":"0x5025","val":136},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"cpu_write","addr":"0x5020","val":149},
+        {"op":"cpu_write","addr":"0x5022","val":2},
+        {"op":"cpu_tick","cycles":149},
+        {"op":"expect_irq","val":false},
+        {"op":"cpu_tick","cycles":1},
+        {"op":"expect_irq","val":true},
+        {"op":"cpu_read","addr":"0x5030","expect":1},
+        {"op":"expect_irq","val":false},
+        {"op":"cpu_tick","cycles":149},
+        {"op":"cpu_read","addr":"0x5030","expect":2}
+      ]
+    },
+    {
+      "name": "m479_coolx",
+      "mapper": 479,
+      "description": "Outer bits, MMC3 swap, latch modes and configuration lock.",
+      "rom": {"mapper":479,"prg_16k":64,"chr_8k":8},
+      "steps": [
+        {"op":"cpu_read16","addr":"0xE000","expect":56},
+        {"op":"cpu_write","addr":"0x4FF2","val":1},
+        {"op":"cpu_write","addr":"0x8000","val":70},
+        {"op":"cpu_write","addr":"0x8001","val":5},
+        {"op":"cpu_read16","addr":"0x8000","expect":560},
+        {"op":"cpu_read16","addr":"0xC000","expect":552},
+        {"op":"cpu_write","addr":"0x4FF3","val":8},
+        {"op":"cpu_write","addr":"0xFFFF","val":2},
+        {"op":"cpu_read16","addr":"0x8000","expect":544},
+        {"op":"cpu_read16","addr":"0xC000","expect":560},
+        {"op":"cpu_write","addr":"0x4FF3","val":6},
+        {"op":"cpu_write","addr":"0x4FF2","val":0},
+        {"op":"cpu_write","addr":"0x9000","val":17},
+        {"op":"cpu_read16","addr":"0x8000","expect":544},
+        {"op":"expect_mirror","val":"1"}
+      ]
+    },
+    {
+      "name": "m496_onebus",
+      "mapper": 496,
+      "description": "OneBus register and mirroring decode with a standard console header.",
+      "rom": {"mapper":496,"prg_16k":32,"chr_8k":0},
+      "steps": [
+        {"op":"cpu_write","addr":"0x4107","val":3},
+        {"op":"cpu_read16","addr":"0x8000","expect":24},
+        {"op":"cpu_write","addr":"0x4106","val":1},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"cpu_write","addr":"0x4106","val":0},
+        {"op":"expect_mirror","val":"V"}
+      ]
+    },
+    {
+      "name": "m497_logo",
+      "mapper": 497,
+      "description": "Pattern table selection and fixed low bank.",
+      "rom": {"mapper":497,"prg_16k":2,"chr_8k":0,"chr_ram_kb":32},
+      "steps": [
+        {"op":"chr_write","addr":"0x1000","val":17},
+        {"op":"cpu_write","addr":"0x8000","val":2},
+        {"op":"chr_write","addr":"0x1000","val":34},
+        {"op":"chr_write","addr":"0x0","val":123},
+        {"op":"cpu_write","addr":"0xFFFF","val":0},
+        {"op":"chr_read","addr":"0x1000","expect":17},
+        {"op":"chr_read","addr":"0x0","expect":123},
+        {"op":"cpu_write","addr":"0xFFFF","val":2},
+        {"op":"chr_read","addr":"0x1000","expect":34}
+      ]
+    },
+    {
+      "name": "m532_china_er_san2",
+      "mapper": 532,
+      "description": "N163 PRG, CHR and protected WRAM.",
+      "rom": {"mapper":532,"prg_16k":32,"chr_8k":32,"prg_ram_kb":8},
+      "steps": [
+        {"op":"cpu_read16","addr":"0x8000","expect":480},
+        {"op":"cpu_read16","addr":"0xE000","expect":504},
+        {"op":"cpu_write","addr":"0xE000","val":9},
+        {"op":"cpu_read16","addr":"0x8000","expect":72},
+        {"op":"cpu_write","addr":"0x8800","val":49},
+        {"op":"chr_read16","addr":"0x400","expect":49},
+        {"op":"cpu_write","addr":"0xF800","val":64},
+        {"op":"cpu_write","addr":"0x6000","val":7},
+        {"op":"cpu_write","addr":"0xF800","val":65},
+        {"op":"cpu_write","addr":"0x6000","val":11},
+        {"op":"cpu_read","addr":"0x6000","expect":7}
+      ]
+    },
+    {
+      "name": "m593_pmmc3",
+      "mapper": 593,
+      "description": "Direct 4 KiB CHR, 8 KiB PRG and mirroring registers.",
+      "rom": {"mapper":593,"prg_16k":32,"chr_8k":32},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8ABC","val":17},
+        {"op":"cpu_write","addr":"0x9000","val":9},
+        {"op":"chr_read16","addr":"0x0","expect":68},
+        {"op":"chr_read16","addr":"0x1400","expect":37},
+        {"op":"cpu_write","addr":"0xA123","val":18},
+        {"op":"cpu_write","addr":"0xB456","val":7},
+        {"op":"cpu_read16","addr":"0x8000","expect":144},
+        {"op":"cpu_read16","addr":"0xA000","expect":56},
+        {"op":"cpu_read16","addr":"0xC000","expect":496},
+        {"op":"cpu_read16","addr":"0xE000","expect":504},
+        {"op":"cpu_write","addr":"0xFFFF","val":0},
+        {"op":"expect_mirror","val":"V"}
+      ]
+    },
+    {
+      "name": "m604_dance",
+      "mapper": 604,
+      "description": "Register aliases, controller output CHR lines and parallel mat inputs.",
+      "rom": {"mapper":604,"prg_16k":8,"chr_8k":32},
+      "steps": [
+        {"op":"cpu_write","addr":"0x54FF","val":5},
+        {"op":"cpu_write","addr":"0x5800","val":2},
+        {"op":"cpu_read16","addr":"0x8000","expect":80},
+        {"op":"cpu_read16","addr":"0xC000","expect":112},
+        {"op":"cpu_write","addr":"0x5100","val":3},
+        {"op":"cpu_write","addr":"0x4016","val":5},
+        {"op":"chr_read16","addr":"0x0","expect":184},
+        {"op":"set_pad","val":65},
+        {"op":"cpu_read","addr":"0x4017","expect":18},
+        {"op":"cpu_read","addr":"0x4017","expect":18},
+        {"op":"cpu_read","addr":"0x4016","expect":254}
+      ]
+    }
+  ]
+}

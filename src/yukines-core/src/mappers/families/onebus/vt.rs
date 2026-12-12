@@ -26,6 +26,7 @@ impl MapperOneBus {
             regs.reg4100[0x62] = 0;
         }
         match self.kind {
+            OneBusKind::M496 => regs.reg4100[0x42] = 0,
             OneBusKind::M270 => regs.reg4100[0x2C] = 0,
             OneBusKind::M296 => {
                 regs.reg4100[0x1D] = 0;
@@ -55,6 +56,10 @@ impl MapperOneBus {
             | OneBusKind::M419
             | OneBusKind::M426
             | OneBusKind::M427 => (0x0FFF, 0, 0x7FFF, 0),
+            OneBusKind::M496 => {
+                let outer = u32::from(cpu[0x42]);
+                (0x07ff, outer << 11, 0x3fff, outer << 14)
+            }
             OneBusKind::M270 => {
                 let pins = cpu[0x2C];
                 let outer = match self.submapper {
