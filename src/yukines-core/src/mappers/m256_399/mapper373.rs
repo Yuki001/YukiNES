@@ -10,6 +10,7 @@ pub struct Mapper373 {
     mmc3: Nes2Mmc3Core,
     exp: [u8; 6],
     wram: Vec<u8>,
+    nvram_len: usize,
 }
 
 impl Mapper373 {
@@ -17,6 +18,13 @@ impl Mapper373 {
         let mut board = Mapper373 {
             mmc3: Nes2Mmc3Core::new(MMC3_TYPE_SHARP, cart.mirroring),
             exp: [0; 6],
+            nvram_len: if cart.nes2 {
+                cart.prg_ram_save_size
+            } else if cart.battery {
+                8192
+            } else {
+                0
+            },
             wram: vec![0; 8192],
         };
         board.power_on(cart);
@@ -44,7 +52,8 @@ impl Mapper373 {
             let chr_or = i32::from(exp[0]) | (i32::from(exp[2]) << 4 & 0xF00);
             self.mmc3.sync_chr(chr_and, chr_or & !chr_and);
         }
-        self.mmc3.set_mirror(cart, mirror_from_a000(self.mmc3.a000b));
+        self.mmc3
+            .set_mirror(cart, mirror_from_a000(self.mmc3.a000b));
     }
 
     fn read_exp(&self, addr: u16, ctx: &CpuBusCtx) -> u8 {
@@ -65,8 +74,15 @@ impl Mapper373 {
     }
 
     fn write_rom(&mut self, cart: &mut CartData, addr: u16, value: u8) {
+        let mask = self.mmc3.chr_update_mask(addr, value);
+        let previous = self.mmc3.chr1k;
         if self.mmc3.write_reg(addr, value) {
             self.sync(cart);
+            for (slot, page) in previous.into_iter().enumerate() {
+                if mask & (1 << slot) == 0 {
+                    self.mmc3.chr1k[slot] = page;
+                }
+            }
         }
     }
 }
@@ -164,6 +180,21 @@ impl Mapper for Mapper373 {
         }
     }
 
+    fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
+        let len = self.nvram_len.min(self.wram.len());
+        if len == 0 {
+            return Vec::new();
+        }
+        vec![self.wram[..len].to_vec()]
+    }
+
+    fn set_battery_blocks(&mut self, blocks: &[Vec<u8>]) {
+        if let Some(data) = blocks.first() {
+            let len = self.nvram_len.min(self.wram.len()).min(data.len());
+            self.wram[..len].copy_from_slice(&data[..len]);
+        }
+    }
+
     fn save_state(&self, w: &mut StateWriter) {
         self.mmc3.save(w);
         w.write_bytes(&self.exp);
@@ -179,7 +210,6 @@ impl Mapper for Mapper373 {
         self.mmc3.load(cart, r)?;
         r.read_into(&mut self.exp)?;
         self.wram = r.read_sized_bytes()?.to_vec();
-        self.sync(cart);
         Ok(())
     }
 }

@@ -2,9 +2,8 @@
 //!
 //! Compared to mapper 178 the mirroring is hard-wired to the header and the
 //! internal CHR-RAM is unused (CHR-ROM banks come from `$4800-$4FFF`). The
-//! `$5800` ADPCM register feeds the board's PCM player: the nibble decoding
-//! only maintains the accumulator/step state, and `$5800` reads back the busy
-//! bit while a sample latch is counting down.
+//! Each active `$5800` write sends a decoded ADPCM sample to the APU DAC.
+//! Reads expose the busy bit until the sample timer expires.
 
 use crate::error::EmuResult;
 use crate::mappers::common::page_table::{code_from_mirroring, pow2_ceil, ChrSrc, PageTable};
@@ -30,6 +29,7 @@ pub struct Mapper551 {
     pcm_enable: bool,
     pcm_latch: i16,
     pcm_clock: i16,
+    pcm_sample: Option<u8>,
     pcm_acc: i32,
     pcm_step: i32,
 }
@@ -43,6 +43,7 @@ impl Mapper551 {
             pcm_enable: false,
             pcm_latch: 0x3F6,
             pcm_clock: 0x3F6,
+            pcm_sample: None,
             pcm_acc: 0,
             pcm_step: 0,
         };
@@ -137,12 +138,14 @@ impl Mapper for Mapper551 {
 
     fn power_on(&mut self, cart: &mut CartData) {
         self.pages = Self::new_pages(cart);
+        self.pcm_sample = None;
         self.reg = [0; 4];
         self.header_mirror = cart.mirroring;
         self.sync(cart);
     }
 
     fn reset(&mut self, cart: &mut CartData) {
+        self.pcm_sample = None;
         self.reg = [0; 4];
         self.sync(cart);
     }
@@ -205,6 +208,14 @@ impl Mapper for Mapper551 {
         self.write_chr(cart, addr, value);
     }
 
+    fn has_bus_engine(&self) -> bool {
+        true
+    }
+
+    fn take_pcm_sample(&mut self) -> Option<u8> {
+        self.pcm_sample.take()
+    }
+
     fn save_state(&self, w: &mut StateWriter) {
         self.pages.save(w, false);
         w.write_bytes(&self.reg);
@@ -213,6 +224,10 @@ impl Mapper for Mapper551 {
         w.write_i16(self.pcm_clock);
         w.write_i32(self.pcm_acc);
         w.write_i32(self.pcm_step);
+        if let Some(sample) = self.pcm_sample {
+            w.write_bytes(b"PCM5");
+            w.write_u8(sample);
+        }
     }
 
     fn load_state(
@@ -228,6 +243,11 @@ impl Mapper for Mapper551 {
         self.pcm_clock = r.read_i16()?;
         self.pcm_acc = r.read_i32()?;
         self.pcm_step = r.read_i32()?;
+        self.pcm_sample = if r.consume_prefix(b"PCM5") {
+            Some(r.read_u8()?)
+        } else {
+            None
+        };
         Ok(())
     }
 }
@@ -251,6 +271,7 @@ impl Mapper551 {
             if value & 0xF0 != 0 {
                 self.pcm_enable = true;
                 self.decode_pcm(value & 0x0F);
+                self.pcm_sample = Some((self.pcm_acc >> 8) as u8);
             } else {
                 self.pcm_enable = false;
             }

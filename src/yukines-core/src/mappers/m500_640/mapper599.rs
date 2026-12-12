@@ -23,7 +23,7 @@ pub struct Mapper599 {
     pad: u8,
     /// 8 KiB PRG pages for `$8000-$FFFF`.
     prg: PrgMap,
-    /// 8 KiB CHR bank of the main chip, or of the extra chip.
+    /// 8 KiB CHR bank, or -1 until a populated chip has been selected.
     chr8: i32,
     /// True while the extra CHR-RAM chip is mapped.
     chr_extra: bool,
@@ -44,8 +44,8 @@ impl Mapper599 {
             data: 0,
             pad: cart.dip_switch,
             prg: PrgMap::EMPTY,
-            chr8: 0,
-            chr_extra: false,
+            chr8: if cart.chr_is_ram { 0 } else { -1 },
+            chr_extra: !cart.chr_is_ram,
             extra_chr,
         };
         board.sync(cart);
@@ -56,7 +56,7 @@ impl Mapper599 {
     fn sync(&mut self, cart: &mut CartData) {
         let addr = self.addr;
         let data = self.data;
-        self.chr_extra = false;
+
         // Two PRG chips: the first is 256 or 512 KiB, the second 128 KiB.
         let (prg_and, prg_or) = if cart.prg_bank_count(16384) >= 32 {
             if addr & 0x0400 != 0 {
@@ -82,6 +82,7 @@ impl Mapper599 {
             self.prg.set16(cart, 0xC000, prg_or);
         }
         if addr & 0x0400 != 0 {
+            self.chr_extra = false;
             self.chr8 = i32::from(addr >> 6 & !0x03) | i32::from(data & 0x03);
         } else if !self.extra_chr.is_empty() {
             self.chr8 = 0;
@@ -115,6 +116,8 @@ impl Mapper for Mapper599 {
         self.addr = 0;
         self.data = 0;
         self.pad = 0;
+        self.chr_extra = !cart.chr_is_ram;
+        self.chr8 = if cart.chr_is_ram { 0 } else { -1 };
         self.sync(cart);
     }
 
@@ -203,6 +206,7 @@ impl Mapper for Mapper599 {
         self.prg.load(r)?;
         self.chr8 = r.read_i32()?;
         self.extra_chr = r.read_sized_bytes()?.to_vec();
+        self.chr_extra = self.chr8 < 0;
         // Re-derive every window from the latches.
         self.sync(cart);
         Ok(())

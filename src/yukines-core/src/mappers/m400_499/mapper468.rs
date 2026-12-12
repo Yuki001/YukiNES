@@ -304,8 +304,9 @@ impl Mapper468 {
                 self.sync_persona = key;
             }
             _ => {
-                // No mapper sync is installed: the previous mapping survives.
+                // Unassigned modes disconnect the ASIC without rebanking the windows.
                 self.active = Asic::Custom;
+                return;
             }
         }
         self.sync(cart);

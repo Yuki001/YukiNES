@@ -39,7 +39,7 @@ impl Mapper535 {
 
     fn new_pages(cart: &CartData) -> PageTable {
         let mut pages = PageTable::new(cart);
-        pages.wram_size = pow2_ceil(cart.wram.len().max(8192));
+        pages.wram_size = 8192;
         pages.chr_size = pow2_ceil(cart.chr.len().max(8192));
         pages
     }

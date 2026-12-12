@@ -51,10 +51,14 @@ impl Mapper544 {
             };
             self.core.prg8[usize::from(slot)] = bank & 0x1F;
         }
-        self.core.sync_chr(0x1FF, 0);
+
         for slot in 0..8u8 {
             let bank = self.core.vrc_chr_bank(slot);
             let matched = (bank & i32::from(self.cmp_mask)) == i32::from(self.cmp_value);
+            // An unpopulated RAM chip leaves the previous page on the bus.
+            if matched && self.chr_ram.len() < 1024 {
+                continue;
+            }
             self.core.chr_slot[usize::from(slot)] = if matched {
                 ChrSlot::Ram(bank)
             } else {

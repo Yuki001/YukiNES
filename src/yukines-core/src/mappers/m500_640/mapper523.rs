@@ -37,6 +37,7 @@ pub struct Mapper523 {
     fk_dipsw_enable: bool,
     /// Board WRAM (`Mapper523_Init`'s 8 KiB).
     wram: Vec<u8>,
+    nvram_len: usize,
 }
 
 impl Mapper523 {
@@ -53,6 +54,13 @@ impl Mapper523 {
             fk_wram: 0,
             fk_after_power: false,
             fk_dipsw_enable: false,
+            nvram_len: if cart.nes2 {
+                cart.prg_ram_save_size
+            } else if cart.battery {
+                8192
+            } else {
+                0
+            },
             wram: vec![0u8; 8192],
         };
         Mapper::power_on(&mut board, cart);
@@ -132,8 +140,16 @@ impl Mapper523 {
                 self.cwrap(slot << 10, bank + i32::from(slot));
             }
         } else {
-            let cbase: u16 = if (self.fk_ctrl & 0x80) != 0 { 0x1000 } else { 0 };
-            let mask = if (self.fk_regs[0] & 0x10) != 0 { 0x7F } else { 0xFF };
+            let cbase: u16 = if (self.fk_ctrl & 0x80) != 0 {
+                0x1000
+            } else {
+                0
+            };
+            let mask = if (self.fk_regs[0] & 0x10) != 0 {
+                0x7F
+            } else {
+                0xFF
+            };
             let outer = (outer << 3) & !mask;
             let regs = self.fk_mmc3;
             if self.extended() {
@@ -168,7 +184,11 @@ impl Mapper523 {
         let regs = self.fk_mmc3;
         match self.prg_mode() {
             0..=2 => {
-                let cbase: u16 = if (self.fk_ctrl & 0x40) != 0 { 0x4000 } else { 0 };
+                let cbase: u16 = if (self.fk_ctrl & 0x40) != 0 {
+                    0x4000
+                } else {
+                    0
+                };
                 let base8 = (base << 1) & !mask;
                 if self.extended() {
                     self.core
@@ -194,10 +214,8 @@ impl Mapper523 {
             }
             4 => self.core.set_prg32(base >> 1),
             5 => {
-                self.core.set_prg16(
-                    0x8000,
-                    (i32::from(self.fk_latch) & 0x07) | (base & !0x07),
-                );
+                self.core
+                    .set_prg16(0x8000, (i32::from(self.fk_latch) & 0x07) | (base & !0x07));
                 self.core.set_prg16(0xC000, 0x07 | base);
             }
             _ => {}
@@ -436,6 +454,21 @@ impl Mapper for Mapper523 {
     fn ppu_clock(&mut self, _cart: &mut CartData, _addr_bus: u16, ctx: &PpuBusCtx) {
         if ctx.rendered_hblank() {
             self.core.clock_irq_counter();
+        }
+    }
+
+    fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
+        let len = self.nvram_len.min(self.wram.len());
+        if len == 0 {
+            return Vec::new();
+        }
+        vec![self.wram[..len].to_vec()]
+    }
+
+    fn set_battery_blocks(&mut self, blocks: &[Vec<u8>]) {
+        if let Some(data) = blocks.first() {
+            let len = self.nvram_len.min(self.wram.len()).min(data.len());
+            self.wram[..len].copy_from_slice(&data[..len]);
         }
     }
 

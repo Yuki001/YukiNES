@@ -68,7 +68,7 @@ impl Mapper for Mapper588 {
     }
 
     fn cpu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
-        if addr >= 0x8000 {
+        if addr >= 0xE000 {
             self.reg[usize::from((addr >> 12) & 1)] = value;
             self.sync(cart);
         }

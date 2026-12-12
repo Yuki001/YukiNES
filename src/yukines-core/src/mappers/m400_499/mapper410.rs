@@ -135,11 +135,15 @@ impl Mapper410 {
 
     /// `$8000-$FFFF` write (`MMC3_writeReg` of `boards/mmc3.c`).
     fn write_rom(&mut self, cart: &mut CartData, addr: u16, value: u8) {
-        if addr < 0xC000 {
-            self.mmc3.write_cmd(addr, value);
+        let mask = self.mmc3.chr_update_mask(addr, value);
+        let previous = self.mmc3.chr1k;
+        if self.mmc3.write_reg(addr, value) {
             self.sync(cart);
-        } else {
-            self.mmc3.write_irq(addr, value);
+            for (slot, page) in previous.into_iter().enumerate() {
+                if mask & (1 << slot) == 0 {
+                    self.mmc3.chr1k[slot] = page;
+                }
+            }
         }
     }
 }

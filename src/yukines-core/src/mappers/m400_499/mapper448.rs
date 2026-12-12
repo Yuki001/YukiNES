@@ -58,8 +58,12 @@ impl Mapper448 {
         }
     }
 
+    fn low_enabled(&self, cart: &CartData) -> bool {
+        self.core.misc & 1 != 0 || cart.prg_ram_size + cart.prg_ram_save_size >= 8192
+    }
+
     fn write_low(&mut self, cart: &mut CartData, addr: u16, _value: u8) {
-        if self.core.misc & 1 != 0 {
+        if self.low_enabled(cart) {
             self.reg = (addr & 0xFF) as u8;
             self.sync(cart);
         }
@@ -102,7 +106,7 @@ impl Mapper for Mapper448 {
     fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if addr >= 0x8000 {
             self.core.read_prg(cart, addr)
-        } else if self.core.misc & 1 != 0 {
+        } else if self.low_enabled(cart) {
             0
         } else {
             (addr >> 8) as u8
@@ -119,12 +123,8 @@ impl Mapper for Mapper448 {
         }
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        if self.core.misc & 1 != 0 {
-            0
-        } else {
-            (addr >> 8) as u8
-        }
+    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_cpu(cart, addr, ctx)
     }
 
     fn cpu_write_wram(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {

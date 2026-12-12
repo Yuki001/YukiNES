@@ -1,12 +1,4 @@
-//! Mapper 557 — the N118 index/register ASIC with an 8 KiB WRAM window
-//! .
-//!
-//! The register file is the same as mapper 418's: an index register at
-//! `$8000-$9FFF` (even addresses) points into eight registers (odd addresses),
-//! 0-5 are CHR banks and 6-7 the two switchable PRG banks. This board instead
-//! takes its mirroring from CHR bank bit 5 (set = horizontal), and maps WRAM at
-//! `$6000-$7FFF` through the header-declared size: a 2 KiB image mirrors four
-//! times, a larger one is wrapped by the window mask.
+//! Fixed 8 KiB CHR window. N118 register 5 bit 5 controls mirroring.
 
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
@@ -19,7 +11,6 @@ pub struct Mapper557 {
     index: u8,
     reg: [u8; 8],
     prg8: [u32; 4],
-    chr8: u32,
     mirroring: Mirroring,
 }
 
@@ -30,7 +21,6 @@ impl Mapper557 {
             index: 0,
             reg: [0; 8],
             prg8: [0; 4],
-            chr8: 0,
             mirroring: cart.mirroring,
         };
         board.sync(cart);
@@ -59,9 +49,6 @@ impl Mapper557 {
             self.prg8[usize::from(slot)] =
                 (self.get_prg_bank(slot) & 0x0F).rem_euclid(banks) as u32;
         }
-        self.chr8 = self
-            .get_chr_bank(7)
-            .rem_euclid(i32::max(1, cart.chr_bank_count(8192) as i32)) as u32;
         let selector = self.get_chr_bank(7);
         self.mirroring = if selector & 0x20 != 0 {
             Mirroring::Horizontal
@@ -141,25 +128,17 @@ impl Mapper for Mapper557 {
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
-        if cart.chr.is_empty() {
-            return 0;
-        }
-        let addr = addr & 0x1FFF;
-        let page = self.chr8 as usize * 8 + usize::from(addr >> 10);
         cart.chr
-            .get(page * 1024 + usize::from(addr & 0x3FF))
+            .get(usize::from(addr & 0x1FFF))
             .copied()
             .unwrap_or(0)
     }
 
     fn ppu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &PpuBusCtx) {
-        if !cart.chr_is_ram || cart.chr.is_empty() {
-            return;
-        }
-        let addr = addr & 0x1FFF;
-        let index = self.chr8 as usize * 8192 + usize::from(addr);
-        if index < cart.chr.len() {
-            cart.chr[index] = value;
+        if cart.chr_is_ram {
+            if let Some(cell) = cart.chr.get_mut(usize::from(addr & 0x1FFF)) {
+                *cell = value;
+            }
         }
     }
 

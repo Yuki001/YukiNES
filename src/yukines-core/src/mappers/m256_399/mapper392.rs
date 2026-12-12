@@ -1,9 +1,7 @@
 //! Mapper 392 — 00202650 (`mmc3.c`), split out of `nes2_w5a.rs`.
 
 use crate::error::EmuResult;
-use crate::mappers::common::nes2_mmc3::{
-    mirror_from_a000, ChrSrc, Nes2Mmc3Core, MMC3_TYPE_SHARP,
-};
+use crate::mappers::common::nes2_mmc3::{mirror_from_a000, ChrSrc, Nes2Mmc3Core, MMC3_TYPE_SHARP};
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::rom::CartData;
 use crate::savestate::{StateReader, StateWriter};
@@ -12,6 +10,7 @@ pub struct Mapper392 {
     mmc3: Nes2Mmc3Core,
     outer: u8,
     wram: Vec<u8>,
+    nvram_len: usize,
     chr_ram: Vec<u8>,
 }
 
@@ -20,6 +19,13 @@ impl Mapper392 {
         let mut board = Mapper392 {
             mmc3: Nes2Mmc3Core::new(MMC3_TYPE_SHARP, cart.mirroring),
             outer: 0,
+            nvram_len: if cart.nes2 {
+                cart.prg_ram_save_size
+            } else if cart.battery {
+                8192
+            } else {
+                0
+            },
             wram: vec![0; 8192],
             chr_ram: vec![0; 8192],
         };
@@ -37,7 +43,8 @@ impl Mapper392 {
                 *chr = ChrSrc::Ram(slot as i32);
             }
         }
-        self.mmc3.set_mirror(cart, mirror_from_a000(self.mmc3.a000b));
+        self.mmc3
+            .set_mirror(cart, mirror_from_a000(self.mmc3.a000b));
     }
 
     fn read_low(&self, addr: u16, ctx: &CpuBusCtx) -> u8 {
@@ -121,13 +128,27 @@ impl Mapper for Mapper392 {
     }
 
     fn ppu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &PpuBusCtx) {
-        self.mmc3
-            .write_chr(cart, &mut self.chr_ram, addr, value);
+        self.mmc3.write_chr(cart, &mut self.chr_ram, addr, value);
     }
 
     fn ppu_clock(&mut self, _cart: &mut CartData, _addr_bus: u16, ctx: &PpuBusCtx) {
         if ctx.rendered_hblank() {
             self.mmc3.clock_irq_counter();
+        }
+    }
+
+    fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
+        let len = self.nvram_len.min(self.wram.len());
+        if len == 0 {
+            return Vec::new();
+        }
+        vec![self.wram[..len].to_vec()]
+    }
+
+    fn set_battery_blocks(&mut self, blocks: &[Vec<u8>]) {
+        if let Some(data) = blocks.first() {
+            let len = self.nvram_len.min(self.wram.len()).min(data.len());
+            self.wram[..len].copy_from_slice(&data[..len]);
         }
     }
 

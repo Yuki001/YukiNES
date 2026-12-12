@@ -13,6 +13,7 @@ pub struct Mapper543 {
     bits543: u8,
     shift543: u8,
     wram: Vec<u8>,
+    nvram_len: usize,
 }
 
 impl Mapper543 {
@@ -23,6 +24,13 @@ impl Mapper543 {
             outer: 0,
             bits543: 0,
             shift543: 0,
+            nvram_len: if cart.nes2 {
+                cart.prg_ram_save_size
+            } else if cart.battery {
+                65536
+            } else {
+                0
+            },
             wram: vec![0; 65536],
         };
         board.sync(cart);
@@ -101,7 +109,8 @@ impl Mapper for Mapper543 {
         self.outer = 0;
         self.bits543 = 0;
         self.shift543 = 0;
-        self.wram.fill(0);
+        let saved = self.nvram_len.min(self.wram.len());
+        self.wram[saved..].fill(0);
         self.sync(cart);
     }
 
@@ -162,6 +171,21 @@ impl Mapper for Mapper543 {
 
     fn ppu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &PpuBusCtx) {
         self.core.write_chr(cart, addr, value);
+    }
+
+    fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
+        let len = self.nvram_len.min(self.wram.len());
+        if len == 0 {
+            return Vec::new();
+        }
+        vec![self.wram[..len].to_vec()]
+    }
+
+    fn set_battery_blocks(&mut self, blocks: &[Vec<u8>]) {
+        if let Some(data) = blocks.first() {
+            let len = self.nvram_len.min(self.wram.len()).min(data.len());
+            self.wram[..len].copy_from_slice(&data[..len]);
+        }
     }
 
     fn save_state(&self, w: &mut StateWriter) {

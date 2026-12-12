@@ -42,7 +42,7 @@ impl Mapper323 {
                 self.core.set_prg16(cart, false, prg_base);
             }
             _ => {
-                let base2 = bank & !1;
+                let base2 = bank & 0x06;
                 self.core.set_prg16(cart, false, base2 | prg_base);
                 self.core.set_prg16(cart, true, (base2 + 1) | prg_base);
             }

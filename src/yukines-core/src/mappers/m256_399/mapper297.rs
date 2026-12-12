@@ -34,7 +34,7 @@ impl Mapper297 {
 
     fn sync_prg(&mut self, cart: &CartData) {
         let base = i32::from((self.mode & 1) << 3);
-        let offs = i32::from(self.core.reg[1] & 0x10);
+
         let bank = i32::from(self.core.reg[3]);
         match self.core.reg[0] & 0x0C {
             0x0C => {
@@ -43,12 +43,12 @@ impl Mapper297 {
             }
             0x08 => {
                 self.core.set_prg16(cart, true, (bank & 0x07) + base);
-                self.core.set_prg16(cart, false, offs);
+                self.core.set_prg16(cart, false, base);
             }
             _ => {
-                let base2 = bank & !1;
-                self.core.set_prg16(cart, false, base2 + offs);
-                self.core.set_prg16(cart, true, base2 + offs + 1);
+                let base2 = (bank & 6) | base;
+                self.core.set_prg16(cart, false, base2);
+                self.core.set_prg16(cart, true, base2 + 1);
             }
         }
     }

@@ -195,3 +195,86 @@ fn smd172b_pnrom_latches_keep_switching_after_restore() {
         assert_eq!(fresh.ppu_read(0x1000, &Default::default()), hi);
     }
 }
+
+#[test]
+fn board_window_regressions_round_trip() {
+    use yukines_tests::nes2_spec;
+    let batch = nes2_spec::load_batch("mapper_regressions.json").unwrap();
+    assert_eq!(batch.cases.len(), 16);
+    for case in &batch.cases {
+        nes2_spec::run_case(case).unwrap_or_else(|e| panic!("{}: {e}", case.name));
+    }
+}
+
+#[test]
+fn board_wram_survives_battery_reload() {
+    fn make(id: u16) -> Cartridge {
+        let size = if id == 543 { 65536 } else { 8192 };
+        let mut data = CartData {
+            mapper_number: id,
+            nes2: true,
+            battery: true,
+            prg_ram_save_size: size,
+            wram: vec![0; size],
+            prg: vec![0xff; 524288],
+            chr: vec![0; 32768],
+            ..Default::default()
+        };
+        let mapper = registry::create_mapper(&mut data).unwrap();
+        let mut cart = Cartridge::new(data, mapper);
+        cart.power_on();
+        cart.cpu_write(0xa001, 0x80, &Default::default());
+        if id == 373 {
+            for value in [0, 0, 0, 64] {
+                cart.cpu_write_wram(0x6000, value, &Default::default());
+            }
+        } else if id == 392 {
+            cart.cpu_write_wram(0x6000, 16, &Default::default());
+        }
+        cart
+    }
+    for id in [373, 392, 523, 543] {
+        let mut cart = make(id);
+        cart.cpu_write_wram(0x6134, 0x5a, &Default::default());
+        let mut fresh = make(id);
+        fresh.load_battery_bytes(&cart.battery_bytes()).unwrap();
+        assert_eq!(
+            fresh.cpu_read_wram(0x6134, &Default::default()),
+            0x5a,
+            "mapper {id}"
+        );
+        let mut w = StateWriter::new();
+        fresh.save_state(&mut w);
+        let mut other = make(id);
+        other
+            .load_state(&mut StateReader::new(&w.into_bytes()), 14)
+            .unwrap();
+        assert_eq!(
+            other.cpu_read_wram(0x6134, &Default::default()),
+            0x5a,
+            "mapper {id}"
+        );
+    }
+}
+
+#[test]
+fn dsound_adpcm_delivers_each_dac_write_once() {
+    let mut bus = yukines_core::Bus::new(board(551), None, Machine::Ntsc);
+    bus.cpu_write(0x5800, 0x1f, 3);
+    assert_eq!(bus.apu.dmc_counter, 127);
+    assert_eq!(bus.cart.mapper.take_pcm_sample(), None);
+    bus.cpu_write(0x5800, 0x17, 6);
+    assert_eq!(bus.apu.dmc_counter, 0);
+
+    let mut cart = board(551);
+    cart.cpu_write_exp(0x5800, 0x1f, &Default::default());
+    let mut fresh = restore(&cart);
+    for c in [&mut cart, &mut fresh] {
+        assert_eq!(c.mapper.take_pcm_sample(), Some(0xff));
+        assert_eq!(c.mapper.take_pcm_sample(), None);
+        c.cpu_write_exp(0x5800, 0x17, &Default::default());
+        assert_eq!(c.mapper.take_pcm_sample(), Some(0));
+        c.cpu_write_exp(0x5800, 0, &Default::default());
+        assert_eq!(c.mapper.take_pcm_sample(), None);
+    }
+}

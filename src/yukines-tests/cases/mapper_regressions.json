@@ -1,0 +1,287 @@
+{
+  "batch": "MapperRegressions",
+  "cases": [
+    {
+      "name": "m297_mmc1_outer_prg_in_32k_mode",
+      "mapper": 297,
+      "description": "mmc1 outer prg in 32k mode",
+      "rom": {"mapper": 297, "prg_16k": 64, "chr_8k": 32},
+      "steps": [
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x4120", "val": 1},
+        {"op": "cpu_write", "addr": "0x8000", "val": 128},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xe000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xe000", "val": 1},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xe000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xe000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xe000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 160},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 1},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 128}
+      ]
+    },
+    {
+      "name": "m323_mmc1_outer_prg_in_32k_mode",
+      "mapper": 323,
+      "description": "mmc1 outer prg in 32k mode",
+      "rom": {"mapper": 323, "prg_16k": 64, "chr_8k": 32},
+      "steps": [
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 128},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xe000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xe000", "val": 1},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xe000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xe000", "val": 1},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xe000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 32}
+      ]
+    },
+    {
+      "name": "m374_mmc1_outer_prg_in_32k_mode",
+      "mapper": 374,
+      "description": "mmc1 outer prg in 32k mode",
+      "rom": {"mapper": 374, "prg_16k": 64, "chr_8k": 32},
+      "steps": [
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 128},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xe000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xe000", "val": 1},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xe000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xe000", "val": 1},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xe000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 32}
+      ]
+    },
+    {
+      "name": "m368_ignore_high_writes",
+      "mapper": 368,
+      "description": "ignore high writes",
+      "rom": {"mapper": 368, "prg_16k": 32, "chr_8k": 32},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x4022", "val": 2},
+        {"op": "cpu_read16", "addr": "0xc000", "expect": 40},
+        {"op": "cpu_write", "addr": "0x8000", "val": 6},
+        {"op": "cpu_read16", "addr": "0xc000", "expect": 40}
+      ]
+    },
+    {
+      "name": "m373_preserve_untouched_chr_pages",
+      "mapper": 373,
+      "description": "preserve untouched chr pages",
+      "rom": {"mapper": 373, "prg_16k": 32, "chr_8k": 32},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x8000", "val": 6},
+        {"op": "chr_read16", "addr": "0x1000", "expect": 0},
+        {"op": "cpu_write", "addr": "0xa000", "val": 1},
+        {"op": "chr_read16", "addr": "0x1000", "expect": 0},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_write", "addr": "0x8001", "val": 8},
+        {"op": "chr_read16", "addr": "0x0", "expect": 8},
+        {"op": "chr_read16", "addr": "0x1000", "expect": 0},
+        {"op": "cpu_write", "addr": "0x8000", "val": 128},
+        {"op": "chr_read16", "addr": "0x0", "expect": 4}
+      ]
+    },
+    {
+      "name": "m410_preserve_untouched_chr_pages",
+      "mapper": 410,
+      "description": "preserve untouched chr pages",
+      "rom": {"mapper": 410, "prg_16k": 32, "chr_8k": 32},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x8000", "val": 6},
+        {"op": "chr_read16", "addr": "0x1000", "expect": 0},
+        {"op": "cpu_write", "addr": "0xa000", "val": 1},
+        {"op": "chr_read16", "addr": "0x1000", "expect": 0},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_write", "addr": "0x8001", "val": 8},
+        {"op": "chr_read16", "addr": "0x0", "expect": 8},
+        {"op": "chr_read16", "addr": "0x1000", "expect": 0},
+        {"op": "cpu_write", "addr": "0x8000", "val": 128},
+        {"op": "chr_read16", "addr": "0x0", "expect": 4}
+      ]
+    },
+    {
+      "name": "m418_fixed_chr_window",
+      "mapper": 418,
+      "description": "fixed chr window",
+      "rom": {"mapper": 418, "prg_16k": 32, "chr_8k": 32},
+      "steps": [
+        {"op": "chr_read16", "addr": "0x0", "expect": 0},
+        {"op": "cpu_write", "addr": "0x8000", "val": 5},
+        {"op": "cpu_write", "addr": "0x8001", "val": 35},
+        {"op": "chr_read16", "addr": "0x0", "expect": 0},
+        {"op": "chr_read16", "addr": "0x1c00", "expect": 7}
+      ]
+    },
+    {
+      "name": "m557_fixed_chr_window",
+      "mapper": 557,
+      "description": "fixed chr window",
+      "rom": {"mapper": 557, "prg_16k": 32, "chr_8k": 32},
+      "steps": [
+        {"op": "chr_read16", "addr": "0x0", "expect": 0},
+        {"op": "cpu_write", "addr": "0x8000", "val": 5},
+        {"op": "cpu_write", "addr": "0x8001", "val": 35},
+        {"op": "chr_read16", "addr": "0x0", "expect": 0},
+        {"op": "chr_read16", "addr": "0x1c00", "expect": 7}
+      ]
+    },
+    {
+      "name": "m448_large_wram_outer_bank",
+      "mapper": 448,
+      "description": "large wram outer bank",
+      "rom": {"mapper": 448, "prg_16k": 128, "chr_8k": 0, "prg_ram_kb": 32},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x8000", "val": 29},
+        {"op": "cpu_write", "addr": "0x6006", "val": 0},
+        {"op": "cpu_write", "addr": "0x9008", "val": 0},
+        {"op": "cpu_write", "addr": "0x6000", "val": 255},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 80}
+      ]
+    },
+    {
+      "name": "m468_sub2_unassigned_mode_holds_prg",
+      "mapper": 468,
+      "description": "sub2 unassigned mode holds prg",
+      "rom": {"mapper": 468, "prg_16k": 64, "chr_8k": 32, "submapper": 2},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x5701", "val": 0},
+        {"op": "cpu_write", "addr": "0x5700", "val": 32},
+        {"op": "cpu_read16", "addr": "0xe000", "expect": 248},
+        {"op": "cpu_write", "addr": "0x5700", "val": 210},
+        {"op": "cpu_read16", "addr": "0xe000", "expect": 248}
+      ]
+    },
+    {
+      "name": "m468_sub3_unassigned_mode_holds_prg",
+      "mapper": 468,
+      "description": "sub3 unassigned mode holds prg",
+      "rom": {"mapper": 468, "prg_16k": 64, "chr_8k": 32, "submapper": 3},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x5701", "val": 0},
+        {"op": "cpu_write", "addr": "0x5700", "val": 32},
+        {"op": "cpu_read16", "addr": "0xe000", "expect": 248},
+        {"op": "cpu_write", "addr": "0x5700", "val": 178},
+        {"op": "cpu_read16", "addr": "0xe000", "expect": 248}
+      ]
+    },
+    {
+      "name": "m468_sub4_unassigned_mode_holds_prg",
+      "mapper": 468,
+      "description": "sub4 unassigned mode holds prg",
+      "rom": {"mapper": 468, "prg_16k": 64, "chr_8k": 32, "submapper": 4},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x5701", "val": 0},
+        {"op": "cpu_write", "addr": "0x5700", "val": 0},
+        {"op": "cpu_read16", "addr": "0xe000", "expect": 1016},
+        {"op": "cpu_write", "addr": "0x5700", "val": 234},
+        {"op": "cpu_read16", "addr": "0xe000", "expect": 1016}
+      ]
+    },
+    {
+      "name": "m535_fixed_wram_wrap",
+      "mapper": 535,
+      "description": "fixed wram wrap",
+      "rom": {"mapper": 535, "prg_16k": 16, "chr_8k": 32, "prg_ram_kb": 32},
+      "steps": [
+        {"op": "cpu_write", "addr": "0xc000", "val": 117},
+        {"op": "cpu_read16", "addr": "0xc000", "expect": 117}
+      ]
+    },
+    {
+      "name": "m544_absent_chr_ram_keeps_window",
+      "mapper": 544,
+      "description": "absent chr ram keeps window",
+      "rom": {"mapper": 544, "prg_16k": 32, "chr_8k": 32},
+      "steps": [
+        {"op": "cpu_write", "addr": "0xb400", "val": 2},
+        {"op": "chr_read16", "addr": "0x0", "expect": 32},
+        {"op": "cpu_write", "addr": "0xb000", "val": 9},
+        {"op": "chr_read16", "addr": "0x0", "expect": 32}
+      ]
+    },
+    {
+      "name": "m588_ignore_writes_below_e000",
+      "mapper": 588,
+      "description": "ignore writes below e000",
+      "rom": {"mapper": 588, "prg_16k": 32, "chr_8k": 32},
+      "steps": [
+        {"op": "cpu_write", "addr": "0xe000", "val": 82},
+        {"op": "cpu_write", "addr": "0x8000", "val": 6},
+        {"op": "cpu_write", "addr": "0xdfff", "val": 0},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 160},
+        {"op": "chr_read16", "addr": "0x0", "expect": 16}
+      ]
+    },
+    {
+      "name": "m599_absent_chr_ram_keeps_window",
+      "mapper": 599,
+      "description": "absent chr ram keeps window",
+      "rom": {"mapper": 599, "prg_16k": 24, "chr_8k": 128},
+      "steps": [
+        {"op": "chr_read16", "addr": "0x400", "expect": 0},
+        {"op": "cpu_write", "addr": "0x8400", "val": 1},
+        {"op": "chr_read16", "addr": "0x400", "expect": 137},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "chr_read16", "addr": "0x400", "expect": 137}
+      ]
+    }
+  ]
+}

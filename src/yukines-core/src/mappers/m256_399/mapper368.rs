@@ -122,9 +122,6 @@ impl Mapper for Mapper368 {
     fn cpu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
         if addr < 0x6000 {
             self.write_exp(cart, addr, value);
-        } else if addr >= 0x8000 {
-            self.reg = value & 7;
-            self.sync(cart);
         }
     }
 

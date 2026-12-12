@@ -197,6 +197,28 @@ impl Nes2Mmc3Core {
         }
     }
 
+    /// CHR pages updated by a single MMC3 command, before changing the command latch.
+    /// Some boards change the outer mask after power-on without refreshing the pages.
+    pub(crate) fn chr_update_mask(&self, addr: u16, value: u8) -> u8 {
+        match addr & 0xE001 {
+            0x8000 if (self.cmd ^ value) & 0x80 != 0 => 0xFF,
+            0x8001 => {
+                let pages: u8 = match self.cmd & 7 {
+                    0 => 3,
+                    1 => 12,
+                    n @ 2..=5 => 1 << (n + 2),
+                    _ => 0,
+                };
+                if self.cmd & 0x80 != 0 {
+                    pages.rotate_left(4)
+                } else {
+                    pages
+                }
+            }
+            _ => 0,
+        }
+    }
+
     /// Single clock edge of the MMC3 scanline counter.
     pub(crate) fn clock_irq_counter(&mut self) {
         let old = self.irq_count;
@@ -221,7 +243,8 @@ impl Nes2Mmc3Core {
     ///
     /// AX5202P ignores `$A001` D7 (enable), but D6 (write-protect) still blocks writes.
     pub(crate) fn asic_wram_writable(&self) -> bool {
-        ((self.a001b & 0x80) != 0 || self.mmc3_type == MMC3_TYPE_AX5202P) && (self.a001b & 0x40) == 0
+        ((self.a001b & 0x80) != 0 || self.mmc3_type == MMC3_TYPE_AX5202P)
+            && (self.a001b & 0x40) == 0
     }
 
     // ---- window setters ----
@@ -314,13 +337,7 @@ impl Nes2Mmc3Core {
         }
     }
 
-    pub(crate) fn write_chr(
-        &self,
-        cart: &mut CartData,
-        chr_ram: &mut [u8],
-        addr: u16,
-        value: u8,
-    ) {
+    pub(crate) fn write_chr(&self, cart: &mut CartData, chr_ram: &mut [u8], addr: u16, value: u8) {
         let offset = usize::from(addr & 0x3FF);
         match self.chr1k[((addr >> 10) & 7) as usize] {
             ChrSrc::Chip(bank) => {
