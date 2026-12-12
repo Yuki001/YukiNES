@@ -1,12 +1,10 @@
 //! Battery-backed storage on the Famicom expansion connector.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::fs;
 
 use super::ExpansionDevice;
 use crate::error::{EmuError, EmuResult};
+use crate::rom::CartData;
 use crate::savestate::{StateReader, StateWriter};
 
 const TURBO_FILE_SIZE: usize = 0x2000;
@@ -19,11 +17,10 @@ struct Memory<const SIZE: usize> {
 }
 
 impl<const SIZE: usize> Memory<SIZE> {
-    fn open(rom: &str, extension: &str, load: bool) -> Self {
+    fn open(cart: &CartData, extension: &str, load: bool) -> Self {
         let mut bytes = Box::new([0; SIZE]);
-        if load && !rom.is_empty() {
-            let path = Path::new(rom).with_extension(extension);
-            if let Ok(data) = fs::read(path) {
+        if load && !cart.rom_path.is_empty() {
+            if let Ok(Some(data)) = cart.read_storage(extension) {
                 if data.len() == SIZE {
                     bytes.copy_from_slice(&data);
                 }
@@ -43,28 +40,18 @@ impl<const SIZE: usize> Memory<SIZE> {
         }
     }
 
-    fn flush(&self, rom: &str, extension: &str) -> EmuResult<()> {
-        if !self.dirty || rom.is_empty() {
+    fn flush(&self, cart: &CartData, extension: &str) -> EmuResult<()> {
+        if !self.dirty || cart.rom_path.is_empty() {
             return Ok(());
         }
-        let rom = Path::new(rom);
-        let path = rom.with_extension(extension);
-        if path == rom {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Storage sidecar would replace the ROM.",
-            )
-            .into());
-        }
+        let path = cart.storage_path(extension);
         if fs::read(&path)
             .as_deref()
             .is_ok_and(|bytes| bytes == self.bytes.as_slice())
         {
             return Ok(());
         }
-        write_sidecar(&path, self.bytes.as_slice()).map_err(|error| {
-            io::Error::new(error.kind(), format!("{}: {error}", path.display())).into()
-        })
+        cart.write_storage(&path, self.bytes.as_slice())
     }
 
     fn save(&self, w: &mut StateWriter) {
@@ -76,31 +63,6 @@ impl<const SIZE: usize> Memory<SIZE> {
         bytes.copy_from_slice(r.read_bytes(SIZE)?);
         Ok(Self { bytes, dirty: true })
     }
-}
-
-fn write_sidecar(path: &Path, data: &[u8]) -> io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(
-        ".{}.{}.tmp",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let temp = path.with_file_name(name);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)?;
-    let result = (|| {
-        file.write_all(data)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
-    }
-    result
 }
 
 #[derive(Clone, Debug, Default)]
@@ -259,19 +221,19 @@ pub(super) struct StoragePort {
 }
 
 impl StoragePort {
-    pub(super) fn connect(&mut self, id: u8, rom: &str, load: bool) {
+    pub(super) fn connect(&mut self, id: u8, cart: &CartData, load: bool) {
         self.connected = match (id, &self.connected) {
             (0x21, ConnectedStorage::TurboFile(_)) | (0x22, ConnectedStorage::BattleBox(_)) => {
                 return
             }
             (0x21, _) => {
                 self.turbo_file
-                    .get_or_insert_with(|| Memory::open(rom, "tf", load));
+                    .get_or_insert_with(|| Memory::open(cart, "tf", load));
                 ConnectedStorage::TurboFile(AsciiTurboFile::default())
             }
             (0x22, _) => {
                 self.battle_box
-                    .get_or_insert_with(|| Memory::open(rom, "battlebox.sav", load));
+                    .get_or_insert_with(|| Memory::open(cart, "battlebox.sav", load));
                 ConnectedStorage::BattleBox(BattleBox::default())
             }
             _ => ConnectedStorage::None,
@@ -324,15 +286,15 @@ impl StoragePort {
         }
     }
 
-    pub(super) fn flush(&self, rom: &str) -> EmuResult<()> {
+    pub(super) fn flush(&self, cart: &CartData) -> EmuResult<()> {
         let turbo_file = self
             .turbo_file
             .as_ref()
-            .map_or(Ok(()), |memory| memory.flush(rom, "tf"));
+            .map_or(Ok(()), |memory| memory.flush(cart, "tf"));
         let battle_box = self
             .battle_box
             .as_ref()
-            .map_or(Ok(()), |memory| memory.flush(rom, "battlebox.sav"));
+            .map_or(Ok(()), |memory| memory.flush(cart, "battlebox.sav"));
         turbo_file.and(battle_box)
     }
 

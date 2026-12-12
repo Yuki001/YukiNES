@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use yukines_bridge::tools::Palette;
 use yukines_bridge::{BootConfig, LiveConfig};
-use yukines_desktop::app_session::AppSession;
+use yukines_desktop::app_session::{battery_filename, AppSession};
 use yukines_desktop::ui::header_dialog::HeaderState;
 use yukines_desktop::wav_writer::{AudioFormat, WavWriter};
 
@@ -38,6 +38,91 @@ fn nes_image() -> Vec<u8> {
     image
 }
 
+fn open_game(session: &mut AppSession, path: &std::path::Path) {
+    session
+        .open(
+            path.to_owned(),
+            &BootConfig::default(),
+            LiveConfig::default(),
+            Palette::default(),
+            false,
+        )
+        .unwrap();
+}
+
+#[test]
+fn desktop_battery_imports_once_and_separates_same_named_games() {
+    let dir = TempDir::new();
+    let saves = dir.0.join("app/Save");
+    let first = dir.0.join("a/game.v1.nes");
+    let second = dir.0.join("b/game.v1.nes");
+    let mut image = nes_image();
+    fs::create_dir(dir.0.join("a")).unwrap();
+    fs::create_dir(dir.0.join("b")).unwrap();
+    fs::write(&first, &image).unwrap();
+    image[5000] = 1;
+    fs::write(&second, image).unwrap();
+    let legacy = first.with_extension("sav");
+    fs::write(&legacy, [0x42; 8192]).unwrap();
+    let mut session = AppSession::with_save_dir(saves.clone());
+    open_game(&mut session, &first);
+    assert_eq!(session.host.direct_save_ram().unwrap()[0], 0x42);
+    session.host.direct_save_ram_mut().unwrap()[0] = 0x88;
+    session.host.reset().unwrap();
+    assert!(saves.join("game.v1-fcb984ed490c38e2.sav").is_file());
+    open_game(&mut session, &second);
+    assert_eq!(session.host.direct_save_ram().unwrap()[0], 0);
+    session.host.direct_save_ram_mut().unwrap()[0] = 0x99;
+    session.unload().unwrap();
+
+    let mut reopened = AppSession::with_save_dir(saves.clone());
+    open_game(&mut reopened, &first);
+    assert_eq!(reopened.host.direct_save_ram().unwrap()[0], 0x88);
+    open_game(&mut reopened, &second);
+    assert_eq!(reopened.host.direct_save_ram().unwrap()[0], 0x99);
+    reopened.unload().unwrap();
+    assert_eq!(fs::read_dir(saves).unwrap().count(), 2);
+    assert_eq!(fs::read(legacy).unwrap(), [0x42; 8192]);
+    assert!(!second.with_extension("sav").exists());
+}
+
+#[test]
+fn large_rom_save_name_uses_size_and_distributed_samples() {
+    let path = PathBuf::from("demo.nes");
+    let mut small = vec![0u8; 1024 * 1024];
+    let full = battery_filename(&path, &small);
+    small[5000] = 1;
+    assert_ne!(full, battery_filename(&path, &small));
+
+    let mut raw = vec![0u8; 128 * 1024 * 1024];
+    let name = battery_filename(&path, &raw);
+    for index in [0, raw.len() / 4, raw.len() / 2, raw.len() - 1] {
+        raw[index] = 1;
+        assert_ne!(name, battery_filename(&path, &raw));
+        raw[index] = 0;
+    }
+    raw.pop();
+    assert_ne!(name, battery_filename(&path, &raw));
+}
+
+#[test]
+fn desktop_failed_battery_flush_keeps_game_for_retry_without_writing_beside_rom() {
+    let dir = TempDir::new();
+    let path = dir.0.join("game.nes");
+    let saves = dir.0.join("Save");
+    fs::write(&path, nes_image()).unwrap();
+    let mut session = AppSession::with_save_dir(saves.clone());
+    open_game(&mut session, &path);
+    session.host.direct_save_ram_mut().unwrap()[0] = 0xa5;
+    fs::write(&saves, b"blocked").unwrap();
+    assert!(session.unload().unwrap_err().contains("Save"));
+    assert_eq!(session.host.direct_save_ram().unwrap()[0], 0xa5);
+    assert!(!path.with_extension("sav").exists());
+    fs::remove_file(&saves).unwrap();
+    session.unload().unwrap();
+    assert!(saves.join("game-fcb984ed490c38e2.sav").is_file());
+}
+
 #[test]
 fn patch_uses_cached_zip_payload_and_preserves_sidecar_identity() {
     let dir = TempDir::new();
@@ -63,7 +148,8 @@ fn patch_uses_cached_zip_payload_and_preserves_sidecar_identity() {
     zip.write_all(b"later ROM entry").unwrap();
     zip.finish().unwrap();
 
-    let mut session = AppSession::new();
+    let saves = dir.0.join("Save");
+    let mut session = AppSession::with_save_dir(saves.clone());
     session
         .open(
             path.clone(),
@@ -89,7 +175,8 @@ fn patch_uses_cached_zip_payload_and_preserves_sidecar_identity() {
     assert_ne!(first_crc, original);
     assert!(session.media.patched);
     assert_eq!(session.host.direct_save_ram().unwrap()[17], 42);
-    assert!(dir.0.join("original.sav").is_file());
+    assert!(saves.join("original-fcb984ed490c38e2.sav").is_file());
+    assert!(!dir.0.join("original.sav").exists());
     assert!(session.patch(&bad).is_err());
     assert_eq!(session.host.cart_info().unwrap().rom_crc32, first_crc);
 
@@ -102,6 +189,7 @@ fn patch_uses_cached_zip_payload_and_preserves_sidecar_identity() {
     assert_eq!(session.host.rom_path(), Some(rom_path.as_str()));
     session.state(None, 3, false).unwrap();
     session.unload().unwrap();
+    assert_eq!(fs::read_dir(saves).unwrap().count(), 1);
     assert!(!session.host.is_loaded());
     assert!(session.media.path.is_none());
 }
@@ -146,7 +234,7 @@ fn seven_zip_loads_first_rom_from_solid_and_non_solid_archives() {
         }
         archive.finish().unwrap();
 
-        let mut session = AppSession::new();
+        let mut session = AppSession::with_save_dir(dir.0.join("Save"));
         session
             .open(
                 path.clone(),

@@ -8,6 +8,7 @@ pub mod header_db;
 pub mod loader;
 pub mod patcher;
 pub mod sha256;
+mod storage;
 pub mod unif;
 
 pub use cartridge::{CartData, Cartridge, ConsoleKind, SAV_MAGIC};

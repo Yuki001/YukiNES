@@ -9,6 +9,7 @@ use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
 use crate::savestate::{StateReader, StateWriter};
+use std::path::{Path, PathBuf};
 
 /// Battery save magic ("NSV1" read as a little-endian i32).
 pub const SAV_MAGIC: u32 = 0x4E53_5631;
@@ -110,6 +111,8 @@ pub struct CartData {
     /// up, and boards that ignore DIPs simply never read it.
     pub dip_switch: u8,
     pub rom_path: String,
+    /// Optional host-selected .sav location, independent of the original media path.
+    pub save_path: Option<PathBuf>,
     /// Active cheat list for this cartridge (patched at CPU-read time).
     pub cheats: Vec<crate::rom::cheats::Cheat>,
     /// True when the cartridge came from a Nintendo QuickDisk (`.qd`) image,
@@ -151,6 +154,7 @@ impl Default for CartData {
             tv_system: 0,
             dip_switch: 0,
             rom_path: String::new(),
+            save_path: None,
             cheats: Vec::new(),
             is_qd: false,
             from_unif: false,
@@ -476,17 +480,20 @@ impl Cartridge {
     /// Battery save path beside a ROM. QuickDisk (`.qd`) images (whether loaded
     /// directly or from an archive) use `.qd.sav` so a side-by-side `game.fds`
     /// and `game.qd` cannot overwrite each other.
-    pub fn battery_path_for_kind(rom_path: &str, is_qd: bool) -> std::path::PathBuf {
-        let path = std::path::Path::new(rom_path);
-        let qd = is_qd
-            || path
+    pub fn battery_path_for_kind(rom_path: &str, is_qd: bool) -> PathBuf {
+        Path::new(rom_path).with_extension(Self::battery_extension(rom_path, is_qd))
+    }
+
+    fn battery_extension(rom_path: &str, is_qd: bool) -> &'static str {
+        if is_qd
+            || Path::new(rom_path)
                 .extension()
                 .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("qd"));
-        if qd {
-            path.with_extension("qd.sav")
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("qd"))
+        {
+            "qd.sav"
         } else {
-            path.with_extension("sav")
+            "sav"
         }
     }
 
@@ -496,18 +503,32 @@ impl Cartridge {
     }
 
     /// Battery save path for this cartridge, respecting detected image format.
-    pub fn battery_path(&self) -> std::path::PathBuf {
-        Self::battery_path_for_kind(&self.data.rom_path, self.data.is_qd)
+    pub fn battery_path(&self) -> PathBuf {
+        self.data.storage_path(Self::battery_extension(&self.data.rom_path, self.data.is_qd))
     }
 
-    /// Saves the battery payload next to the ROM.
-    pub fn save_battery(&self) -> Option<std::path::PathBuf> {
+    pub(crate) fn load_battery_if_present(&mut self) -> EmuResult<()> {
+        if self.data.battery && !self.data.rom_path.is_empty() {
+            let ext = Self::battery_extension(&self.data.rom_path, self.data.is_qd);
+            if let Some(bytes) = self.data.read_storage(ext)? {
+                self.load_battery_bytes(&bytes)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Best-effort save for callers that only need the resulting path.
+    pub fn save_battery(&self) -> Option<PathBuf> {
+        self.try_save_battery().ok().flatten()
+    }
+
+    pub(crate) fn try_save_battery(&self) -> EmuResult<Option<PathBuf>> {
         if !self.data.battery || self.data.rom_path.is_empty() {
-            return None;
+            return Ok(None);
         }
         let path = self.battery_path();
-        let bytes = self.battery_bytes();
-        std::fs::write(&path, bytes).ok().map(|_| path)
+        self.data.write_storage(&path, &self.battery_bytes())?;
+        Ok(Some(path))
     }
 
     /// Loads a battery payload from an explicit path.

@@ -264,9 +264,19 @@ impl HostSession {
     }
 
     pub fn load_bytes(&mut self, data: &[u8], virtual_path: &str) -> EmuResult<()> {
+        self.load_bytes_with_save_path(data, virtual_path, None)
+    }
+
+    /// Override battery storage for this image without changing its media path.
+    pub fn load_bytes_with_save_path(
+        &mut self,
+        data: &[u8],
+        virtual_path: &str,
+        save_path: Option<std::path::PathBuf>,
+    ) -> EmuResult<()> {
         self.run_ahead_valid = false;
         self.apply_boot_config();
-        self.emu.load_rom_from_bytes(data, virtual_path)?;
+        self.emu.load_rom_from_bytes_with_save_path(data, virtual_path, save_path)?;
         self.apply_live_state();
         Ok(())
     }
@@ -275,6 +285,14 @@ impl HostSession {
         self.run_ahead_valid = false;
         self.emu.unload();
         self.stereo_scratch.clear();
+    }
+
+    /// Keep the session playable if the final battery flush fails.
+    pub fn try_unload(&mut self) -> EmuResult<()> {
+        self.emu.try_unload()?;
+        self.run_ahead_valid = false;
+        self.stereo_scratch.clear();
+        Ok(())
     }
 
     pub fn reset(&mut self) -> EmuResult<()> {

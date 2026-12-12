@@ -256,7 +256,7 @@ impl InputPorts {
         }
         connect(&mut self.expansion.barcode, exp_id == 0x18);
         connect(&mut self.expansion.city_patrolman, exp_id == 0x2f);
-        self.expansion.storage.connect(exp_id, &cart.rom_path, load_storage);
+        self.expansion.storage.connect(exp_id, cart, load_storage);
 
         // An explicit NES or SNES pad replaces the header's standard-port device.
         let port1_free = manual1 || !matches!(device, 0x07 | 0x09)
@@ -394,8 +394,8 @@ impl InputPorts {
         self.expansion.storage.has_memory()
     }
 
-    pub(crate) fn save_peripheral_storage(&self, rom: &str) -> crate::error::EmuResult<()> {
-        self.expansion.storage.flush(rom)
+    pub(crate) fn save_peripheral_storage(&self, cart: &CartData) -> crate::error::EmuResult<()> {
+        self.expansion.storage.flush(cart)
     }
 
     pub fn set_keyboard(&mut self, keys: KeyboardState) {

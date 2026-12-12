@@ -1,5 +1,6 @@
 use crate::config::{atomic_write, Config};
 use sevenz_rust2::{Archive, BlockDecoder, Password};
+use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Seek};
@@ -11,6 +12,27 @@ use yukines_bridge::{
 };
 
 pub const MEDIA_FILTER: &str = "*.nes;*.unf;*.unif;*.fds;*.qd;*.nsf;*.nsfe;*.studybox;*.zip;*.7z";
+
+/// Stable save identity for the unpacked, unpatched image. Images up to 1 MiB
+/// contribute every byte. Larger ones contribute 65 evenly spaced KiB.
+pub fn battery_filename(path: &Path, raw: &[u8]) -> OsString {
+    const BLOCK: usize = 1024;
+    const INTERVALS: usize = 64;
+    let mut hash = Sha256::new();
+    hash.update((raw.len() as u64).to_le_bytes());
+    if raw.len() <= 1024 * 1024 {
+        hash.update(raw);
+    } else {
+        for i in 0..=INTERVALS {
+            let start = ((raw.len() - BLOCK) as u64 * i as u64 / INTERVALS as u64) as usize;
+            hash.update(&raw[start..start + BLOCK]);
+        }
+    }
+    let digest = format!("{:x}", hash.finalize());
+    let mut name = path.file_stem().unwrap_or_default().to_os_string();
+    name.push(format!("-{}.sav", &digest[..16]));
+    name
+}
 
 #[derive(Clone, Default)]
 pub struct MediaStatus {
@@ -43,6 +65,7 @@ pub struct AppSession {
     pub host: HostSession,
     pub media: MediaStatus,
     raw: Vec<u8>,
+    save_dir: Option<PathBuf>,
     tape_destination: Option<(PathBuf, TapeFormat)>,
 }
 
@@ -58,7 +81,15 @@ impl AppSession {
             host: HostSession::new(),
             media: MediaStatus::default(),
             raw: Vec::new(),
+            save_dir: None,
             tape_destination: None,
+        }
+    }
+
+    pub fn with_save_dir(dir: PathBuf) -> Self {
+        Self {
+            save_dir: Some(dir),
+            ..Self::new()
         }
     }
 
@@ -86,6 +117,7 @@ impl AppSession {
         self.install(
             patched.as_deref().unwrap_or(&raw),
             &path,
+            battery_filename(&path, &raw),
             boot,
             live,
             palette,
@@ -120,6 +152,7 @@ impl AppSession {
         self.install(
             &patched,
             &path,
+            battery_filename(&path, &self.raw),
             &self.host.boot_config().clone(),
             self.host.live_config().clone(),
             *self.host.palette(),
@@ -133,6 +166,7 @@ impl AppSession {
         &mut self,
         data: &[u8],
         path: &Path,
+        save_name: OsString,
         boot: &BootConfig,
         live: LiveConfig,
         palette: Palette,
@@ -145,8 +179,18 @@ impl AppSession {
         next.set_boot_config(boot.clone());
         next.set_live_config(live).map_err(|e| e.to_string())?;
         next.set_palette(palette);
-        next.load_bytes(data, &path.to_string_lossy())
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let save_dir = match &self.save_dir {
+            Some(dir) => dir.clone(),
+            None => std::env::current_exe()
+                .map_err(|e| e.to_string())?
+                .with_file_name("Save"),
+        };
+        next.load_bytes_with_save_path(
+            data,
+            &path.to_string_lossy(),
+            Some(save_dir.join(save_name)),
+        )
+        .map_err(|e| format!("{}: {e}", path.display()))?;
         let mut cheat_path = path.as_os_str().to_os_string();
         cheat_path.push(".cht");
         let cheat_path = PathBuf::from(cheat_path);
@@ -230,8 +274,7 @@ impl AppSession {
 
     pub fn unload(&mut self) -> Result<(), String> {
         self.stop_tape(None)?;
-        self.host.save_peripheral_storage_disk().map_err(|e| e.to_string())?;
-        self.host.unload();
+        self.host.try_unload().map_err(|e| e.to_string())?;
         self.raw.clear();
         self.media = MediaStatus::default();
         Ok(())

@@ -298,7 +298,7 @@ pub fn load_from_bytes_with_battery(
         cart.load_trainer(&trainer);
     }
     if load_battery_from_disk {
-        load_battery_if_present(&mut cart, path)?;
+        cart.load_battery_if_present()?;
     }
     Ok(cart)
 }
@@ -323,7 +323,7 @@ pub fn load_unif_with_battery(
         cart.load_trainer(&trainer);
     }
     if load_battery_from_disk {
-        load_battery_if_present(&mut cart, path)?;
+        cart.load_battery_if_present()?;
     }
     Ok(cart)
 }
@@ -359,10 +359,7 @@ pub fn load_fds_with_battery(
     let mapper = crate::mappers::m000_099::mapper020::MapperFds::new(image.sides, image.fingerprint);
     let mut cart = Cartridge::new(cart_data, Box::new(mapper));
     if load_battery_from_disk {
-        let save = cart.battery_path();
-        if save.exists() {
-            cart.load_battery(&save)?;
-        }
+        cart.load_battery_if_present()?;
     }
     Ok(cart)
 }
@@ -398,18 +395,6 @@ pub fn load_with_battery(
         raw
     };
     load_from_bytes_with_battery(&data, &path_str, load_battery_from_disk)
-}
-
-/// Loads a battery image sitting next to the ROM, when present.
-fn load_battery_if_present(cart: &mut Cartridge, path: &str) -> EmuResult<()> {
-    if !cart.data.battery || path.is_empty() {
-        return Ok(());
-    }
-    let sav = std::path::Path::new(path).with_extension("sav");
-    if sav.exists() {
-        cart.load_battery(&sav)?;
-    }
-    Ok(())
 }
 
 /// NES 2.0 ROM size decode (`bankSize` is 16384 for PRG, 8192 for CHR).

@@ -8,7 +8,7 @@ use yukines_bridge::{
 };
 use yukines_core::rom::ConsoleKind;
 use yukines_core::Emulator;
-use yukines_desktop::app_session::AppSession;
+use yukines_desktop::app_session::{battery_filename, AppSession};
 use yukines_desktop::config::Config;
 use yukines_desktop::input::InputRouter;
 use yukines_desktop::native_ui::sdl_input::{winforms_key, GamepadState};
@@ -588,9 +588,13 @@ fn battle_box_programs_reads_and_erases_two_chips_and_restores_mid_word() {
 fn desktop_auto_loads_and_flushes_both_storage_sidecars_without_cart_sram() {
     let dir = TempDirGuard::new("stage3-sidecars");
     let path = dir.join("no-cart-battery.nes");
-    let sidecar = path.with_extension("battlebox.sav");
-    fs::write(&path, rom(0x22)).unwrap();
-    let mut app = AppSession::new();
+    let saves = dir.join("Save");
+    let image = rom(0x22);
+    let sidecar = saves
+        .join(battery_filename(&path, &image))
+        .with_extension("battlebox.sav");
+    fs::write(&path, image).unwrap();
+    let mut app = AppSession::with_save_dir(saves);
     app.open(
         path.clone(),
         &BootConfig::default(),
@@ -646,6 +650,7 @@ fn desktop_auto_loads_and_flushes_both_storage_sidecars_without_cart_sram() {
     app.host.load_state(&emu.save_state().unwrap()).unwrap();
     app.unload().unwrap();
     assert_eq!(fs::read(path.with_extension("tf")).unwrap()[0], 0x3a);
+    assert!(!path.with_extension("battlebox.sav").exists());
     assert!(!path.with_extension("sav").exists());
 }
 

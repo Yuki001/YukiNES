@@ -45,9 +45,9 @@ pub struct EmulatorConfig {
     pub region_mode: u8,
     /// Auto-apply a sidecar `.ips`/`.ups`/`.bps` patch next to the ROM.
     pub auto_patch: bool,
-    /// Save battery-backed memory beside the ROM during lifecycle transitions.
+    /// Save battery-backed memory during lifecycle transitions.
     pub auto_save_battery: bool,
-    /// Load an existing `.sav` beside the ROM while constructing a cartridge.
+    /// Load an existing `.sav` while constructing a cartridge.
     pub load_battery_from_disk: bool,
     pub enable_game_genie: bool,
     pub game_genie_bios_path: String,
@@ -424,22 +424,38 @@ impl Emulator {
 
     /// Loads any supported in-memory media image, keeping the supplied path.
     pub fn load_rom_from_bytes(&mut self, data: &[u8], path: &str) -> EmuResult<()> {
+        self.load_rom_from_bytes_with_save_path(data, path, None)
+    }
+
+    /// A supplied save path belongs to this cartridge only, including across resets.
+    pub fn load_rom_from_bytes_with_save_path(
+        &mut self,
+        data: &[u8],
+        path: &str,
+        save_path: Option<std::path::PathBuf>,
+    ) -> EmuResult<()> {
         let raw = loader::unpack_zip(data, std::path::Path::new(path))?;
         if is_nsf_bytes(&raw) {
-            return self.load_nsf_from_bytes(&raw, path);
+            self.load_nsf_from_bytes(&raw, path)?;
+            self.bus_mut().cart.data.save_path = save_path;
+            return Ok(());
         }
         if raw.starts_with(b"STBX") {
-            return self.load_study_box_from_bytes(&raw, path);
+            return self.load_study_box_with_save_path(&raw, path, save_path);
         }
         self.save_battery();
-        let cart = if is_fds_bytes(&raw, path) {
+        let mut cart = if is_fds_bytes(&raw, path) {
             let bios = self.fds_bios_bytes(path)?;
-            loader::load_fds_with_battery(&raw, path, &bios, self.config.load_battery_from_disk)?
+            loader::load_fds_with_battery(&raw, path, &bios, false)?
         } else if crate::rom::unif::is_unif(&raw) {
-            loader::load_unif_with_battery(&raw, path, self.config.load_battery_from_disk)?
+            loader::load_unif_with_battery(&raw, path, false)?
         } else {
-            loader::load_from_bytes_with_battery(&raw, path, self.config.load_battery_from_disk)?
+            loader::load_from_bytes_with_battery(&raw, path, false)?
         };
+        cart.data.save_path = save_path;
+        if self.config.load_battery_from_disk {
+            cart.load_battery_if_present()?;
+        }
         self.install_cart(cart)
     }
 
@@ -507,6 +523,15 @@ impl Emulator {
 
     /// Opens an in-memory STBX cassette using the configured mapper-186 BIOS.
     pub fn load_study_box_from_bytes(&mut self, raw: &[u8], path: &str) -> EmuResult<()> {
+        self.load_study_box_with_save_path(raw, path, None)
+    }
+
+    fn load_study_box_with_save_path(
+        &mut self,
+        raw: &[u8],
+        path: &str,
+        save_path: Option<std::path::PathBuf>,
+    ) -> EmuResult<()> {
         let tape = crate::media::studybox::StudyBoxTape::parse(raw, path)?;
         if self.config.study_box_bios_path.trim().is_empty() {
             return Err(EmuError::MissingBios(
@@ -516,8 +541,11 @@ impl Emulator {
         }
         let bios = self.config.study_box_bios_path.clone();
         let data = loader::read_rom_bytes(std::path::Path::new(&bios))?;
-        let mut cart =
-            loader::load_from_bytes_with_battery(&data, &bios, self.config.load_battery_from_disk)?;
+        let mut cart = loader::load_from_bytes_with_battery(
+            &data,
+            &bios,
+            self.config.load_battery_from_disk && save_path.is_none(),
+        )?;
         if cart.data.mapper_number != 186 {
             return Err(EmuError::invalid_rom(
                 "The configured Study Box BIOS ROM must use mapper 186.",
@@ -526,6 +554,12 @@ impl Emulator {
         // Validate both files before replacing the running machine.
         cart.mapper.insert_study_box_tape(Some(tape));
         cart.data.rom_path = path.to_string();
+        if save_path.is_some() {
+            cart.data.save_path = save_path;
+            if self.config.load_battery_from_disk {
+                cart.load_battery_if_present()?;
+            }
+        }
         self.save_battery();
         self.install_cart(cart)
     }
@@ -992,7 +1026,7 @@ impl Emulator {
         }
     }
 
-    /// Saves the battery payload next to the ROM (best effort).
+    /// Saves the battery payload (best effort).
     pub fn save_battery(&self) {
         if self.config.auto_save_battery {
             let _ = self.save_battery_disk();
@@ -1006,14 +1040,14 @@ impl Emulator {
     /// Flushes the cartridge battery and connected or recently unplugged storage.
     pub fn save_battery_disk(&self) -> EmuResult<()> {
         if let Some(core) = &self.machine {
-            let _ = core.bus.cart.save_battery();
+            core.bus.cart.try_save_battery()?;
         }
         self.save_peripheral_storage_disk()
     }
 
     pub fn save_peripheral_storage_disk(&self) -> EmuResult<()> {
         if let Some(core) = &self.machine {
-            core.bus.input.save_peripheral_storage(&core.bus.cart.data.rom_path)?;
+            core.bus.input.save_peripheral_storage(&core.bus.cart.data)?;
         }
         Ok(())
     }
@@ -1021,6 +1055,18 @@ impl Emulator {
     /// Unloads media after applying the configured battery-save policy.
     pub fn unload(&mut self) {
         self.save_battery();
+        self.clear_media();
+    }
+
+    pub fn try_unload(&mut self) -> EmuResult<()> {
+        if self.config.auto_save_battery {
+            self.save_battery_disk()?;
+        }
+        self.clear_media();
+        Ok(())
+    }
+
+    fn clear_media(&mut self) {
         self.machine = None;
         self.nsf = None;
         self.rewind.clear();
