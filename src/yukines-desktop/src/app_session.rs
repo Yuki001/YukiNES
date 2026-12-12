@@ -37,6 +37,8 @@ pub fn battery_filename(path: &Path, raw: &[u8]) -> OsString {
 #[derive(Clone, Default)]
 pub struct MediaStatus {
     pub path: Option<PathBuf>,
+    /// Shared base for the battery file and quick slots, computed once per image.
+    save_path: Option<PathBuf>,
     pub archived: bool,
     pub patched: bool,
     pub target_fps: f64,
@@ -59,6 +61,30 @@ pub struct MediaStatus {
     pub nsf_title: String,
     pub nsf_artist: String,
     pub nsf_copyright: String,
+}
+
+impl MediaStatus {
+    fn slot_path(&self, slot: u8, save: bool) -> Option<PathBuf> {
+        let extension = format!("slot{slot}.state");
+        let path = self.save_path.as_ref()?.with_extension(&extension);
+        // Legacy slots include the original extension, e.g. game.zip.slot3.state.
+        // Never redirect writes or hide an inaccessible new file.
+        if !save && matches!(path.try_exists(), Ok(false)) {
+            let mut legacy = self.path.as_ref()?.as_os_str().to_os_string();
+            legacy.push(".");
+            legacy.push(extension);
+            if Path::new(&legacy).is_file() {
+                return Some(legacy.into());
+            }
+        }
+        Some(path)
+    }
+
+    pub fn slots_used(&self) -> [bool; 10] {
+        std::array::from_fn(|slot| {
+            self.slot_path(slot as u8, false).is_some_and(|path| path.is_file())
+        })
+    }
 }
 
 pub struct AppSession {
@@ -114,10 +140,16 @@ impl AppSession {
             .then(|| tools::try_auto_patch(&raw, &path.to_string_lossy()))
             .transpose()
             .map_err(|e| e.to_string())?;
+        let save_dir = match &self.save_dir {
+            Some(dir) => dir.clone(),
+            None => std::env::current_exe()
+                .map_err(|e| e.to_string())?
+                .with_file_name("Save"),
+        };
         self.install(
             patched.as_deref().unwrap_or(&raw),
             &path,
-            battery_filename(&path, &raw),
+            save_dir.join(battery_filename(&path, &raw)),
             boot,
             live,
             palette,
@@ -152,7 +184,7 @@ impl AppSession {
         self.install(
             &patched,
             &path,
-            battery_filename(&path, &self.raw),
+            self.media.save_path.clone().ok_or("Open a ROM before applying a patch.")?,
             &self.host.boot_config().clone(),
             self.host.live_config().clone(),
             *self.host.palette(),
@@ -166,7 +198,7 @@ impl AppSession {
         &mut self,
         data: &[u8],
         path: &Path,
-        save_name: OsString,
+        save_path: PathBuf,
         boot: &BootConfig,
         live: LiveConfig,
         palette: Palette,
@@ -179,18 +211,8 @@ impl AppSession {
         next.set_boot_config(boot.clone());
         next.set_live_config(live).map_err(|e| e.to_string())?;
         next.set_palette(palette);
-        let save_dir = match &self.save_dir {
-            Some(dir) => dir.clone(),
-            None => std::env::current_exe()
-                .map_err(|e| e.to_string())?
-                .with_file_name("Save"),
-        };
-        next.load_bytes_with_save_path(
-            data,
-            &path.to_string_lossy(),
-            Some(save_dir.join(save_name)),
-        )
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+        next.load_bytes_with_save_path(data, &path.to_string_lossy(), Some(save_path.clone()))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         let mut cheat_path = path.as_os_str().to_os_string();
         cheat_path.push(".cht");
         let cheat_path = PathBuf::from(cheat_path);
@@ -201,6 +223,7 @@ impl AppSession {
         }
         self.stop_tape(None)?;
         self.host = next;
+        self.media.save_path = Some(save_path);
         Ok(())
     }
 
@@ -281,18 +304,18 @@ impl AppSession {
     }
 
     pub fn state(&mut self, path: Option<PathBuf>, slot: u8, save: bool) -> Result<(), String> {
+        let quick = path.is_none();
         let path = path
-            .or_else(|| {
-                self.media.path.as_ref().map(|media| {
-                    let mut path = OsString::from(media);
-                    path.push(format!(".slot{slot}.state"));
-                    PathBuf::from(path)
-                })
-            })
+            .or_else(|| self.media.slot_path(slot, save))
             .ok_or("Open a ROM before accessing save states.")?;
         if save {
             let bytes = self.host.save_state().map_err(|e| e.to_string())?;
             self.host.save_peripheral_storage_disk().map_err(|e| e.to_string())?;
+            if quick {
+                if let Some(dir) = path.parent() {
+                    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                }
+            }
             atomic_write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))
         } else {
             let data = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;

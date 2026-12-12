@@ -2609,7 +2609,7 @@ impl Desktop {
         recent.truncate(10);
         self.store.values.set("RecentRoms", recent);
         self.save_preferences();
-        self.refresh_slots_used(self.media().path.as_deref());
+        self.cached_slots_used = self.media().slots_used();
         self.menu_dirty = true;
         Ok(())
     }
@@ -2624,7 +2624,7 @@ impl Desktop {
                 engine.after_media_change()
             }
         })?;
-        self.refresh_slots_used(self.media().path.as_deref());
+        self.cached_slots_used = self.media().slots_used();
         self.menu_dirty = true;
         Ok(())
     }
@@ -3085,24 +3085,13 @@ impl Desktop {
         Ok(())
     }
 
-    fn refresh_slots_used(&mut self, media_path: Option<&Path>) {
-        self.cached_slots_used = [false; 10];
-        if let Some(path) = media_path {
-            for slot in 0..10usize {
-                let mut candidate = path.as_os_str().to_os_string();
-                candidate.push(format!(".slot{slot}.state"));
-                self.cached_slots_used[slot] = Path::new(&candidate).is_file();
-            }
-        }
-    }
-
     fn build_snapshot(&mut self, refresh_disk: bool) -> MenuSnapshot {
         let media = self.media();
         if refresh_disk {
             self.cached_skins = manager::discover(&manager::skins_dir());
             self.cached_shaders =
                 crate::video::shader_lib::discover_display_presets(&shader_dir_or_default());
-            self.refresh_slots_used(media.path.as_deref());
+            self.cached_slots_used = media.slots_used();
         }
         let cfg = &self.store.values;
         let mut snapshot = MenuSnapshot::default();

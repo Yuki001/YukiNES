@@ -124,6 +124,66 @@ fn desktop_failed_battery_flush_keeps_game_for_retry_without_writing_beside_rom(
 }
 
 #[test]
+fn quick_slots_prefer_portable_saves_and_preserve_legacy_and_manual_files() {
+    let dir = TempDir::new();
+    let saves = dir.0.join("app/Save");
+    let path = dir.0.join("game.v1.nes");
+    let legacy = dir.0.join("game.v1.nes.slot9.state");
+    let quick = saves.join("game.v1-fcb984ed490c38e2.slot9.state");
+    let manual = dir.0.join("manual.state");
+    fs::write(&path, nes_image()).unwrap();
+    let mut app = AppSession::with_save_dir(saves.clone());
+    open_game(&mut app, &path);
+    assert_eq!(app.media.slots_used(), [false; 10]);
+    app.host.direct_save_ram_mut().unwrap()[0] = 0x11;
+    let old_bytes = app.host.save_state().unwrap();
+    fs::write(&legacy, &old_bytes).unwrap();
+    assert!(app.media.slots_used()[9]);
+    app.host.direct_save_ram_mut().unwrap()[0] = 0x22;
+    app.state(Some(manual.clone()), 9, true).unwrap();
+    assert!(!saves.exists());
+    app.state(None, 9, false).unwrap();
+    assert_eq!(app.host.direct_save_ram().unwrap()[0], 0x11);
+    app.host.direct_save_ram_mut().unwrap()[0] = 0x33;
+    app.state(None, 9, true).unwrap();
+    assert!(quick.is_file());
+    assert_eq!(fs::read(&legacy).unwrap(), old_bytes);
+    app.state(Some(manual), 9, false).unwrap();
+    assert_eq!(app.host.direct_save_ram().unwrap()[0], 0x22);
+    app.state(None, 9, false).unwrap();
+    assert_eq!(app.host.direct_save_ram().unwrap()[0], 0x33);
+    assert!(app.state(None, 0, false).is_err());
+    fs::write(&quick, b"broken").unwrap();
+    assert!(app.state(None, 9, false).is_err());
+    app.unload().unwrap();
+    assert_eq!(app.media.slots_used(), [false; 10]);
+}
+
+#[test]
+fn quick_slots_without_battery_are_isolated_by_original_rom() {
+    let dir = TempDir::new();
+    let saves = dir.0.join("app/Save");
+    let path = dir.0.join("game.nes");
+    let mut image = nes_image();
+    image[6] = 0;
+    fs::write(&path, &image).unwrap();
+    let mut app = AppSession::with_save_dir(saves.clone());
+    open_game(&mut app, &path);
+    assert!(!app.host.has_save_ram());
+    app.state(None, 0, true).unwrap();
+    assert!(app.media.slots_used()[0]);
+    assert!(!dir.0.join("game.nes.slot0.state").exists());
+    image[5000] = 1;
+    fs::write(&path, &image).unwrap();
+    open_game(&mut app, &path);
+    assert!(!app.media.slots_used()[0]);
+    assert!(app.state(None, 0, false).is_err());
+    app.state(None, 0, true).unwrap();
+    app.unload().unwrap();
+    assert_eq!(fs::read_dir(saves).unwrap().count(), 2);
+}
+
+#[test]
 fn patch_uses_cached_zip_payload_and_preserves_sidecar_identity() {
     let dir = TempDir::new();
     let path = dir.0.join("original.zip");
@@ -166,11 +226,13 @@ fn patch_uses_cached_zip_payload_and_preserves_sidecar_identity() {
     session.host.direct_save_ram_mut().unwrap()[17] = 42;
     session.host.step_frame().unwrap();
     session.state(None, 3, true).unwrap();
-    assert!(dir.0.join("original.zip.slot3.state").is_file());
+    assert!(saves.join("original-fcb984ed490c38e2.slot3.state").is_file());
+    assert!(!dir.0.join("original.zip.slot3.state").exists());
 
     // No additional read of the original archive is needed to apply a patch.
     fs::remove_file(&path).unwrap();
     session.patch(&first).unwrap();
+    assert!(session.media.slots_used()[3]);
     let first_crc = session.host.cart_info().unwrap().rom_crc32;
     assert_ne!(first_crc, original);
     assert!(session.media.patched);
@@ -189,7 +251,7 @@ fn patch_uses_cached_zip_payload_and_preserves_sidecar_identity() {
     assert_eq!(session.host.rom_path(), Some(rom_path.as_str()));
     session.state(None, 3, false).unwrap();
     session.unload().unwrap();
-    assert_eq!(fs::read_dir(saves).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(saves).unwrap().count(), 2);
     assert!(!session.host.is_loaded());
     assert!(session.media.path.is_none());
 }

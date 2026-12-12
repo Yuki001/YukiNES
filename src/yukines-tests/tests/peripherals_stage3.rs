@@ -640,7 +640,8 @@ fn desktop_auto_loads_and_flushes_both_storage_sidecars_without_cart_sram() {
     app.host.load_state(&emu.save_state().unwrap()).unwrap();
     app.state(None, 3, true).unwrap();
     assert_eq!(&fs::read(&sidecar).unwrap()[254..256], &[0x56, 0xa1]);
-    assert!(path.with_extension("nes.slot3.state").is_file());
+    assert!(app.media.slots_used()[3]);
+    assert!(!path.with_extension("nes.slot3.state").exists());
 
     open.expansion_device = ExpansionDevice::AsciiTurboFile;
     app.host.set_boot_config(open);
