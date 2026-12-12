@@ -85,6 +85,7 @@ pub mod mapper361;
 pub mod mapper362;
 pub mod mapper363;
 pub mod mapper364;
+pub mod mapper365;
 pub mod mapper366;
 pub mod mapper367;
 pub mod mapper368;

@@ -184,6 +184,20 @@ const SUBOR: [[Key; 8]; 13] = [
     [Grave, Numpad6, Pause, Space, F9, Numpad3, NumpadDot, Numpad0],
 ];
 
+// PC-95-KO01 has its own function and keypad rows. The first nine
+// rows follow the Subor matrix, with separate left/right modifiers.
+#[rustfmt::skip]
+const LITTLECOM: [[Key; 8]; 13] = {
+    let mut keys = SUBOR;
+    keys[5][7] = LeftCtrl;
+    keys[7][7] = LeftShift;
+    keys[9] = [Grave, F10, F11, F12, NumpadPlus, NumpadMinus, NumpadMultiply, NumpadDivide];
+    keys[10] = [Unmapped, Pause, Grave, Tab, Numpad6, Numpad7, Numpad8, Numpad9];
+    keys[11] = [CapsLock, Slash, RightShift, LeftAlt, F9, NumpadPlus, NumpadMinus, NumpadMultiply];
+    keys[12] = [RightAlt, Unmapped, RightCtrl, Numpad1, NumpadDivide, NumpadDot, NumLock, NumpadEnter];
+    keys
+};
+
 #[rustfmt::skip]
 const PEC_586: [[Key; 8]; 13] = [
     [Esc, Space, LeftAlt, CapsLock, LeftCtrl, Grave, Tab, LeftShift],
@@ -238,6 +252,9 @@ pub(super) enum KeyboardKind {
     Bit79 = 0x25,
     Subor = 0x26,
     Golden = 0x35,
+    // Internal state tags only. PC-95 keyboards are selected by the board.
+    Asder = 0xfe,
+    LittleCom = 0xff,
 }
 
 impl KeyboardKind {
@@ -255,7 +272,8 @@ impl KeyboardKind {
     fn matrix(self) -> &'static [[Key; 8]] {
         match self {
             Self::FamilyBasic => &FAMILY_BASIC,
-            Self::Subor => &SUBOR,
+            Self::Asder | Self::Subor => &SUBOR,
+            Self::LittleCom => &LITTLECOM,
             Self::Pec586 => &PEC_586,
             Self::Bit79 => &BIT_79,
             Self::Golden => &GOLDEN,
@@ -295,6 +313,10 @@ impl Keyboard {
         }
         match self.kind {
             KeyboardKind::Subor => self.pressed[9] |= 0x10,
+            KeyboardKind::Asder => {
+                // Row 9 is an extension indicator, not a permanently held key.
+                self.pressed[9] = u8::from(self.pressed[10..].iter().any(|&v| v != 0)) << 4;
+            }
             KeyboardKind::Pec586 | KeyboardKind::Golden => {
                 self.pressed[7] |= u8::from(keys.contains(RightShift)) << 7;
                 self.pressed[5] |= u8::from(keys.contains(RightCtrl)) << 7;
@@ -303,7 +325,28 @@ impl Keyboard {
         }
     }
 
+    fn pc95(&self) -> bool {
+        matches!(self.kind, KeyboardKind::Asder | KeyboardKind::LittleCom)
+    }
+
+    pub(super) fn select_pc95_row(&mut self, value: u8) {
+        if self.pc95() {
+            self.row = value;
+        }
+    }
+
+    pub(super) fn pc95_data(&self) -> u8 {
+        if self.pc95() {
+            !self.pressed.get(usize::from(self.row)).copied().unwrap_or(0)
+        } else {
+            0xff
+        }
+    }
+
     pub(super) fn write(&mut self, value: u8) {
+        if self.pc95() {
+            return;
+        }
         let falling = self.lines & !value;
         if self.kind.parallel() {
             if value & 4 != 0 || self.kind == KeyboardKind::FamilyBasic {
@@ -338,6 +381,9 @@ impl Keyboard {
     }
 
     pub(super) fn read(&mut self, port: usize) -> u8 {
+        if self.pc95() {
+            return 0;
+        }
         let bits = self.pressed[self.row as usize];
         if self.kind.parallel() {
             if port == 1 && self.lines & 4 != 0 {
@@ -363,14 +409,18 @@ impl Keyboard {
     }
 
     pub(super) fn load(r: &mut StateReader<'_>) -> EmuResult<Self> {
-        let kind = KeyboardKind::from_id(r.read_u8()?)
-            .ok_or_else(|| EmuError::corrupt_state("Unknown keyboard."))?;
+        let kind = match r.read_u8()? {
+            0xfe => KeyboardKind::Asder,
+            0xff => KeyboardKind::LittleCom,
+            id => KeyboardKind::from_id(id)
+                .ok_or_else(|| EmuError::corrupt_state("Unknown keyboard."))?,
+        };
         let mut keyboard = Self::new(kind);
         keyboard.row = r.read_u8()?;
         keyboard.column = r.read_u8()?;
         keyboard.lines = r.read_u8()?;
         r.read_into(&mut keyboard.pressed)?;
-        if usize::from(keyboard.row) >= kind.matrix().len()
+        if (!keyboard.pc95() && usize::from(keyboard.row) >= kind.matrix().len())
             || keyboard.column >= if kind.parallel() { 2 } else { 8 }
             || keyboard.lines > 7
         {

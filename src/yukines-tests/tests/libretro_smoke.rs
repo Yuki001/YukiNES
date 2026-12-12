@@ -2442,17 +2442,57 @@ fn coolgirl_flash_keeps_frontend_memory_stable_and_reloads() {
     assert_eq!(unsafe { *ram.add(16) }, 0x5a);
 }
 
+unsafe extern "C" fn keyboard_a(port: u32, device: u32, index: u32, id: u32) -> i16 {
+    i16::from((port, device, index, id) == (0, RETRO_DEVICE_KEYBOARD, 0, 97))
+}
+
 #[test]
-fn um6578_keyboard_polls_retro_keys_and_exposes_full_work_ram() {
-    unsafe extern "C" fn key(port: u32, device: u32, index: u32, id: u32) -> i16 {
-        i16::from((port, device, index, id) == (0, RETRO_DEVICE_KEYBOARD, 0, 97))
-    }
+fn pc95_keyboard_reaches_the_cpu_with_legacy_pad_headers() {
     let _guard = TestSessionGuard::acquire();
     retro_set_environment(Some(environment));
     retro_set_video_refresh(Some(video));
     retro_set_audio_sample_batch(Some(audio_batch));
     retro_set_input_poll(Some(input_poll));
-    retro_set_input_state(Some(key));
+    retro_set_input_state(Some(keyboard_a));
+    retro_init();
+    for mapper in [365, 531] {
+        let mut rom = build(Spec {
+            mapper,
+            prg_banks16k: 2,
+            chr_banks8k: 0,
+            ..Default::default()
+        });
+        rom[15] = 1;
+        // Read row 5 into zero page. A pulls column 5 low.
+        let code = [
+            0xa9, 5, 0x8d, 4, 0x49, 0xad, 6, 0x49, 0x85, 0x12, 0x4c, 0, 0xe0,
+        ];
+        let start = 16 + 0x6000;
+        rom[start..start + code.len()].copy_from_slice(&code);
+        rom[16 + 0x7ffc..16 + 0x7ffe].copy_from_slice(&[0, 0xe0]);
+        let info = retro_game_info {
+            path: c"pc95.nes".as_ptr(),
+            data: rom.as_ptr().cast(),
+            size: rom.len(),
+            meta: std::ptr::null(),
+        };
+        assert!(retro_load_game(&info));
+        retro_run();
+        let ram = retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM).cast::<u8>();
+        assert!(!ram.is_null());
+        assert_eq!(unsafe { *ram.add(0x12) }, 0xdf, "mapper {mapper}");
+        retro_unload_game();
+    }
+}
+
+#[test]
+fn um6578_keyboard_polls_retro_keys_and_exposes_full_work_ram() {
+    let _guard = TestSessionGuard::acquire();
+    retro_set_environment(Some(environment));
+    retro_set_video_refresh(Some(video));
+    retro_set_audio_sample_batch(Some(audio_batch));
+    retro_set_input_poll(Some(input_poll));
+    retro_set_input_state(Some(keyboard_a));
     retro_init();
     let mut rom = build(Spec {
         mapper: 405,

@@ -160,6 +160,7 @@ pub struct InputPorts {
     vs_zapper: Option<VsZapper>,
     header_zappers: [Option<Zapper>; 2],
     famicom_arkanoid: [Option<FamicomArkanoid>; 2],
+    pc95_keyboard: Option<KeyboardKind>,
     has_at_port: bool,
     pub(crate) um_mouse: Option<Box<um6578_mouse::UmMouse>>,
     pub(crate) at_keyboard: Option<Box<um6578_keyboard::AtKeyboard>>,
@@ -197,6 +198,7 @@ impl Default for InputPorts {
             vs_zapper: None,
             header_zappers: [None, None],
             famicom_arkanoid: [None, None],
+            pc95_keyboard: None,
             has_at_port: false,
             um_mouse: None,
             at_keyboard: None,
@@ -268,7 +270,12 @@ impl InputPorts {
         if self.um_mouse.as_ref().map(|m| m.ps2) != mouse {
             self.um_mouse = mouse.map(|ps2| Box::new(um6578_mouse::UmMouse::new(ps2)));
         }
-        let keyboard = KeyboardKind::from_id(exp_id);
+        self.pc95_keyboard = match cart.mapper_number {
+            365 => Some(KeyboardKind::Asder),
+            531 => Some(KeyboardKind::LittleCom),
+            _ => None,
+        };
+        let keyboard = self.keyboard_kind(exp_id, self.expansion_auto);
         if keyboard != self.expansion.keyboard.as_ref().map(|keyboard| keyboard.kind) {
             self.expansion.keyboard = keyboard.map(Keyboard::new);
             if let Some(keyboard) = &mut self.expansion.keyboard {
@@ -348,6 +355,25 @@ impl InputPorts {
         }
     }
 
+    fn keyboard_kind(&self, id: u8, auto: bool) -> Option<KeyboardKind> {
+        let kind = KeyboardKind::from_id(id);
+        if self.pc95_keyboard.is_some() && ((auto && id <= 1) || kind == Some(KeyboardKind::Subor)) {
+            self.pc95_keyboard
+        } else {
+            kind
+        }
+    }
+
+    pub(crate) fn select_pc95_row(&mut self, value: u8) {
+        if let Some(keyboard) = &mut self.expansion.keyboard {
+            keyboard.select_pc95_row(value);
+        }
+    }
+
+    pub(crate) fn pc95_data(&self) -> u8 {
+        self.expansion.keyboard.as_ref().map_or(0xff, Keyboard::pc95_data)
+    }
+
     pub fn has_keyboard(&self) -> bool {
         self.at_keyboard.is_some() || self.expansion.keyboard.is_some()
     }
@@ -358,7 +384,9 @@ impl InputPorts {
         }
         Some(match self.expansion.keyboard.as_ref()?.kind {
             KeyboardKind::FamilyBasic => ExpansionDevice::FamilyBasicKeyboard,
-            KeyboardKind::Subor => ExpansionDevice::SuborKeyboard,
+            KeyboardKind::Asder | KeyboardKind::LittleCom | KeyboardKind::Subor => {
+                ExpansionDevice::SuborKeyboard
+            }
             KeyboardKind::Pec586 => ExpansionDevice::Pec586Keyboard,
             KeyboardKind::Bit79 => ExpansionDevice::Bit79Keyboard,
             KeyboardKind::Golden => ExpansionDevice::GoldenKeyboard,
@@ -397,7 +425,7 @@ impl InputPorts {
         } else {
             expansion as u8
         };
-        let keyboard = KeyboardKind::from_id(exp_id);
+        let keyboard = self.keyboard_kind(exp_id, expansion_auto);
         let expected_storage = match exp_id {
             0x21 => Some(ExpansionDevice::AsciiTurboFile),
             0x22 => Some(ExpansionDevice::BattleBox),

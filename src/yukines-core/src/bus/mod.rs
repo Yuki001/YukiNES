@@ -699,7 +699,9 @@ impl Bus {
                 }
             }
         } else if addr < 0x6000 {
-            if addr == 0x4034 && self.vt_dma_control.is_some() {
+            if addr == 0x4904 && matches!(self.cart.data.mapper_number, 365 | 531) {
+                self.input.select_pc95_row(value);
+            } else if addr == 0x4034 && self.vt_dma_control.is_some() {
                 self.vt_dma_control = Some(value);
             } else if !self.apu.write_extended_register(addr, value)
                 && !self.write_vt(addr, value, &ctx)
@@ -804,6 +806,13 @@ impl Bus {
         let data = &self.cart.data;
         if let Some(dev) = &data.plug_through {
             return dev.read(addr, &data.wram);
+        }
+        if addr == 0x4906 && matches!(data.mapper_number, 365 | 531) {
+            return Some(self.input.pc95_data());
+        }
+        // LittleCom speech interface: report idle until a speech unit is attached.
+        if addr == 0x4c03 && data.mapper_number == 531 {
+            return Some(0);
         }
         self.read_um6578(addr)
     }

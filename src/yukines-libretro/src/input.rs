@@ -9,7 +9,7 @@ pub fn poll(core: &mut LibretroCore) -> FrameInput {
         unsafe { poll() };
     }
     let mut input = FrameInput::default();
-    if core.session.keyboard_device() == Some(ExpansionDevice::Um6578Keyboard) {
+    if core.session.keyboard_device().is_some() {
         input.keyboard = keyboard(callbacks.input_state);
     }
     if matches!(
