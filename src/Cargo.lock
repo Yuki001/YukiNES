@@ -2246,14 +2246,14 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "yukines-bridge"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "yukines-core",
 ]
 
 [[package]]
 name = "yukines-core"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "sha2",
  "zip",
@@ -2261,14 +2261,14 @@ dependencies = [
 
 [[package]]
 name = "yukines-debug-runner"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "yukines-core",
 ]
 
 [[package]]
 name = "yukines-desktop"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "find-msvc-tools",
  "librashader",
@@ -2285,7 +2285,7 @@ dependencies = [
 
 [[package]]
 name = "yukines-libretro"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "yukines-bridge",
  "yukines-core",
@@ -2293,7 +2293,7 @@ dependencies = [
 
 [[package]]
 name = "yukines-native-ui"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "raw-window-handle",
  "sdl3-sys",
@@ -2303,7 +2303,7 @@ dependencies = [
 
 [[package]]
 name = "yukines-tests"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "librashader",
  "sevenz-rust2",
