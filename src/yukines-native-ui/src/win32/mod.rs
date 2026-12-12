@@ -414,16 +414,13 @@ pub fn dismiss_active_menu(owner_hwnd: isize) {
     }
 }
 
+/// Queue both messages on the probe window's thread. Global input could
+/// otherwise reach another application or arrive after the probe pumps.
 pub fn post_vk_to_window(hwnd: isize, vk: u16) {
-    let (interactive, _, _) = desktop_input_mode();
-    if interactive {
-        send_vk_tap(vk);
-    } else {
-        unsafe {
-            let h = hwnd_from_isize(hwnd);
-            PostMessageW(h, WM_KEYDOWN, vk as usize, 0);
-            PostMessageW(h, WM_KEYUP, vk as usize, 0);
-        }
+    unsafe {
+        let h = hwnd_from_isize(hwnd);
+        PostMessageW(h, WM_KEYDOWN, vk as usize, 0);
+        PostMessageW(h, WM_KEYUP, vk as usize, 0);
     }
 }
 

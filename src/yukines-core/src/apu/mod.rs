@@ -1260,6 +1260,15 @@ impl Apu {
 
     /// Writes an APU register (`$4000-$4013`, `$4015`, `$4017`).
     pub fn write_register(&mut self, addr: u16, value: u8) {
+        self.write_register_inner(addr, value, true);
+    }
+
+    pub(crate) fn write_um6578(&mut self, addr: u16, value: u8) {
+        // Pulse period writes preserve both the sequencer and envelope phase.
+        self.write_register_inner(addr, value, false);
+    }
+
+    fn write_register_inner(&mut self, addr: u16, value: u8, restart_pulse: bool) {
         let pulse_idx = if matches!(addr, 0x4000..=0x4003) {
             0
         } else {
@@ -1298,8 +1307,10 @@ impl Apu {
                     p.len_reload_flag = true;
                 }
                 p.period = (p.period & !0x700) | (((value & 7) as i32) << 8);
-                p.waveform_pos = 0;
-                p.env_start = true;
+                if restart_pulse {
+                    p.waveform_pos = 0;
+                    p.env_start = true;
+                }
                 update_sweep_target(p, pulse_idx == 0);
             }
             0x4008 => {

@@ -86,6 +86,7 @@ pub fn guide_text() -> String {
             "peripheral_guide.section_controllers",
             &[
                 "peripheral_guide.item.snes_controller",
+                "peripheral_guide.item.retro",
                 "peripheral_guide.item.konami_hyper_shot",
                 "peripheral_guide.item.jissen_mahjong",
                 "peripheral_guide.item.party_tap",

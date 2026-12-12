@@ -24,6 +24,7 @@ pub struct FrameInput {
     pub pad: [u8; 4],
     /// A, X, L, R in bits 0–3 for ports configured with an SNES controller.
     /// The first eight buttons come from pad (B, Y, Select, Start, directions).
+    /// Virtual Boy uses bits 0–5 for right-pad Right/Up, L, R and right-pad Down/Left.
     pub snes_extra: [u8; 2],
     pub mic_active: bool,
     pub keyboard: KeyboardState,

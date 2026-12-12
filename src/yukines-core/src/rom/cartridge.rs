@@ -73,6 +73,7 @@ impl ConsoleKind {
 /// Cartridge data owned by the machine (ROM images plus board RAM).
 #[derive(Clone, Debug)]
 pub struct CartData {
+    pub plug_through: Option<Box<super::plug_through::PlugThrough>>,
     pub prg: Vec<u8>,
     pub chr: Vec<u8>,
     /// NES 2.0 miscellaneous ROM (header byte 14; boards that need it, e.g. the
@@ -130,6 +131,7 @@ pub struct CartData {
 impl Default for CartData {
     fn default() -> Self {
         CartData {
+            plug_through: None,
             prg: Vec::new(),
             chr: Vec::new(),
             misc_rom: Vec::new(),
@@ -327,18 +329,37 @@ impl Cartridge {
     /// PPU read through the board mapping.
     #[inline]
     pub fn ppu_read(&mut self, addr: u16, ctx: &PpuBusCtx) -> u8 {
+        if let Some(value) = self
+            .data
+            .plug_through
+            .as_ref()
+            .and_then(|dev| dev.read_chr(addr))
+        {
+            return value;
+        }
         self.mapper.ppu_read(&self.data, addr, ctx)
     }
 
     /// PPU write through the board mapping.
     #[inline]
     pub fn ppu_write(&mut self, addr: u16, val: u8, ctx: &PpuBusCtx) {
+        if self
+            .data
+            .plug_through
+            .as_mut()
+            .is_some_and(|dev| dev.write_chr(addr, val))
+        {
+            return;
+        }
         self.mapper.ppu_write(&mut self.data, addr, val, ctx);
     }
 
     /// PPU bus clock (A12 rising edges etc.).
     #[inline]
     pub fn ppu_clock(&mut self, addr_bus: u16, ctx: &PpuBusCtx) {
+        if let Some(dev) = &mut self.data.plug_through {
+            dev.ppu_tick(addr_bus);
+        }
         self.mapper.ppu_clock(&mut self.data, addr_bus, ctx);
     }
 

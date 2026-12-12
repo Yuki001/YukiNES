@@ -302,7 +302,7 @@ fn business_checks(report: &mut Report, work: &Path) {
     );
     report.check(
         "input.four_score_bindings",
-        input.model.len() == 8 * PAD_BUTTONS.len() + 13 + 7,
+        input.model.len() == 8 * PAD_BUTTONS.len() + input_dialog::SHORTCUTS.len() + 7,
         format!("{} values", input.model.len()),
     );
 
@@ -627,14 +627,23 @@ fn layout_checks(report: &mut Report, out_dir: &Path, work: &Path) {
     let settings_state =
         SettingsState::new_with_devices(&Config::default(), false, None, work, Vec::new());
     let settings_spec = settings_state.spec();
-    let defaults_ok = settings_state
-        .shortcut_items()
-        .iter()
-        .all(|line| !line.contains("\t(none)\t"));
+    let shortcuts = settings_state.shortcut_items();
+    let defaults_ok = shortcuts.len() == settings::SHORTCUT_DEFAULTS.len()
+        && shortcuts
+            .iter()
+            .zip(settings::SHORTCUT_DEFAULTS)
+            .all(|(line, (_, key))| {
+                let expected = if key == "None" {
+                    yukines_desktop::i18n::t("common.none_paren")
+                } else {
+                    settings::pretty_key(key)
+                };
+                line.split('\t').nth(1) == Some(expected.as_str())
+            });
     report.check(
         "settings.shortcuts_show_default_keys",
-        defaults_ok && settings_state.shortcut_items()[0].contains("\tP\t"),
-        settings_state.shortcut_items()[0].clone(),
+        defaults_ok,
+        format!("{shortcuts:?}"),
     );
     for dpi in DPIS {
         let tabs = yukines_desktop::native_ui::win32::dialog::measure_spec(&settings_spec, dpi);
@@ -772,24 +781,27 @@ fn capture_and_check(report: &mut Report, hwnd: isize, path: &Path, label: &str)
     };
     let origin = (cx - wx, cy - wy);
 
+    // A newly selected page can still be partially painted on the DWM
+    // surface. Ask the controls to paint synchronously into the bitmap first.
+    let switched = label.starts_with("window.settings.tab");
+    let (origin, cw, ch) = if switched {
+        // Exclude the tab strip and footer from the content check.
+        ((origin.0 + cw / 20, origin.1 + ch / 10), cw * 9 / 10, ch * 8 / 10)
+    } else {
+        (origin, cw, ch)
+    };
     let mut problems = Vec::new();
-    // 1) DWM-composed (modern Windows 10/11 flat chrome), 2) GDI `WM_PRINT`
-    // (works for oversized 192 DPI windows), 3) composed screen pixels.
-    let mut accepted = try_capture(
-        "dwm",
-        capture_dialog_dwm_rgba(hwnd),
-        origin,
-        (cw, ch),
-        &mut problems,
-    );
-    if accepted.is_none() {
-        accepted = try_capture(
-            "gdi",
-            capture_dialog_gdi_rgba(hwnd),
-            origin,
-            (cw, ch),
-            &mut problems,
-        );
+    let mut accepted = None;
+    for gdi in [switched, !switched] {
+        let (kind, capture) = if gdi {
+            ("gdi", capture_dialog_gdi_rgba(hwnd))
+        } else {
+            ("dwm", capture_dialog_dwm_rgba(hwnd))
+        };
+        accepted = try_capture(kind, capture, origin, (cw, ch), &mut problems);
+        if accepted.is_some() {
+            break;
+        }
     }
     if accepted.is_none() {
         accepted = try_capture(

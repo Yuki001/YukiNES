@@ -39,7 +39,9 @@ impl InputPorts {
                 expansion.classic = ClassicController::from_id(controller.device() as u8);
             }
             for pad in self.snes_pads.iter_mut().flatten() {
+                let kind = pad.kind;
                 *pad = SnesController::default();
+                pad.kind = kind;
             }
             if let Some(barcode) = &mut expansion.barcode {
                 *barcode = BarcodeBattler::default();

@@ -1,4 +1,4 @@
-//! Packet ADPCM used by the VT369 multiplier and the VT1682 streaming codec.
+//! Packet ADPCM used by the VT369 multiplier.
 
 const PACKET_STEPS: [[i16; 16]; 16] = [
     [
@@ -41,21 +41,6 @@ const PACKET_STEPS: [[i16; 16]; 16] = [
     [0, 1, 1, 2, 3, 4, 4, 5, -6, -5, -4, -4, -3, -2, -1, -1],
 ];
 
-const STREAM_STEPS: [[i16; 21]; 4] = [
-    [
-        0, 1, 1, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5, 5, 6, 7, 8, 10, 11, 13, 15,
-    ],
-    [
-        1, 3, 3, 3, 4, 4, 6, 6, 7, 9, 10, 12, 15, 16, 19, 22, 25, 30, 34, 40, 46,
-    ],
-    [
-        3, 5, 5, 6, 7, 8, 10, 11, 13, 16, 18, 21, 25, 28, 32, 38, 43, 51, 58, 68, 78,
-    ],
-    [
-        4, 7, 7, 8, 10, 11, 14, 15, 18, 22, 25, 29, 35, 39, 45, 53, 60, 71, 81, 95, 109,
-    ],
-];
-
 pub(super) fn packet(data: &mut [u8; 6]) -> i16 {
     let [lead, frame, volume, last, output, position] = *data;
     let position = position % 48;
@@ -77,14 +62,4 @@ pub(super) fn packet(data: &mut [u8; 6]) -> i16 {
     data[4] = sample as u8;
     data[5] = position + 1;
     i16::from(sample) * i16::from(volume & 0x7F)
-}
-
-pub(super) fn stream(code: u8, output: u8, index: u8) -> (u8, u8) {
-    let index = usize::from(index.min(20));
-    let magnitude = usize::from(code & 3);
-    let step = STREAM_STEPS[magnitude][index];
-    let delta = if code & 4 == 0 { step } else { -step };
-    let sample = (i16::from(output as i8) + delta).clamp(-128, 127) as i8;
-    let next = (index + [0, 0, 3, 5][magnitude]).saturating_sub(1).min(20);
-    (sample as u8, next as u8)
 }

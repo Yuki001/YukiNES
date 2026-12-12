@@ -420,6 +420,7 @@ impl Engine {
             .compute_run_ahead(playback && !self.frame_advance && !is_recording)
             .map_err(|e| e.to_string())?;
         self.app.media.tape_status = self.app.host.tape_status();
+        self.app.media.playchoice_seconds = self.app.host.playchoice_seconds();
         if self.app.media.fds.is_some() {
             self.app.media.fds = self.app.host.fds_status();
         }

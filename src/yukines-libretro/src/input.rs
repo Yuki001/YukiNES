@@ -9,6 +9,19 @@ pub fn poll(core: &mut LibretroCore) -> FrameInput {
         unsafe { poll() };
     }
     let mut input = FrameInput::default();
+    if core.session.keyboard_device() == Some(ExpansionDevice::Um6578Keyboard) {
+        input.keyboard = keyboard(callbacks.input_state);
+    }
+    if matches!(
+        core.session.expansion_device(),
+        Some(ExpansionDevice::Um6578Mouse | ExpansionDevice::Um6578Keyboard)
+    ) {
+        let mouse = |id| state(callbacks.input_state, 0, RETRO_DEVICE_MOUSE, 0, id);
+        input.mouse_dx = i32::from(mouse(0));
+        input.mouse_dy = i32::from(mouse(1));
+        input.mouse_left = mouse(2) != 0;
+        input.mouse_right = mouse(3) != 0;
+    }
     for port in 0..4u32 {
         input.pad[port as usize] = joypad(core, port);
     }
@@ -47,6 +60,39 @@ pub fn poll(core: &mut LibretroCore) -> FrameInput {
     handle_fds_shortcuts(core, callbacks.input_state);
     core.frame_counter = core.frame_counter.wrapping_add(1);
     input
+}
+
+/// RETROK uses ASCII for printable keys and contiguous groups for the keypad,
+/// navigation keys, function keys and modifiers.
+#[rustfmt::skip]
+fn keyboard(input: retro_input_state_t) -> yukines_bridge::KeyboardState {
+    use yukines_bridge::Key::*;
+    let mut keys = yukines_bridge::KeyboardState::default();
+    let mut poll = |id, key| keys.set(key, state(input, 0, RETRO_DEVICE_KEYBOARD, 0, id) != 0);
+    for (id, key) in [
+        (8, Backspace), (9, Tab), (13, Enter), (19, Pause), (27, Esc), (32, Space),
+        (39, Apostrophe), (44, Comma), (45, Minus), (46, Dot), (47, Slash),
+        (59, Semicolon), (61, Equal), (91, LeftBracket), (92, Backslash),
+        (93, RightBracket), (96, Grave), (127, Delete), (300, NumLock), (301, CapsLock),
+    ] {
+        poll(id, key);
+    }
+    let groups: &[(u32, &[yukines_bridge::Key])] = &[
+        (48, &[Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9]),
+        (97, &[A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z]),
+        (256, &[Numpad0, Numpad1, Numpad2, Numpad3, Numpad4, Numpad5, Numpad6,
+            Numpad7, Numpad8, Numpad9, NumpadDot, NumpadDivide, NumpadMultiply,
+            NumpadMinus, NumpadPlus, NumpadEnter]),
+        (273, &[Up, Down, Right, Left, Insert, Home, End, PageUp, PageDown]),
+        (282, &[F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12]),
+        (303, &[RightShift, LeftShift, RightCtrl, LeftCtrl, RightAlt, LeftAlt]),
+    ];
+    for &(base, group) in groups {
+        for (index, &key) in group.iter().enumerate() {
+            poll(base + index as u32, key);
+        }
+    }
+    keys
 }
 
 fn pointer(core: &LibretroCore, port: usize) -> PointerInput {

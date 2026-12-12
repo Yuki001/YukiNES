@@ -170,6 +170,14 @@ pub trait Mapper: Send {
     }
     /// Selects the alternate MMC6/MMC3-rev-A IRQ revision (MMC3 boards only).
     fn set_mmc6_mode(&mut self, _on: bool) {}
+    /// Optional SB-2000 disk drive.
+    fn floppy(&self) -> Option<&families::um6578::FloppyDrive> {
+        None
+    }
+    fn floppy_mut(&mut self) -> Option<&mut families::um6578::FloppyDrive> {
+        None
+    }
+
     /// Inserts an FDS side (FDS boards only).
     fn insert_fds_disk(&mut self, _side: i32) -> Result<(), EmuError> {
         Err(EmuError::invalid_rom("Not an FDS image."))

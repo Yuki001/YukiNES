@@ -93,6 +93,15 @@ pub fn parse_ines(data: &[u8], path: &str) -> EmuResult<CartData> {
                 }
             }
         }
+        // Unknown SB-2000 firmware revisions use the same board geometry.
+        if data.len() == 512 * 1024
+            && std::path::Path::new(path)
+                .file_name()
+                .is_some_and(|s| s.eq_ignore_ascii_case("SB2000.BIN"))
+        {
+            let header = *b"NES\x1a\x20\x00\xa0\x5b\x02\x00\x07\x0d\x03\x0b\x00\x41";
+            return parse_ines_parts(&header, data, path);
+        }
         return Err(EmuError::invalid_rom(format!(
             "Not a valid iNES file: {path}"
         )));
@@ -197,10 +206,16 @@ fn parse_ines_parts(header: &[u8; 16], payload: &[u8], path: &str) -> EmuResult<
     // Bad dumps such as Wild Ball (NROM with 8 KiB dummy CHR-ROM on a CHR-RAM board)
     // declare both CHR-ROM and CHR-RAM in NES 2.0; NROM has no CHR banking so the
     // board's CHR-RAM takes precedence.
-    let use_chr_ram = chr_size == 0 || (mapper == 0 && chr_ram_size > 0);
+    let chr_ram_size = if mapper == 602 {
+        chr_ram_size.max(512 * 1024)
+    } else {
+        chr_ram_size
+    };
+    let use_chr_ram = mapper == 602 || chr_size == 0 || (mapper == 0 && chr_ram_size > 0);
 
     let console_type = flags7 & 0x03;
     let console_kind = match console_type {
+        _ if matches!(mapper, 405 | 600..=602) => ConsoleKind::Um6578,
         3 if nes2 => ConsoleKind::from_header_code(header[13] & 0x0F),
         3 => ConsoleKind::Standard,
         code => ConsoleKind::from_header_code(code),

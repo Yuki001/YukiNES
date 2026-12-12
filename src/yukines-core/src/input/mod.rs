@@ -16,6 +16,8 @@ pub mod power_pad;
 mod snes_controller;
 mod storage;
 mod tape;
+pub(crate) mod um6578_keyboard;
+pub(crate) mod um6578_mouse;
 pub mod zapper;
 
 pub use arkanoid::Arkanoid;
@@ -30,7 +32,7 @@ use arkanoid::FamicomArkanoid;
 use classic::{BarcodeBattler, CityPatrolmanLightgun, ClassicController};
 use keyboard::{Keyboard, KeyboardKind};
 use mouse::{Mouse, MouseKind};
-use snes_controller::SnesController;
+use snes_controller::{PadKind, SnesController};
 use storage::StoragePort;
 use tape::TapeDeck;
 use zapper::VsZapper;
@@ -63,6 +65,8 @@ pub enum ExpansionDevice {
     SharpC1Cassette = 0x30,
     GoldenKeyboard = 0x35,
     FcnsController = 0x3b,
+    Um6578Keyboard = 0x41,
+    Um6578Mouse = 0x42,
     HoriTrack = 0x50,
 }
 
@@ -156,6 +160,9 @@ pub struct InputPorts {
     vs_zapper: Option<VsZapper>,
     header_zappers: [Option<Zapper>; 2],
     famicom_arkanoid: [Option<FamicomArkanoid>; 2],
+    has_at_port: bool,
+    pub(crate) um_mouse: Option<Box<um6578_mouse::UmMouse>>,
+    pub(crate) at_keyboard: Option<Box<um6578_keyboard::AtKeyboard>>,
     expansion: ExpansionPort,
     expansion_auto: bool,
     mice: [Option<Mouse>; 2],
@@ -190,6 +197,9 @@ impl Default for InputPorts {
             vs_zapper: None,
             header_zappers: [None, None],
             famicom_arkanoid: [None, None],
+            has_at_port: false,
+            um_mouse: None,
+            at_keyboard: None,
             expansion: ExpansionPort::default(),
             expansion_auto: true,
             mice: [None, None],
@@ -220,9 +230,19 @@ impl InputPorts {
     ) {
         let device = cart.input_device;
         self.expansion_auto = expansion == ExpansionDevice::Auto;
-        let exp_id = if self.expansion_auto { device } else { expansion as u8 };
-        let manual1 = matches!(port1, "NesController" | "SnesController");
-        let manual2 = matches!(port2, "NesController" | "SnesController");
+        let exp_id = if self.expansion_auto {
+            device
+        } else {
+            expansion as u8
+        };
+        let manual1 = matches!(
+            port1,
+            "NesController" | "SnesController" | "VirtualBoyController"
+        );
+        let manual2 = matches!(
+            port2,
+            "NesController" | "SnesController" | "VirtualBoyController"
+        );
         self.header_famicom_four_player = exp_id == 0x03;
         self.vs_zapper = (device == 0x07 && !manual1).then(VsZapper::default);
         self.header_zappers = [
@@ -239,6 +259,15 @@ impl InputPorts {
         ];
         self.oeka_tablet = (exp_id == 0x17).then(OekaKidsTablet::new);
         self.bandai_hyper_shot = (exp_id == 0x0A).then(BandaiHyperShot::default);
+        self.has_at_port = cart.console_kind == crate::rom::ConsoleKind::Um6578;
+        connect(
+            &mut self.at_keyboard,
+            self.has_at_port && exp_id == ExpansionDevice::Um6578Keyboard as u8,
+        );
+        let mouse = (self.has_at_port && matches!(exp_id, 0x41 | 0x42)).then_some(exp_id == 0x42);
+        if self.um_mouse.as_ref().map(|m| m.ps2) != mouse {
+            self.um_mouse = mouse.map(|ps2| Box::new(um6578_mouse::UmMouse::new(ps2)));
+        }
         let keyboard = KeyboardKind::from_id(exp_id);
         if keyboard != self.expansion.keyboard.as_ref().map(|keyboard| keyboard.kind) {
             self.expansion.keyboard = keyboard.map(Keyboard::new);
@@ -282,8 +311,24 @@ impl InputPorts {
                 *mouse = selected.map(Mouse::new);
             }
             free[index] &= mouse.is_none();
-            connect(&mut self.snes_pads[index], free[index]
-                && (ports[index] == "SnesController" || ports[index] == "StandardPad" && device == 0x2b));
+            let serial = match (ports[index], device, index) {
+                ("VirtualBoyController", _, _) => Some(PadKind::VirtualBoy),
+                ("SnesController", _, _) | ("StandardPad", 0x2b, _) => Some(PadKind::Snes),
+                ("StandardPad", 0x32, 0) => Some(PadKind::Sudoku1),
+                ("StandardPad", 0x32, _) => Some(PadKind::Sudoku2),
+                ("StandardPad", 0x34, 0) => Some(PadKind::Casino),
+                ("StandardPad", 0x34, _) => Some(PadKind::Disconnected),
+                _ => None,
+            }
+            .filter(|_| free[index]);
+            let slot = &mut self.snes_pads[index];
+            if slot.as_ref().map(|pad| pad.kind) != serial {
+                *slot = serial.map(|kind| {
+                    let mut pad = SnesController::default();
+                    pad.kind = kind;
+                    pad
+                });
+            }
             free[index] &= self.snes_pads[index].is_none();
         }
         let [port1_free, port2_free] = free;
@@ -304,10 +349,13 @@ impl InputPorts {
     }
 
     pub fn has_keyboard(&self) -> bool {
-        self.expansion.keyboard.is_some()
+        self.at_keyboard.is_some() || self.expansion.keyboard.is_some()
     }
 
     pub fn keyboard_device(&self) -> Option<ExpansionDevice> {
+        if self.at_keyboard.is_some() {
+            return Some(ExpansionDevice::Um6578Keyboard);
+        }
         Some(match self.expansion.keyboard.as_ref()?.kind {
             KeyboardKind::FamilyBasic => ExpansionDevice::FamilyBasicKeyboard,
             KeyboardKind::Subor => ExpansionDevice::SuborKeyboard,
@@ -318,11 +366,15 @@ impl InputPorts {
     }
 
     pub fn has_mouse(&self) -> bool {
-        self.mice.iter().any(Option::is_some) || self.expansion_device() == Some(ExpansionDevice::HoriTrack)
+        self.um_mouse.is_some()
+            || self.mice.iter().any(Option::is_some)
+            || self.expansion_device() == Some(ExpansionDevice::HoriTrack)
     }
 
     pub fn expansion_device(&self) -> Option<ExpansionDevice> {
-        if self.expansion.barcode.is_some() {
+        if self.um_mouse.as_ref().is_some_and(|m| m.ps2) {
+            Some(ExpansionDevice::Um6578Mouse)
+        } else if self.expansion.barcode.is_some() {
             Some(ExpansionDevice::BarcodeBattler)
         } else if self.expansion.city_patrolman.is_some() {
             Some(ExpansionDevice::CityPatrolmanLightgun)
@@ -352,6 +404,10 @@ impl InputPorts {
             _ => None,
         };
         self.expansion_auto == expansion_auto
+            && self.um_mouse.as_ref().map(|m| m.ps2)
+                == (self.has_at_port && matches!(exp_id, 0x41 | 0x42)).then_some(exp_id == 0x42)
+            && self.at_keyboard.is_some()
+                == (self.has_at_port && exp_id == ExpansionDevice::Um6578Keyboard as u8)
             && self.header_famicom_four_player == (exp_id == 0x03)
             && self.family_trainer.is_some() == matches!(exp_id, 0x0D..=0x0E)
             && self.famicom_arkanoid[0].is_some() == matches!(exp_id, 0x10..=0x11)
@@ -370,10 +426,26 @@ impl InputPorts {
     }
 
     pub fn snes_ports(&self) -> [bool; 2] {
-        self.snes_pads.each_ref().map(Option::is_some)
+        self.snes_pads.each_ref().map(|slot| {
+            slot.as_ref()
+                .is_some_and(|pad| matches!(pad.kind, PadKind::Snes | PadKind::VirtualBoy))
+        })
+    }
+
+    pub(crate) fn casino_iop3(&self) -> Option<u8> {
+        if self.snes_pads[0].as_ref()?.kind != PadKind::Casino
+            || self.snes_pads[1].as_ref()?.kind != PadKind::Disconnected
+        {
+            return None;
+        }
+        // Buttons 3, 6, 5 and 4 drive IOP3, active low.
+        let buttons = self.controller2.live_state();
+        let lines = (buttons & 5) | ((buttons & 2) << 2) | ((buttons & 8) >> 2);
+        Some(!lines << 4)
     }
 
     /// Extra SNES buttons (A, X, L, R in bits 0–3); the low byte comes from the pad.
+    /// Virtual Boy uses bits 0–5 for right-pad Right/Up, L, R and right-pad Down/Left.
     pub fn set_snes_buttons(&mut self, extra: [u8; 2]) {
         for (controller, buttons) in self.snes_pads.iter_mut().zip(extra) {
             if let Some(controller) = controller {
@@ -399,6 +471,9 @@ impl InputPorts {
     }
 
     pub fn set_keyboard(&mut self, keys: KeyboardState) {
+        if let Some(keyboard) = &mut self.at_keyboard {
+            keyboard.update(keys);
+        }
         if let Some(keyboard) = &mut self.expansion.keyboard {
             keyboard.update(keys);
         }
@@ -408,6 +483,9 @@ impl InputPorts {
     }
 
     pub fn set_mouse(&mut self, dx: i32, dy: i32, left: bool, right: bool) {
+        if let Some(mouse) = &mut self.um_mouse {
+            mouse.update(dx, dy, left, right);
+        }
         for mouse in self.mice.iter_mut().flatten() {
             mouse.update(dx, dy, left, right);
         }

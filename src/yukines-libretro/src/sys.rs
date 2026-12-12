@@ -41,6 +41,8 @@ pub const RETRO_MEMORY_SYSTEM_RAM: u32 = 2;
 
 pub const RETRO_DEVICE_NONE: u32 = 0;
 pub const RETRO_DEVICE_JOYPAD: u32 = 1;
+pub const RETRO_DEVICE_MOUSE: u32 = 2;
+pub const RETRO_DEVICE_KEYBOARD: u32 = 3;
 pub const RETRO_DEVICE_LIGHTGUN: u32 = 4;
 pub const RETRO_DEVICE_POINTER: u32 = 6;
 pub const RETRO_DEVICE_ID_JOYPAD_B: u32 = 0;

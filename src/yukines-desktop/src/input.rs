@@ -183,8 +183,19 @@ impl InputRouter {
         let mut consumed = HashSet::new();
         let passthrough = self.keyboard_passthrough();
         let peripheral_keys = self.expansion_device.map_or(&[][..], ExpansionDevice::controller_keys);
-        let snes_keys = |key| SNES_EXTRA_KEYS.iter().zip(self.snes_ports)
-            .any(|(keys, attached)| attached && keys.contains(&key));
+        let vb_keys = [
+            (cfg.value("Port1Device").as_str() == Some("VirtualBoyController"))
+                .then_some([Key::Q, Key::W]),
+            (cfg.value("Port2Device").as_str() == Some("VirtualBoyController"))
+                .then_some([Key::I, Key::O]),
+        ];
+        let snes_keys = |key| {
+            vb_keys.iter().flatten().any(|keys| keys.contains(&key))
+                || SNES_EXTRA_KEYS
+                    .iter()
+                    .zip(self.snes_ports)
+                    .any(|(keys, attached)| attached && keys.contains(&key))
+        };
         let is_peripheral_key = |key| peripheral_keys.contains(&key) || snes_keys(key);
         let mut keyboard = KeyboardState::default();
         if focused {
@@ -272,7 +283,11 @@ impl InputRouter {
                 }
             }
             if snes && !passthrough {
-                for (bit, key) in SNES_EXTRA_KEYS[i].into_iter().enumerate() {
+                for (bit, key) in SNES_EXTRA_KEYS[i]
+                    .into_iter()
+                    .chain(vb_keys[i].into_iter().flatten())
+                    .enumerate()
+                {
                     state.snes_extra[i] |= u8::from(keyboard.contains(key)) << bit;
                 }
             }

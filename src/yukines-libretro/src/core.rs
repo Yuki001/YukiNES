@@ -44,6 +44,7 @@ pub struct LibretroCore {
     pub selected_disk: Option<u32>,
     pub initial_disk: Option<(u32, Option<String>)>,
     pub disk_ejected: bool,
+    pub floppy_path: Option<String>,
     pub frame_counter: u32,
     pub fds_shortcuts: u8,
     pub reported_geometry: retro_game_geometry,
@@ -72,6 +73,7 @@ impl Default for LibretroCore {
             selected_disk: Some(0),
             initial_disk: None,
             disk_ejected: false,
+            floppy_path: None,
             frame_counter: 0,
             fds_shortcuts: 0,
             reported_geometry: retro_game_geometry::default(),
@@ -239,6 +241,8 @@ impl LibretroCore {
                 111 if cart.battery => pages(512 * 1024),
                 342 => yukines_core::mappers::m256_399::mapper342::MAX_FLASH_PAYLOAD,
                 406 | 451 | 595 => pages(cart.prg_len),
+                602 => yukines_core::mappers::families::um6578::MAX_IMAGE
+                    .saturating_sub(self.session.floppy().map_or(0, |d| d.image().len())),
                 446 | 682 => {
                     pages(cart.prg_len) + if cart.chr_is_ram { 0 } else { pages(cart.chr_len) }
                 }
@@ -267,7 +271,11 @@ impl LibretroCore {
         if self.sram_used != 0 {
             self.sram_shadow.resize(self.sram_used + battery_growth, 0);
         }
-        if let Some(status) = self.session.fds_status() {
+        if let Some(drive) = self.session.floppy() {
+            self.initial_disk = None;
+            self.selected_disk = (!drive.image().is_empty()).then_some(0);
+            self.disk_ejected = !drive.inserted();
+        } else if let Some(status) = self.session.fds_status() {
             let mut target_side = status.current_side.max(0) as u32;
             if let Some((initial, initial_path)) = self.initial_disk.take() {
                 let path_matches = initial_path
@@ -362,6 +370,8 @@ fn expansion_device(name: &str) -> ExpansionDevice {
         "none" => ExpansionDevice::None,
         "konami_hyper_shot" => ExpansionDevice::KonamiHyperShot,
         "city_patrolman" => ExpansionDevice::CityPatrolmanLightgun,
+        "um6578_keyboard" => ExpansionDevice::Um6578Keyboard,
+        "um6578_mouse" => ExpansionDevice::Um6578Mouse,
         _ => ExpansionDevice::Auto,
     }
 }

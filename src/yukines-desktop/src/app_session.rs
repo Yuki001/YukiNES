@@ -11,7 +11,8 @@ use yukines_bridge::{
     TapeStatus,
 };
 
-pub const MEDIA_FILTER: &str = "*.nes;*.unf;*.unif;*.fds;*.qd;*.nsf;*.nsfe;*.studybox;*.zip;*.7z";
+pub const MEDIA_FILTER: &str =
+    "*.nes;SB2000.BIN;*.unf;*.unif;*.fds;*.qd;*.nsf;*.nsfe;*.studybox;*.zip;*.7z";
 
 /// Stable save identity for the unpacked, unpatched image. Images up to 1 MiB
 /// contribute every byte. Larger ones contribute 65 evenly spaced KiB.
@@ -44,7 +45,10 @@ pub struct MediaStatus {
     pub target_fps: f64,
     pub region: String,
     pub fds: Option<FdsStatus>,
+    pub sb_drive: Option<bool>,
+    pub sb_disk: bool,
     pub is_vs_system: bool,
+    pub playchoice_seconds: Option<u32>,
     pub dip_switch: u8,
     pub study_box: bool,
     pub tape: bool,
@@ -244,7 +248,13 @@ impl AppSession {
             .map(|machine| format!("{machine:?}"))
             .unwrap_or_default();
         self.media.fds = self.host.fds_status();
+        self.media.sb_drive = self.host.floppy().map(|drive| drive.inserted());
+        self.media.sb_disk = self
+            .host
+            .floppy()
+            .is_some_and(|drive| !drive.image().is_empty());
         self.media.is_vs_system = self.host.is_vs_system();
+        self.media.playchoice_seconds = self.host.playchoice_seconds();
         self.media.dip_switch = self.host.dip_switch();
         self.media.study_box = self.host.media_kind() == MediaKind::StudyBox;
         self.media.tape = self.host.has_study_box_tape();

@@ -274,7 +274,9 @@ impl Emulator {
             && self.nsf.is_none()
             && self.machine.as_ref().is_some_and(|core| {
                 let data = &core.bus.cart.data;
-                data.console_type != 1
+                core.bus.playchoice_frames.is_none()
+                    && core.bus.ppu.shutter.is_none()
+                    && data.console_type != 1
                     && !data.console_kind.is_vt()
                     && core.bus.ppu.vt369_video().is_none()
             })
@@ -766,11 +768,9 @@ impl Emulator {
         self.install_cart(cart)
     }
 
-    fn install_cart(&mut self, cart: Cartridge) -> EmuResult<()> {
-        // Loads the Game Genie BIOS while constructing the new
-        // bus, so an invalid BIOS throws before the running machine is
-        // replaced. Keep that ordering: build first, mutate afterwards.
-        let gg = self.create_game_genie(&cart)?;
+    fn install_cart(&mut self, mut cart: Cartridge) -> EmuResult<()> {
+        // Validate the selected firmware before replacing the running machine.
+        let gg = self.load_pass_through(&mut cart)?;
         let mut bus = Bus::new(cart, gg, Machine::Ntsc);
         self.configure_vt(&mut bus);
         self.configure_epsm(&mut bus);
@@ -792,8 +792,22 @@ impl Emulator {
         Ok(())
     }
 
-    fn create_game_genie(&self, cart: &Cartridge) -> EmuResult<Option<GameGenieBios>> {
+    fn load_pass_through(&self, cart: &mut Cartridge) -> EmuResult<Option<GameGenieBios>> {
+        cart.data.plug_through = None;
+        if self.config.enable_game_genie
+            && cart.data.console_kind == crate::rom::ConsoleKind::Standard
+        {
+            cart.data.plug_through = crate::rom::plug_through::PlugThrough::load(
+                std::path::Path::new(&self.config.game_genie_bios_path),
+                cart.data.mapper_number == 20,
+            )?;
+        }
         if !self.config.enable_game_genie
+            || cart.data.plug_through.is_some()
+            || matches!(
+                cart.data.console_kind,
+                crate::rom::ConsoleKind::Um6578 | crate::rom::ConsoleKind::PlayChoice10
+            )
             || cart.data.console_type == 1
             || cart.data.console_kind.is_vt()
             || matches!(cart.data.mapper_number, 20 | 186)
@@ -841,9 +855,20 @@ impl Emulator {
         })
     }
 
+    /// Remaining single-screen PlayChoice-10 time in seconds.
+    pub fn playchoice_seconds(&self) -> Option<u32> {
+        let bus = &self.machine.as_ref()?.bus;
+        Some((f64::from(bus.playchoice_frames?) / bus.machine.frame_rate()).ceil() as u32)
+    }
+
     /// Pulses VS System coin slot 1 (`slot == 0`) or slot 2 (`slot != 0`).
     pub fn insert_vs_coin(&mut self, slot: u8) {
         if self.machine.is_none() {
+            return;
+        }
+        let bus = self.bus_mut();
+        if let Some(frames) = &mut bus.playchoice_frames {
+            *frames = frames.saturating_add((bus.machine.frame_rate() * 180.0).floor() as u32);
             return;
         }
         let has_coin = self.is_vs_system() || self.cart().data.mapper_number == 124;
@@ -943,15 +968,14 @@ impl Emulator {
 
     fn fill_ram(&mut self) {
         let mode = self.config.initial_ram_mode;
-        let len = self.bus().ram_len();
-        let mut buffer = [0u8; 0x1000];
-        let ram = &mut buffer[..len];
+        let bus = &mut self.machine.as_mut().expect("loaded machine").bus;
+        let len = bus.ram_len();
+        let ram = &mut bus.ram[..len];
         match mode {
             1 => ram.fill(0xFF),
             2 => self.ram_rng.fill(ram),
-            _ => {}
+            _ => ram.fill(0),
         }
-        self.bus_mut().ram[..len].copy_from_slice(ram);
     }
 
     /// Applies board-provided power-on CPU RAM images (copier trainers).
@@ -1084,12 +1108,10 @@ impl Emulator {
         let Some(old) = self.machine.take() else {
             return;
         };
-        let cart = old.bus.cart;
+        let mut cart = old.bus.cart;
         let old_input = old.bus.input;
-        // A hard reset rebuilds the bus; a broken BIOS path only drops the
-        // Game Genie (cannot fail here because the bus already
-        // held a loaded BIOS).
-        let gg = self.create_game_genie(&cart).ok().flatten();
+        // A power cycle also picks up a changed device or disabled BIOS.
+        let gg = self.load_pass_through(&mut cart).ok().flatten();
         let mut bus = Bus::new(cart, gg, Machine::Ntsc);
         self.configure_vt(&mut bus);
         self.configure_epsm(&mut bus);
@@ -1151,6 +1173,10 @@ impl Emulator {
             core.bus.apu.clear_epsm_mix();
         }
         core.bus.ppu.soft_reset();
+        core.bus.reset_um6578();
+        if let Some(device) = &mut core.bus.cart.data.plug_through {
+            device.reset(false);
+        }
         core.bus.vs_protection_counter = 0;
         core.bus.vs_xev_select = false;
         core.bus.cart.reset();
@@ -1248,6 +1274,18 @@ impl Emulator {
             w.write_bytes(crate::audio::epsm::STATE_TAG);
             epsm.save(&mut w);
             core.bus.apu.save_epsm_mix(&mut w);
+        }
+        if let Some(device) = &core.bus.cart.data.plug_through {
+            device.save(&mut w);
+        }
+        core.bus.save_um6578(&mut w);
+        if let Some(shutter) = &core.bus.ppu.shutter {
+            shutter.save(&mut w);
+        }
+        if let Some(frames) = core.bus.playchoice_frames {
+            w.write_bytes(b"PC10");
+            w.write_u32(frames);
+            w.write_bool(core.bus.coin_held);
         }
         if core.bus.cart.data.vs_hardware_type != 0 {
             w.write_bytes(VS_PROT_STATE_TAG);
@@ -1362,6 +1400,27 @@ impl Emulator {
                 core.bus.apu.clear_epsm_mix();
             }
         }
+        if r.consume_prefix(b"PLUG") != core.bus.cart.data.plug_through.is_some() {
+            return Err(EmuError::corrupt_state(
+                "Plug-through setting must match the save state.",
+            ));
+        }
+        if let Some(device) = &mut core.bus.cart.data.plug_through {
+            device.load_state(&mut r)?;
+        }
+        core.bus.load_um6578(&mut r)?;
+        if let Some(shutter) = &mut core.bus.ppu.shutter {
+            shutter.load(&mut r)?;
+        }
+        if let Some(frames) = &mut core.bus.playchoice_frames {
+            if r.consume_prefix(b"PC10") {
+                *frames = r.read_u32()?;
+                core.bus.coin_held = r.read_bool()?;
+            } else {
+                *frames = 0;
+                core.bus.coin_held = false;
+            }
+        }
         if r.consume_prefix(VS_PROT_STATE_TAG) {
             core.bus.vs_protection_counter = r.read_u8()?;
             core.bus.vs_xev_select = r.read_bool()?;
@@ -1450,6 +1509,9 @@ impl Emulator {
 
     /// Runs until the PPU completes a frame.
     pub fn step_frame(&mut self) {
+        if self.bus().playchoice_frames == Some(0) {
+            return;
+        }
         if self.nsf.is_some() {
             let mut nsf = self.nsf.take().expect("nsf");
             nsf.step_frame(self.core_mut());
@@ -1457,6 +1519,9 @@ impl Emulator {
         } else {
             let core = self.core_mut();
             core.step_frame();
+            if let Some(frames) = &mut core.bus.playchoice_frames {
+                *frames -= 1;
+            }
             let frame_count = core.bus.ppu.frame_count as u64;
             core.bus.cart.mapper.fds_end_frame(frame_count);
         }
@@ -1577,7 +1642,15 @@ impl Emulator {
 
     /// Executes one CPU instruction.
     pub fn step_cpu(&mut self) {
-        self.core_mut().step_cpu();
+        let core = self.core_mut();
+        if core.bus.playchoice_frames == Some(0) {
+            return;
+        }
+        let before = core.bus.ppu.frame_count;
+        core.step_cpu();
+        if let Some(frames) = &mut core.bus.playchoice_frames {
+            *frames -= u32::from(core.bus.ppu.frame_count != before);
+        }
     }
 
     /// Number of rewind snapshots currently buffered.
@@ -1648,7 +1721,16 @@ impl Emulator {
     pub fn set_buttons2(&mut self, buttons: u8) {
         let coin_was_pressed = ((self.buttons1 | self.buttons2) & 0x04) != 0;
         self.buttons2 = buttons;
-        self.start_vs_coin_pulse(coin_was_pressed);
+        if self.bus().playchoice_frames.is_some() {
+            // P2 Select doubles as an edge-triggered cabinet coin switch.
+            let pressed = buttons & 4 != 0;
+            if pressed && !self.bus().coin_held {
+                self.insert_vs_coin(0);
+            }
+            self.bus_mut().coin_held = pressed;
+        } else {
+            self.start_vs_coin_pulse(coin_was_pressed);
+        }
         self.apply_controller_buttons();
         self.sync_mat_buttons();
     }
@@ -1688,6 +1770,9 @@ impl Emulator {
                 p1 |= 0x08;
                 p2 |= 0x08;
             }
+        }
+        if bus.playchoice_frames.is_some() {
+            p2 &= !4;
         }
         bus.input.controller1.set_buttons(p1);
         bus.input.controller2.set_buttons(p2);

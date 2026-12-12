@@ -17,5 +17,6 @@ pub mod sachen_simple;
 pub mod taito_tc0190;
 pub mod taito_x1005;
 pub mod txc;
+pub mod um6578;
 pub mod vrc24;
 pub mod vrc6;

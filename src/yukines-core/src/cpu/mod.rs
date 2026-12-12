@@ -1177,8 +1177,12 @@ impl Cpu6502 {
     // Main step
     // ------------------------------------------------------------------
 
-    /// Executes one instruction, interrupt entry, or in-progress VT DMA cycle.
+    /// Executes one instruction, interrupt entry, or in-progress DMA cycle.
     pub fn step(&mut self, bus: &mut Bus) {
+        if bus.um6578_dma_stalled() {
+            self.tick_cycle::<false>(bus);
+            return;
+        }
         if bus.vt_dma_control.is_some() {
             if bus.is_vt369() {
                 if !self.step_oam_dma::<true>(bus) && !bus.step_vt369_dma(self.cycle) {

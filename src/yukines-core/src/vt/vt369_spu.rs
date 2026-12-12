@@ -187,11 +187,9 @@ impl Hle {
                 self.remaining[channel] = 21;
             }
             let predictor = 0x1980 + channel * 2;
-            (ram[predictor], ram[predictor + 1]) = vt369_adpcm::stream(
-                self.packets[channel] as u8,
-                ram[predictor],
-                ram[predictor + 1],
-            );
+            let mut voice = super::vt1682::Adpcm::from_state(ram[predictor], ram[predictor + 1]);
+            voice.decode(self.packets[channel] as u8);
+            (ram[predictor], ram[predictor + 1]) = voice.state();
             level += i32::from(ram[predictor] as i8) << 7;
             self.packets[channel] >>= 3;
             self.remaining[channel] -= 1;

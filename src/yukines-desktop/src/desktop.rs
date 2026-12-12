@@ -622,11 +622,11 @@ impl Desktop {
     fn event(&mut self, event: UiEvent) -> Result<bool, String> {
         match event {
             UiEvent::QuitRequested | UiEvent::CloseRequested | UiEvent::MenuCommand(ids::EXIT) => {
-                return self.stop_data_recorder().map(|stopped| !stopped);
+                return Ok(!self.can_discard_floppy()? || !self.stop_data_recorder()?);
             }
             UiEvent::MenuCommand(id) => {
                 if id == ids::SKIN_EXIT {
-                    return self.stop_data_recorder().map(|stopped| !stopped);
+                    return Ok(!self.can_discard_floppy()? || !self.stop_data_recorder()?);
                 }
                 let selection = self.shader_popup_snapshot.lock()
                     .expect("shader popup snapshot").shader_selection(id);
@@ -641,7 +641,7 @@ impl Desktop {
                 let spec = menus::build_menu(&snapshot, true);
                 if let Some(id) = show_popup_menu(owner, x, y, &spec, Some(&self.worker.pause))? {
                     if id == ids::EXIT || id == ids::SKIN_EXIT {
-                        return self.stop_data_recorder().map(|stopped| !stopped);
+                        return Ok(!self.can_discard_floppy()? || !self.stop_data_recorder()?);
                     }
                     self.dispatch_menu(id, snapshot.shader_selection(id))?;
                     self.menu_dirty = true;
@@ -2019,7 +2019,7 @@ impl Desktop {
                 engine.after_reset()
             })?,
             ids::TURN_OFF => {
-                if !self.stop_data_recorder()? {
+                if !self.can_discard_floppy()? || !self.stop_data_recorder()? {
                     return Ok(());
                 }
                 self.stop_recordings()?;
@@ -2031,6 +2031,65 @@ impl Desktop {
                 self.apply_video();
                 self.overlay_key = None;
             }
+            ids::SB_OPEN | ids::SB_SAVE => {
+                let save = id == ids::SB_SAVE;
+                let title = t(if save {
+                    "menu.emu.sb_save"
+                } else {
+                    "menu.emu.sb_open"
+                });
+                let Some(path) =
+                    self.pick(&title, &t("dialog.file.sb_disk"), "*.img;*.ima;*.dsk", save)?
+                else {
+                    return Ok(());
+                };
+                if save {
+                    let bytes = self.worker.call(|engine| {
+                        Ok(engine
+                            .app
+                            .host
+                            .floppy()
+                            .map(|d| d.image().to_vec())
+                            .unwrap_or_default())
+                    })?;
+                    if !bytes.is_empty() {
+                        yukines_desktop::config::atomic_write(&path, &bytes)
+                            .map_err(|e| e.to_string())?;
+                        self.worker.call(move |engine| {
+                            engine.app.host.mark_floppy_exported(&bytes);
+                            Ok(())
+                        })?;
+                    }
+                } else {
+                    if !self.can_discard_floppy()? {
+                        return Ok(());
+                    }
+                    let invalid = t("dialog.sb_invalid");
+                    if std::fs::metadata(&path).map_err(|e| e.to_string())?.len() > 2880 * 1024 {
+                        return Err(invalid);
+                    }
+                    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+                    self.worker.call(move |engine| {
+                        engine
+                            .app
+                            .host
+                            .mount_floppy(&bytes, false)
+                            .map_err(|_| invalid)?;
+                        engine.app.refresh();
+                        Ok(())
+                    })?;
+                }
+            }
+            ids::SB_TOGGLE => self.worker.call(|engine| {
+                let inserted = engine.app.host.floppy().is_some_and(|d| d.inserted());
+                engine
+                    .app
+                    .host
+                    .insert_floppy(!inserted)
+                    .map_err(|e| e.to_string())?;
+                engine.app.refresh();
+                Ok(())
+            })?,
             ids::FDS_EJECT => {
                 let err_msg = t("status.err_open_fds");
                 self.worker.call(move |engine| {
@@ -2572,7 +2631,20 @@ impl Desktop {
         Ok(true)
     }
 
+    fn can_discard_floppy(&mut self) -> Result<bool, String> {
+        if self.media().sb_drive.is_none() {
+            return Ok(true);
+        }
+        let dirty = self
+            .worker
+            .call(|engine| Ok(engine.app.host.floppy().is_some_and(|d| d.dirty())))?;
+        Ok(!dirty || self.ask(&t("menu.emu.fds"), &t("dialog.sb_replace")))
+    }
+
     fn open(&mut self, path: PathBuf, study_bios: bool) -> Result<(), String> {
+        if !self.can_discard_floppy()? {
+            return Ok(());
+        }
         self.stop_recordings()?;
         self.clear_input();
         let path = std::path::absolute(path).map_err(|e| e.to_string())?;
@@ -3113,7 +3185,10 @@ impl Desktop {
         snapshot.has_media = media.path.is_some();
         snapshot.patched = media.patched;
         snapshot.is_fds = media.fds.is_some();
+        snapshot.sb_drive = media.sb_drive;
+        snapshot.sb_disk = media.sb_disk;
         snapshot.is_vs_system = media.is_vs_system;
+        snapshot.is_playchoice = media.playchoice_seconds.is_some();
         if let Some(fds) = media.fds {
             snapshot.fds_sides = fds.side_count as i32;
             snapshot.fds_current = fds.current_side;
@@ -3397,6 +3472,11 @@ impl Desktop {
             .map(str::to_owned)
             .or_else(|| (!self.status.is_empty()).then(|| self.status.clone()))
             .unwrap_or(label);
+        let info = match media.playchoice_seconds {
+            Some(0) => t("status.pc10_coin"),
+            Some(time) => format!("PC10 {:02}:{:02} | {info}", time / 60, time % 60),
+            None => info,
+        };
         let info = match media.tape_status {
             TapeStatus::Stopped => info,
             TapeStatus::Playing => format!("{} | {info}", t("status.tape_playing")),

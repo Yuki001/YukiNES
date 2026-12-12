@@ -2441,3 +2441,97 @@ fn coolgirl_flash_keeps_frontend_memory_stable_and_reloads() {
     assert!(!ram.is_null());
     assert_eq!(unsafe { *ram.add(16) }, 0x5a);
 }
+
+#[test]
+fn um6578_keyboard_polls_retro_keys_and_exposes_full_work_ram() {
+    unsafe extern "C" fn key(port: u32, device: u32, index: u32, id: u32) -> i16 {
+        i16::from((port, device, index, id) == (0, RETRO_DEVICE_KEYBOARD, 0, 97))
+    }
+    let _guard = TestSessionGuard::acquire();
+    retro_set_environment(Some(environment));
+    retro_set_video_refresh(Some(video));
+    retro_set_audio_sample_batch(Some(audio_batch));
+    retro_set_input_poll(Some(input_poll));
+    retro_set_input_state(Some(key));
+    retro_init();
+    let mut rom = build(Spec {
+        mapper: 405,
+        nes2: true,
+        prg_banks16k: 2,
+        chr_banks8k: 0,
+        ..Default::default()
+    });
+    rom[15] = 0x41;
+    // Enable keyboard IRQ, poll its status and put the scan code in the top RAM byte.
+    let code = [
+        0xa9, 0xdf, 0x8d, 0x32, 0x40, 0xad, 0x33, 0x40, 0x29, 0x20, 0xf0, 0xf9, 0xad, 0x20,
+        0x40, 0x8d, 0xff, 0x1f, 0x4c, 0x12, 0x80,
+    ];
+    rom[16..16 + code.len()].copy_from_slice(&code);
+    rom[16 + 32764..16 + 32766].copy_from_slice(&[0, 0x80]);
+    let info = retro_game_info {
+        path: c"ps2.nes".as_ptr(),
+        data: rom.as_ptr().cast(),
+        size: rom.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&info));
+    retro_run();
+    assert_eq!(retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM), 8192);
+    let ram = retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM).cast::<u8>();
+    assert!(!ram.is_null());
+    assert_eq!(unsafe { *ram.add(0x1fff) }, 0x1c);
+    retro_unload_game();
+}
+
+#[test]
+fn sb2000_libretro_disk_boot_change_and_resume() {
+    let _guard = TestSessionGuard::acquire();
+    let dir = yukines_tests::TempDirGuard::new("sb2000");
+    let dir_c = CString::new(dir.path().to_string_lossy().as_ref()).unwrap();
+    FDS_SYS_DIR.store(dir_c.as_ptr().cast_mut(), Ordering::Relaxed);
+    let mut bios = vec![0; 524288];
+    // Unlock the enhanced ports, then check motor B and the change signal.
+    let code = [
+        0xa9, 0x65, 0xa2, 0x76, 0x8d, 0x31, 0x40, 0x8e, 0x31, 0x40, 0xad, 2, 0x42, 0x85, 0x41,
+        0xad, 7, 0x42, 0x85, 0x42, 0x4c, 0x14, 0x80,
+    ];
+    bios[..code.len()].copy_from_slice(&code);
+    bios[0x7ffc..0x7ffe].copy_from_slice(&[0, 128]);
+    std::fs::write(dir.join("SB2000.BIN"), bios).unwrap();
+    retro_set_environment(Some(env_auto_insert_fds));
+    retro_init();
+    let img = vec![0; 720 * 1024];
+    let mut info = retro_game_info {
+        path: c"lesson.img".as_ptr(),
+        data: img.as_ptr().cast(),
+        size: img.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&info));
+    retro_run();
+    let ram = retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM).cast::<u8>();
+    assert!(!ram.is_null());
+    assert_eq!(unsafe { *ram.add(0x41) }, 0x25);
+    assert_eq!(unsafe { *ram.add(0x42) }, 128);
+    let disk = FDS_DISK_INTERFACE.load(Ordering::Relaxed);
+    assert!(!disk.is_null());
+    let disk = unsafe { &*disk };
+    let eject = disk.set_eject_state.unwrap();
+    let replace = disk.replace_image_index.unwrap();
+    let mut state = vec![0; retro_serialize_size()];
+    assert_eq!(unsafe { disk.get_num_images.unwrap()() }, 1);
+    assert!(unsafe { eject(true) });
+    let replacement = vec![0; 1440 * 1024];
+    info.data = replacement.as_ptr().cast();
+    info.size = replacement.len();
+    assert!(unsafe { replace(0, &info) });
+    assert!(unsafe { eject(false) });
+    assert!(retro_serialize(state.as_mut_ptr().cast(), state.len()));
+    assert!(unsafe { eject(true) });
+    assert!(retro_unserialize(state.as_ptr().cast(), state.len()));
+    assert!(!unsafe { disk.get_eject_state.unwrap()() });
+    retro_unload_game();
+    FDS_SYS_DIR.store(std::ptr::null_mut(), Ordering::Relaxed);
+    FDS_DISK_INTERFACE.store(std::ptr::null_mut(), Ordering::Relaxed);
+}

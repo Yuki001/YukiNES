@@ -100,7 +100,7 @@ pub extern "C" fn retro_get_system_info(info: *mut retro_system_info) {
                 library_version: concat!(env!("CARGO_PKG_VERSION"), "\0")
                     .as_ptr()
                     .cast::<c_char>(),
-                valid_extensions: c"nes|fds|qd|unf|unif|nsf|nsfe|studybox".as_ptr(),
+                valid_extensions: c"nes|fds|qd|unf|unif|nsf|nsfe|studybox|bin|img|ima|dsk".as_ptr(),
                 need_fullpath: false,
                 block_extract: false,
             };
@@ -304,6 +304,7 @@ pub extern "C" fn retro_load_game(info: *const retro_game_info) -> bool {
         let info = unsafe { &*info };
         let loaded = with_core(false, |core| {
             core.loaded = false;
+            core.floppy_path = None;
             core.serialize_size = 0;
             core.serialize_scratch = Vec::new();
             core.video_scratch = Vec::new();
@@ -354,7 +355,43 @@ pub extern "C" fn retro_load_game(info: *const retro_game_info) -> bool {
                     .to_string_lossy()
                     .into_owned()
             };
-            let loaded = if !info.data.is_null() && info.size > 0 {
+            let floppy = std::path::Path::new(&path).extension().is_some_and(|ext| {
+                ["img", "ima", "dsk"]
+                    .iter()
+                    .any(|s| ext.eq_ignore_ascii_case(s))
+            });
+            let loaded = if floppy {
+                let dir = &core.session.boot_config().bios.system_dir;
+                if dir.is_empty() {
+                    return false;
+                }
+                let firmware = std::path::Path::new(dir).join("SB2000.BIN");
+                let Ok(bios) = std::fs::read(firmware) else {
+                    return false;
+                };
+                if bios.len() != 512 * 1024 {
+                    return false;
+                }
+                let owned;
+                let image = if !info.data.is_null() && info.size > 0 {
+                    unsafe { std::slice::from_raw_parts(info.data.cast::<u8>(), info.size) }
+                } else {
+                    let Ok(bytes) = std::fs::read(&path) else {
+                        return false;
+                    };
+                    owned = bytes;
+                    &owned
+                };
+                if core.session.load_bytes(&bios, "SB2000.BIN").is_err() {
+                    return false;
+                }
+                if core.session.mount_floppy(image, true).is_err() {
+                    core.session.unload();
+                    return false;
+                }
+                core.floppy_path = Some(path.clone());
+                Ok(())
+            } else if !info.data.is_null() && info.size > 0 {
                 let data = unsafe { std::slice::from_raw_parts(info.data.cast::<u8>(), info.size) };
                 core.session.load_bytes(data, &path)
             } else if !path.is_empty() {
@@ -434,6 +471,7 @@ pub extern "C" fn retro_unload_game() {
     retro_guard!((), {
         with_core((), |core| {
             core.session.unload();
+            core.floppy_path = None;
             core.loaded = false;
             core.serialize_size = 0;
             core.serialize_scratch = Vec::new();

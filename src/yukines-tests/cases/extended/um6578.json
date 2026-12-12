@@ -1,0 +1,93 @@
+{
+  "batch": "UM6578",
+  "cases": [
+    {
+      "name": "m405_independent_4k_prg_and_extra_ram",
+      "mapper": 405,
+      "description": "Bank writes select one 4 KiB window. Extra CPU RAM and the palette port are independent.",
+      "rom": {"mapper":405,"prg_16k":4,"chr_8k":0},
+      "steps": [
+        {"op":"cpu_read16","addr":"0x9000","expect":4},
+        {"op":"cpu_write","addr":"0x4041","val":11},
+        {"op":"cpu_read16","addr":"0x9000","expect":44},
+        {"op":"cpu_read16","addr":"0xA000","expect":8},
+        {"op":"cpu_write","addr":"0x57FF","val":33},
+        {"op":"cpu_write","addr":"0x207F","val":42},
+        {"op":"cpu_read","addr":"0x57FF","expect":33},
+        {"op":"cpu_read","addr":"0x207F","expect":42},
+        {"op":"cpu_read","addr":"0x5800","expect":255}
+      ]
+    },
+    {
+      "name": "m405_timer_reload_and_mask",
+      "mapper": 405,
+      "description": "Prescale 2 and preset 3 count through zero. Masked overflows do not assert on unmask.",
+      "rom": {"mapper":405,"prg_16k":2,"chr_8k":0},
+      "steps": [
+        {"op":"cpu_write","addr":"0x4032","val":127},
+        {"op":"cpu_write","addr":"0x4035","val":3},
+        {"op":"cpu_write","addr":"0x4034","val":194},
+        {"op":"cpu_read","addr":"0x4036","expect":3},
+        {"op":"cpu_tick","cycles":11},
+        {"op":"expect_irq","val":false},
+        {"op":"cpu_read","addr":"0x4036","expect":0},
+        {"op":"cpu_tick","cycles":1},
+        {"op":"expect_irq","val":true},
+        {"op":"cpu_read","addr":"0x4036","expect":3},
+        {"op":"cpu_write","addr":"0x4032","val":255},
+        {"op":"cpu_tick","cycles":12},
+        {"op":"cpu_write","addr":"0x4032","val":127},
+        {"op":"expect_irq","val":false},
+        {"op":"cpu_tick","cycles":12},
+        {"op":"expect_irq","val":true},
+        {"op":"cpu_write","addr":"0x4034","val":0},
+        {"op":"expect_irq","val":false}
+      ]
+    },
+    {
+      "name": "m600_abl",
+      "mapper": 600,
+      "description": "ABL PRG and DMA page lines follow the controller output.",
+      "rom": {"mapper":600,"prg_16k":128,"chr_8k":0},
+      "steps": [
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"cpu_write","addr":"0x4016","val":2},
+        {"op":"cpu_read16","addr":"0x8000","expect":1024},
+        {"op":"cpu_read","addr":"0x4049","expect":32},
+        {"op":"cpu_write","addr":"0x4016","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":0}
+      ]
+    },
+    {
+      "name": "m601_jungletac",
+      "mapper": 601,
+      "description": "Jungletac boots in the upper half and switches through the parallel port.",
+      "rom": {"mapper":601,"prg_16k":128,"chr_8k":0},
+      "steps": [
+        {"op":"cpu_read16","addr":"0x8000","expect":1024},
+        {"op":"cpu_read","addr":"0x4049","expect":32},
+        {"op":"cpu_write","addr":"0x4026","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"cpu_write","addr":"0x4026","val":128},
+        {"op":"cpu_read16","addr":"0x8000","expect":1024}
+      ]
+    },
+    {
+      "name": "m602_sb2000",
+      "mapper": 602,
+      "description": "DRAM remains writable across BIOS bank switches.",
+      "rom": {"mapper":602,"prg_16k":32,"chr_8k":0},
+      "steps": [
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"cpu_write","addr":"0x4040","val":128},
+        {"op":"cpu_write","addr":"0x8000","val":57},
+        {"op":"cpu_read","addr":"0x8000","expect":57},
+        {"op":"cpu_write","addr":"0x4040","val":0},
+        {"op":"cpu_write","addr":"0x8000","val":73},
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"cpu_write","addr":"0x4040","val":128},
+        {"op":"cpu_read","addr":"0x8000","expect":57}
+      ]
+    }
+  ]
+}

@@ -549,6 +549,51 @@ impl HostSession {
             .map(|machine| machine.bus.cart.data.rom_path.as_str())
     }
 
+    pub fn floppy(&self) -> Option<&yukines_core::mappers::families::um6578::FloppyDrive> {
+        self.emu.machine.as_ref()?.bus.cart.mapper.floppy()
+    }
+
+    pub fn mark_floppy_exported(&mut self, image: &[u8]) {
+        if let Some(drive) = self
+            .emu
+            .machine
+            .as_mut()
+            .and_then(|m| m.bus.cart.mapper.floppy_mut())
+        {
+            drive.mark_exported(image);
+        }
+    }
+
+    pub fn mount_floppy(&mut self, bytes: &[u8], protected: bool) -> EmuResult<()> {
+        self.require_loaded()?;
+        self.emu
+            .cart_mut()
+            .mapper
+            .floppy_mut()
+            .ok_or_else(|| EmuError::invalid_rom("No SB-2000 drive."))?
+            .mount(bytes, protected)?;
+        self.run_ahead_valid = false;
+        self.rewind_clear();
+        Ok(())
+    }
+
+    pub fn insert_floppy(&mut self, inserted: bool) -> EmuResult<()> {
+        self.require_loaded()?;
+        let drive = self
+            .emu
+            .cart_mut()
+            .mapper
+            .floppy_mut()
+            .ok_or_else(|| EmuError::invalid_rom("No SB-2000 drive."))?;
+        if inserted && drive.image().is_empty() {
+            return Err(EmuError::invalid_rom("No SB-2000 disk image."));
+        }
+        drive.insert(inserted);
+        self.run_ahead_valid = false;
+        self.rewind_clear();
+        Ok(())
+    }
+
     pub fn fds_status(&self) -> Option<FdsStatus> {
         self.emu.fds_info().map(
             |(side_count, current_side, pending_side, write_protected)| FdsStatus {
@@ -587,6 +632,10 @@ impl HostSession {
 
     pub fn fds_fast_forward_active(&self) -> bool {
         self.live_cfg.fds_fast_forward_on_load && self.emu.is_fds_loading()
+    }
+
+    pub fn playchoice_seconds(&self) -> Option<u32> {
+        self.emu.playchoice_seconds()
     }
 
     pub fn is_vs_system(&self) -> bool {

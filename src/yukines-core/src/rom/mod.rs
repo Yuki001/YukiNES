@@ -7,6 +7,7 @@ pub mod game_genie;
 pub mod header_db;
 pub mod loader;
 pub mod patcher;
+pub mod plug_through;
 pub mod sha256;
 mod storage;
 pub mod unif;

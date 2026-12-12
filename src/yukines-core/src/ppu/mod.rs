@@ -7,6 +7,8 @@
 
 pub mod composite;
 pub mod palette;
+mod shutter;
+pub(crate) mod um6578;
 mod vt369;
 
 pub use composite::{CompositeDecoder, CompositeVideoMode, COMPOSITE_HEIGHT, COMPOSITE_WIDTH};
@@ -230,6 +232,8 @@ pub struct Ppu {
     pub palette: Palette,
     stn_lcd: bool,
     extended: Option<Box<ExtendedPpu>>,
+    pub(crate) shutter: Option<Box<shutter::Shutter>>,
+    pub(crate) um6578: Option<Box<um6578::Video>>,
 }
 
 impl Ppu {
@@ -333,6 +337,8 @@ impl Ppu {
             palette: Palette::default(),
             stn_lcd: false,
             extended: None,
+            um6578: None,
+            shutter: None,
         };
         ppu.apply_mask(0);
         ppu
@@ -401,7 +407,7 @@ impl Ppu {
 
     /// Vblank NMI scanline: 241 NTSC/PAL, 291 Dendy.
     #[inline]
-    fn vblank_scanline(&self) -> i32 {
+    pub(crate) fn vblank_scanline(&self) -> i32 {
         if self.machine == Machine::Dendy {
             291
         } else {
@@ -527,12 +533,18 @@ impl Ppu {
             if self.scanline == 240 {
                 self.frame_complete = true;
                 self.frame_count += 1;
+                if let Some(shutter) = &mut self.shutter {
+                    shutter.finish(&mut self.framebuffer[..]);
+                }
                 if VT && self.vt369_video().is_some() {
                     self.vt369_finish_frame();
                 }
                 self.addr_bus = self.v & 0x3FFF;
             } else if self.scanline == self.pre_render_scanline() + 1 {
                 self.scanline = 0;
+                if let Some(shutter) = &mut self.shutter {
+                    shutter.right = shutter.next_right;
+                }
                 let phase_delta: u8 = match self.machine {
                     // 2C07 PAL has 312 * 341 = 106,392 dots/frame; 106,392 * 10 mod 12 = 0.
                     Machine::Pal | Machine::Dendy => 0,
@@ -763,6 +775,9 @@ impl Ppu {
                 }
             }
         }
+        if let Some(video) = &mut self.um6578 {
+            video.clock(self.dot % 8 == 1 && self.bg_reload_suppression == 0);
+        }
         self.bg_shift_lo <<= 1;
         // The pattern shifters' serial inputs are hard-wired low/high. The high
         // plane therefore shifts in ones until the next pattern reload.
@@ -793,6 +808,9 @@ impl Ppu {
         gg: Option<&GameGenieBios>,
         regs: Option<&VtRegFile>,
     ) {
+        if self.um6578.is_some() {
+            return self.fetch_um6578();
+        }
         self.bg_fetch = true;
         // PEC-586's `PEC586Hack` interleaved background fetch: the pattern table
         // base comes from `v` bit 9 instead of `$2000` bit 4, and both bitplanes
@@ -893,7 +911,7 @@ impl Ppu {
         if !self.render_enabled() {
             // "background palette hack": if v points into palette range while
             // rendering is disabled, output that palette entry
-            pal_index = if (self.v & 0x3F00) == 0x3F00 {
+            pal_index = if self.um6578.is_none() && (self.v & 0x3F00) == 0x3F00 {
                 usize::from(
                     self.v
                         & if VT && self.extended.is_some() {
@@ -907,10 +925,14 @@ impl Ppu {
             };
         } else {
             let mut bg_pixel = 0u8;
+            let mut um_palette = 0;
             if pixel >= self.bg_clip {
                 let bit = 15 - self.fine_x;
                 bg_pixel = (((self.bg_shift_hi >> bit) & 1) as u8) << 1
                     | ((self.bg_shift_lo >> bit) & 1) as u8;
+                if let Some(video) = &self.um6578 {
+                    (bg_pixel, um_palette) = video.pixel(bit, bg_pixel);
+                }
                 if VT {
                     if let Some(ext) = self.extended.as_deref() {
                         bg_pixel |= ppu_ext::pixel_bits(ext.bg_shift[0], ext.bg_shift[1], bit) << 5;
@@ -985,6 +1007,8 @@ impl Ppu {
                 pal_index = 0x10 | ((spr_pal as usize) << 2) | spr_pat as usize;
             } else if bg_pixel == 0 {
                 pal_index = 0;
+            } else if self.um6578.is_some() {
+                pal_index = usize::from(um_palette | bg_pixel);
             } else {
                 let shift = 7 - self.fine_x;
                 let attr_bits = (((self.at_shift_hi >> shift) & 1) << 1)
@@ -1023,10 +1047,16 @@ impl Ppu {
                 return;
             }
         }
-        let color = self.palette_ram[pal_index & 0x1F] & self.grayscale_color_mask;
+        let color = if let Some(video) = &self.um6578 {
+            video.palette[pal_index & 63]
+        } else {
+            self.palette_ram[pal_index & 0x1F]
+        } & self.grayscale_color_mask;
         let idx = pixel as usize + (self.scanline as usize) * 256;
         self.raw_pixels[idx] = u16::from(color & 0x3F) | (u16::from(self.tint_bits & 7) << 6);
-        let rgb = if cart.data.console_type == 1 {
+        let rgb = if cart.data.console_kind == crate::rom::ConsoleKind::PlayChoice10 {
+            Palette::lookup_vs(color, self.tint_bits, 0)
+        } else if cart.data.console_type == 1 {
             Palette::lookup_vs(color, self.tint_bits, cart.data.vs_ppu_model)
         } else {
             self.palette.lookup(color, self.tint_bits)
@@ -1362,11 +1392,15 @@ impl Ppu {
         self.ext_scanline = self.scanline;
         self.ext_count = 0;
         let vt03 = VT && self.extended.is_some();
-        let height8 = if vt03 { self.sprite_size8 } else { !self.sprite_size8 };
+        let height8 = if vt03 || self.um6578.is_some() {
+            self.sprite_size8
+        } else {
+            !self.sprite_size8
+        };
         let h = if height8 { 8 } else { 16 };
         for i in 0..64 {
             let y = self.oam[i * 4] as i32;
-            let diff = self.scanline - y - i32::from(vt03);
+            let diff = self.scanline - y - i32::from(vt03 || self.um6578.is_some());
             if !(0..h).contains(&diff) {
                 continue;
             }
@@ -1411,6 +1445,9 @@ impl Ppu {
                     continue;
                 }
             }
+            let lo = self.um6578.as_ref().map_or(lo, |video| {
+                (lo & if height8 { 0xfff } else { 0x1fff }) | video.sprite_base(height8)
+            });
             let mut p_lo = self.read_vram::<VT>(cart, gg, regs, lo);
             let mut p_hi = self.read_vram::<VT>(cart, gg, regs, lo.wrapping_add(8));
             if VT {
@@ -1441,6 +1478,9 @@ impl Ppu {
                 .wrapping_add(16u16.wrapping_mul(u16::from(index)))
                 .wrapping_add(if is_high { 8 } else { 0 })
                 .wrapping_add((diff_y_flip & 7) as u16);
+            if let Some(video) = &self.um6578 {
+                self.addr_bus = self.addr_bus & 0xfff | video.sprite_base(true);
+            }
             diff < 8
         } else {
             self.addr_bus = 0x1000u16
@@ -1449,6 +1489,9 @@ impl Ppu {
                 .wrapping_add(((diff_y_flip & 8) << 1) as u16)
                 .wrapping_add(if is_high { 8 } else { 0 })
                 .wrapping_add((diff_y_flip & 7) as u16);
+            if let Some(video) = &self.um6578 {
+                self.addr_bus |= video.sprite_base(false);
+            }
             diff < 16
         }
     }
@@ -1471,7 +1514,7 @@ impl Ppu {
         } else {
             self.v &= 0x0FFF;
             let mut y = (self.v & 0x03E0) >> 5;
-            if y == 29 {
+            if y == if self.um6578.is_some() { 31 } else { 29 } {
                 y = 0;
                 self.v ^= 0x0800;
             } else if y == 31 {
@@ -1502,6 +1545,9 @@ impl Ppu {
         regs: Option<&VtRegFile>,
         addr: u16,
     ) -> u8 {
+        if let Some(video) = &self.um6578 {
+            return video.read(addr);
+        }
         let addr = addr & 0x3FFF;
         if addr < 0x2000 {
             if let Some(gg) = gg.filter(|g| g.booting()) {
@@ -1570,7 +1616,16 @@ impl Ppu {
         }
     }
 
-    fn write_vram(&mut self, cart: &mut Cartridge, gg: Option<&GameGenieBios>, addr: u16, value: u8) {
+    fn write_vram(
+        &mut self,
+        cart: &mut Cartridge,
+        gg: Option<&GameGenieBios>,
+        addr: u16,
+        value: u8,
+    ) {
+        if let Some(video) = &mut self.um6578 {
+            return video.write(addr, value);
+        }
         let addr = addr & 0x3FFF;
         if addr < 0x2000 {
             if gg.map(|g| g.booting()) != Some(true) {
@@ -1578,17 +1633,7 @@ impl Ppu {
                 cart.ppu_write(addr, value, &ctx);
             }
         } else if addr < 0x3F00 {
-            let addr = addr & 0x0FFF;
-            if gg.map(|g| g.booting()) != Some(true) && cart.mapper.handles_nametables() {
-                cart.write_nt(addr, value);
-                return;
-            }
-            let mirroring = match gg.filter(|g| g.booting()) {
-                Some(gg) => gg.bios_mirroring(),
-                None => cart.data.mirroring,
-            };
-            let phys = mirroring.ciram_index(addr);
-            self.vram[phys] = value;
+            self.poke_nametable(cart, gg, addr, value);
         } else {
             let mut index = (addr & 0x1F) as usize;
             if (index & 0x13) == 0x10 {
@@ -1598,17 +1643,26 @@ impl Ppu {
         }
     }
 
+    // The outer device drives CIRAM while its BIOS or RAM is mapped.
+    // Otherwise, None delegates the access to the board's own nametable ports.
+    fn ciram_mirroring(cart: &Cartridge, gg: Option<&GameGenieBios>) -> Option<Mirroring> {
+        gg.filter(|g| g.booting())
+            .map(GameGenieBios::bios_mirroring)
+            .or_else(|| {
+                cart.data
+                    .plug_through
+                    .as_ref()
+                    .and_then(|dev| dev.mirroring())
+            })
+            .or_else(|| (!cart.mapper.handles_nametables()).then_some(cart.data.mirroring))
+    }
+
     fn read_nametable(&mut self, cart: &mut Cartridge, gg: Option<&GameGenieBios>, addr: u16) -> u8 {
         let addr = addr & 0x0FFF;
-        if gg.map(|g| g.booting()) != Some(true) && cart.mapper.handles_nametables() {
-            let ctx = self.bus_ctx();
-            return cart.read_nt(addr, &ctx);
+        match Self::ciram_mirroring(cart, gg) {
+            Some(mode) => self.vram[mode.ciram_index(addr)],
+            None => cart.read_nt(addr, &self.bus_ctx()),
         }
-        let mirroring = match gg.filter(|g| g.booting()) {
-            Some(gg) => gg.bios_mirroring(),
-            None => cart.data.mirroring,
-        };
-        self.vram[mirroring.ciram_index(addr)]
     }
 
     /// Commits a pending PPUADDR (`$2006`) `t` → `v` transfer immediately.
@@ -1640,16 +1694,13 @@ impl Ppu {
         addr: u16,
     ) -> u8 {
         let addr = addr & 0x0FFF;
-        let booting = gg.map(|g| g.booting()) == Some(true);
-        if !booting && cart.mapper.handles_nametables() {
-            let ctx = self.bus_ctx();
-            return cart.peek_nt(addr, &ctx);
+        if let Some(video) = &self.um6578 {
+            return video.read(0x2000 | addr);
         }
-        let mirroring = match gg.filter(|g| g.booting()) {
-            Some(gg) => gg.bios_mirroring(),
-            None => cart.data.mirroring,
-        };
-        self.vram[mirroring.ciram_index(addr)]
+        match Self::ciram_mirroring(cart, gg) {
+            Some(mode) => self.vram[mode.ciram_index(addr)],
+            None => cart.peek_nt(addr, &self.bus_ctx()),
+        }
     }
 
     /// Nametable write used by white-box probes. Clocks no mapper state beyond
@@ -1662,16 +1713,13 @@ impl Ppu {
         value: u8,
     ) {
         let addr = addr & 0x0FFF;
-        if gg.map(|g| g.booting()) != Some(true) && cart.mapper.handles_nametables() {
-            cart.write_nt(addr, value);
-            return;
+        if let Some(video) = &mut self.um6578 {
+            return video.write(0x2000 | addr, value);
         }
-        let mirroring = match gg.filter(|g| g.booting()) {
-            Some(gg) => gg.bios_mirroring(),
-            None => cart.data.mirroring,
-        };
-        let phys = mirroring.ciram_index(addr);
-        self.vram[phys] = value;
+        match Self::ciram_mirroring(cart, gg) {
+            Some(mode) => self.vram[mode.ciram_index(addr)] = value,
+            None => cart.write_nt(addr, value),
+        }
     }
 
     fn read_palette(&self, addr: u16) -> u8 {
@@ -1805,7 +1853,7 @@ impl Ppu {
                 self.read2007_cooldown = 6;
                 let rendering = self.render_enabled()
                     && (self.scanline < 240 || self.scanline == self.pre_render_scanline());
-                let palette_read = (self.v & 0x3FFF) >= 0x3F00;
+                let palette_read = self.um6578.is_none() && (self.v & 0x3FFF) >= 0x3F00;
                 let delayed_rendering_read = rendering && !palette_read;
                 if VT && palette_read {
                     if let Some(ext) = self.extended.as_deref() {
@@ -1842,7 +1890,7 @@ impl Ppu {
                 if if VT {
                     palette_read
                 } else {
-                    (self.v & 0x3FFF) >= 0x3F00
+                    self.um6578.is_none() && (self.v & 0x3FFF) >= 0x3F00
                 } {
                     // palette reads: bits 6-7 are open bus
                     result = val | (self.ppu_open_bus & 0xC0);
@@ -1982,10 +2030,15 @@ impl Ppu {
             6 => {
                 // PPUADDR
                 if !self.w {
-                    self.t = (self.t & 0x00FF) | (((value & 0x3F) as u16) << 8);
+                    self.t = (self.t & 0x00FF)
+                        | (u16::from(if self.um6578.is_some() {
+                            value
+                        } else {
+                            value & 0x3f
+                        }) << 8);
                     self.w = true;
                 } else {
-                    self.t = (self.t & 0x7F00) | value as u16;
+                    self.t = (self.t & 0xFF00) | value as u16;
                     // v is updated ~3 PPU ticks after the second write
                     self.pending_v_update = 3;
                     self.w = false;
@@ -2051,7 +2104,12 @@ impl Ppu {
             self.bump_horiz();
             self.bump_vert();
         } else {
-            self.v = self.v.wrapping_add(if self.increment32 { 32 } else { 1 }) & 0x7FFF;
+            self.v = self.v.wrapping_add(if self.increment32 { 32 } else { 1 })
+                & if self.um6578.is_some() {
+                    0xffff
+                } else {
+                    0x7fff
+                };
         }
     }
 

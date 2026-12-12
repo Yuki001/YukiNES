@@ -601,6 +601,8 @@ pub const OPTIONS: &[OptionSpec] = &[
                 c"City Patrolman 光枪",
                 c"シティパトロールマン 光線銃",
             ),
+            val(c"um6578_keyboard", c"UM6578 Keyboard + Serial Mouse", c"UM6578 键盘与串口鼠标", c"UM6578 キーボードとシリアルマウス"),
+            val(c"um6578_mouse", c"UM6578 PS/2 Mouse", c"UM6578 PS/2 鼠标", c"UM6578 PS/2 マウス"),
         ],
         default_value: c"auto",
     },

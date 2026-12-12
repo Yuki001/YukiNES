@@ -5,6 +5,7 @@ use crate::rom::ConsoleKind;
 
 pub mod palette;
 pub(crate) mod ppu_ext;
+pub mod vt1682;
 pub(crate) mod vt32_apu;
 pub(crate) mod vt32_cpu;
 pub(crate) mod vt369_adpcm;

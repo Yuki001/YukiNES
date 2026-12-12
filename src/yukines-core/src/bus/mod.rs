@@ -17,12 +17,16 @@ use crate::rom::{Cartridge, ConsoleKind, GameGenieBios};
 use crate::savestate::{StateReader, StateWriter};
 use crate::vt::{ppu_ext, VtCapabilities, VtRegFile};
 
+mod um6578;
 pub(crate) mod vt369;
 
 /// Machine bus.
 pub struct Bus {
-    pub ram: [u8; 0x1000],
+    pub ram: Box<[u8]>,
+    um6578: Option<Box<um6578::Um6578>>,
     pub ram_mask: u16,
+    pub(crate) playchoice_frames: Option<u32>,
+    pub(crate) coin_held: bool,
     pub vt_regs: Option<Box<VtRegFile>>,
     pub(crate) vt_dma_control: Option<u8>,
     pub ppu: Ppu,
@@ -78,9 +82,19 @@ impl Bus {
     pub fn new(cart: Cartridge, game_genie: Option<GameGenieBios>, machine: Machine) -> Bus {
         let kind = cart.data.console_kind;
         let caps = VtCapabilities::for_console(kind);
+        let um = kind == ConsoleKind::Um6578;
         let mut bus = Bus {
-            ram: [0u8; 0x1000],
-            ram_mask: if caps.ram_4k { 0x0FFF } else { 0x07FF },
+            ram: vec![0; if um { 0x2000 } else { 0x1000 }].into_boxed_slice(),
+            um6578: um.then(Box::default),
+            playchoice_frames: (kind == ConsoleKind::PlayChoice10).then_some(0),
+            coin_held: false,
+            ram_mask: if um {
+                0x1fff
+            } else if caps.ram_4k {
+                0x0FFF
+            } else {
+                0x07FF
+            },
             vt_regs: caps
                 .onebus_ppu
                 .then(|| Box::new(VtRegFile::for_console(kind))),
@@ -115,13 +129,21 @@ impl Bus {
             data_pins_not_floating: false,
         };
         bus.apu.machine = machine;
-        bus.mapper_observes_ppu_bus = bus.cart.mapper.observes_ppu_bus();
+        bus.mapper_observes_ppu_bus =
+            bus.cart.mapper.observes_ppu_bus() || bus.cart.data.plug_through.is_some();
         bus.mapper_observes_ppu_writes = bus.cart.mapper.observes_ppu_writes();
         if kind == ConsoleKind::Vt01Stn {
             bus.ppu.use_stn_palette();
         }
         if caps.bpp4_ext_palette {
             bus.ppu.enable_extended_palette();
+        }
+        if bus.cart.data.input_device == 0x1d {
+            bus.ppu.shutter = Some(Box::default());
+        }
+        if um {
+            bus.ppu.um6578 = Some(Box::default());
+            bus.reset_um6578();
         }
         if caps.vt369_palette {
             bus.ppu.enable_vt369();
@@ -174,7 +196,11 @@ impl Bus {
 
     /// CPU-visible internal RAM size, with mirrors excluded.
     pub fn ram_len(&self) -> usize {
-        usize::from(self.ram_mask) + 1
+        if self.um6578.is_some() {
+            self.ram.len()
+        } else {
+            usize::from(self.ram_mask) + 1
+        }
     }
 
     #[inline]
@@ -265,6 +291,10 @@ impl Bus {
                     if let Some(status) = self.apu.read_onebus_status() {
                         return status;
                     }
+                }
+                0x410F if regs.reg4100[13] & 0xc0 == 0x80 => {
+                    let value = regs.read_gpio(1);
+                    return self.input.casino_iop3().map_or(value, |lines| (value & 15) | lines);
                 }
                 0x410E | 0x410F => return regs.read_gpio(usize::from(addr & 1)),
                 0x4119 => {
@@ -389,6 +419,9 @@ impl Bus {
     /// the Game Doctor's one-shot trainer trampoline) in the same observable
     /// state the reference has before any CPU cycle runs.
     pub fn peek_cpu(&self, addr: u16, cpu_cycle: i64) -> u8 {
+        if let Some(value) = self.peek_device(addr) {
+            return value;
+        }
         if let Some(value) = self.read_vt369(addr) {
             return value;
         }
@@ -405,7 +438,14 @@ impl Bus {
     /// IRQ line shared by the APU, EPSM and cartridge mapper.
     pub fn irq_line(&self) -> bool {
         self.apu.irq_line()
+            || self.um6578_input_irq() != 0
             || self.epsm.as_deref().is_some_and(Epsm::irq_pending)
+            || self
+                .cart
+                .data
+                .plug_through
+                .as_ref()
+                .is_some_and(|dev| dev.irq_line())
             || (self.game_genie.as_ref().map(|g| g.booting()) != Some(true) && self.cart.irq_line())
     }
 
@@ -430,6 +470,7 @@ impl Bus {
             && !self.is_fds
             && self.vt_regs.is_none()
             && self.game_genie.is_none()
+            && self.cart.data.plug_through.is_none()
             && self.cart.data.cheats.is_empty()
         {
             let ctx = self.cpu_ctx(cpu_cycle);
@@ -445,7 +486,14 @@ impl Bus {
     fn cpu_read_mapped<const VT369: bool>(&mut self, addr: u16, cpu_cycle: i64) -> u8 {
         let ctx = self.cpu_ctx(cpu_cycle);
         let mut v;
-        if VT369 && matches!(addr, 0x1000..=0x1FFF | 0x3000..=0x3FFF) {
+        if addr == 0xfffa {
+            if let Some(device) = &mut self.cart.data.plug_through {
+                device.nmi_vector();
+            }
+        }
+        if let Some(value) = self.read_device(addr) {
+            v = value;
+        } else if VT369 && matches!(addr, 0x1000..=0x1FFF | 0x3000..=0x3FFF) {
             v = self.read_vt369(addr).unwrap();
         } else if addr < 0x2000 {
             v = if self.mapper_owns_ram_mirror(addr) {
@@ -566,6 +614,14 @@ impl Bus {
         if self.game_genie.as_ref().map(|g| g.booting()) != Some(true) {
             self.cart.mapper.cpu_write_clock();
         }
+        if let Some(device) = &mut self.cart.data.plug_through {
+            if device.write(addr, value, &mut self.cart.data.wram) {
+                return;
+            }
+        }
+        if self.um6578.is_some() && self.write_um6578(addr, value) {
+            return;
+        }
         if VT369 && addr >= 0x1000 && self.write_vt369(addr, value, &ctx) {
             return;
         }
@@ -628,10 +684,16 @@ impl Bus {
                     // `Cpu.StartOamDma`.
                     self.oam_dma_request = Some(value);
                 } else if addr == 0x4016 {
-                    self.input.latch_light_gun(value, self.ppu.scanline, &self.ppu.framebuffer[..]);
+                    self.input
+                        .latch_light_gun(value, self.ppu.scanline, &self.ppu.framebuffer[..]);
+                    if let Some(shutter) = &mut self.ppu.shutter {
+                        shutter.next_right = value & 2 != 0;
+                    }
                     self.input.write_strobe(value);
                     // VS System DIP latch (mapper 99) observes the strobe write
                     self.cart.mapper.cpu_write_4016(&mut self.cart.data, value);
+                } else if self.ppu.um6578.is_some() {
+                    self.apu.write_um6578(addr, value);
                 } else {
                     self.apu.write_register(addr, value);
                 }
@@ -666,7 +728,10 @@ impl Bus {
         self.data_pins_not_floating = false;
         let ctx = self.cpu_ctx(cpu_cycle);
         let mut v;
-        if addr >= 0x8000 || (addr >= 0x6000 && self.vt369_rom_window()) {
+        if let Some(value) = self.read_device(addr) {
+            v = value;
+            self.data_pins_not_floating = true;
+        } else if addr >= 0x8000 || (addr >= 0x6000 && self.vt369_rom_window()) {
             v = self.read_prg(addr, &ctx);
             self.data_pins_not_floating = true;
         } else if addr < 0x2000 {
@@ -719,8 +784,35 @@ impl Bus {
         v
     }
 
+    fn read_device(&mut self, addr: u16) -> Option<u8> {
+        if self.ppu.um6578.is_some()
+            && (0x4200..=0x4207).contains(&addr)
+            && self.cart.data.mapper_number == 602
+        {
+            let ctx = self.cpu_ctx(0);
+            return Some(self.cart.cpu_read_exp(addr, &ctx));
+        }
+        if addr == 0x4020 && self.ppu.um6578.is_some() {
+            if let Some(keyboard) = &mut self.input.at_keyboard {
+                return Some(std::mem::replace(&mut keyboard.input, 0xff));
+            }
+        }
+        self.peek_device(addr)
+    }
+
+    fn peek_device(&self, addr: u16) -> Option<u8> {
+        let data = &self.cart.data;
+        if let Some(dev) = &data.plug_through {
+            return dev.read(addr, &data.wram);
+        }
+        self.read_um6578(addr)
+    }
+
     /// Side-effect-free read used by the tracer and debugger.
     pub fn peek(&self, addr: u16) -> u8 {
+        if let Some(value) = self.peek_device(addr) {
+            return value;
+        }
         if let Some(value) = self.read_vt369(addr) {
             return value;
         }
@@ -839,6 +931,12 @@ impl Bus {
 
     /// Per-CPU-cycle mapper tick (IRQ timers).
     pub fn tick_cart(&mut self) {
+        if self.um6578.is_some() {
+            self.tick_um6578();
+        }
+        if let Some(dev) = &mut self.cart.data.plug_through {
+            dev.cpu_tick();
+        }
         if self.game_genie.as_ref().map(|g| g.booting()) == Some(true) {
             return;
         }

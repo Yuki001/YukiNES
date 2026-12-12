@@ -36,6 +36,9 @@ pub mod ids {
     pub const HARD_RESET: u16 = 1204;
     pub const TURN_OFF: u16 = 1205;
     pub const FDS: u16 = 1206;
+    pub const SB_OPEN: u16 = 1260;
+    pub const SB_TOGGLE: u16 = 1261;
+    pub const SB_SAVE: u16 = 1262;
     pub const FDS_EJECT: u16 = 1250;
     pub const FDS_NEXT_SIDE: u16 = 1251;
     pub const FDS_SIDE: u16 = 1252;
@@ -175,10 +178,13 @@ pub struct MenuSnapshot {
     pub has_media: bool,
     pub patched: bool,
     pub is_fds: bool,
+    pub sb_drive: Option<bool>,
+    pub sb_disk: bool,
     pub fds_sides: i32,
     pub fds_current: i32,
     pub fds_pending: i32,
     pub is_vs_system: bool,
+    pub is_playchoice: bool,
     pub is_studybox: bool,
     pub has_tape: bool,
     pub has_barcode_reader: bool,
@@ -317,6 +323,21 @@ fn slot_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
 }
 
 fn fds_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
+    if let Some(inserted) = snapshot.sb_drive {
+        return vec![
+            action(ids::SB_OPEN, t("menu.emu.sb_open"), true),
+            action(
+                ids::SB_TOGGLE,
+                t(if inserted {
+                    "menu.emu.sb_eject"
+                } else {
+                    "menu.emu.sb_insert"
+                }),
+                snapshot.sb_disk,
+            ),
+            action(ids::SB_SAVE, t("menu.emu.sb_save"), snapshot.sb_disk),
+        ];
+    }
     if !snapshot.is_fds {
         return vec![action(ids::FDS_EJECT, t("menu.emu.fds_insert_disk"), false)];
     }
@@ -591,7 +612,7 @@ fn emulation_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
         MenuItemSpec::Submenu {
             id: ids::VS_SYSTEM,
             text: t("menu.emu.vs_system"),
-            enabled: snapshot.is_vs_system,
+            enabled: snapshot.is_vs_system || snapshot.is_playchoice,
             items: vs_items(snapshot),
         },
         action(
@@ -818,8 +839,16 @@ fn data_recorder_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
 
 fn vs_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
     vec![
-        action(ids::VS_COIN1, t("menu.emu.vs_coin1"), snapshot.is_vs_system),
-        action(ids::VS_COIN2, t("menu.emu.vs_coin2"), snapshot.is_vs_system),
+        action(
+            ids::VS_COIN1,
+            t("menu.emu.vs_coin1"),
+            snapshot.is_vs_system || snapshot.is_playchoice,
+        ),
+        action(
+            ids::VS_COIN2,
+            t("menu.emu.vs_coin2"),
+            snapshot.is_vs_system || snapshot.is_playchoice,
+        ),
         SEPARATOR,
         action(ids::VS_SERVICE, t("menu.emu.vs_service"), snapshot.is_vs_system),
     ]
@@ -890,7 +919,10 @@ pub fn apply_snapshot(
 ) -> Result<(), String> {
     if popup_hmenu == 0 || handle.popup_id(popup_hmenu) == Some(ids::EMU_ROOT) {
         handle.set_submenu_enabled(ids::DATA_RECORDER, snapshot.has_data_recorder);
-        handle.set_submenu_enabled(ids::VS_SYSTEM, snapshot.is_vs_system);
+        handle.set_submenu_enabled(
+            ids::VS_SYSTEM,
+            snapshot.is_vs_system || snapshot.is_playchoice,
+        );
     }
     if let Some(id) = handle.popup_id(popup_hmenu) {
         if let Some(items) = dynamic_items(snapshot, id) {
