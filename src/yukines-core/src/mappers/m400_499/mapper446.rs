@@ -5,7 +5,7 @@
 //! cartridge submapper in the high byte); with bit 7 clear `$8000-$FFFF` is the
 //! supervisor's own flash-ROM window. Every personality keeps its own register
 //! file and bank callbacks while the host board supplies the shared window
-//! programming, exactly like the C `sync` callbacks.
+//! programming.
 //!
 //! `REG[3]`/`REG[1..3]` mask and OR the PRG window, `REG[4]`/`REG[6]` the CHR
 //! window, `REG[5]` the WRAM control and `REG[4]` bit 0 the nametable layout.
@@ -42,6 +42,10 @@ pub struct Mapper446 {
     mmc1: Mmc1,
     /// `boards/asic_latch.c`.
     latch: Latch,
+    /// MMC2 PRG, four CHR banks, mirror control and two pattern latches.
+    pnrom: [u8; 6],
+    chr_latches: [u8; 2],
+    nvram_len: usize,
     /// `boards/asic_vrc2and4.c`.
     vrc24: Vrc24,
     /// `boards/asic_vrc6.c`.
@@ -103,6 +107,9 @@ impl Mapper446 {
             mmc3: AsicMmC3::new(),
             mmc1: Mmc1::new(),
             latch: Latch::new(),
+            pnrom: [0; 6],
+            chr_latches: [0; 2],
+            nvram_len: cart.prg_ram_save_size.min(wram.len()),
             vrc24: Vrc24::new(),
             vrc6: Vrc6::new(),
             vrc7: Vrc7::new(),
@@ -254,11 +261,18 @@ impl Mapper446 {
                     self.active = Asic::Fme7;
                     self.fme7.clear();
                 }
-                _ => {
-                    // `MMC2`/`MMC4` (PNROM), `QJ` and `PT8154` personalities are
-                    // not reachable from any W5B case; keep the previous mapping
-                    // together with the standard `CartBR` handler.
+                0x109 => {
+                    self.active = Asic::Custom;
+                    self.pnrom = [0, 0, 2, 0, 0, 0];
+                    self.chr_latches = [0; 2];
                 }
+                0x10F | 0x119 => {
+                    self.active = Asic::Mmc3Asic;
+                    self.mmc3_type = if key == 0x10F { 3 } else { 1 };
+                    self.mmc3.clear();
+                    self.latch.clear();
+                }
+                _ => {}
             }
         } else {
             self.active = Asic::Flash;
@@ -383,10 +397,50 @@ impl Mapper446 {
                 let or = prg_or >> 1;
                 let chr_shift_or = chr_or >> 2;
                 self.mmc1_sync_wram(i32::from(self.exp[5]));
-                self.mmc1_sync_prg(and, or & !and);
+                // SUROM connects the first CHR bank's bit 4 to PRG A18.
+                let high = if matches!(self.persona, 0x107 | 0x208) {
+                    self.mmc1.chr_bank(0) & 0x10 & and
+                } else {
+                    0
+                };
+                self.mmc1_sync_prg(and, (or & !and) | high);
                 self.mmc1_sync_chr(chr_shift, chr_shift_or & !chr_shift);
                 let code = self.mmc1.mirroring();
                 self.set_mirror_code(cart, code);
+            }
+            0x109 => {
+                for (slot, bank) in [self.pnrom[0], 0xFD, 0xFE, 0xFF].into_iter().enumerate() {
+                    self.prg8[slot] = (i32::from(bank) & prg_and) | (prg_or & !prg_and);
+                }
+                for half in 0..2 {
+                    let bank = self.pnrom[1 + half * 2 + usize::from(self.chr_latches[half])];
+                    self.sc4(
+                        (half as u16) << 12,
+                        (i32::from(bank) & chr_and) | (chr_or & !chr_and),
+                    );
+                }
+                self.set_mirror(cart, mirror_from_a000(self.pnrom[5]));
+            }
+            0x10F => {
+                let mask = prg_and >> 2;
+                self.sp32(
+                    0x8000,
+                    (i32::from(self.latch.data) & mask) | ((prg_or >> 2) & !mask),
+                );
+                self.mmc3_sync_chr(chr_and, chr_or & !chr_and);
+                self.asic_sync_mirror(cart);
+            }
+            0x119 => {
+                let page = i32::from(self.latch.data);
+                self.mmc3_sync_prg(
+                    prg_and & 0x0F,
+                    ((page << 4) & prg_and) | (prg_or & !prg_and),
+                );
+                self.mmc3_sync_chr(
+                    chr_and & 0x7F,
+                    ((page << 7) & chr_and) | (chr_or & !chr_and),
+                );
+                self.asic_sync_mirror(cart);
             }
             0x004 | 0x101 | 0x201 | 0x209 | 0x10A | 0x20A => {
                 self.mmc3_sync_wram(i32::from(self.exp[5]));
@@ -405,7 +459,8 @@ impl Mapper446 {
                 };
                 self.set_mirror(cart, mirror);
             }
-            0x006 | 0x007 | 0x008 | 0x00A | 0x112 | 0x118 | 0x212 | 0x218 | 0x115 | 0x215 => {
+            0x006 | 0x007 | 0x008 | 0x00A | 0x112 | 0x118 | 0x212 | 0x218 | 0x115 | 0x215
+            | 0x403 => {
                 self.vrc24_sync_wram(i32::from(self.exp[5]));
                 self.vrc24_sync_prg(prg_and, prg_or & !prg_and);
                 self.vrc24_sync_chr(chr_and, chr_or & !chr_and);
@@ -656,7 +711,12 @@ impl Mapper446 {
             0x001 | 0x105 | 0x205 | 0x106 | 0x206 | 0x107 | 0x208 => {
                 self.mmc1_write_reg(cart, addr, value)
             }
-            0x004 | 0x101 | 0x201 | 0x209 | 0x10A | 0x20A | 0x10E | 0x20E | 0x401 => {
+            0x109 if addr >= 0xA000 => {
+                self.pnrom[usize::from((addr >> 12) - 10)] = value;
+                self.sync(cart);
+            }
+            0x004 | 0x101 | 0x201 | 0x209 | 0x10A | 0x20A | 0x10E | 0x20E | 0x401 | 0x10F
+            | 0x119 => {
                 self.mmc3_reg_state(addr, value);
                 if self.persona == 0x401 && (0x6000..0x8000).contains(&addr) {
                     self.tc3294_write_step(value);
@@ -665,7 +725,8 @@ impl Mapper446 {
                     self.sync(cart);
                 }
             }
-            0x006 | 0x007 | 0x008 | 0x00A | 0x112 | 0x118 | 0x212 | 0x218 | 0x115 | 0x215 => {
+            0x006 | 0x007 | 0x008 | 0x00A | 0x112 | 0x118 | 0x212 | 0x218 | 0x115 | 0x215
+            | 0x403 => {
                 self.vrc24.write(addr, value);
                 self.sync(cart);
             }
@@ -714,11 +775,19 @@ impl Mapper446 {
                     self.wram_write(addr, value);
                 }
             }
-            0x004 | 0x101 | 0x201 | 0x209 | 0x10A | 0x20A | 0x10E | 0x20E => {
+            0x004 | 0x101 | 0x201 | 0x209 | 0x10A | 0x20A | 0x10E | 0x20E | 0x10F | 0x119 => {
                 let always = self.mmc3_type == 4;
                 let enabled = (self.mmc3.wram & 0x80) != 0 || self.mmc3_type == 3;
                 if always || (enabled && (self.mmc3.wram & 0x40) == 0) {
                     self.wram_write(addr, value);
+                    if matches!(self.persona, 0x10F | 0x119) {
+                        self.latch.data = if self.persona == 0x10F {
+                            addr as u8
+                        } else {
+                            value
+                        };
+                        self.sync(cart);
+                    }
                 }
             }
             0x401 => {
@@ -728,7 +797,8 @@ impl Mapper446 {
                 self.tc3294_write_step(value);
                 self.sync(cart);
             }
-            0x006 | 0x007 | 0x008 | 0x00A | 0x112 | 0x118 | 0x212 | 0x218 | 0x115 | 0x215 => {
+            0x006 | 0x007 | 0x008 | 0x00A | 0x112 | 0x118 | 0x212 | 0x218 | 0x115 | 0x215
+            | 0x403 => {
                 if (self.vrc24.misc & 1) != 0 || self.wram.len() >= 8192 {
                     self.wram_write(addr, value);
                 }
@@ -880,8 +950,10 @@ impl Mapper446 {
 
     fn vrc24_sync_chr(&mut self, and: i32, or: i32) {
         for slot in 0..8u8 {
-            self.chr1k[usize::from(slot)] =
-                (i32::from(self.vrc24.chr[usize::from(slot)]) & and) | or;
+            self.chr1k[usize::from(slot)] = ((i32::from(self.vrc24.chr[usize::from(slot)])
+                >> u32::from(self.active == Asic::Vrc2))
+                & and)
+                | or;
         }
     }
 
@@ -1188,9 +1260,7 @@ impl Mapper for Mapper446 {
 
     fn cpu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
         if addr < 0x6000 {
-            if self.active == Asic::Flash {
-                self.write_supervisor(cart, addr, value);
-            }
+            self.cpu_write_exp(cart, addr, value, _ctx);
             return;
         }
         if addr < 0x8000 {
@@ -1201,8 +1271,11 @@ impl Mapper for Mapper446 {
     }
 
     fn cpu_write_exp(&mut self, cart: &mut CartData, addr: u16, val: u8, _ctx: &CpuBusCtx) {
-        if self.active == Asic::Flash {
+        if self.active == Asic::Flash && (0x5000..0x6000).contains(&addr) {
             self.write_supervisor(cart, addr, val);
+        } else if self.persona == 0x10F && (0x4020..0x6000).contains(&addr) && addr & 0x100 != 0 {
+            self.latch.data = val >> 4;
+            self.sync(cart);
         }
     }
 
@@ -1226,12 +1299,34 @@ impl Mapper for Mapper446 {
         self.write_chr(cart, addr, value);
     }
 
-    fn ppu_clock(&mut self, _cart: &mut CartData, _addr_bus: u16, ctx: &PpuBusCtx) {
+    fn ppu_clock(&mut self, cart: &mut CartData, addr_bus: u16, ctx: &PpuBusCtx) {
+        if self.persona == 0x109 && matches!(addr_bus & 0x2FF0, 0x0FD0 | 0x0FE0) {
+            let latch = &mut self.chr_latches[usize::from((addr_bus >> 12) & 1)];
+            let next = ((addr_bus >> 5) & 1) as u8;
+            if *latch != next {
+                *latch = next;
+                self.sync(cart);
+            }
+        }
         if !ctx.rendered_hblank() {
             return;
         }
         if self.active == Asic::Mmc3Asic || self.active == Asic::Tc3294 {
             self.mmc3.clock(true);
+        }
+    }
+
+    fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
+        if self.nvram_len == 0 {
+            return Vec::new();
+        }
+        vec![self.wram[..self.nvram_len.min(self.wram.len())].to_vec()]
+    }
+
+    fn set_battery_blocks(&mut self, blocks: &[Vec<u8>]) {
+        if let Some(block) = blocks.first() {
+            let len = block.len().min(self.nvram_len).min(self.wram.len());
+            self.wram[..len].copy_from_slice(&block[..len]);
         }
     }
 
@@ -1345,6 +1440,11 @@ impl Mapper for Mapper446 {
         w.write_u32(self.flash_magic2);
         w.write_u32(self.flash_magic_mask);
         w.write_i32(self.flash_timeout);
+        if self.persona == 0x109 {
+            w.write_bytes(b"PNRM");
+            w.write_bytes(&self.pnrom);
+            w.write_bytes(&self.chr_latches);
+        }
     }
 
     fn load_state(
@@ -1473,6 +1573,18 @@ impl Mapper for Mapper446 {
         self.flash_magic2 = r.read_u32()?;
         self.flash_magic_mask = r.read_u32()?;
         self.flash_timeout = r.read_i32()?;
+        if self.persona == 0x109 && r.consume_prefix(b"PNRM") {
+            r.read_into(&mut self.pnrom)?;
+            r.read_into(&mut self.chr_latches)?;
+            for latch in &mut self.chr_latches {
+                *latch &= 1;
+            }
+        } else if matches!(self.persona, 0x109 | 0x10F | 0x119) && self.active == Asic::Flash {
+            // Older states kept the supervisor active for these selectors.
+            self.apply_mode(cart);
+        } else if matches!(self.persona, 0x107 | 0x208 | 0x403 | 0x007 | 0x112 | 0x212) {
+            self.sync(cart);
+        }
         Ok(())
     }
 }

@@ -133,3 +133,65 @@ fn legacy_mapper_state_leaves_following_peripheral_data_intact() {
         assert_eq!(r.remaining(), 16);
     }
 }
+
+fn smd172b(submapper: u8) -> Cartridge {
+    let mut data = CartData {
+        mapper_number: 446,
+        submapper,
+        nes2: true,
+        battery: true,
+        prg_ram_size: 16384,
+        prg_ram_save_size: 16384,
+        prg: (0..64u8).flat_map(|n| [n; 8192]).collect(),
+        chr: (0..64u8).flat_map(|n| [n; 4096]).collect(),
+        ..Default::default()
+    };
+    let mapper = registry::create_mapper(&mut data).unwrap();
+    let mut cart = Cartridge::new(data, mapper);
+    cart.power_on();
+    cart
+}
+
+#[test]
+fn smd172b_battery_only_preserves_nonvolatile_pages() {
+    let mut cart = smd172b(0);
+    for page in 0..4 {
+        cart.reset();
+        cart.cpu_write_exp(0x5005, page, &Default::default());
+        cart.cpu_write_exp(0x5000, 0x81, &Default::default());
+        cart.cpu_write_wram(0x6000, 0x5a + page, &Default::default());
+        assert_eq!(cart.cpu_read_wram(0x6000, &Default::default()), 0x5a + page);
+    }
+    let mut fresh = smd172b(0);
+    fresh.load_battery_bytes(&cart.battery_bytes()).unwrap();
+    for page in 0..4 {
+        fresh.reset();
+        fresh.cpu_write_exp(0x5005, page, &Default::default());
+        fresh.cpu_write_exp(0x5000, 0x81, &Default::default());
+        assert_eq!(
+            fresh.cpu_read_wram(0x6000, &Default::default()),
+            if page < 2 { 0x5a + page } else { 0 }
+        );
+    }
+}
+
+#[test]
+fn smd172b_pnrom_latches_keep_switching_after_restore() {
+    let mut c = smd172b(1);
+    c.cpu_write_exp(0x5000, 0x89, &Default::default());
+    for (addr, bank) in [(0xb000, 3), (0xc000, 4), (0xd000, 6), (0xe000, 7)] {
+        c.cpu_write(addr, bank, &Default::default());
+    }
+    c.ppu_clock(0xfe8, &Default::default());
+    let mut w = StateWriter::new();
+    c.save_state(&mut w);
+    let mut fresh = smd172b(1);
+    fresh
+        .load_state(&mut StateReader::new(&w.into_bytes()), 14)
+        .unwrap();
+    for (addr, lo, hi) in [(0x1fe8, 4, 7), (0xfd8, 3, 7), (0x1fd8, 3, 6)] {
+        fresh.ppu_clock(addr, &Default::default());
+        assert_eq!(fresh.ppu_read(0, &Default::default()), lo);
+        assert_eq!(fresh.ppu_read(0x1000, &Default::default()), hi);
+    }
+}

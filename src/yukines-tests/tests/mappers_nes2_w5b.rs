@@ -1,4 +1,4 @@
-//! NES 2.0 mapper batch `W5B` — 90 cases across the second group of 36
+//! NES 2.0 mapper batch `W5B` — 100 cases across the second group of 36
 //! MMC3-derivative boards.
 //!
 //! Every case is the exact declarative case that passes on the real
@@ -14,7 +14,7 @@ use yukines_tests::nes2_spec;
 const CASES: &str = "w5b.json";
 
 /// Case names in `w5b.json`, in file order.
-const W5B_CASES: [&str; 90] = [
+const W5B_CASES: [&str; 100] = [
     "m372_four_write_sequence_mixed_chr_and_lock",
     "m372_chr_ram_header_and_prg_a21",
     "m376_even_odd_outer_nrom_modes_and_reset_dip",
@@ -71,6 +71,16 @@ const W5B_CASES: [&str; 90] = [
     "m446_sub1_mmc6_wram_write_override",
     "m446_sub2_mmc6_wram_write_override",
     "m446_sub1_gnrom_latch_after_supervisor",
+    "m446_sub1_pnrom",
+    "m446_sub1_pt8154",
+    "m446_sub1_qj",
+    "m446_sub4_vrc4",
+    "m446_sub1_surom",
+    "m446_sub2_surom",
+    "m446_sub0_vrc2",
+    "m446_sub0_supervisor_decode",
+    "m446_sub1_vrc2",
+    "m446_sub2_vrc2",
     "m451_address_command_banks_flash_and_irq",
     "m455_a8_extension_mixed_fields_and_nrom_widths",
     "m456_a8_expansion_decode_and_wram_separation",
@@ -183,6 +193,16 @@ nes2_cases! {
     m446_sub1_mmc6_wram_write_override,
     m446_sub2_mmc6_wram_write_override,
     m446_sub1_gnrom_latch_after_supervisor,
+    m446_sub1_pnrom,
+    m446_sub1_pt8154,
+    m446_sub1_qj,
+    m446_sub4_vrc4,
+    m446_sub1_surom,
+    m446_sub2_surom,
+    m446_sub0_vrc2,
+    m446_sub0_supervisor_decode,
+    m446_sub1_vrc2,
+    m446_sub2_vrc2,
     m451_address_command_banks_flash_and_irq,
     m455_a8_extension_mixed_fields_and_nrom_widths,
     m456_a8_expansion_decode_and_wram_separation,

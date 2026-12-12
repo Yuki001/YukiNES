@@ -4505,6 +4505,218 @@
       ]
     },
     {
+      "name": "m446_sub1_pnrom",
+      "mapper": 446,
+      "description": "MMC2 PRG, independent pattern latches and mirroring",
+      "rom": {"mapper": 446, "submapper": 1, "prg_16k": 256, "chr_8k": 64, "prg_ram_kb": 32},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x5003", "val": 0},
+        {"op": "cpu_write", "addr": "0x5000", "val": 137},
+        {"op": "cpu_write", "addr": "0xA000", "val": 5},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 40},
+        {"op": "cpu_read16", "addr": "0xA000", "expect": 2024},
+        {"op": "cpu_read16", "addr": "0xC000", "expect": 2032},
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 2040},
+        {"op": "cpu_write", "addr": "0xB000", "val": 3},
+        {"op": "cpu_write", "addr": "0xC000", "val": 4},
+        {"op": "cpu_write", "addr": "0xD000", "val": 6},
+        {"op": "cpu_write", "addr": "0xE000", "val": 7},
+        {"op": "chr_read16", "addr": "0x0000", "expect": 12},
+        {"op": "chr_read16", "addr": "0x1000", "expect": 24},
+        {"op": "chr_read16", "addr": "0x0FE8", "expect": 0},
+        {"op": "chr_read16", "addr": "0x0000", "expect": 16},
+        {"op": "chr_read16", "addr": "0x1FE8", "expect": 0},
+        {"op": "chr_read16", "addr": "0x1000", "expect": 28},
+        {"op": "chr_read16", "addr": "0x0FD8", "expect": 0},
+        {"op": "chr_read16", "addr": "0x0000", "expect": 12},
+        {"op": "chr_read16", "addr": "0x1000", "expect": 28},
+        {"op": "cpu_write", "addr": "0xF000", "val": 1},
+        {"op": "expect_mirror", "val": "H"}
+      ]
+    },
+    {
+      "name": "m446_sub1_pt8154",
+      "mapper": 446,
+      "description": "PRG page from expansion data or WRAM address with AX5202P write protection",
+      "rom": {"mapper": 446, "submapper": 1, "prg_16k": 256, "chr_8k": 64, "prg_ram_kb": 32},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x5003", "val": 0},
+        {"op": "cpu_write", "addr": "0x5000", "val": 143},
+        {"op": "cpu_write", "addr": "0x5100", "val": 48},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 96},
+        {"op": "cpu_write", "addr": "0x5000", "val": 64},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 96},
+        {"op": "cpu_write", "addr": "0x6002", "val": 0},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 64},
+        {"op": "cpu_write", "addr": "0xA001", "val": 64},
+        {"op": "cpu_write", "addr": "0x6007", "val": 0},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 64},
+        {"op": "cpu_write", "addr": "0x8000", "val": 2},
+        {"op": "cpu_write", "addr": "0x8001", "val": 5},
+        {"op": "chr_read16", "addr": "0x1000", "expect": 5},
+        {"op": "cpu_write", "addr": "0xC000", "val": 1},
+        {"op": "cpu_write", "addr": "0xC001", "val": 0},
+        {"op": "cpu_write", "addr": "0xE001", "val": 0},
+        {"op": "cpu_write", "addr": "0x2001", "val": 24},
+        {"op": "ppu_scanline", "count": 1},
+        {"op": "expect_irq", "val": false},
+        {"op": "ppu_scanline", "count": 1},
+        {"op": "expect_irq", "val": true},
+        {"op": "cpu_write", "addr": "0xE000", "val": 0},
+        {"op": "expect_irq", "val": false}
+      ]
+    },
+    {
+      "name": "m446_sub1_qj",
+      "mapper": 446,
+      "description": "WRAM data selects outer PRG and CHR pages when writes are enabled",
+      "rom": {"mapper": 446, "submapper": 1, "prg_16k": 256, "chr_8k": 64, "prg_ram_kb": 32},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x5003", "val": 0},
+        {"op": "cpu_write", "addr": "0x5000", "val": 153},
+        {"op": "cpu_write", "addr": "0xA001", "val": 128},
+        {"op": "cpu_write", "addr": "0x6000", "val": 1},
+        {"op": "cpu_write", "addr": "0x8000", "val": 6},
+        {"op": "cpu_write", "addr": "0x8001", "val": 3},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 152},
+        {"op": "chr_read16", "addr": "0x0000", "expect": 128},
+        {"op": "cpu_write", "addr": "0xA001", "val": 192},
+        {"op": "cpu_write", "addr": "0x6000", "val": 2},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 152},
+        {"op": "cpu_write", "addr": "0xA001", "val": 128},
+        {"op": "cpu_write", "addr": "0x6000", "val": 2},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 280},
+        {"op": "chr_read16", "addr": "0x0000", "expect": 0},
+        {"op": "cpu_write", "addr": "0xC000", "val": 1},
+        {"op": "cpu_write", "addr": "0xC001", "val": 0},
+        {"op": "cpu_write", "addr": "0xE001", "val": 0},
+        {"op": "cpu_write", "addr": "0x2001", "val": 24},
+        {"op": "ppu_scanline", "count": 1},
+        {"op": "expect_irq", "val": false},
+        {"op": "ppu_scanline", "count": 1},
+        {"op": "expect_irq", "val": true},
+        {"op": "cpu_write", "addr": "0xE000", "val": 0},
+        {"op": "expect_irq", "val": false}
+      ]
+    },
+    {
+      "name": "m446_sub4_vrc4",
+      "mapper": 446,
+      "description": "VRC4 program and pattern registers on submapper 4",
+      "rom": {"mapper": 446, "submapper": 4, "prg_16k": 256, "chr_8k": 64, "prg_ram_kb": 32},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x5003", "val": 0},
+        {"op": "cpu_write", "addr": "0x5000", "val": 131},
+        {"op": "cpu_write", "addr": "0x8000", "val": 5},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 40},
+        {"op": "cpu_write", "addr": "0xB000", "val": 6},
+        {"op": "chr_read16", "addr": "0x0000", "expect": 6}
+      ]
+    },
+    {
+      "name": "m446_sub1_surom",
+      "mapper": 446,
+      "description": "MMC1 CHR bit 4 selects the upper 256 KiB of PRG",
+      "rom": {"mapper": 446, "submapper": 1, "prg_16k": 256, "chr_8k": 64, "prg_ram_kb": 32},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x5003", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x5000", "val": 135},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xA000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xA000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xA000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xA000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xA000", "val": 1},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 256},
+        {"op": "cpu_read16", "addr": "0xC000", "expect": 496},
+        {"op": "chr_read16", "addr": "0x0000", "expect": 0}
+      ]
+    },
+    {
+      "name": "m446_sub2_surom",
+      "mapper": 446,
+      "description": "SUROM bank selection with a non-inverted PRG mask",
+      "rom": {"mapper": 446, "submapper": 2, "prg_16k": 256, "chr_8k": 64, "prg_ram_kb": 32},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x5003", "val": 255},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0x5000", "val": 136},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xA000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xA000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xA000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xA000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xA000", "val": 1},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 256},
+        {"op": "cpu_read16", "addr": "0xC000", "expect": 496},
+        {"op": "chr_read16", "addr": "0x0000", "expect": 0}
+      ]
+    },
+    {
+      "name": "m446_sub0_vrc2",
+      "mapper": 446,
+      "description": "VRC2 CHR lines shifted right by one bit",
+      "rom": {"mapper": 446, "submapper": 0, "prg_16k": 256, "chr_8k": 64, "prg_ram_kb": 32},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x5003", "val": 0},
+        {"op": "cpu_write", "addr": "0x5000", "val": 135},
+        {"op": "cpu_write", "addr": "0xB000", "val": 6},
+        {"op": "chr_read16", "addr": "0x0000", "expect": 3}
+      ]
+    },
+    {
+      "name": "m446_sub0_supervisor_decode",
+      "mapper": 446,
+      "description": "Ignore expansion writes below $5000 and lock the supervisor after selection",
+      "rom": {"mapper": 446, "submapper": 0, "prg_16k": 256, "chr_8k": 64, "prg_ram_kb": 32},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x4101", "val": 6},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 0},
+        {"op": "cpu_write", "addr": "0x4FF9", "val": 8},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 0},
+        {"op": "cpu_write", "addr": "0x5FF9", "val": 6},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 48},
+        {"op": "cpu_write", "addr": "0x5000", "val": 130},
+        {"op": "cpu_write", "addr": "0x5001", "val": 12},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 48}
+      ]
+    },
+    {
+      "name": "m446_sub1_vrc2",
+      "mapper": 446,
+      "description": "VRC2 CHR lines shifted right by one bit",
+      "rom": {"mapper": 446, "submapper": 1, "prg_16k": 256, "chr_8k": 64, "prg_ram_kb": 32},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x5003", "val": 0},
+        {"op": "cpu_write", "addr": "0x5000", "val": 146},
+        {"op": "cpu_write", "addr": "0xB000", "val": 6},
+        {"op": "chr_read16", "addr": "0x0000", "expect": 3}
+      ]
+    },
+    {
+      "name": "m446_sub2_vrc2",
+      "mapper": 446,
+      "description": "VRC2 CHR lines shifted right by one bit",
+      "rom": {"mapper": 446, "submapper": 2, "prg_16k": 256, "chr_8k": 64, "prg_ram_kb": 32},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x5003", "val": 255},
+        {"op": "cpu_write", "addr": "0x5000", "val": 146},
+        {"op": "cpu_write", "addr": "0xB000", "val": 6},
+        {"op": "chr_read16", "addr": "0x0000", "expect": 3}
+      ]
+    },
+    {
       "name": "m451_address_command_banks_flash_and_irq",
       "mapper": 451,
       "description": "Address bits set mirroring, banks and the IRQ latch. Flash command writes are accepted in parallel with the mapper decoder.",
