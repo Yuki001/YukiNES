@@ -42,6 +42,7 @@ pub struct Mapper406 {
 impl Mapper406 {
     /// Creates the board.
     pub fn new(cart: &mut CartData) -> Mapper406 {
+        cart.battery = true;
         let mut board = Mapper406 {
             mmc3: Nes2Mmc3Core::new(MMC3_TYPE_SHARP, Mirroring::Horizontal),
             submapper: cart.submapper,
@@ -361,6 +362,16 @@ impl Mapper for Mapper406 {
             return;
         }
         self.mmc3.clock_irq_counter();
+    }
+
+    fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
+        vec![self.flash.clone()]
+    }
+
+    fn set_battery_blocks(&mut self, blocks: &[Vec<u8>]) {
+        if let Some(image) = blocks.first().filter(|image| image.len() == self.flash.len()) {
+            self.flash.copy_from_slice(image);
+        }
     }
 
     fn save_state(&self, w: &mut StateWriter) {

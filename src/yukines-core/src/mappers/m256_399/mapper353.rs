@@ -6,6 +6,7 @@
 //! `$4089`) alongside the MMC3 register file.
 
 use crate::error::EmuResult;
+use crate::mappers::common::fds_regs::FdsRegs;
 use crate::mappers::common::nes2_mmc3::{mirror_from_a000, ChrSrc, Nes2Mmc3Core, MMC3_TYPE_SHARP};
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
@@ -18,9 +19,7 @@ pub struct Mapper353 {
     /// `EXPREGS[0]`: `(addr >> 13) & 3` of the last `$8080`-style write.
     exp0: u8,
     /// `FDSWaveWrite`/`FDSWaveRead` wave RAM.
-    fds_wave: [u8; 0x40],
-    /// `FDSSReg8` master control (`WAVE_WRITE_MODE` in bit 7).
-    fds_master: u8,
+    fds: FdsRegs,
     /// Per-CHR-slot CIRAM select (`M353PPU`).
     tk_smir: [u8; 8],
     /// Addressed CHR page of the current PPU cycle.
@@ -41,8 +40,7 @@ impl Mapper353 {
         let mut board = Mapper353 {
             core: Nes2Mmc3Core::new(MMC3_TYPE_SHARP, cart.mirroring),
             exp0: 0,
-            fds_wave: [0; 0x40],
-            fds_master: 0,
+            fds: FdsRegs::power_on(),
             tk_smir: [0; 8],
             ppu_latch0: 0,
             wram: vec![0u8; 8192],
@@ -136,30 +134,10 @@ impl Mapper353 {
     }
 
     fn write_exp(&mut self, addr: u16, value: u8) {
-        if (0x4040..0x4080).contains(&addr) {
-            if (self.fds_master & 0x80) != 0 {
-                self.fds_wave[usize::from(addr & 0x3F)] = value & 0x3F;
-            }
-        } else if addr == 0x4089 {
-            self.fds_master = value;
-        }
+        self.fds.write(addr, value);
     }
-
     fn read_exp(&self, addr: u16, ctx: &CpuBusCtx) -> u8 {
-        // `FDSWaveRead`: the wave RAM, with the open bus in bits 6-7.
-        if (0x4040..0x4080).contains(&addr) {
-            let index = if (self.fds_master & 0x80) != 0 {
-                usize::from(addr & 0x3F)
-            } else {
-                0
-            };
-            let wave = self.fds_wave.get(index).copied().unwrap_or(0);
-            return wave | (ctx.open_bus & 0xC0);
-        }
-        if addr == 0x4090 || addr == 0x4092 {
-            return ctx.open_bus & 0xC0;
-        }
-        ctx.open_bus
+        self.fds.read(addr, ctx.open_bus)
     }
 
     fn write_rom(&mut self, cart: &mut CartData, addr: u16, value: u8) {
@@ -190,6 +168,8 @@ impl Mapper353 {
 }
 
 impl Mapper for Mapper353 {
+    crate::mappers::common::fds_regs::fds_audio!();
+
     fn irq_line(&self) -> bool {
         self.core.irq_asserted
     }
@@ -211,8 +191,7 @@ impl Mapper for Mapper353 {
         self.core.a000b = 0;
         self.core.a001b = 0;
         self.exp0 = 0;
-        self.fds_wave = [0; 0x40];
-        self.fds_master = 0;
+        self.fds = FdsRegs::power_on();
         self.tk_smir = [0; 8];
         self.ppu_latch0 = 0;
         self.nt_pages = [0, 1, 0, 1];
@@ -223,8 +202,7 @@ impl Mapper for Mapper353 {
         self.exp0 = 0;
         // `M353Reset` runs `FDSSoundReset`, which zeroes the wave RAM and the
         // master-control latch.
-        self.fds_wave = [0; 0x40];
-        self.fds_master = 0;
+        self.fds = FdsRegs::power_on();
         self.core.reset_regs();
         self.sync(cart);
     }
@@ -315,8 +293,7 @@ impl Mapper for Mapper353 {
     fn save_state(&self, w: &mut StateWriter) {
         self.core.save(w);
         w.write_u8(self.exp0);
-        w.write_bytes(&self.fds_wave);
-        w.write_u8(self.fds_master);
+        self.fds.save(w);
         w.write_bytes(&self.tk_smir);
         w.write_u8(self.ppu_latch0);
         w.write_sized_bytes(&self.wram);
@@ -333,8 +310,7 @@ impl Mapper for Mapper353 {
     ) -> EmuResult<()> {
         self.core.load(cart, r)?;
         self.exp0 = r.read_u8()?;
-        r.read_into(&mut self.fds_wave)?;
-        self.fds_master = r.read_u8()?;
+        self.fds.load_wave_only(r)?;
         r.read_into(&mut self.tk_smir)?;
         self.ppu_latch0 = r.read_u8()?;
         let wram = r.read_sized_bytes()?.to_vec();

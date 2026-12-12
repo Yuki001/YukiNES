@@ -1,7 +1,4 @@
-//! Mapper 594 — Rinco FSG2 MMC3 multicart with the MSM6585 bus-visible FIFO.
-//!
-//! ADPCM synthesis is outside this board model; the 1 KiB FIFO, half-full
-//! status, rate latch, and their reset behavior are preserved.
+//! Mapper 594 — Rinco FSG2 MMC3 with a 1 KiB FIFO and MSM6585 ADPCM.
 
 use crate::error::EmuResult;
 use crate::mappers::common::nes2_mmc3::{LowMap, Nes2Mmc3Core, MMC3_TYPE_AX5202P};
@@ -15,6 +12,10 @@ pub struct Mapper594 {
     fifo_front: i32,
     fifo_back: i32,
     adpcm_rate: u8,
+    phase: u32,
+    pending: Option<u8>,
+    signal: i16,
+    step: u8,
     core: Nes2Mmc3Core,
     kick_master: bool,
 }
@@ -27,6 +28,10 @@ impl Mapper594 {
             fifo_front: 0,
             fifo_back: 0,
             adpcm_rate: 0,
+            phase: 0,
+            pending: None,
+            signal: -2,
+            step: 0,
             core: Nes2Mmc3Core::new(MMC3_TYPE_AX5202P, cart.mirroring),
             kick_master: false,
         };
@@ -64,12 +69,11 @@ impl Mapper594 {
     fn sync(&mut self, cart: &mut CartData) {
         let reg2 = self.exp[2];
         let chr_and = if reg2 & 0xC0 != 0 { 0xFF } else { 0x1FF };
-        let prg_or = (if reg2 & 0x40 != 0 { 0xC0 } else { 0 })
-            | (if reg2 & 0x80 != 0 { 0x100 } else { 0 });
-        let chr_or = (if reg2 & 0x40 != 0 { 0x200 } else { 0 })
-            | (if reg2 & 0x80 != 0 { 0x300 } else { 0 });
-        self.core
-            .set_prg8(0x6000, i32::from(self.exp[0]) | prg_or);
+        let prg_or =
+            (if reg2 & 0x40 != 0 { 0xC0 } else { 0 }) | (if reg2 & 0x80 != 0 { 0x100 } else { 0 });
+        let chr_or =
+            (if reg2 & 0x40 != 0 { 0x200 } else { 0 }) | (if reg2 & 0x80 != 0 { 0x300 } else { 0 });
+        self.core.set_prg8(0x6000, i32::from(self.exp[0]) | prg_or);
         self.sync_prg(cart, 0x3F, prg_or & !0x3F);
         self.sync_chr(chr_and, chr_or & !chr_and);
         self.core.sync_mirror(cart);
@@ -111,7 +115,11 @@ impl Mapper594 {
     }
 
     fn adpcm_status(&self) -> u8 {
-        if self.fifo_half_full() { 0x00 } else { 0x40 }
+        if self.fifo_half_full() {
+            0x00
+        } else {
+            0x40
+        }
     }
 
     fn read_exp(&self, addr: u16, open_bus: u8) -> u8 {
@@ -172,6 +180,10 @@ impl Mapper for Mapper594 {
         self.exp = [0; 4];
         self.fifo_reset();
         self.adpcm_rate = 0;
+        self.phase = 0;
+        self.pending = None;
+        self.signal = -2;
+        self.step = 0;
         self.core.reset_regs();
         self.sync(cart);
     }
@@ -235,6 +247,56 @@ impl Mapper for Mapper594 {
         }
     }
 
+    fn wants_audio_clock(&self) -> bool {
+        true
+    }
+
+    fn audio_clock(&mut self, machine: crate::machine::Machine) {
+        self.phase += 4000 << self.adpcm_rate;
+        let hz = machine.cpu_rate() as u32;
+        if self.phase < hz {
+            return;
+        }
+        self.phase -= hz;
+        let nibble = if let Some(low) = self.pending.take() {
+            low
+        } else {
+            let byte = if self.fifo_size() == 0 {
+                0
+            } else {
+                let front = self.fifo_front.rem_euclid(self.fifo.len() as i32);
+                self.fifo_front = front + 1;
+                self.fifo[front as usize]
+            };
+            self.pending = Some(byte & 15);
+            byte >> 4
+        };
+        // The 12-bit decoder truncates each binary weight independently.
+        const STEPS: [i16; 49] = [
+            16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107,
+            118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544,
+            598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552,
+        ];
+        let unit = STEPS[self.step as usize];
+        let mut diff = unit >> 3;
+        for bit in 0..3 {
+            if nibble & (1 << bit) != 0 {
+                diff += unit >> (2 - bit);
+            }
+        }
+        self.signal = (self.signal + if nibble & 8 == 0 { diff } else { -diff }).clamp(-2048, 2047);
+        let delta = [-1, -1, -1, -1, 2, 4, 6, 8][(nibble & 7) as usize];
+        self.step = self.step.saturating_add_signed(delta).min(48);
+    }
+
+    fn expansion_audio_channel(&self) -> crate::audio::AudioChannel {
+        crate::audio::AudioChannel::TaikeeAdpcm
+    }
+
+    fn expansion_audio_level(&self, _cart: &CartData) -> f32 {
+        f32::from(self.signal) / 8192.0
+    }
+
     fn save_state(&self, w: &mut StateWriter) {
         self.core.save(w);
         w.write_bytes(&self.exp);
@@ -243,6 +305,11 @@ impl Mapper for Mapper594 {
         w.write_i32(self.fifo_back);
         w.write_u8(self.adpcm_rate);
         w.write_bool(self.kick_master);
+        w.write_bytes(b"MSM6");
+        w.write_u32(self.phase);
+        w.write_u8(self.pending.unwrap_or(0xff));
+        w.write_i16(self.signal);
+        w.write_u8(self.step);
     }
 
     fn load_state(
@@ -256,8 +323,20 @@ impl Mapper for Mapper594 {
         self.fifo = r.read_sized_bytes()?.to_vec();
         self.fifo_front = r.read_i32()?;
         self.fifo_back = r.read_i32()?;
-        self.adpcm_rate = r.read_u8()?;
+        self.adpcm_rate = r.read_u8()? & 3;
         self.kick_master = r.read_bool()?;
+        if r.consume_prefix(b"MSM6") {
+            self.phase = r.read_u32()? % 1800000;
+            let pending = r.read_u8()?;
+            self.pending = (pending < 16).then_some(pending);
+            self.signal = r.read_i16()?.clamp(-2048, 2047);
+            self.step = r.read_u8()?.min(48);
+        } else {
+            self.phase = 0;
+            self.pending = None;
+            self.signal = -2;
+            self.step = 0;
+        }
         Ok(())
     }
 }

@@ -250,10 +250,13 @@ impl CartData {
         let blocks = mapper.get_battery_blocks();
         let mut w = StateWriter::with_capacity(16 + self.wram.len());
         w.write_u32(SAV_MAGIC);
-        w.write_i32(1 + blocks.len() as i32);
+        w.write_i32(1 + blocks.len() as i32 + i32::from(mapper.persistent_prg()));
         w.write_sized_bytes(&self.wram);
         for block in &blocks {
             w.write_sized_bytes(block);
+        }
+        if mapper.persistent_prg() {
+            w.write_sized_bytes(&self.prg);
         }
         w.into_bytes()
     }
@@ -271,6 +274,11 @@ impl CartData {
             let mut blocks = Vec::new();
             for _ in 1..count {
                 blocks.push(r.read_sized_bytes()?.to_vec());
+            }
+            if mapper.persistent_prg() {
+                if let Some(image) = blocks.pop().filter(|image| image.len() == self.prg.len()) {
+                    self.prg.copy_from_slice(&image);
+                }
             }
             mapper.set_battery_blocks(&blocks);
         } else {
@@ -433,6 +441,10 @@ impl Cartridge {
             w.write_bytes(&self.data.chr);
         }
         self.mapper.save_state(w);
+        if self.mapper.persistent_prg() {
+            w.write_bytes(b"PRGF");
+            w.write_bytes(&self.data.prg);
+        }
     }
 
     /// Restores WRAM/CHR and the mapper state.
@@ -443,7 +455,11 @@ impl Cartridge {
             let chr_len = self.data.chr.len();
             r.read_into(&mut self.data.chr[..chr_len])?;
         }
-        self.mapper.load_state(&mut self.data, r, version)
+        self.mapper.load_state(&mut self.data, r, version)?;
+        if self.mapper.persistent_prg() && r.consume_prefix(b"PRGF") {
+            r.read_into(&mut self.data.prg)?;
+        }
+        Ok(())
     }
 
     /// Battery payload for this cartridge.

@@ -103,6 +103,8 @@ impl Mapper347 {
 }
 
 impl Mapper for Mapper347 {
+    crate::mappers::common::fds_regs::fds_audio!();
+
     fn has_exp_reads(&self) -> bool {
         true
     }

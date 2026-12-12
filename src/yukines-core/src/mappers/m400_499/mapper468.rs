@@ -205,6 +205,8 @@ impl Mapper468 {
     /// `468.c` `applyMode`.
     fn apply_mode(&mut self, cart: &mut CartData) {
         let key = (u16::from(self.submapper) << 8) | u16::from(self.sup[0] >> 4);
+        // The outgoing ASIC is disconnected from the CPU interrupt line.
+        self.clear_irqs();
         self.persona = key;
         match key {
             0x000 | 0x001 | 0x302 => {
@@ -337,7 +339,9 @@ impl Mapper468 {
             }
             0x001 => {
                 self.mmc1_sync_wram(0);
-                self.mmc1_sync_prg(0x1F, (prg_or >> 1) & !0x1F);
+                // SUROM routes CHR A16 to PRG A18.
+                let high = self.mmc1.chr_bank(0) & 0x10;
+                self.mmc1_sync_prg(0x0F, ((prg_or >> 1) & !0x1F) | high);
                 self.mmc1_sync_chr(0x0F, 0x00);
                 let code = self.mmc1.mirroring();
                 self.set_mirror_code(cart, code);
@@ -355,10 +359,12 @@ impl Mapper468 {
                     (i32::from(self.latch.data) & prg_and) | ((prg_or >> 2) & !prg_and),
                 );
                 self.sc8(0);
-                let mirror = if (sup0 & 0x04) != 0 {
-                    Mirroring::Horizontal
+                let mirror = if sup0 & 8 != 0 {
+                    mirror_hv4(sup0)
+                } else if self.latch.data & 0x10 != 0 {
+                    Mirroring::SingleHigh
                 } else {
-                    Mirroring::Vertical
+                    Mirroring::SingleLow
                 };
                 self.set_mirror(cart, mirror);
             }
@@ -796,7 +802,7 @@ impl Mapper468 {
                     self.sync(cart);
                 }
             }
-            0x00E | 0x10E => self.wram_write(addr, value),
+
             0x100..=0x102 => {
                 self.mmc3_reg_state(addr, value);
                 if addr < 0xC000 {
@@ -829,7 +835,7 @@ impl Mapper468 {
                     self.sync(cart);
                 }
             }
-            _ => self.wram_write(addr, value),
+            _ => {}
         }
     }
 

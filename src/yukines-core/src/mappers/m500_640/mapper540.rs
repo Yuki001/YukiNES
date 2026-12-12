@@ -174,6 +174,8 @@ impl Mapper540 {
 }
 
 impl Mapper for Mapper540 {
+    crate::mappers::common::fds_regs::fds_audio!();
+
     fn irq_line(&self) -> bool {
         self.irq
     }

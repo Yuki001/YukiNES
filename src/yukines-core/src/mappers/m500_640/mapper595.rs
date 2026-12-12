@@ -124,6 +124,10 @@ impl Mapper for Mapper595 {
         self.pages.write_chr(cart, addr, value);
     }
 
+    fn persistent_prg(&self) -> bool {
+        true
+    }
+
     fn save_state(&self, w: &mut StateWriter) {
         self.pages.save(w, false);
         w.write_u8(self.reg);

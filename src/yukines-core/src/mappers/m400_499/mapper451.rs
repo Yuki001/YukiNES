@@ -22,6 +22,7 @@ pub struct Mapper451 {
 
 impl Mapper451 {
     pub fn new(cart: &mut CartData) -> Mapper451 {
+        cart.battery = true;
         let mut board = Mapper451 {
             core: Nes2Mmc3Core::new(MMC3_TYPE_SHARP, Mirroring::Horizontal),
             flash: cart.prg.clone(),
@@ -302,6 +303,16 @@ impl Mapper for Mapper451 {
     fn ppu_clock(&mut self, _cart: &mut CartData, _addr_bus: u16, ctx: &PpuBusCtx) {
         if ctx.rendered_hblank() {
             self.core.clock_irq_counter();
+        }
+    }
+
+    fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
+        vec![self.flash.clone()]
+    }
+
+    fn set_battery_blocks(&mut self, blocks: &[Vec<u8>]) {
+        if let Some(image) = blocks.first().filter(|image| image.len() == self.flash.len()) {
+            self.flash.copy_from_slice(image);
         }
     }
 

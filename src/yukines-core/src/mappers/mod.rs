@@ -478,6 +478,11 @@ pub trait Mapper: Send {
         }
     }
 
+    /// In-place PRG flash is stored after any mapper-specific battery blocks.
+    fn persistent_prg(&self) -> bool {
+        false
+    }
+
     // ---- persistence ----
     /// Mapper-private battery regions appended to the `.sav` file after WRAM.
     fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
