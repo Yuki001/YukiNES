@@ -10,12 +10,11 @@
 //! - VRC6-compatible expansion audio (`$41A0-$41AA`) + `$4011` IPCM DAC readback
 //! - S29-series PRG/CHR NOR Flash command state machines with sparse page-diff persistence
 
-use std::collections::BTreeMap;
-
 use crate::audio::vrc6::Vrc6Audio;
 use crate::audio::AudioChannel;
 use crate::error::EmuError;
 use crate::machine::Machine;
+use crate::mappers::common::flash_overlay::FlashOverlay;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::rom::CartData;
 use crate::savestate::{StateReader, StateWriter};
@@ -23,7 +22,6 @@ use crate::savestate::{StateReader, StateWriter};
 const MAPPER_VERSION: u8 = 0x21;
 const FPGA_RAM_SIZE: usize = 0x2000;
 const OAM_CODE_SIZE: usize = 0x506;
-const FLASH_PAGE_SIZE: usize = 0x1000;
 const FLASH_BATTERY_MAGIC: [u8; 4] = *b"RBF1";
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -108,110 +106,6 @@ impl FlashModel {
             0x80_0000 => Self::S29Gl064S,
             _ => Self::S29Al008,
         }
-    }
-}
-
-/// Sparse 4 KiB page overlay over an immutable ROM buffer so flash writes and
-/// erases are cleanly isolated for both save-state rollbacks and battery saves.
-#[derive(Clone, Debug, Default)]
-struct FlashOverlay {
-    pages: BTreeMap<u32, Box<[u8; FLASH_PAGE_SIZE]>>,
-}
-
-impl FlashOverlay {
-    fn read(&self, base: &[u8], addr: usize) -> u8 {
-        if base.is_empty() {
-            return 0;
-        }
-        let abs = addr % base.len();
-        if self.pages.is_empty() {
-            return base[abs];
-        }
-        let page_idx = (abs / FLASH_PAGE_SIZE) as u32;
-        if let Some(page) = self.pages.get(&page_idx) {
-            page[abs & (FLASH_PAGE_SIZE - 1)]
-        } else {
-            base[abs]
-        }
-    }
-
-    fn ensure_page_mut(&mut self, base: &[u8], page_idx: u32) -> &mut [u8; FLASH_PAGE_SIZE] {
-        self.pages.entry(page_idx).or_insert_with(|| {
-            let mut buf = Box::new([0xFFu8; FLASH_PAGE_SIZE]);
-            let start = (page_idx as usize) * FLASH_PAGE_SIZE;
-            if start < base.len() {
-                let len = (base.len() - start).min(FLASH_PAGE_SIZE);
-                buf[..len].copy_from_slice(&base[start..start + len]);
-            }
-            buf
-        })
-    }
-
-    fn program_byte(&mut self, base: &[u8], addr: usize, value: u8) {
-        if addr >= base.len() {
-            return;
-        }
-        let page_idx = (addr / FLASH_PAGE_SIZE) as u32;
-        let off = addr & (FLASH_PAGE_SIZE - 1);
-        let page = self.ensure_page_mut(base, page_idx);
-        page[off] &= value;
-    }
-
-    fn erase_range(&mut self, base: &[u8], start: usize, end: usize) {
-        let end = end.min(base.len());
-        if start >= end {
-            return;
-        }
-        let first_page = start / FLASH_PAGE_SIZE;
-        let last_page = (end - 1) / FLASH_PAGE_SIZE;
-        for p in first_page..=last_page {
-            let p_start = p * FLASH_PAGE_SIZE;
-            let lo = start.saturating_sub(p_start);
-            let hi = (end - p_start).min(FLASH_PAGE_SIZE);
-            if lo == 0 && hi == FLASH_PAGE_SIZE {
-                self.pages
-                    .insert(p as u32, Box::new([0xFFu8; FLASH_PAGE_SIZE]));
-            } else {
-                let page = self.ensure_page_mut(base, p as u32);
-                page[lo..hi].fill(0xFF);
-            }
-        }
-    }
-
-    fn save_state(&self, w: &mut StateWriter) {
-        w.write_u32(self.pages.len() as u32);
-        for (&page_idx, data) in &self.pages {
-            w.write_u32(page_idx);
-            w.write_bytes(data.as_slice());
-        }
-    }
-
-    fn load_state(
-        &mut self,
-        r: &mut StateReader<'_>,
-        max_rom_len: usize,
-    ) -> Result<(), EmuError> {
-        let count = r.read_u32()? as usize;
-        let max_pages = max_rom_len.div_ceil(FLASH_PAGE_SIZE);
-        if count > max_pages {
-            return Err(EmuError::corrupt_state(
-                "Mapper 682 flash overlay page count exceeds ROM size.",
-            ));
-        }
-        let mut pages = BTreeMap::new();
-        for _ in 0..count {
-            let page_idx = r.read_u32()?;
-            if (page_idx as usize) >= max_pages {
-                return Err(EmuError::corrupt_state(
-                    "Mapper 682 flash overlay page index out of bounds.",
-                ));
-            }
-            let mut buf = Box::new([0u8; FLASH_PAGE_SIZE]);
-            r.read_into(buf.as_mut_slice())?;
-            pages.insert(page_idx, buf);
-        }
-        self.pages = pages;
-        Ok(())
     }
 }
 
@@ -1571,7 +1465,7 @@ impl Mapper for Mapper682 {
     }
 
     fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
-        if self.prg_flash.overlay.pages.is_empty() && self.chr_flash.overlay.pages.is_empty() {
+        if self.prg_flash.overlay.is_empty() && self.chr_flash.overlay.is_empty() {
             return Vec::new();
         }
         let mut w = StateWriter::new();

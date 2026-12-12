@@ -480,7 +480,12 @@ pub trait Mapper: Send {
 
     /// In-place PRG flash is stored after any mapper-specific battery blocks.
     fn persistent_prg(&self) -> bool {
-        false
+        self.original_prg().is_some()
+    }
+
+    /// Immutable baseline for boards that program the cartridge PRG buffer directly.
+    fn original_prg(&self) -> Option<&[u8]> {
+        None
     }
 
     // ---- persistence ----

@@ -6,6 +6,7 @@
 //! `&CartData` / `&mut CartData` per call.
 
 use crate::error::EmuResult;
+use crate::mappers::common::flash_overlay::FlashOverlay;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
 use crate::savestate::{StateReader, StateWriter};
@@ -445,9 +446,9 @@ impl Cartridge {
             w.write_bytes(&self.data.chr);
         }
         self.mapper.save_state(w);
-        if self.mapper.persistent_prg() {
-            w.write_bytes(b"PRGF");
-            w.write_bytes(&self.data.prg);
+        if let Some(original) = self.mapper.original_prg() {
+            w.write_bytes(b"PRGD");
+            FlashOverlay::difference(original, &self.data.prg).save_tagged(w, self.data.rom_crc32);
         }
     }
 
@@ -460,8 +461,15 @@ impl Cartridge {
             r.read_into(&mut self.data.chr[..chr_len])?;
         }
         self.mapper.load_state(&mut self.data, r, version)?;
-        if self.mapper.persistent_prg() && r.consume_prefix(b"PRGF") {
-            r.read_into(&mut self.data.prg)?;
+        if let Some(original) = self.mapper.original_prg() {
+            if r.consume_prefix(b"PRGD") {
+                let mut changes = FlashOverlay::default();
+                changes.load_tagged(r, original, self.data.rom_crc32)?;
+                self.data.prg.copy_from_slice(original);
+                changes.apply(&mut self.data.prg);
+            } else if r.consume_prefix(b"PRGF") {
+                r.read_into(&mut self.data.prg)?;
+            }
         }
         Ok(())
     }

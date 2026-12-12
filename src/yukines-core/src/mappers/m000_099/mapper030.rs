@@ -1,7 +1,4 @@
 //! iNES mapper 30: UNROM-512 with SST39SF0x0 flash emulation.
-//!
-//! Split out of
-//! `mappers/misc1.rs` with unchanged behaviour and save-state layout.
 
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
@@ -150,12 +147,12 @@ impl Mapper030 {
     }
 
     /// SST39SF0x0 flash command state machine.
-    fn l_sync(&mut self, cart: &CartData) {
+    fn l_sync(&mut self, cart: &CartData, addr: u16, value: u8) {
         let state = usize::from(self.flash_state);
         if self.flash_mode == 0 {
             if state < 5
-                && self.latcha == ERASE_A[state]
-                && self.latche == ERASE_D[state]
+                && addr == ERASE_A[state]
+                && value == ERASE_D[state]
                 && self.flash_bank == ERASE_B[state]
             {
                 self.flash_state += 1;
@@ -163,33 +160,33 @@ impl Mapper030 {
                     self.flash_mode = 1;
                 }
             } else if self.flash_state == 2
-                && self.latcha == 0x9555
-                && self.latche == 0xA0
+                && addr == 0x9555
+                && value == 0xA0
                 && self.flash_bank == 1
             {
                 self.flash_state += 1;
                 self.flash_mode = 2;
             } else if self.flash_state == 2
-                && self.latcha == 0x9555
-                && self.latche == 0x90
+                && addr == 0x9555
+                && value == 0x90
                 && self.flash_bank == 1
             {
                 self.flash_state = 0;
                 self.software_id = 1;
             } else {
-                if self.latche == 0xF0 {
+                if value == 0xF0 {
                     self.software_id = 0;
                 }
                 self.flash_state = 0;
             }
         } else if self.flash_mode == 1 {
             // chip erase or sector erase
-            if self.latche == 0x30 {
+            if value == 0x30 {
                 let bank = i32::from(self.flash_bank);
-                self.inc_flash_write_count(bank, self.latcha);
-                let base = self.rom_offset(self.latcha) & !0xFFF;
+                self.inc_flash_write_count(bank, addr);
+                let base = self.rom_offset(addr) & !0xFFF;
                 self.flash_data[base..base + 0x1000].fill(0xFF);
-            } else if self.latche == 0x10 {
+            } else if value == 0x10 {
                 for i in 0..self.rom_banks * 4 {
                     self.inc_flash_write_count(i >> 2, (i << 12) as u16);
                 }
@@ -200,9 +197,9 @@ impl Mapper030 {
         } else {
             // byte program
             let bank = i32::from(self.flash_bank);
-            if self.flash_write_count(bank, self.latcha) == 0 {
-                self.inc_flash_write_count(bank, self.latcha);
-                let sector_base = self.rom_offset(self.latcha) & !0xFFF;
+            if self.flash_write_count(bank, addr) == 0 {
+                self.inc_flash_write_count(bank, addr);
+                let sector_base = self.rom_offset(addr) & !0xFFF;
                 let src = cart
                     .prg
                     .get(sector_base..sector_base + 0x1000)
@@ -210,9 +207,9 @@ impl Mapper030 {
                     .unwrap_or_else(|| vec![0u8; 0x1000]);
                 self.flash_data[sector_base..sector_base + 0x1000].copy_from_slice(&src);
             }
-            let offset = self.rom_offset(self.latcha);
+            let offset = self.rom_offset(addr);
             // flash cells only clear
-            self.flash_data[offset] &= self.latche;
+            self.flash_data[offset] &= value;
             self.flash_state = 0;
             self.flash_mode = 0;
         }
@@ -278,9 +275,8 @@ impl Mapper for Mapper030 {
             self.h_sync(cart);
         } else if self.submapper != 4 {
             // $8000-$BFFF latch write: flash unlock / data path
-            self.latche = value;
-            self.latcha = addr;
-            self.l_sync(cart);
+            // Flash commands do not replace the high-window bank latch.
+            self.l_sync(cart, addr, value);
         }
         // submapper 4: $8000-$BFFF writes are ignored by hardware
     }
@@ -310,13 +306,18 @@ impl Mapper for Mapper030 {
         w.write_u16(self.latcha);
         w.write_u8(self.software_id);
         w.write_u8(self.flash_state);
-        w.write_u8(self.flash_mode);
+        // The high bit selects the sparse layout. Counts identify written sectors.
+        w.write_u8(self.flash_mode | if self.flash_save { 0x80 } else { 0 });
         w.write_u8(self.flash_bank);
         if self.flash_save {
             for v in &self.flash_write_count {
                 w.write_u32(*v);
             }
-            w.write_bytes(&self.flash_data);
+            for (count, page) in self.flash_write_count.iter().zip(self.flash_data.chunks_exact(4096)) {
+                if *count != 0 {
+                    w.write_bytes(page);
+                }
+            }
         }
     }
 
@@ -330,13 +331,19 @@ impl Mapper for Mapper030 {
         self.latcha = r.read_u16()?;
         self.software_id = r.read_u8()?;
         self.flash_state = r.read_u8()?;
-        self.flash_mode = r.read_u8()?;
-        self.flash_bank = r.read_u8()?;
+        let mode = r.read_u8()?;
+        self.flash_mode = mode & 0x7f;
+        let saved_bank = r.read_u8()?;
         if self.flash_save {
             for v in &mut self.flash_write_count {
                 *v = r.read_u32()?;
             }
-            r.read_into(&mut self.flash_data)?;
+            for (count, page) in self.flash_write_count.iter().zip(self.flash_data.chunks_exact_mut(4096)) {
+                // A zero count reads from PRG and the first program copies the whole page.
+                if mode & 0x80 == 0 || *count != 0 {
+                    r.read_into(page)?;
+                }
+            }
         }
         // clamped
         if self.flash_state >= 5 {
@@ -346,6 +353,10 @@ impl Mapper for Mapper030 {
             self.flash_mode = 0;
         }
         self.h_sync(cart);
+        // Older states could store a flash command in the latch byte.
+        if self.flash_save && i32::from(saved_bank) < self.rom_banks {
+            self.flash_bank = saved_bank;
+        }
         Ok(())
     }
 }

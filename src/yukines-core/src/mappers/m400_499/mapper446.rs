@@ -9,13 +9,13 @@
 //!
 //! `REG[3]`/`REG[1..3]` mask and OR the PRG window, `REG[4]`/`REG[6]` the CHR
 //! window, `REG[5]` the WRAM control and `REG[4]` bit 0 the nametable layout.
-//! The cartridge CHR image is writable (`REG[5]` bit 2 disables writes), so it
-//! lives in a board-private copy.
+//! REG[5] bit 2 disables CHR writes. Only modified ROM pages need private storage.
 
 use crate::error::EmuResult;
 use crate::mappers::common::asic::{
     Asic, AsicMmC3, Fme7, Latch, Mmc1, Tc3294, Vrc1, Vrc24, Vrc3, Vrc6, Vrc7, H3001,
 };
+use crate::mappers::common::flash_overlay::FlashOverlay;
 use crate::mappers::common::nes2_mmc3::{mirror_code, mirror_from_a000, mirror_from_code};
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
@@ -76,10 +76,9 @@ pub struct Mapper446 {
     mirror: Mirroring,
     /// Board WRAM chip (NES 2.0 header size).
     wram: Vec<u8>,
-    /// Writable PRG image: the supervisor flash ROM.
-    flash: Vec<u8>,
-    /// Main CHR image (writable CHR ROM).
-    chr_image: Vec<u8>,
+    rom_crc32: u32,
+    flash: FlashOverlay,
+    chr_image: FlashOverlay,
     flash_manufacturer: u8,
     flash_model: u8,
     flash_state: u8,
@@ -125,8 +124,9 @@ impl Mapper446 {
             wram_page: 0,
             mirror: Mirroring::Horizontal,
             wram,
-            flash: cart.prg.clone(),
-            chr_image: cart.chr.clone(),
+            rom_crc32: cart.rom_crc32,
+            flash: FlashOverlay::default(),
+            chr_image: FlashOverlay::default(),
             flash_manufacturer: 0,
             flash_model: 0,
             flash_state: 0,
@@ -573,12 +573,9 @@ impl Mapper446 {
 
     fn prg_byte(&self, cart: &CartData, bank: i32, addr: u16) -> u8 {
         let offset = usize::from(addr & 0x1FFF);
-        if !self.flash.is_empty() {
-            let banks = (self.flash.len() / 8192).max(1) as i32;
-            let index = bank.rem_euclid(banks) as usize;
-            return self.flash.get(index * 8192 + offset).copied().unwrap_or(0);
-        }
-        cart.read_prg_bank(bank, 8192, offset)
+        let banks = (cart.prg.len() / 8192).max(1) as i32;
+        let index = bank.rem_euclid(banks) as usize;
+        self.flash.read(&cart.prg, index * 8192 + offset)
     }
 
     fn read_prg(&self, cart: &CartData, addr: u16) -> u8 {
@@ -590,37 +587,27 @@ impl Mapper446 {
         let slot = ((addr >> 10) & 7) as usize;
         let offset = usize::from(addr & 0x3FF);
         let bank = self.chr1k[slot];
-        if !self.chr_image.is_empty() {
-            let banks = (self.chr_image.len() / 1024).max(1) as i32;
-            let index = bank.rem_euclid(banks) as usize;
-            return self
-                .chr_image
-                .get(index * 1024 + offset)
-                .copied()
-                .unwrap_or(0);
+        if cart.chr_is_ram {
+            return cart.read_chr_bank(bank, 1024, offset);
         }
-        cart.read_chr_bank(bank, 1024, offset)
+        let banks = (cart.chr.len() / 1024).max(1) as i32;
+        let index = bank.rem_euclid(banks) as usize;
+        self.chr_image.read(&cart.chr, index * 1024 + offset)
     }
 
     fn write_chr(&mut self, cart: &mut CartData, addr: u16, value: u8) {
         if !self.chr_writable {
             return;
         }
-        let slot = ((addr >> 10) & 7) as usize;
+        let bank = self.chr1k[((addr >> 10) & 7) as usize];
         let offset = usize::from(addr & 0x3FF);
-        let bank = self.chr1k[slot];
-        if !self.chr_image.is_empty() {
-            let banks = (self.chr_image.len() / 1024).max(1) as i32;
+        if cart.chr_is_ram {
+            cart.write_chr_bank(bank, 1024, offset, value);
+        } else {
+            let banks = (cart.chr.len() / 1024).max(1) as i32;
             let index = bank.rem_euclid(banks) as usize;
-            if let Some(cell) = self.chr_image.get_mut(index * 1024 + offset) {
-                *cell = value;
-            }
-            return;
+            self.chr_image.write_byte(&cart.chr, index * 1024 + offset, value);
         }
-        if !cart.chr_is_ram {
-            return;
-        }
-        cart.write_chr_bank(bank, 1024, offset, value);
     }
 
     fn wram_index(&self, addr: u16) -> Option<usize> {
@@ -697,8 +684,8 @@ impl Mapper446 {
 
     fn write_rom(&mut self, cart: &mut CartData, addr: u16, value: u8) {
         if self.active == Asic::Flash {
-            let offset = self.flash_offset(addr);
-            self.flash_write(offset, value);
+            let offset = self.flash_offset(cart, addr);
+            self.flash_write(cart, offset, value);
             return;
         }
         match self.persona {
@@ -1094,9 +1081,9 @@ impl Mapper446 {
 
     /// `Page[A >> 11] + A - PRGptr[0]`: the ROM offset of the byte a CPU
     /// address currently maps to.
-    fn flash_offset(&self, addr: u16) -> u32 {
+    fn flash_offset(&self, cart: &CartData, addr: u16) -> u32 {
         let slot = ((addr >> 13) & 3) as usize;
-        let banks = (self.flash.len() / 8192).max(1) as i32;
+        let banks = (cart.prg.len() / 8192).max(1) as i32;
         let bank = self.prg8[slot].rem_euclid(banks) as u32;
         (bank << 13) | u32::from(addr & 0x1FFF)
     }
@@ -1124,12 +1111,12 @@ impl Mapper446 {
     }
 
     /// `flashrom_write`.
-    fn flash_write(&mut self, full_address: u32, value: u8) {
+    fn flash_write(&mut self, cart: &CartData, full_address: u32, value: u8) {
         let compare = full_address & self.flash_magic_mask;
-        if self.flash.is_empty() {
+        if cart.prg.is_empty() {
             return;
         }
-        let size = self.flash.len() as u32;
+        let size = cart.prg.len() as u32;
         let mut full = full_address & (size - 1);
         match self.flash_state {
             0x00 => {
@@ -1161,10 +1148,10 @@ impl Mapper446 {
                 if value == 0x30 {
                     full &= !(self.flash_sector - 1);
                     let end = (full + self.flash_sector).min(size) as usize;
-                    self.flash[full as usize..end].fill(0xFF);
+                    self.flash.erase_range(&cart.prg, full as usize, end);
                     self.flash_timeout = self.flash_sector as i32;
                 } else if value == 0x10 && compare == self.flash_magic1 {
-                    self.flash.fill(0xFF);
+                    self.flash.erase_range(&cart.prg, 0, cart.prg.len());
                     self.flash_timeout = size as i32;
                 } else if value == 0xF0 {
                     self.flash_state = 0;
@@ -1176,9 +1163,7 @@ impl Mapper446 {
                 }
             }
             0xA0 => {
-                if let Some(cell) = self.flash.get_mut(full as usize) {
-                    *cell = value;
-                }
+                self.flash.write_byte(&cart.prg, full as usize, value);
                 self.flash_state = 0;
             }
             _ => {}
@@ -1429,8 +1414,8 @@ impl Mapper for Mapper446 {
         w.write_u8(mirror_code(self.mirror));
 
         w.write_sized_bytes(&self.wram);
-        w.write_sized_bytes(&self.flash);
-        w.write_sized_bytes(&self.chr_image);
+        self.flash.save_tagged(w, self.rom_crc32);
+        self.chr_image.save_tagged(w, self.rom_crc32);
 
         w.write_u8(self.flash_manufacturer);
         w.write_u8(self.flash_model);
@@ -1556,13 +1541,13 @@ impl Mapper for Mapper446 {
         if !self.wram.is_empty() {
             self.wram = wram;
         }
-        let flash = r.read_sized_bytes()?.to_vec();
-        if !self.flash.is_empty() {
-            self.flash = flash;
-        }
-        let chr_image = r.read_sized_bytes()?.to_vec();
-        if !self.chr_image.is_empty() {
-            self.chr_image = chr_image;
+        self.flash.load_tagged(r, &cart.prg, self.rom_crc32)?;
+        self.chr_image.load_tagged(r, &cart.chr, self.rom_crc32)?;
+        // Old states contained a second, authoritative CHR RAM image.
+        // New states store RAM once in the cartridge body.
+        if cart.chr_is_ram && !self.chr_image.is_empty() {
+            self.chr_image.apply(&mut cart.chr);
+            self.chr_image = FlashOverlay::default();
         }
 
         self.flash_manufacturer = r.read_u8()?;

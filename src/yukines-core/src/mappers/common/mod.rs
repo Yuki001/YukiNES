@@ -5,6 +5,7 @@ pub mod asic;
 pub mod eeprom;
 pub mod fds_regs;
 pub mod flash;
+pub(crate) mod flash_overlay;
 pub mod jy_core;
 pub mod mmc3;
 pub mod nes2_latch;

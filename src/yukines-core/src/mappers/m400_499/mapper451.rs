@@ -1,6 +1,7 @@
 //! Mapper 451 — Impact Soft C-IM2-BASE (`451.c`) with flash ROM.
 
 use crate::error::EmuResult;
+use crate::mappers::common::flash_overlay::FlashImage;
 use crate::mappers::common::nes2_mmc3::{mirror_from_a000, Nes2Mmc3Core, MMC3_TYPE_SHARP};
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
@@ -9,7 +10,7 @@ use crate::savestate::{StateReader, StateWriter};
 
 pub struct Mapper451 {
     core: Nes2Mmc3Core,
-    flash: Vec<u8>,
+    flash: FlashImage,
     flash_manufacturer: u8,
     flash_model: u8,
     flash_state: u8,
@@ -25,7 +26,7 @@ impl Mapper451 {
         cart.battery = true;
         let mut board = Mapper451 {
             core: Nes2Mmc3Core::new(MMC3_TYPE_SHARP, Mirroring::Horizontal),
-            flash: cart.prg.clone(),
+            flash: FlashImage::new(cart.prg.clone(), cart.rom_crc32),
             flash_manufacturer: 0,
             flash_model: 0,
             flash_state: 0,
@@ -81,10 +82,7 @@ impl Mapper451 {
         let slot = usize::from((addr >> 13) & 3);
         let banks = (self.flash.len() / 8192).max(1) as i32;
         let bank = self.core.prg8[slot].rem_euclid(banks) as usize;
-        self.flash
-            .get(bank * 8192 + usize::from(addr & 0x1FFF))
-            .copied()
-            .unwrap_or(0)
+        self.flash.read(bank * 8192 + usize::from(addr & 0x1FFF))
     }
 
     fn flash_offset(&self, addr: u16) -> u32 {
@@ -152,10 +150,10 @@ impl Mapper451 {
                 if value == 0x30 {
                     full &= !(self.flash_sector - 1);
                     let end = (full + self.flash_sector).min(size) as usize;
-                    self.flash[full as usize..end].fill(0xFF);
+                    self.flash.erase(full as usize, end);
                     self.flash_timeout = self.flash_sector as i32;
                 } else if value == 0x10 && compare == self.flash_magic1 {
-                    self.flash.fill(0xFF);
+                    self.flash.erase(0, self.flash.len());
                     self.flash_timeout = size as i32;
                 } else if value == 0xF0 {
                     self.flash_state = 0;
@@ -167,9 +165,7 @@ impl Mapper451 {
                 }
             }
             0xA0 => {
-                if let Some(cell) = self.flash.get_mut(full as usize) {
-                    *cell = value;
-                }
+                self.flash.write(full as usize, value);
                 self.flash_state = 0;
             }
             _ => {}
@@ -307,18 +303,18 @@ impl Mapper for Mapper451 {
     }
 
     fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
-        vec![self.flash.clone()]
+        vec![self.flash.export()]
     }
 
     fn set_battery_blocks(&mut self, blocks: &[Vec<u8>]) {
-        if let Some(image) = blocks.first().filter(|image| image.len() == self.flash.len()) {
-            self.flash.copy_from_slice(image);
+        if let Some(image) = blocks.first() {
+            self.flash.import(image);
         }
     }
 
     fn save_state(&self, w: &mut StateWriter) {
         self.core.save(w);
-        w.write_sized_bytes(&self.flash);
+        self.flash.save(w);
         w.write_u8(self.flash_manufacturer);
         w.write_u8(self.flash_model);
         w.write_u8(self.flash_state);
@@ -336,10 +332,7 @@ impl Mapper for Mapper451 {
         _version: i32,
     ) -> EmuResult<()> {
         self.core.load(cart, r)?;
-        let flash = r.read_sized_bytes()?.to_vec();
-        if !self.flash.is_empty() {
-            self.flash = flash;
-        }
+        self.flash.load(r)?;
         self.flash_manufacturer = r.read_u8()?;
         self.flash_model = r.read_u8()?;
         self.flash_state = r.read_u8()?;

@@ -120,7 +120,7 @@ fn fds_conversions_mix_wave_and_resume_at_same_phase() {
 
 #[test]
 fn legacy_mapper_state_leaves_following_peripheral_data_intact() {
-    for (id, tag) in [(594, b"MSM6"), (595, b"PRGF")] {
+    for (id, tag) in [(594, b"MSM6"), (595, b"PRGD")] {
         let mut c = board(id);
         let mut w = StateWriter::new();
         c.save_state(&mut w);

@@ -11,12 +11,14 @@ pub struct Mapper595 {
     pages: PageTable,
     reg: u8,
     flash: FlashRom,
+    original_prg: Vec<u8>,
 }
 
 impl Mapper595 {
     pub fn new(cart: &mut CartData) -> Mapper595 {
         let mut mapper = Mapper595 {
             pages: Self::new_pages(cart),
+            original_prg: cart.prg.clone(),
             reg: 0,
             flash: FlashRom::new(0xBF, 0xB4, 4096, 0x5555, 0x2AAA, 0x7FFF),
         };
@@ -124,8 +126,8 @@ impl Mapper for Mapper595 {
         self.pages.write_chr(cart, addr, value);
     }
 
-    fn persistent_prg(&self) -> bool {
-        true
+    fn original_prg(&self) -> Option<&[u8]> {
+        Some(&self.original_prg)
     }
 
     fn save_state(&self, w: &mut StateWriter) {

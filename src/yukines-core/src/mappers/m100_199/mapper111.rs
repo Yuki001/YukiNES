@@ -10,6 +10,7 @@
 //! window at `$2000`+.
 
 use crate::error::EmuResult;
+use crate::mappers::common::flash_overlay::FlashImage;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
 use crate::rom::CartData;
@@ -33,7 +34,7 @@ pub struct Mapper111 {
     mmc1_reg: [u8; 4],
     chr_ram: Vec<u8>,
     flash: bool,
-    flash_rom: Vec<u8>,
+    flash_rom: FlashImage,
     flash_mode: u8,
     flash_sequence: u8,
     flash_id: bool,
@@ -61,7 +62,7 @@ impl Mapper111 {
             mmc1_reg: [0x0C, 0, 0, 0],
             chr_ram: vec![0u8; 32 * 1024],
             flash,
-            flash_rom,
+            flash_rom: FlashImage::new(flash_rom, cart.rom_crc32),
             flash_mode: 0,
             flash_sequence: 0,
             flash_id: false,
@@ -121,7 +122,7 @@ impl Mapper111 {
             }
             FLASH_MODE_BYTE_WRITE => {
                 if flash_addr < self.flash_rom.len() {
-                    self.flash_rom[flash_addr] &= value;
+                    self.flash_rom.write(flash_addr, self.flash_rom.read(flash_addr) & value);
                 }
                 self.flash_mode = FLASH_MODE_READY;
             }
@@ -141,13 +142,13 @@ impl Mapper111 {
                 } else if self.flash_sequence == 2 {
                     if command_addr == 0x5555 && value == 0x10 {
                         // chip erase
-                        self.flash_rom.fill(0xFF);
+                        self.flash_rom.erase(0, self.flash_rom.len());
                     } else if value == 0x30 {
                         // 4KB sector erase
                         let sector = flash_addr & 0x7F000;
                         let end = (sector + 4096).min(self.flash_rom.len());
                         if sector < end {
-                            self.flash_rom[sector..end].fill(0xFF);
+                            self.flash_rom.erase(sector, end);
                         }
                     }
                     self.flash_mode = FLASH_MODE_READY;
@@ -199,7 +200,7 @@ impl Mapper for Mapper111 {
             let banks = i32::max(1, self.flash_rom.len() as i32 / 32768);
             let index = (i32::from(self.reg & 0x0F).rem_euclid(banks) * 32768) as usize
                 | usize::from(addr & 0x7FFF);
-            return self.flash_rom.get(index).copied().unwrap_or(0);
+            return self.flash_rom.read(index);
         }
         prg_page(cart, i32::from(self.reg & 0x0F), 32768, addr)
     }
@@ -231,7 +232,7 @@ impl Mapper for Mapper111 {
             let banks = i32::max(1, self.flash_rom.len() as i32 / 32768);
             let index = (i32::from(self.reg & 0x0F).rem_euclid(banks) * 32768) as usize
                 | usize::from(addr & 0x7FFF);
-            return self.flash_rom.get(index).copied().unwrap_or(0);
+            return self.flash_rom.read(index);
         }
         prg_page(cart, i32::from(self.reg & 0x0F), 32768, addr)
     }
@@ -332,7 +333,7 @@ impl Mapper for Mapper111 {
 
     fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
         if self.flash {
-            vec![self.flash_rom.clone()]
+            vec![self.flash_rom.export()]
         } else {
             Vec::new()
         }
@@ -343,8 +344,13 @@ impl Mapper for Mapper111 {
             return;
         }
         if let Some(block) = blocks.first() {
-            let len = block.len().min(self.flash_rom.len());
-            self.flash_rom[..len].copy_from_slice(&block[..len]);
+            if block.len() >= self.flash_rom.len() {
+                self.flash_rom.import(&block[..self.flash_rom.len()]);
+            } else {
+                let mut image = self.flash_rom.export();
+                image[..block.len()].copy_from_slice(block);
+                self.flash_rom.import(&image);
+            }
         }
     }
 
@@ -352,11 +358,12 @@ impl Mapper for Mapper111 {
         w.write_u8(self.reg);
         w.write_bytes(&self.mmc1_reg);
         w.write_bytes(&self.chr_ram);
-        w.write_u8(self.flash_mode);
+        // Bit 7 distinguishes page data from the old fixed 512 KiB array.
+        w.write_u8(self.flash_mode | if self.flash { 0x80 } else { 0 });
         w.write_u8(self.flash_sequence);
         w.write_bool(self.flash_id);
         if self.flash {
-            w.write_bytes(&self.flash_rom);
+            self.flash_rom.save(w);
         }
     }
 
@@ -371,13 +378,16 @@ impl Mapper for Mapper111 {
         let mut chr_ram = std::mem::take(&mut self.chr_ram);
         r.read_into(&mut chr_ram)?;
         self.chr_ram = chr_ram;
-        self.flash_mode = r.read_u8()?;
+        let mode = r.read_u8()?;
+        self.flash_mode = mode & 0x7f;
         self.flash_sequence = r.read_u8()?;
         self.flash_id = r.read_bool()?;
         if self.flash {
-            let mut flash_rom = std::mem::take(&mut self.flash_rom);
-            r.read_into(&mut flash_rom)?;
-            self.flash_rom = flash_rom;
+            if mode & 0x80 != 0 {
+                self.flash_rom.load(r)?;
+            } else {
+                self.flash_rom.import(r.read_bytes(self.flash_rom.len())?);
+            }
         }
         if self.legacy_mmc1 {
             self.apply_legacy_mirroring(cart);

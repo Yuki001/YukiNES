@@ -8,6 +8,7 @@
 //! `GENPWRAP`/`GENCWRAP` pair (`$8000` bank selectable, `$E000` fixed last).
 
 use crate::error::EmuResult;
+use crate::mappers::common::flash_overlay::FlashImage;
 use crate::mappers::common::nes2_mmc3::{ChrSrc, Nes2Mmc3Core, MMC3_TYPE_SHARP};
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
@@ -20,7 +21,7 @@ pub struct Mapper406 {
     /// Cartridge submapper (1 = the shifted MMC3 register decode).
     submapper: u8,
     /// Writable copy of the PRG image the flash chip lives in.
-    flash: Vec<u8>,
+    flash: FlashImage,
     /// `flashrom_manufacturer` (`$90` autoselect readback).
     flash_manufacturer: u8,
     /// `flashrom_model` (`$90` autoselect readback).
@@ -46,7 +47,7 @@ impl Mapper406 {
         let mut board = Mapper406 {
             mmc3: Nes2Mmc3Core::new(MMC3_TYPE_SHARP, Mirroring::Horizontal),
             submapper: cart.submapper,
-            flash: cart.prg.clone(),
+            flash: FlashImage::new(cart.prg.clone(), cart.rom_crc32),
             flash_manufacturer: 0,
             flash_model: 0,
             flash_state: 0,
@@ -156,7 +157,7 @@ impl Mapper406 {
         if !self.flash.is_empty() {
             let banks = (self.flash.len() / 8192).max(1) as i32;
             let index = bank.rem_euclid(banks) as usize;
-            return self.flash.get(index * 8192 + offset).copied().unwrap_or(0);
+            return self.flash.read(index * 8192 + offset);
         }
         cart.read_prg_bank(bank, 8192, offset)
     }
@@ -221,14 +222,10 @@ impl Mapper406 {
                 if value == 0x30 {
                     full &= !(self.flash_sector - 1);
                     let end = (full + self.flash_sector).min(size) as usize;
-                    for byte in &mut self.flash[full as usize..end] {
-                        *byte = 0xFF;
-                    }
+                    self.flash.erase(full as usize, end);
                     self.flash_timeout = self.flash_sector as i32;
                 } else if value == 0x10 && compare == self.flash_magic1 {
-                    for byte in &mut self.flash {
-                        *byte = 0xFF;
-                    }
+                    self.flash.erase(0, self.flash.len());
                     self.flash_timeout = size as i32;
                 } else if value == 0xF0 {
                     self.flash_state = 0;
@@ -240,9 +237,7 @@ impl Mapper406 {
                 }
             }
             0xA0 => {
-                if let Some(cell) = self.flash.get_mut(full as usize) {
-                    *cell = value;
-                }
+                self.flash.write(full as usize, value);
                 self.flash_state = 0;
             }
             _ => {}
@@ -365,19 +360,19 @@ impl Mapper for Mapper406 {
     }
 
     fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
-        vec![self.flash.clone()]
+        vec![self.flash.export()]
     }
 
     fn set_battery_blocks(&mut self, blocks: &[Vec<u8>]) {
-        if let Some(image) = blocks.first().filter(|image| image.len() == self.flash.len()) {
-            self.flash.copy_from_slice(image);
+        if let Some(image) = blocks.first() {
+            self.flash.import(image);
         }
     }
 
     fn save_state(&self, w: &mut StateWriter) {
         self.mmc3.save(w);
         w.write_u8(self.submapper);
-        w.write_sized_bytes(&self.flash);
+        self.flash.save(w);
         w.write_u8(self.flash_manufacturer);
         w.write_u8(self.flash_model);
         w.write_u8(self.flash_state);
@@ -396,10 +391,7 @@ impl Mapper for Mapper406 {
     ) -> EmuResult<()> {
         self.mmc3.load(cart, r)?;
         self.submapper = r.read_u8()?;
-        let flash = r.read_sized_bytes()?.to_vec();
-        if !self.flash.is_empty() {
-            self.flash = flash;
-        }
+        self.flash.load(r)?;
         self.flash_manufacturer = r.read_u8()?;
         self.flash_model = r.read_u8()?;
         self.flash_state = r.read_u8()?;

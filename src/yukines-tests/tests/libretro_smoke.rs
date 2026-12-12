@@ -2310,6 +2310,56 @@ fn overclock_preserves_apu_irq_dmc_epsm_timers_and_deferred_stereo_survives_load
 }
 
 #[test]
+fn smd172b_serialize_buffer_survives_flash_growth_and_rollback() {
+    let _guard = TestSessionGuard::acquire();
+    retro_set_environment(Some(environment));
+    retro_init();
+    let mut rom = build(Spec {
+        mapper: 446,
+        submapper: 2,
+        prg_banks16k: 32,
+        chr_banks8k: 0,
+        ..Default::default()
+    });
+    // Run in the fixed last bank and dirty six pages, exceeding normal state headroom.
+    let mut code = Vec::new();
+    for page in 0..6u16 {
+        for (addr, value) in [
+            (0x8aaa, 0xaa),
+            (0x8555, 0x55),
+            (0x8aaa, 0xa0),
+            (0x8020 + page * 0x1000, 0x5a),
+        ] {
+            code.extend([0xa9, value, 0x8d, addr as u8, (addr >> 8) as u8]);
+        }
+    }
+    code.extend([0xad, 0x20, 0xd0, 0x85, 0x10]);
+    code.extend([0x4c, code.len() as u8, 0xe0]);
+    let end = rom.len();
+    rom[end - 8192..end - 8192 + code.len()].copy_from_slice(&code);
+    rom[end - 4..end - 2].copy_from_slice(&[0, 0xe0]);
+    let info = retro_game_info {
+        path: c"flash446.nes".as_ptr(),
+        data: rom.as_ptr().cast(),
+        size: rom.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&info));
+    let size = retro_serialize_size();
+    let mut before = vec![0u8; size];
+    assert!(retro_serialize(before.as_mut_ptr().cast(), size));
+    retro_run();
+    let ram = retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM).cast::<u8>();
+    assert!(!ram.is_null());
+    assert_eq!(unsafe { *ram.add(16) }, 0x5a);
+    assert_eq!(retro_serialize_size(), size);
+    let mut after = vec![0u8; size];
+    assert!(retro_serialize(after.as_mut_ptr().cast(), size));
+    assert!(retro_unserialize(before.as_ptr().cast(), size));
+    assert!(retro_unserialize(after.as_ptr().cast(), size));
+}
+
+#[test]
 fn coolgirl_flash_keeps_frontend_memory_stable_and_reloads() {
     let _guard = TestSessionGuard::acquire();
     retro_set_environment(Some(environment));

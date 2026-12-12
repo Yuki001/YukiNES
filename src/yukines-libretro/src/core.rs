@@ -232,15 +232,20 @@ impl LibretroCore {
         self.serialize_scratch = Vec::new();
         // The frontend keeps the pointers and sizes obtained at load time.
         // Reserve the largest sparse Flash image, but hash only live bytes.
-        let growth = if self
-            .session
-            .cart_info()
-            .is_some_and(|c| c.mapper_number == 342)
-        {
-            yukines_core::mappers::m256_399::mapper342::MAX_FLASH_PAYLOAD
-        } else {
-            0
-        };
+        let (growth, battery_growth) = self.session.cart_info().map_or((0, 0), |cart| {
+            let pages = |size: usize| size.div_ceil(4096) * (4096 + 4);
+            let state = match cart.mapper_number {
+                30 if cart.battery => cart.prg_len.max(16384),
+                111 if cart.battery => pages(512 * 1024),
+                342 => yukines_core::mappers::m256_399::mapper342::MAX_FLASH_PAYLOAD,
+                406 | 451 | 595 => pages(cart.prg_len),
+                446 | 682 => {
+                    pages(cart.prg_len) + if cart.chr_is_ram { 0 } else { pages(cart.chr_len) }
+                }
+                _ => 0,
+            };
+            (state, if cart.mapper_number == 342 { state } else { 0 })
+        });
         self.serialize_size = if self.session.media_kind() == MediaKind::Nsf {
             0
         } else {
@@ -260,7 +265,7 @@ impl LibretroCore {
         self.sram_hash = hash(&self.sram_shadow);
         self.sram_used = self.sram_shadow.len();
         if self.sram_used != 0 {
-            self.sram_shadow.resize(self.sram_used + growth, 0);
+            self.sram_shadow.resize(self.sram_used + battery_growth, 0);
         }
         if let Some(status) = self.session.fds_status() {
             let mut target_side = status.current_side.max(0) as u32;

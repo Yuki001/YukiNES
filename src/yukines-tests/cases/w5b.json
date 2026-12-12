@@ -4095,7 +4095,12 @@
         {"op": "chr_read16", "addr": "0x1C00", "expect": 7},
         {"op": "expect_mirror", "val": "H"},
         {"op": "cpu_write", "addr": "0x5006", "val": 2},
-        {"op": "chr_read", "addr": "0x0034", "expect": 120}
+        {"op": "chr_read", "addr": "0x0034", "expect": 120},
+        {"op": "cpu_write", "addr": "0x8AAA", "val": 170},
+        {"op": "cpu_write", "addr": "0x8555", "val": 85},
+        {"op": "cpu_write", "addr": "0x8AAA", "val": 160},
+        {"op": "cpu_write", "addr": "0x8020", "val": 90},
+        {"op": "cpu_read", "addr": "0x8020", "expect": 90}
       ]
     },
     {
