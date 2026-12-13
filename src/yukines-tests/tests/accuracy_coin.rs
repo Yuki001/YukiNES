@@ -1,17 +1,14 @@
 #![allow(non_snake_case)]
 
-//! AccuracyCoin (100thCoin) — 141 accuracy tests on one NROM cartridge (P3/T09).
+//! AccuracyCoin (100thCoin) — 147 accuracy tests on one NROM cartridge (P3/T09).
 //!
 //! The ROM boots to a main menu (the splash auto-advances) with the cursor on
 //! the page header; pressing A there runs the whole page and stores per-test
 //! result bytes at `$0400-$04FF` (`$FF` = skipped, 0 = not run, bit0 set =
 //! pass, otherwise the error code is in bits 2-7).
 //!
-//! One test per AccuracyCoin menu page: a hang on one
-//! page only fails that page instead of leaving every slot at 0. Two guards
-//! catch the catastrophic case — each page asserts its tests actually ran, and
-//! the baseline turns any PASS->FAIL regression into a failure while letting
-//! fixes through.
+//! Run each scored menu page independently so a hang only fails that page.
+//! Require a pass for each slot, including tests with success codes.
 //!
 //! Pad byte note: hardware shift order is A,B,Select,Start,Up,Down,Left,Right
 //! (bits 0-7), so Right = 0x80 and A = 0x01.
@@ -22,9 +19,8 @@ use yukines_tests::testrom_path;
 const ROM: &str = "AccuracyCoin.nes";
 
 /// Result-slot indices per menu page (from AccuracyCoin.asm suite tables).
-/// Page 15 (Power On State) has no result slots (DRAW tests).
+/// Page 16 (Power On State) has no result slots (DRAW tests).
 fn page_slots(page: usize) -> Option<&'static [usize]> {
-    const EMPTY: &[usize] = &[];
     match page {
         1 => Some(&[0x05, 0x03, 0x4D, 0x74, 0x75, 0x06, 0x07, 0x08, 0x7D]),
         2 => Some(&[0x6E, 0x6F, 0x70, 0x71, 0x72, 0x73]),
@@ -40,13 +36,15 @@ fn page_slots(page: usize) -> Option<&'static [usize]> {
         12 => Some(&[0x61, 0x62, 0x63]),
         13 => Some(&[0x6C, 0x88, 0x4C, 0x4F, 0x5D, 0x5E, 0x6B, 0x77, 0x79, 0x78]),
         14 => Some(&[0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x5C, 0x5F, 0x7A]),
-        15 => None, // Power On State (DRAW, no results)
-        16 => Some(&[0x85, 0x04, 0x4E, 0x76, 0x7E, 0x86, 0x8A, 0x81]),
-        17 => Some(&[0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56]),
-        18 => Some(&[0x59, 0x57, 0x8D, 0x89, 0x58, 0x5A, 0x5B, 0x7B, 0x80]),
-        19 => Some(&[0x82, 0x83, 0x8F, 0x87, 0x84, 0x8C, 0x8E, 0x91, 0x92]),
-        20 => Some(&[0x60, 0x6D, 0x8B, 0x7C, 0x90]),
-        _ => Some(EMPTY),
+        15 => Some(&[0x60, 0x6D, 0x8B, 0x7C, 0x90, 0x96, 0x97, 0x98]),
+        16 => None, // Power On State (DRAW, no results)
+        17 => Some(&[0x85, 0x04, 0x4E, 0x76, 0x7E]),
+        18 => Some(&[0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56]),
+        19 => Some(&[0x59, 0x57, 0x8D, 0x89, 0x94, 0x58, 0x5A, 0x7B]),
+        20 => Some(&[0x82, 0x5B, 0x80, 0x86, 0x8A, 0x8C, 0x8E]),
+        21 => Some(&[0x81, 0x83, 0x87, 0x91, 0x92]),
+        22 => Some(&[0x84, 0x8F, 0x93, 0x95]),
+        _ => panic!("unknown AccuracyCoin page {page}"),
     }
 }
 
@@ -197,7 +195,13 @@ fn name_of(slot: usize) -> &'static str {
         0x90 => "Internal Data Bus",
         0x91 => "ALE + Read",
         0x92 => "Hybrid Addresses",
-        _ => "?",
+        0x93 => "Frozen OAM2 Increment",
+        0x94 => "Misaligned OAM DMA",
+        0x95 => "Misaligned OAM2 Address",
+        0x96 => "DMA Landing on Write",
+        0x97 => "DMC Reload Timing",
+        0x98 => "DMC Playback Rate",
+        _ => panic!("unknown AccuracyCoin result slot {slot:#04x}"),
     }
 }
 
@@ -213,34 +217,36 @@ fn state_of(r: u8) -> String {
     }
 }
 
-/// Boot to the menu, navigate to the page (cursor stays on the page header),
-/// press A to run the whole page, wait for completion and return the
-/// `$400-$4FF` result table.
-fn run_page(page: usize) -> ([u8; 0x100], String) {
+fn boot_to_menu() -> Emulator {
     let mut emu = Emulator::new();
     emu.load_rom(&testrom_path(ROM).to_string_lossy()).unwrap();
-
-    fn press(emu: &mut Emulator, button: u8, hold_frames: i32, release_frames: i32) {
-        for _ in 0..hold_frames {
-            emu.set_buttons1(button);
-            emu.step_frame();
-        }
-        emu.set_buttons1(0);
-        for _ in 0..release_frames {
-            emu.step_frame();
-        }
-    }
-
     for _ in 0..120 {
-        emu.step_frame(); // boot to menu (splash auto-advances)
+        emu.step_frame();
     }
+    emu
+}
+
+fn press(emu: &mut Emulator, button: u8) {
+    emu.set_buttons1(button);
+    for _ in 0..2 {
+        emu.step_frame();
+    }
+    emu.set_buttons1(0);
+    for _ in 0..6 {
+        emu.step_frame();
+    }
+}
+
+/// Run the whole page from the header and return the $0400-$04FF results.
+fn run_page(page: usize) -> ([u8; 0x100], String) {
+    let mut emu = boot_to_menu();
     for _ in 1..page {
-        press(&mut emu, 0x80, 2, 6); // Right to the target page
+        press(&mut emu, 0x80); // Right to the target page
     }
     for _ in 0..30 {
         emu.step_frame();
     }
-    press(&mut emu, 0x01, 2, 6); // A: run this page
+    press(&mut emu, 0x01); // A: run this page
 
     // wait for the page run to start (AutomateTestSuite, zp$34) ...
     let mut f = 0;
@@ -253,7 +259,11 @@ fn run_page(page: usize) -> ([u8; 0x100], String) {
     while f < 3600 {
         emu.step_frame();
         f += 1;
-        quiet = if emu.bus().peek(0x34) == 0 { quiet + 1 } else { 0 };
+        quiet = if emu.bus().peek(0x34) == 0 {
+            quiet + 1
+        } else {
+            0
+        };
         if quiet >= 90 && emu.bus().peek(0x34) == 0 && f > 300 {
             break;
         }
@@ -277,47 +287,23 @@ fn run_page_and_check(page: usize) {
     let (results, debug) = run_page(page);
     let slots = page_slots(page).expect("page has result slots");
 
-    let mut pass = 0usize;
-    let mut fail = 0usize;
-    let mut skip = 0usize;
-    let mut unrun = 0usize;
-    let mut regressions = Vec::new();
-    let mut improved = Vec::new();
-
+    let mut failures = Vec::new();
     for &slot in slots {
         let state = state_of(results[slot]);
-        match state.as_str() {
-            "PASS" => pass += 1,
-            "SKIP" => skip += 1,
-            "UNRUN" => unrun += 1,
-            _ => fail += 1,
-        }
-        // Every AccuracyCoin test slot must pass.
-        if state != "PASS" && state != "SKIP" {
-            regressions.push(format!("{} ({}, was PASS)", name_of(slot), state));
-        } else if state == "SKIP" {
-            improved.push(name_of(slot));
+        if state != "PASS" {
+            failures.push(format!("{} (${:04X} {state})", name_of(slot), 0x400 + slot));
         }
     }
-
     assert!(
-        pass + fail + skip > 0,
-        "page {page} never ran (all result slots are 0): {debug}"
-    );
-    assert!(
-        regressions.is_empty(),
-        "AccuracyCoin page {page} regressions: {} ({debug}); pass={pass} fail={fail} skip={skip} unrun={unrun} improved={improved:?}",
-        regressions.join("; ")
+        failures.is_empty(),
+        "AccuracyCoin page {page}: {} ({debug})",
+        failures.join("; ")
     );
 }
 
 #[test]
 fn accuracy_coin_boots_to_menu() {
-    let mut emu = Emulator::new();
-    emu.load_rom(&testrom_path(ROM).to_string_lossy()).unwrap();
-    for _ in 0..120 {
-        emu.step_frame();
-    }
+    let emu = boot_to_menu();
     // the menu draws text into nametable $2000; a broken boot leaves it blank
     let mut non_blank = 0;
     for a in 0x2000..0x23C0u16 {
@@ -328,6 +314,35 @@ fn accuracy_coin_boots_to_menu() {
     assert!(
         non_blank > 64,
         "menu nametable looks blank ({non_blank} non-blank tiles) - boot is broken"
+    );
+}
+
+#[test]
+fn accuracy_coin_run_all() {
+    // Check the ROM's own total independently of the per-page assertions.
+    let slots = (1..=22).filter_map(page_slots).flatten();
+    assert_eq!(slots.clone().count(), 147);
+    assert_eq!(slots.collect::<std::collections::BTreeSet<_>>().len(), 147);
+
+    let mut emu = boot_to_menu();
+    press(&mut emu, 0x08); // Start
+    for _ in 0..12_000 {
+        emu.step_frame();
+        // RunningAllTests clears before the ROM rebuilds both tallies.
+        if emu.bus().peek(0x35) == 0 && emu.bus().peek(0x37) == 147 {
+            // The total is incremented a few instructions before the pass count.
+            emu.step_frame();
+            assert_eq!(emu.bus().peek(0x37), 147, "ROM test tally");
+            assert_eq!(emu.bus().peek(0x38), 147, "ROM pass tally");
+            assert_eq!(emu.bus().peek(0x3F), 0, "ROM skip tally");
+            return;
+        }
+    }
+    panic!(
+        "AccuracyCoin timed out: running={} total={} passed={}",
+        emu.bus().peek(0x35),
+        emu.bus().peek(0x37),
+        emu.bus().peek(0x38)
     );
 }
 
@@ -402,8 +417,8 @@ fn accuracy_coin_page__page_14() {
 }
 
 #[test]
-fn accuracy_coin_page__page_16() {
-    run_page_and_check(16);
+fn accuracy_coin_page__page_15() {
+    run_page_and_check(15);
 }
 
 #[test]
@@ -424,4 +439,14 @@ fn accuracy_coin_page__page_19() {
 #[test]
 fn accuracy_coin_page__page_20() {
     run_page_and_check(20);
+}
+
+#[test]
+fn accuracy_coin_page__page_21() {
+    run_page_and_check(21);
+}
+
+#[test]
+fn accuracy_coin_page__page_22() {
+    run_page_and_check(22);
 }

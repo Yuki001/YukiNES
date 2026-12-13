@@ -103,7 +103,8 @@ pub struct Ppu {
     tint_bits: u8,
     bg_clip: i32,
     sprite_clip: i32,
-    bg_reload_suppression: i32,
+    /// Dots remaining until background reloads resume after forced blank.
+    render_start_delay: i32,
 
     in_vblank: bool,
     sprite_zero_hit: bool,
@@ -255,7 +256,7 @@ impl Ppu {
             tint_bits: 0,
             bg_clip: 256,
             sprite_clip: 256,
-            bg_reload_suppression: 0,
+            render_start_delay: 0,
             in_vblank: false,
             sprite_zero_hit: false,
             sprite_overflow: false,
@@ -468,7 +469,7 @@ impl Ppu {
         self.ppu_open_bus = 0;
         self.open_bus_stamp.fill(self.frame_count);
         self.addr_bus = 0;
-        self.bg_reload_suppression = 0;
+        self.render_start_delay = 0;
         self.bg_fetch = false;
         self.sprite_fetch = false;
         self.bg_shift_lo = 0;
@@ -478,6 +479,8 @@ impl Ppu {
         self.at_latch_lo = 0;
         self.at_latch_hi = 0;
         self.oam_addr = 0;
+        self.sec_oam_addr = 0;
+        self.sec_oam_addr_overflow = false;
         self.s0_on_cur_scanline = false;
         self.s0_on_next_scanline = false;
         self.oam_corruption_pending = false;
@@ -630,12 +633,34 @@ impl Ppu {
             self.oam_corruption_pending = false;
         }
 
+        // During fetch the previous dot clocks the OAM2 address. Advance
+        // through Y, tile, attributes and X, then hold X until the next
+        // slot. The last X is released at dot 321, normally wrapping to 0.
+        if (258..=321).contains(&self.dot)
+            && (self.dot - 1) & 7 < 4
+            && self.rendered_previous_dot()
+            && (self.scanline < 240 || self.scanline == self.pre_render_scanline())
+        {
+            self.increment_secondary_oam();
+        }
+
         if self.scanline <= 239 {
             self.do_visible_line_ops::<VT>(cart, gg, regs);
         } else if self.scanline == self.vblank_scanline() {
             self.do_line241_ops();
         } else if self.scanline == self.pre_render_scanline() {
             self.do_pre_render_line_ops::<VT>(cart, gg, regs);
+        }
+
+        // Clear and evaluation sample rendering at dots 63 and 255. Finish
+        // the last even-dot OAM access before resetting the counter. The
+        // end-of-line reset at 339 can also be missed during forced blank.
+        if (self.dot == 339 && self.render_enabled()
+            || matches!(self.dot, 64 | 256) && self.rendered_previous_dot())
+            && (self.scanline < 240 || self.scanline == self.pre_render_scanline())
+        {
+            self.sec_oam_addr_overflow = false;
+            self.sec_oam_addr = 0;
         }
 
         // Dot 339 changes freshly loaded sprite X counters from their load/hold
@@ -660,8 +685,8 @@ impl Ppu {
             }
         }
 
-        if self.bg_reload_suppression > 0 {
-            self.bg_reload_suppression -= 1;
+        if self.render_start_delay > 0 {
+            self.render_start_delay -= 1;
         }
 
         if self.pending2007_read > 0 {
@@ -710,7 +735,7 @@ impl Ppu {
                     self.oam_data = 0xFF;
                 } else {
                     self.secondary_oam[self.sec_oam_addr as usize] = self.oam_data;
-                    self.sec_oam_addr = self.sec_oam_addr.wrapping_add(1) & 0x1F;
+                    self.increment_secondary_oam();
                 }
             } else if (65..=256).contains(&self.dot) {
                 self.do_sprite_evaluation::<VT>();
@@ -778,7 +803,8 @@ impl Ppu {
 
         if (1..=256).contains(&self.dot) || (321..=336).contains(&self.dot) {
             self.do_bg_fetches::<VT>(cart, gg, regs);
-            if self.dot == 256 {
+            // Enabling rendering on dot 256 misses the vertical increment.
+            if self.dot == 256 && self.rendered_previous_dot() {
                 self.bump_vert();
             }
         } else if (257..=320).contains(&self.dot) {
@@ -800,14 +826,14 @@ impl Ppu {
             if let Some(ext) = self.extended.as_deref_mut() {
                 for (shift, fetched) in ext.bg_shift.iter_mut().zip(ext.bg_fetch) {
                     *shift <<= 1;
-                    if self.dot % 8 == 1 && self.bg_reload_suppression == 0 {
+                    if self.dot % 8 == 1 && self.render_start_delay == 0 {
                         *shift = (*shift & 0xFF00) | u16::from(fetched);
                     }
                 }
             }
         }
         if let Some(video) = &mut self.um6578 {
-            video.clock(self.dot % 8 == 1 && self.bg_reload_suppression == 0);
+            video.clock(self.dot % 8 == 1 && self.render_start_delay == 0);
         }
         self.bg_shift_lo <<= 1;
         // The pattern shifters' serial inputs are hard-wired low/high. The high
@@ -816,7 +842,7 @@ impl Ppu {
         self.at_shift_lo = (self.at_shift_lo << 1) | self.at_latch_lo;
         self.at_shift_hi = (self.at_shift_hi << 1) | self.at_latch_hi;
 
-        if self.dot % 8 == 1 && self.bg_reload_suppression == 0 {
+        if self.dot % 8 == 1 && self.render_start_delay == 0 {
             self.bg_shift_lo = (self.bg_shift_lo & 0xFF00) | self.bg_lo as u16;
             self.bg_shift_hi = (self.bg_shift_hi & 0xFF00) | self.bg_hi as u16;
 
@@ -1154,12 +1180,28 @@ impl Ppu {
     // Sprite evaluation (with overflow bug)
     // ------------------------------------------------------------------
 
+    // The two PPUMASK transition timers still hold their initial values
+    // on the first dot after a rendering change.
+    fn rendered_previous_dot(&self) -> bool {
+        if self.render_enabled() {
+            self.render_start_delay != 2
+        } else {
+            self.oam_corruption_delay == 3
+        }
+    }
+
+    // Carry out of bit 4 inhibits further increments in every OAM phase.
+    fn increment_secondary_oam(&mut self) {
+        if !self.sec_oam_addr_overflow {
+            self.sec_oam_addr = self.sec_oam_addr.wrapping_add(1) & 0x1F;
+            self.sec_oam_addr_overflow = self.sec_oam_addr == 0;
+        }
+    }
+
     fn do_sprite_evaluation<const VT: bool>(&mut self) {
         if self.dot == 65 {
             self.overflow_detection = false;
             self.oam_addr_overflow = false;
-            self.sec_oam_addr_overflow = false;
-            self.sec_oam_addr = 0;
             self.copy_sprite_signal = 0;
         }
 
@@ -1196,10 +1238,7 @@ impl Ppu {
             if !self.overflow_detection && in_range {
                 if !self.sec_oam_addr_overflow {
                     self.oam_addr = self.oam_addr.wrapping_add(1);
-                    self.sec_oam_addr = self.sec_oam_addr.wrapping_add(1) & 0x1F;
-                    if self.sec_oam_addr == 0 {
-                        self.sec_oam_addr_overflow = true;
-                    }
+                    self.increment_secondary_oam();
                 } else {
                     self.overflow_detection = true; // ninth sprite found
                     self.sprite_overflow = true;
@@ -1238,12 +1277,7 @@ impl Ppu {
             }
 
             self.copy_sprite_signal = (self.copy_sprite_signal + 1) & 3;
-            if !self.sec_oam_addr_overflow {
-                self.sec_oam_addr = self.sec_oam_addr.wrapping_add(1) & 0x1F;
-                if self.sec_oam_addr == 0 {
-                    self.sec_oam_addr_overflow = true;
-                }
-            }
+            self.increment_secondary_oam();
         }
 
         if self.oam_addr < pre_increment_address && self.oam_addr < 4 {
@@ -1267,10 +1301,6 @@ impl Ppu {
     ) {
         let sprite_n = ((self.dot - 257) / 8) as usize;
 
-        if self.dot == 257 {
-            self.sec_oam_addr = 0;
-        }
-
         self.s0_on_cur_scanline = self.s0_on_next_scanline;
 
         match (self.dot - 1) & 7 {
@@ -1278,25 +1308,21 @@ impl Ppu {
                 self.addr_bus = 0x2000 | (self.v & 0x0FFF); // dummy NT fetch
                 self.oam_data = self.secondary_oam[self.sec_oam_addr as usize];
                 self.sprite_y = self.oam_data;
-                self.sec_oam_addr = self.sec_oam_addr.wrapping_add(1) & 0x1F;
             }
             1 => {
                 self.read_render_bus::<VT>(cart, gg, regs);
                 self.oam_data = self.secondary_oam[self.sec_oam_addr as usize];
                 self.sprite_index = self.oam_data;
-                self.sec_oam_addr = self.sec_oam_addr.wrapping_add(1) & 0x1F;
             }
             2 => {
                 self.addr_bus = 0x2000 | (self.v & 0x0FFF); // dummy "AT" fetch
                 self.oam_data = self.secondary_oam[self.sec_oam_addr as usize];
                 self.sprite_attribs[sprite_n] = self.oam_data;
-                self.sec_oam_addr = self.sec_oam_addr.wrapping_add(1) & 0x1F;
             }
             3 => {
                 self.read_render_bus::<VT>(cart, gg, regs);
                 self.oam_data = self.secondary_oam[self.sec_oam_addr as usize];
                 self.sprite_x[sprite_n] = self.oam_data;
-                self.sec_oam_addr = self.sec_oam_addr.wrapping_add(1) & 0x1F;
             }
             4 => {
                 self.sprite_in_range = self.calc_sprite_tile_addr(
@@ -1853,17 +1879,11 @@ impl Ppu {
                 if rendering {
                     // The CPU read completes after the PPU dots already advanced
                     // for this CPU cycle, hence the +1 boundaries.
-                    if self.dot <= 1 {
-                        result = self.secondary_oam[0];
-                    } else if self.dot <= 65 {
-                        result = 0xFF;
-                    } else if (66..=321).contains(&self.dot) {
-                        result = self.oam_data_delayed;
-                    } else if self.dot >= 322 {
-                        result = self.secondary_oam[0];
-                    } else {
-                        result = self.oam_data;
-                    }
+                    result = match self.dot {
+                        2..=65 => 0xFF,
+                        66..=321 => self.oam_data_delayed,
+                        _ => self.secondary_oam[self.sec_oam_addr as usize],
+                    };
                 } else {
                     // bits 2-4 of attribute bytes do not exist
                     let mask = if !VT && (self.oam_addr & 3) == 2 {
@@ -2016,7 +2036,7 @@ impl Ppu {
                 let was_rendering = self.render_enabled();
                 self.apply_mask(value);
                 if !was_rendering && self.render_enabled() {
-                    self.bg_reload_suppression = 2;
+                    self.render_start_delay = 2;
                 }
                 if was_rendering
                     && !self.render_enabled()
@@ -2173,7 +2193,7 @@ impl Ppu {
         w.write_bool(self.show_bg);
         w.write_bool(self.show_sprites);
         w.write_u8(self.tint_bits);
-        w.write_i32(self.bg_reload_suppression);
+        w.write_i32(self.render_start_delay);
         w.write_i32(self.bg_clip);
         w.write_i32(self.sprite_clip);
         w.write_bool(self.in_vblank);
@@ -2362,7 +2382,7 @@ impl Ppu {
         if self.stn_lcd {
             self.tint_bits = 0;
         }
-        self.bg_reload_suppression = r.read_i32()?;
+        self.render_start_delay = r.read_i32()?;
         self.bg_clip = r.read_i32()?;
         self.sprite_clip = r.read_i32()?;
         self.in_vblank = r.read_bool()?;
