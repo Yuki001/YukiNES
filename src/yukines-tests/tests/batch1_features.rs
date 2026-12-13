@@ -399,9 +399,30 @@ fn fds_quickdisk_qd_auto_insert_and_loading_state() {
     assert!(emu.is_fds());
     assert_eq!(emu.fds_info().map(|(n, c, _, _)| (n, c)), Some((2, 0)));
 
+    // The boot logo polls for an inserted disk before starting the motor.
+    emu.set_fds_auto_insert(true);
+    for _ in 0..120 {
+        emu.step_frame();
+        assert_eq!(emu.bus_mut().cpu_read(0x4032, 0) & 1, 0);
+    }
+    emu.bus_mut().cpu_write(0x4023, 1, 0);
+    emu.bus_mut().cpu_write(0x4025, 0x45, 0);
+    for _ in 0..24 {
+        emu.step_frame();
+    }
+    assert_eq!(emu.bus_mut().cpu_read(0x4032, 0) & 3, 0);
+    emu.bus_mut().cpu_write(0x4025, 4, 0);
+    emu.step_frame();
+    // The side-change prompt can leave the motor on with transfers held
+    // in reset. This is still idle, unlike the scan above.
+    emu.bus_mut().cpu_write(0x4025, 0x47, 0);
+    for _ in 0..76 {
+        assert_eq!(emu.bus_mut().cpu_read(0x4032, 0) & 1, 0);
+        emu.step_frame();
+    }
+
     // Restore with 20 distinct status polls already counted and the last frame
     // still marked as polled. Only the first poll on the next frame may eject.
-    emu.set_fds_auto_insert(true);
     for _ in 0..20 {
         emu.step_frame();
         assert_eq!(emu.bus_mut().cpu_read(0x4032, 0) & 1, 0);

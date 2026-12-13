@@ -53,6 +53,7 @@ pub struct MapperFds {
     manual_ejected: bool,
     auto_insert_enabled: bool,
     auto_insert_disabled_ambiguous: bool,
+    // -1 until the drive scans the disk, 0 when status polling may eject it.
     auto_eject_frames: i32,
     auto_switch_frames: i32,
     auto_restart_frames: i32,
@@ -120,7 +121,7 @@ impl MapperFds {
             manual_ejected: false,
             auto_insert_enabled: false,
             auto_insert_disabled_ambiguous: false,
-            auto_eject_frames: 0,
+            auto_eject_frames: -1,
             auto_switch_frames: -1,
             auto_restart_frames: -1,
             last_4032_frame: 0,
@@ -162,7 +163,7 @@ impl MapperFds {
     }
 
     fn cancel_auto_insert_timers(&mut self) {
-        self.auto_eject_frames = 0;
+        self.auto_eject_frames = -1;
         self.auto_switch_frames = -1;
         self.auto_restart_frames = -1;
         self.successive_4032_checks = 0;
@@ -234,6 +235,12 @@ impl MapperFds {
         self.delay = 0;
     }
 
+    // Games can keep the motor on with transfer reset asserted while they
+    // wait for a new side. An ongoing scan must still run to completion.
+    fn drive_idle(&self) -> bool {
+        !self.motor || (self.reset_transfer && !self.scanning)
+    }
+
     fn tick_inner(&mut self) {
         if self.pending_side >= 0 {
             self.change_delay -= 1;
@@ -273,6 +280,13 @@ impl MapperFds {
         if self.delay > 0 {
             self.delay -= 1;
             return;
+        }
+        if !self.scanning {
+            // The BIOS polls $4032 throughout its logo animation. Only a real
+            // scan starts a new interval in which a game can request ejection.
+            self.successive_4032_checks = 0;
+            self.auto_restart_frames = -1;
+            self.auto_eject_frames = 77;
         }
         self.scanning = true;
         let side = self.side as usize;
@@ -381,11 +395,8 @@ impl Mapper for MapperFds {
         self.mirroring = Mirroring::Vertical;
         self.audio = FdsAudio::new();
         self.auto_insert_disabled_ambiguous = false;
-        self.auto_eject_frames = 0;
-        self.auto_switch_frames = -1;
-        self.auto_restart_frames = -1;
+        self.cancel_auto_insert_timers();
         self.last_4032_frame = 0;
-        self.successive_4032_checks = 0;
         self.current_frame = 0;
         self.stop_drive();
     }
@@ -394,6 +405,9 @@ impl Mapper for MapperFds {
         self.timer_enabled = false;
         self.timer_irq = false;
         self.motor = false;
+        if self.side >= 0 {
+            self.cancel_auto_insert_timers();
+        }
         self.stop_drive();
     }
 
@@ -485,11 +499,12 @@ impl Mapper for MapperFds {
             && self.auto_insert_enabled
             && !self.manual_ejected
             && !self.auto_insert_disabled_ambiguous
-            && !self.motor
+            && self.drive_idle()
             && !self.fds_is_writing()
             && self.pending_side < 0
             && self.side >= 0
             && self.sides.len() > 1
+            && self.auto_eject_frames == 0
             && self.current_frame != self.last_4032_frame
         {
             if self.current_frame.saturating_sub(self.last_4032_frame) < 100 {
@@ -499,16 +514,9 @@ impl Mapper for MapperFds {
             }
             self.last_4032_frame = self.current_frame;
 
-            if self.successive_4032_checks > 20
-                && self.auto_eject_frames == 0
-                && self.auto_switch_frames < 0
-            {
+            if self.successive_4032_checks > 20 {
                 self.last_4032_frame = 0;
-                self.successive_4032_checks = 0;
-                self.pending_side = -1;
-                self.change_delay = 0;
-                self.side = -1;
-                self.stop_drive();
+                self.eject_disk_inner(false);
                 self.auto_switch_frames = 77;
             }
         }
@@ -617,7 +625,6 @@ impl Mapper for MapperFds {
     fn set_fds_auto_insert(&mut self, enabled: bool) {
         self.auto_insert_enabled = enabled;
         if !enabled {
-            self.auto_eject_frames = 0;
             self.auto_restart_frames = -1;
             self.successive_4032_checks = 0;
         }
@@ -650,9 +657,7 @@ impl Mapper for MapperFds {
         } else if match_index >= 0 && self.side != match_index {
             let _ = self.insert_disk(match_index);
         }
-        self.auto_switch_frames = -1;
-        self.auto_restart_frames = -1;
-        self.auto_eject_frames = 34;
+        self.cancel_auto_insert_timers();
     }
 
     fn fds_end_frame(&mut self, frame_count: u64) {
@@ -672,10 +677,7 @@ impl Mapper for MapperFds {
             }
             return;
         }
-        if !self.auto_insert_enabled {
-            return;
-        }
-        if self.auto_eject_frames > 0 {
+        if self.auto_eject_frames > 0 && self.drive_idle() {
             self.auto_eject_frames -= 1;
         } else if self.auto_restart_frames > 0 {
             self.auto_restart_frames -= 1;

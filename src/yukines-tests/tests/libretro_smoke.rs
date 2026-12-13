@@ -1533,8 +1533,16 @@ fn fds_auto_insert_updates_disk_control_after_unserialize() {
     std::fs::create_dir_all(&dir).unwrap();
     let bios_path = dir.join("disksys.rom");
     let mut bios = vec![0xEAu8; 8192];
-    // Poll $4032 continuously so the mapper schedules an automatic swap.
-    bios[..6].copy_from_slice(&[0xAD, 0x32, 0x40, 0x4C, 0x00, 0xE0]);
+    // Start a scan, wait for the drive to become ready, then stop and
+    // poll for ejection as a game requesting a side change would.
+    let code = [
+        0xA9, 1, 0x8D, 0x23, 0x40, // enable drive
+        0xA9, 5, 0x8D, 0x25, 0x40, // motor on, read mode
+        0xAD, 0x32, 0x40, 0x29, 2, 0xD0, 0xF9, // wait for $4032.1 to clear
+        0xA9, 4, 0x8D, 0x25, 0x40, // motor off
+        0xAD, 0x32, 0x40, 0x4C, 0x16, 0xE0, // poll $4032
+    ];
+    bios[..code.len()].copy_from_slice(&code);
     bios[0x1FFC..0x1FFE].copy_from_slice(&[0x00, 0xE0]);
     std::fs::write(&bios_path, bios).unwrap();
     let dir_c = CString::new(dir.to_string_lossy().as_ref()).unwrap();
@@ -1559,6 +1567,10 @@ fn fds_auto_insert_updates_disk_control_after_unserialize() {
     for _ in 0..24 {
         retro_run();
     }
+    assert!(!unsafe { get_eject_state() });
+    for _ in 0..77 {
+        retro_run();
+    }
     assert!(unsafe { get_eject_state() });
     let mut state = vec![0; retro_serialize_size()];
     assert!(retro_serialize(state.as_mut_ptr().cast(), state.len()));
@@ -1566,6 +1578,10 @@ fn fds_auto_insert_updates_disk_control_after_unserialize() {
         retro_run();
     }
     assert!(!unsafe { get_eject_state() });
+    for _ in 0..60 {
+        retro_run();
+        assert!(!unsafe { get_eject_state() });
+    }
 
     assert!(retro_unserialize(state.as_ptr().cast(), state.len()));
     assert!(unsafe { get_eject_state() });
