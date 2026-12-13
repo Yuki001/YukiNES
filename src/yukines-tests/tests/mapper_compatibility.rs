@@ -2621,3 +2621,42 @@ fn unassigned_468_power_on_retains_the_header_mirror_on_load() {
         e.reset();
     }
 }
+
+#[test]
+fn copier_reset_releases_only_the_installed_transfer_guard() {
+    let guards: &[(&[u8], u8)] = &[
+        (&[0x40, 0x2c, 0xb8, 0x71, 0x30, 0xfa], 0),
+        (&[0x40, 0x2c, 0xb8, 0x71, 0x30, 0xfa], 0x7f),
+        (&[0x28, 0x40, 0x08, 0x2c, 0xb8, 0x71, 0x30, 0xf8], 0),
+        (&[0x68, 0x40, 0x48, 0xad, 0xb8, 0x71, 0xd0, 0xf8], 0),
+    ];
+    for (id, sub) in [(6, 1), (8, 0), (12, 1), (561, 1), (562, 1)] {
+        for &(code, idle) in guards {
+            let mut trainer = [0; 512];
+            trainer[0..4].copy_from_slice(&[0x4c, 0x41, 0x70, 0x60]);
+            trainer[0x40..0x40 + code.len()].copy_from_slice(code);
+            trainer[0x1b8] = idle;
+            let mut rom = image(id, sub, 16, 0);
+            rom[10] = 7;
+            let rom = with_trainer(rom, &trainer);
+            let mut e = load(&rom);
+            write(&mut e, 0x71b8, 0x80);
+            write(&mut e, 0x71b9, 0x54);
+            let mut copy = restored(&e, &rom);
+            for m in [&mut e, &mut copy] {
+                assert_eq!(read(m, 0x71b8), 0x80, "mapper {id}");
+                m.soft_reset();
+                assert_eq!(read(m, 0x71b8), idle, "mapper {id}");
+                assert_eq!(read(m, 0x71b9), 0x54);
+                write(m, 0x71b8, 0x80);
+                write(m, 0x7040, 0xea);
+                m.soft_reset();
+                assert_eq!(read(m, 0x71b8), 0x80, "don't touch replaced code");
+                assert_eq!(read(m, 0x7040), 0xea);
+                m.reset();
+                assert_eq!(read(m, 0x71b8), idle);
+                assert_eq!(read(m, 0x71b9), 0);
+            }
+        }
+    }
+}

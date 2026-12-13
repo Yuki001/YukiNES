@@ -1,4 +1,7 @@
-//! Read-only .nes smoke test. Run with --release --example mapper_scan -- FRAMES JOBS [--reset] [--input|--input-alt] [--list FILE] PATH...
+//! Read-only .nes smoke test. Run with --release --example mapper_scan -- FRAMES JOBS [--reset|--reset-at N] [--input|--input-alt] [--list FILE] PATH...
+//! --reset runs FRAMES followed by a three-frame replay before each reset.
+//! --reset-at triggers the first reset exactly N frames after boot, testing
+//! restoration across that edge without advancing the original machine.
 //! Rows are emitted as each file finishes. Single-colour frames and repeated
 //! PCs are leads for manual inspection, not a verdict on playability.
 use std::fs;
@@ -53,10 +56,18 @@ fn same_peer(a: &Emulator, b: &Emulator) -> bool {
     }
 }
 
-fn replay(emu: &mut Emulator, bytes: &[u8]) -> EmuResult<bool> {
-    let state = emu.save_state()?;
+fn replay(emu: &mut Emulator, bytes: &[u8], reset_now: bool) -> EmuResult<bool> {
+    let state = emu.save_state();
+    if reset_now {
+        // Preserve the trigger even if the save or the second load fails.
+        emu.soft_reset();
+    }
     let mut restored = load(bytes)?;
-    restored.load_state(&state)?;
+    restored.load_state(&state?)?;
+    if reset_now {
+        restored.soft_reset();
+        return Ok(emu.save_state()? == restored.save_state()?);
+    }
     let mut matched = true;
     for _ in 0..3 {
         emu.step_frame();
@@ -172,7 +183,13 @@ fn observe(emu: &mut Emulator, frames: usize, input: Input) -> String {
     )
 }
 
-fn scan(path: &Path, frames: usize, reset: bool, input: Input) -> EmuResult<String> {
+fn scan(
+    path: &Path,
+    frames: usize,
+    reset: bool,
+    reset_at: Option<usize>,
+    input: Input,
+) -> EmuResult<String> {
     let bytes = fs::read(path)?;
     let mut emu = load(&bytes)?;
     let cart = &emu.cart().data;
@@ -180,23 +197,26 @@ fn scan(path: &Path, frames: usize, reset: bool, input: Input) -> EmuResult<Stri
         "{}\t{}\t{:08X}\t",
         cart.mapper_number, cart.submapper, cart.rom_crc32
     );
-    row.push_str(&observe(&mut emu, frames, input));
+    row.push_str(&observe(&mut emu, reset_at.unwrap_or(frames), input));
     let mut failures = Vec::new();
-    let mut check = |emu: &mut Emulator, phase: &str| match replay(emu, &bytes) {
-        Ok(true) => {}
-        Ok(false) => failures.push(format!("{phase} mismatch")),
-        Err(e) => failures.push(format!("{phase} state: {e}")),
-    };
-    check(&mut emu, "cold");
+    let mut check =
+        |emu: &mut Emulator, phase: &str, reset_now| match replay(emu, &bytes, reset_now) {
+            Ok(true) => {}
+            Ok(false) => failures.push(format!("{phase} mismatch")),
+            Err(e) => failures.push(format!("{phase} state: {e}")),
+        };
+    check(&mut emu, "cold", reset_at.is_some());
     if reset {
-        emu.soft_reset();
+        if reset_at.is_none() {
+            emu.soft_reset();
+        }
         row.push('\t');
         row.push_str(&observe(&mut emu, frames, input));
-        check(&mut emu, "soft");
+        check(&mut emu, "soft", false);
         emu.reset();
         row.push('\t');
         row.push_str(&observe(&mut emu, frames, input));
-        check(&mut emu, "hard");
+        check(&mut emu, "hard", false);
     }
     let result = if failures.is_empty() {
         "ok".to_owned()
@@ -212,10 +232,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let jobs = args.next().ok_or("missing job count")?.parse::<usize>()?;
     let mut paths = Vec::new();
     let mut reset = false;
+    let mut reset_at = None;
     let mut input = Input::None;
     while let Some(root) = args.next() {
         match root.as_str() {
             "--reset" => reset = true,
+            "--reset-at" => {
+                reset = true;
+                reset_at = Some(
+                    args.next()
+                        .ok_or("missing frame count after --reset-at")?
+                        .parse()?,
+                );
+            }
             "--input" => input = Input::Repeated,
             "--input-alt" => input = Input::Spaced,
             "--list" => {
@@ -265,7 +294,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for _ in 0..jobs.min(paths.len()) {
             scope.spawn(|| {
                 while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let row = match std::panic::catch_unwind(|| scan(path, frames, reset, input)) {
+                    let row = match std::panic::catch_unwind(|| {
+                        scan(path, frames, reset, reset_at, input)
+                    }) {
                         Ok(Ok(row)) => row,
                         Ok(Err(e)) => format!("{empty}load: {e}"),
                         Err(_) => format!("{empty}panic"),

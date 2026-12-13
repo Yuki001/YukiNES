@@ -14,6 +14,38 @@ use crate::savestate::{StateReader, StateWriter};
 /// Embedded 4 KiB FFE bootstrap ROM payload.
 const BOOTSTRAP: &[u8; 4096] = include_bytes!("../ffe_bootstrap.bin");
 
+/// Copier compatibility. The RAM trainer can suppress NMIs while it copies
+/// CHR bytes through $2007. If RESET interrupts the copy, the CPU discards
+/// the return address and the instruction releasing the guard never runs.
+/// Recognise only a live guard in the installed trainer, leaving game RAM,
+/// PRG patches and the one-shot bootstrap untouched.
+pub(crate) fn release_copy_guard(trainer: &[u8], wram: &mut [u8]) {
+    let (Some(code), Some(live)) = (trainer.get(..512), wram.get_mut(0x1000..0x1200)) else {
+        return;
+    };
+    for i in 0..code.len() {
+        // Branch back to RTI, optionally restoring P or A first.
+        let (lo, hi, len, nonzero) = match code[i..] {
+            [0x40, 0x2C, lo, hi, 0x30, 0xFA, ..] => (lo, hi, 6, false),
+            [0x28, 0x40, 0x08, 0x2C, lo, hi, 0x30, 0xF8, ..] => (lo, hi, 8, false),
+            [0x68, 0x40, 0x48, 0xAD, lo, hi, 0xD0, 0xF8, ..] => (lo, hi, 8, true),
+            _ => continue,
+        };
+        let addr = u16::from_le_bytes([lo, hi]);
+        if !(0x7000..0x7200).contains(&addr) || code[i..i + len] != live[i..i + len] {
+            continue;
+        }
+        let flag = usize::from(addr - 0x7000);
+        // BIT/BMI guards use $00 or $7F as their idle value. LDA/BNE
+        // guards require zero. Do not restore unrelated scratch bytes.
+        if (nonzero && code[flag] == 0 && live[flag] != 0)
+            || (!nonzero && matches!(code[flag], 0 | 0x7F) && live[flag] & 0x80 != 0)
+        {
+            live[flag] = code[flag];
+        }
+    }
+}
+
 /// Which FFE board.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FfeKind {
@@ -327,6 +359,9 @@ impl Mapper for MapperFfe {
     }
 
     fn reset(&mut self, cart: &mut CartData) {
+        if cart.trainer && self.kind != FfeKind::M17 {
+            release_copy_guard(&cart.trainer_data, &mut self.wram);
+        }
         // F4067 checks $8000 immediately after writing $42FF. Return
         // from its 8 KiB mapping without discarding the copied program.
         if self.kind == FfeKind::M6 && cart.rom_crc32 == 0xA140_09AF {

@@ -411,7 +411,10 @@ impl Mapper for Mapper561 {
         &self.ram_pokes
     }
 
-    fn reset(&mut self, _cart: &mut CartData) {
+    fn reset(&mut self, cart: &mut CartData) {
+        if cart.trainer {
+            crate::mappers::families::ffe::release_copy_guard(&cart.trainer_data, &mut cart.wram);
+        }
         self.reset_redirect = false;
     }
 

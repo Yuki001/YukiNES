@@ -2950,6 +2950,11 @@
       "description": "Bung selects eight 1M layouts or independent 4M banks. PRG DRAM can be written with protection off, CHR RAM can be seeded from the image, and two CPU-driven IRQ sources are independent.",
       "rom": {"mapper":561,"prg_16k":32,"chr_8k":4},
       "steps": [
+        {"op":"cpu_write","addr":"0x71B8","val":128},
+        {"op":"cpu_write","addr":"0x71B9","val":84},
+        {"op":"soft_reset"},
+        {"op":"cpu_read","addr":"0x71B8","expect":128},
+        {"op":"cpu_read","addr":"0x71B9","expect":84},
         {"op": "cpu_read16", "addr": "0x8000", "expect": 0},
         {"op": "cpu_read16", "addr": "0xA000", "expect": 8},
         {"op": "cpu_read16", "addr": "0xC000", "expect": 112},
@@ -3214,6 +3219,11 @@
       "description": "Venus implements restricted 2M and full 4M PRG plus writable 1 KiB CHR registers. Its target IRQ fires when the counter already equals the target at the start of a CPU cycle.",
       "rom": {"mapper":562,"prg_16k":32,"chr_8k":0,"submapper":2,"chr_ram_kb":32,"mirroring":"V"},
       "steps": [
+        {"op":"cpu_write","addr":"0x71B8","val":128},
+        {"op":"cpu_write","addr":"0x71B9","val":84},
+        {"op":"soft_reset"},
+        {"op":"cpu_read","addr":"0x71B8","expect":128},
+        {"op":"cpu_read","addr":"0x71B9","expect":84},
         {"op": "cpu_read16", "addr": "0x8000", "expect": 0},
         {"op": "cpu_read16", "addr": "0xA000", "expect": 8},
         {"op": "cpu_read16", "addr": "0xC000", "expect": 240},

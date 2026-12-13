@@ -748,6 +748,11 @@
       "description": "FFE SMC explicit 8K/1K mode, bootstrap WRAM cache, CIRAM mirroring and CPU IRQ; native bootstrap initialization may differ from fceumm.",
       "rom": {"mapper":6,"prg_16k":16,"chr_8k":4,"submapper":1},
       "steps": [
+        {"op":"cpu_write","addr":"0x71B8","val":128},
+        {"op":"cpu_write","addr":"0x71B9","val":84},
+        {"op":"soft_reset"},
+        {"op":"cpu_read","addr":"0x71B8","expect":128},
+        {"op":"cpu_read","addr":"0x71B9","expect":84},
         {"op":"cpu_read16","addr":"0x8000","expect":0},
         {"op":"cpu_read16","addr":"0xA000","expect":8},
         {"op":"cpu_read16","addr":"0xC000","expect":112},
@@ -1264,6 +1269,11 @@
       "description": "FFE 4M mode starts with the final four 8 KiB banks of the PRG field. Test the register cache, CIRAM and IRQ.",
       "rom": {"mapper":12,"prg_16k":16,"chr_8k":4,"submapper":1},
       "steps": [
+        {"op":"cpu_write","addr":"0x71B8","val":128},
+        {"op":"cpu_write","addr":"0x71B9","val":84},
+        {"op":"soft_reset"},
+        {"op":"cpu_read","addr":"0x71B8","expect":128},
+        {"op":"cpu_read","addr":"0x71B9","expect":84},
         {"op":"cpu_read16","addr":"0x8000","expect":224},
         {"op":"cpu_read16","addr":"0xA000","expect":232},
         {"op":"cpu_read16","addr":"0xC000","expect":240},
