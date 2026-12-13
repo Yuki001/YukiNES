@@ -1,4 +1,7 @@
-//! Read-only .nes smoke test. Run with --release --example mapper_scan -- FRAMES JOBS [--reset|--reset-at N] [--input|--input-alt] [--list FILE] PATH...
+//! Read-only .nes smoke test. Run with --release --example mapper_scan -- FRAMES [JOBS] [--reset|--reset-at N] [--input|--input-alt] [--list FILE] PATH...
+//! One worker by default. Use --limit N to bound the sample and --dry-run
+//! to list it. Instead of paths, --from-tsv FILE accepts a previous report
+//! with optional --mapper ID[.SUB] and/or --crc HEX filters (repeatable).
 //! --reset runs FRAMES followed by a three-frame replay before each reset.
 //! --reset-at triggers the first reset exactly N frames after boot, testing
 //! restoration across that edge without advancing the original machine.
@@ -226,16 +229,107 @@ fn scan(
     Ok(format!("{row}\t{result}"))
 }
 
+/// Select from a prior scan without walking the ROM tree, loading a
+/// cartridge or assuming the directory name matches the decoded mapper.
+#[derive(Default)]
+struct Selection {
+    mappers: Vec<(u16, Option<u8>)>,
+    crcs: Vec<u32>,
+}
+
+impl Selection {
+    fn collect(
+        &self,
+        report: &Path,
+        paths: &mut Vec<PathBuf>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let tsv = fs::read_to_string(report)?;
+        let mut lines = tsv.trim_start_matches('\u{feff}').lines();
+        let header: Vec<_> = lines
+            .next()
+            .ok_or("empty scan report")?
+            .split('\t')
+            .collect();
+        let column = |name: &str| {
+            header
+                .iter()
+                .position(|s| *s == name)
+                .ok_or("invalid scan report")
+        };
+        let (id, sub, crc, path) = (
+            column("mapper")?,
+            column("sub")?,
+            column("crc")?,
+            column("path")?,
+        );
+        for line in lines {
+            let row: Vec<_> = line.split('\t').collect();
+            // A stopped process can leave an incomplete last row.
+            if row.len() != header.len()
+                || !Path::new(row[path])
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("nes"))
+            {
+                continue;
+            }
+            if !self.mappers.is_empty() {
+                let mapper = row[id].parse::<u16>().ok();
+                let submapper = row[sub].parse::<u8>().ok();
+                if !self
+                    .mappers
+                    .iter()
+                    .any(|&(m, s)| mapper == Some(m) && (s.is_none() || s == submapper))
+                {
+                    continue;
+                }
+            }
+            if !self.crcs.is_empty()
+                && !u32::from_str_radix(row[crc], 16).is_ok_and(|c| self.crcs.contains(&c))
+            {
+                continue;
+            }
+            paths.push(PathBuf::from(row[path]));
+        }
+        Ok(())
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
     let frames = args.next().ok_or("missing frame count")?.parse::<usize>()?;
-    let jobs = args.next().ok_or("missing job count")?.parse::<usize>()?;
+    let jobs = if args
+        .peek()
+        .is_some_and(|s| s.bytes().all(|b| b.is_ascii_digit()))
+    {
+        args.next().unwrap().parse::<usize>()?
+    } else {
+        1
+    };
+    let mut selection = Selection::default();
+    let mut report = None;
+    let mut limit = usize::MAX;
+    let mut dry_run = false;
     let mut paths = Vec::new();
     let mut reset = false;
     let mut reset_at = None;
     let mut input = Input::None;
     while let Some(root) = args.next() {
         match root.as_str() {
+            "--limit" => limit = args.next().ok_or("missing sample size")?.parse()?,
+            "--dry-run" => dry_run = true,
+            "--from-tsv" => report = Some(args.next().ok_or("missing report path")?),
+            "--mapper" => {
+                let arg = args.next().ok_or("missing mapper ID")?;
+                let mut parts = arg.splitn(2, '.');
+                selection.mappers.push((
+                    parts.next().unwrap().parse()?,
+                    parts.next().map(str::parse).transpose()?,
+                ));
+            }
+            "--crc" => selection.crcs.push(u32::from_str_radix(
+                &args.next().ok_or("missing payload CRC32")?,
+                16,
+            )?),
             "--reset" => reset = true,
             "--reset-at" => {
                 reset = true;
@@ -258,16 +352,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     collect(Path::new(line), &mut paths)?;
                 }
             }
+            s if s.starts_with("--") => return Err(format!("unknown option {s}").into()),
             _ => collect(Path::new(&root), &mut paths)?,
         }
     }
-    if paths.is_empty() || frames == 0 || jobs == 0 {
-        return Err(
-            "expected positive FRAMES JOBS and one or more .nes files or directories".into(),
-        );
+    if let Some(report) = report {
+        if !paths.is_empty() {
+            return Err("use either --from-tsv or explicit paths".into());
+        }
+        selection.collect(Path::new(&report), &mut paths)?;
+    } else if !selection.mappers.is_empty() || !selection.crcs.is_empty() {
+        return Err("--mapper and --crc filter a prior --from-tsv report".into());
+    }
+    if frames == 0 || jobs == 0 || limit == 0 {
+        return Err("frame, worker and sample counts must be positive".into());
+    }
+    if paths.is_empty() {
+        return Err("no matching .nes files".into());
     }
     paths.sort_unstable();
     paths.dedup();
+    let matched = paths.len();
+    paths.truncate(limit);
+    let jobs = jobs.min(paths.len());
+    eprintln!(
+        "Selected {} of {matched} files, {jobs} worker(s)",
+        paths.len()
+    );
+    if dry_run {
+        for path in paths {
+            println!("{}", path.display());
+        }
+        return Ok(());
+    }
     let next = AtomicUsize::new(0);
     let mut header = String::from("mapper\tsub\tcrc");
     for prefix in ["", "soft_", "hard_"]
@@ -291,7 +408,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let empty = "\t".repeat(header.split('\t').count());
     println!("{header}\treplay\tpath");
     std::thread::scope(|scope| {
-        for _ in 0..jobs.min(paths.len()) {
+        for _ in 0..jobs {
             scope.spawn(|| {
                 while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let row = match std::panic::catch_unwind(|| {
