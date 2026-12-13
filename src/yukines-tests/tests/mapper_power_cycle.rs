@@ -26,7 +26,7 @@ fn sample(e: &mut Emulator) -> Mapping {
 
 // Read from a disposable copy. Actual CPU reads can advance serial ports,
 // switch banks or acknowledge IRQs. Peeks must show the same data each time.
-fn verify_debug_reads(e: &mut Emulator, mapper: u16, pass: u32) {
+fn verify_debug_reads(e: &mut Emulator, mapper: &str, pass: u32) {
     for addr in [
         0x4020, 0x4030, 0x4035, 0x410e, 0x410f, 0x4119, 0x412d, 0x4140, 0x4142, 0x4143, 0x414b,
         0x4153, 0x415c, 0x418a, 0x41b9, 0x41e1, 0x4100, 0x412c, 0x4151, 0x415f, 0x4201, 0x4280,
@@ -96,7 +96,88 @@ fn exercise_ram(e: &mut Emulator) {
     }
 }
 
-fn check_boards(vertical: bool, ram: bool) {
+fn exercise_board(rom: &[u8], mut e: Emulator) {
+    let data = &e.cart().data;
+    let id = format!(
+        "{}.{} {:08X}",
+        data.mapper_number, data.submapper, data.rom_crc32
+    );
+    let boot = sample(&mut e);
+    let pc = e.cpu().pc;
+    for pass in 0..6 {
+        program(&mut e, pass);
+        if pass != 0 {
+            exercise_ram(&mut e);
+        }
+        // Sample after saving. Some read ports have side effects.
+        let state = e.save_state().unwrap();
+        let written = sample(&mut e);
+        let mut other = machine(rom).unwrap();
+        other
+            .load_state(&state)
+            .unwrap_or_else(|err| panic!("mapper {id} pass {pass}: {err}"));
+        assert!(
+            other.save_state().unwrap() == state,
+            "mapper {id} pass {pass} serialized state"
+        );
+        assert_eq!(sample(&mut other), written, "mapper {id} pass {pass} load");
+        // Reset may change the actual mapping without changing the
+        // bank-select latch. Saving at that point must preserve both.
+        e.soft_reset();
+        other.soft_reset();
+        let reset_state = e.save_state().unwrap();
+        assert_eq!(
+            other.cpu().pc,
+            e.cpu().pc,
+            "mapper {id} pass {pass} soft vector"
+        );
+        let reset = sample(&mut e);
+        assert_eq!(
+            sample(&mut other),
+            reset,
+            "mapper {id} pass {pass} soft reset"
+        );
+        other.load_state(&reset_state).unwrap();
+        assert!(
+            other.save_state().unwrap() == reset_state,
+            "mapper {id} pass {pass} serialized reset"
+        );
+        assert_eq!(
+            sample(&mut other),
+            reset,
+            "mapper {id} pass {pass} warm load"
+        );
+        other.load_state(&state).unwrap();
+        verify_debug_reads(&mut other, &id, pass);
+        // A power cycle must be equivalent to another cartridge with
+        // the same persistent chips. Never write to the user's disks.
+        let saved = e.cart().data.battery.then(|| e.cart().battery_bytes());
+        e.reset();
+        assert_eq!(e.cpu().pc, pc, "mapper {id} pass {pass} vector");
+        let actual = sample(&mut e);
+        if let Some(bytes) = saved {
+            assert!(
+                e.cart().battery_bytes() == bytes,
+                "mapper {id} pass {pass} battery loss"
+            );
+            let mut fresh = machine(rom).unwrap();
+            fresh.cart_mut().load_battery_bytes(&bytes).unwrap();
+            assert!(
+                fresh.cart().battery_bytes() == bytes,
+                "mapper {id} pass {pass} battery import"
+            );
+            assert_eq!(
+                actual,
+                sample(&mut fresh),
+                "mapper {id} pass {pass} power with battery"
+            );
+        } else {
+            assert_eq!(actual, boot, "mapper {id} pass {pass} power");
+        }
+    }
+}
+
+fn check_boards(vertical: bool, ram: bool, sub: u8) {
     let mut rom = build(Spec {
         prg_banks16k: 32,
         chr_banks8k: if ram { 0 } else { 32 },
@@ -120,64 +201,14 @@ fn check_boards(vertical: bool, ram: bool) {
         }
         rom[6] = ((id as u8) << 4) | u8::from(vertical);
         rom[7] = (id as u8 & 0xF0) | 8;
-        rom[8] = (id >> 8) as u8;
-        let mut e = match machine(&rom) {
+        rom[8] = ((id >> 8) as u8) | (sub << 4);
+        let e = match machine(&rom) {
             Ok(e) => e,
             Err(EmuError::UnsupportedMapper(n)) if n == id => continue,
             Err(err) => panic!("mapper {id} failed to load: {err}"),
         };
         count += 1;
-        let boot = sample(&mut e);
-        let pc = e.cpu().pc;
-        for pass in 0..6 {
-            program(&mut e, pass);
-            if ram && pass != 0 {
-                exercise_ram(&mut e);
-            }
-            // Sample after saving. Some read ports have side effects.
-            let state = e.save_state().unwrap();
-            let written = sample(&mut e);
-            let mut other = machine(&rom).unwrap();
-            other
-                .load_state(&state)
-                .unwrap_or_else(|err| panic!("mapper {id} pass {pass}: {err}"));
-            assert!(
-                other.save_state().unwrap() == state,
-                "mapper {id} pass {pass} serialized state"
-            );
-            assert_eq!(sample(&mut other), written, "mapper {id} pass {pass} load");
-            // Reset may change the actual mapping without changing the
-            // bank-select latch. Saving at that point must preserve both.
-            e.soft_reset();
-            other.soft_reset();
-            let reset_state = e.save_state().unwrap();
-            assert_eq!(
-                other.cpu().pc,
-                e.cpu().pc,
-                "mapper {id} pass {pass} soft vector"
-            );
-            let reset = sample(&mut e);
-            assert_eq!(
-                sample(&mut other),
-                reset,
-                "mapper {id} pass {pass} soft reset"
-            );
-            other.load_state(&reset_state).unwrap();
-            assert!(
-                other.save_state().unwrap() == reset_state,
-                "mapper {id} pass {pass} serialized reset"
-            );
-            assert_eq!(
-                sample(&mut other),
-                reset,
-                "mapper {id} pass {pass} warm load"
-            );
-            other.load_state(&state).unwrap();
-            verify_debug_reads(&mut other, id, pass);
-            e.reset();
-            assert_eq!(e.cpu().pc, pc, "mapper {id} pass {pass} vector");
-            assert_eq!(sample(&mut e), boot, "mapper {id} pass {pass} power");
-        }
+        exercise_board(&rom, e);
     }
     assert_eq!(
         count + 1,
@@ -187,20 +218,62 @@ fn check_boards(vertical: bool, ram: bool) {
 
 #[test]
 fn horizontal_header_mapper_states_and_power_cycles() {
-    check_boards(false, false);
+    check_boards(false, false, 0);
 }
 
 #[test]
 fn vertical_header_mapper_states_and_power_cycles() {
-    check_boards(true, false);
+    check_boards(true, false, 0);
 }
 
 #[test]
 fn horizontal_header_volatile_ram_and_power_cycles() {
-    check_boards(false, true);
+    check_boards(false, true, 0);
 }
 
 #[test]
 fn vertical_header_volatile_ram_and_power_cycles() {
-    check_boards(true, true);
+    check_boards(true, true, 0);
+}
+
+#[test]
+#[ignore = "exhaustive NES 2.0 header stress test, run with --release"]
+fn nonzero_submapper_headers() {
+    // Reserved encodings need consistent power and state behavior too.
+    // This test makes no assumptions about the existence of those PCBs.
+    for sub in 1..16 {
+        for vertical in [false, true] {
+            for ram in [false, true] {
+                check_boards(vertical, ram, sub);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "set MAPPER_STRESS_ROMS to one or more paths, run with --release"]
+fn external_cartridges() {
+    let roots = std::env::var_os("MAPPER_STRESS_ROMS").expect("MAPPER_STRESS_ROMS");
+    let mut stack: Vec<_> = std::env::split_paths(&roots).collect();
+    let mut files = 0;
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(path).unwrap() {
+                let entry = entry.unwrap();
+                if !entry.file_type().unwrap().is_symlink() {
+                    stack.push(entry.path());
+                }
+            }
+        } else if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("nes"))
+        {
+            let bytes = std::fs::read(&path).unwrap();
+            let e = machine(&bytes).unwrap_or_else(|err| panic!("{} {err}", path.display()));
+            exercise_board(&bytes, e);
+            files += 1;
+        }
+    }
+    assert!(files > 0, "no NES files found");
+    eprintln!("checked {files} cartridges");
 }

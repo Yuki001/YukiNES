@@ -348,7 +348,9 @@ impl PageTable {
 
     /// Writes one byte through the CHR page table when the target page is writable.
     pub(crate) fn write_chr(&self, cart: &mut CartData, addr: u16, value: u8) {
-        if !self.chr_writable {
+        // A board may assert /WE in a RAM mode even with a ROM image
+        // installed. A pattern ROM has no write input.
+        if !cart.chr_is_ram || !self.chr_writable {
             return;
         }
         let page = self.chr[usize::from((addr >> 10) & 7)];

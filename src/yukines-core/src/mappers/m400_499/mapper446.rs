@@ -1213,6 +1213,9 @@ impl Mapper for Mapper446 {
         if !cart.keeps_work_ram() {
             self.wram.fill(0);
         }
+        // The writable pattern overlay is volatile. The separate PRG flash
+        // retains programmed sectors across power cycles.
+        self.chr_image = FlashOverlay::default();
         self.power(cart);
     }
 

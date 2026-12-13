@@ -2493,3 +2493,131 @@ fn onebus_peeks_observe_gpio_and_soc_registers_without_latching() {
         }
     }
 }
+
+#[test]
+fn ej006_cpu_irq_and_mirroring_resume_mid_divider() {
+    let mut rom = image(91, 1, 16, 8);
+    rom[6] &= !1;
+    let mut e = load(&rom);
+    assert_eq!(e.cart().data.mirroring, Mirroring::Vertical);
+    write(&mut e, 0x6004, 0);
+    assert_eq!(e.cart().data.mirroring, Mirroring::Horizontal);
+    write(&mut e, 0x6006, 11);
+    write(&mut e, 0x6007, 0);
+    write(&mut e, 0x7003, 0);
+    for _ in 0..3 {
+        e.bus_mut().tick_cart();
+    }
+    let mut other = restored(&e, &rom);
+    for pair in [&mut e, &mut other] {
+        assert_eq!(pair.cart().data.mirroring, Mirroring::Horizontal);
+        for _ in 0..20 {
+            pair.cart_mut().ppu_clock(
+                0x1000,
+                &yukines_core::mappers::PpuBusCtx {
+                    dot: 320,
+                    ..Default::default()
+                },
+            );
+        }
+        for _ in 0..5 {
+            pair.bus_mut().tick_cart();
+        }
+        assert!(!pair.cart().irq_line());
+        pair.bus_mut().tick_cart();
+        assert!(pair.cart().irq_line());
+        write(pair, 0x7002, 0);
+        assert!(!pair.cart().irq_line());
+        write(pair, 0x6005, 1);
+        assert_eq!(pair.cart().data.mirroring, Mirroring::Vertical);
+        write(pair, 0x6004, 1);
+        pair.reset();
+        assert_eq!(pair.cart().data.mirroring, Mirroring::Vertical);
+        assert!(!pair.cart().irq_line());
+    }
+}
+
+#[test]
+fn hk_sf3_prg_inner_registers_and_two_kib_pattern_windows_do_not_overlap() {
+    let mut rom = image(91, 0, 64, 0);
+    rom[11] = 9;
+    let mut e = load(&rom);
+    write(&mut e, 0x8008, 0);
+    write(&mut e, 0x7001, 0xf5);
+    assert_eq!(read(&mut e, 0xa000), 69);
+    write(&mut e, 0x6004, 3);
+    set_chr(&mut e, 0x0003, 0x29);
+    write(&mut e, 0x6000, 1);
+    assert_eq!(chr(&mut e, 0x0003), 0);
+    write(&mut e, 0x6001, 3);
+    e = restored(&e, &rom);
+    assert_eq!(chr(&mut e, 0x0803), 0x29);
+    assert_eq!(read(&mut e, 0xa000), 69);
+}
+
+#[test]
+fn pattern_ram_write_enable_does_not_overwrite_a_rom_chip() {
+    for (id, addr, v) in [
+        (280, 0x8016, 0),
+        (289, 0x6000, 3),
+        (310, 0xc001, 0),
+        (375, 0x8516, 0),
+    ] {
+        let rom = image(id, 0, 32, 8);
+        let mut e = load(&rom);
+        write(&mut e, addr, v);
+        let b = chr(&mut e, 0);
+        set_chr(&mut e, 0, !b);
+        assert_eq!(chr(&mut e, 0), b, "mapper {id}");
+        assert_eq!(chr(&mut restored(&e, &rom), 0), b, "mapper {id}");
+        e.reset();
+        assert_eq!(chr(&mut e, 0), chr(&mut load(&rom), 0));
+    }
+}
+
+#[test]
+fn cprom_and_446_volatile_pattern_memory_survives_only_soft_reset() {
+    for id in [13, 446] {
+        let rom = image(id, 0, 32, 8);
+        let mut e = load(&rom);
+        let start = chr(&mut e, 0x21);
+        set_chr(&mut e, 0x21, !start);
+        e.soft_reset();
+        assert_eq!(chr(&mut e, 0x21), !start, "mapper {id}");
+        e = restored(&e, &rom);
+        assert_eq!(chr(&mut e, 0x21), !start, "mapper {id}");
+        e.reset();
+        assert_eq!(chr(&mut e, 0x21), start, "mapper {id}");
+    }
+}
+
+#[test]
+fn t227_protection_gate_does_not_replace_prg_address_bits() {
+    let mut rom = image(568, 1, 32, 8);
+    for page in rom[16..].chunks_exact_mut(8192) {
+        page[3] = 0x5a;
+    }
+    let mut e = load(&rom);
+    for powered in [true, false] {
+        write(&mut e, 0xa001, 0x80);
+        write(&mut e, 0x6040, 0);
+        e = restored(&e, &rom);
+        write(&mut e, 0, 0x73);
+        let expected = if powered { 0x5a } else { 0x73 };
+        assert_eq!(e.bus().peek(0xc003), expected);
+        assert_eq!(read(&mut e, 0xc003), expected);
+        e.soft_reset();
+    }
+}
+
+#[test]
+fn unassigned_468_power_on_retains_the_header_mirror_on_load() {
+    let mut rom = image(468, 6, 32, 8);
+    rom[6] |= 1;
+    let mut e = load(&rom);
+    for _ in 0..2 {
+        e = restored(&e, &rom);
+        assert_eq!(e.cart().data.mirroring, Mirroring::Vertical);
+        e.reset();
+    }
+}

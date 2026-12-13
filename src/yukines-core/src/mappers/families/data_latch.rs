@@ -223,15 +223,16 @@ pub struct MapperDataLatch {
 impl MapperDataLatch {
     /// Creates the board for one of the datalatch iNES ids.
     pub fn new(kind: LatchKind, cart: &mut CartData) -> MapperDataLatch {
-        if kind == LatchKind::M13 && cart.chr.len() < 16384 {
-            let mut chr = vec![0u8; 16384];
-            let copy = cart.chr.len().min(16384);
-            chr[..copy].copy_from_slice(&cart.chr[..copy]);
-            cart.chr = chr.clone();
-            let _ = chr;
-        }
         if kind == LatchKind::M13 {
+            // CPROM has four volatile 4 KiB pages even if the header
+            // describes a dummy CHR ROM or a single 8 KiB RAM chip.
+            if !cart.chr_is_ram {
+                cart.chr.fill(0);
+            }
+            cart.chr.resize(cart.chr.len().max(16384), 0);
             cart.chr_is_ram = true;
+            cart.chr_ram_size = cart.chr.len();
+            cart.chr_rom_size = 0;
         }
         let mut board = MapperDataLatch {
             core: DataLatchCore::new(kind, cart.mirroring),

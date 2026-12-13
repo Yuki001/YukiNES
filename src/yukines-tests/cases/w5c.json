@@ -3611,7 +3611,7 @@
     {
       "name": "m568_sub1_nrom_and_dip_bus",
       "mapper": 568,
-      "description": "A1 enables the PRG override and A0 chooses NROM width. Submapper 0 substitutes the low address nibble, while submapper 1 gates PRG reads to open bus from two DIP bits.",
+      "description": "Submapper 1 gates the unmodified PRG address with two DIP bits, without the submapper 0 low-nibble substitution.",
       "rom": {"mapper":568,"prg_16k":128,"chr_8k":256,"submapper":1},
       "steps": [
         {"op": "cpu_read16", "addr": "0x8000", "expect": 0},
@@ -3752,7 +3752,11 @@
         {"op": "expect_mirror", "val": "V"},
         {"op": "cpu_write", "addr": "0x6040", "val": 0},
         {"op": "open_bus", "val": 214},
-        {"op": "cpu_read", "addr": "0x8000", "expect": 0}
+        {"op": "cpu_read", "addr": "0x8000", "expect": 0},
+        {"op": "set_dip", "val": 0},
+        {"op":"cpu_write","addr":"0xA001","val":128},
+        {"op":"cpu_write","addr":"0x6040","val":0},
+        {"op":"cpu_read","addr":"0xC003","expect":90}
       ]
     },
     {

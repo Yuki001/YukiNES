@@ -141,7 +141,7 @@ impl Mapper468 {
             chr1k: [0; 8],
             low_prg: None,
             wram_page: 0,
-            mirror: Mirroring::Horizontal,
+            mirror: cart.mirroring,
             wram,
             nanjing_line: 0,
             eeprom: [0; 16],
@@ -166,6 +166,16 @@ impl Mapper468 {
         self.vrc1.clear();
         self.vrc3.clear();
         self.fme7.clear();
+        // With no assigned startup ASIC the windows keep their power-on
+        // mapping, including the cartridge's original CIRAM wiring.
+        self.mirror = cart.mirroring;
+        self.prg8 = [0; 4];
+        self.chr1k = [0; 8];
+        self.wram_page = 0;
+        self.sync_persona = 0;
+        self.nanjing_line = 0;
+        self.mmc24_regs = MMC24_RESET_REGS;
+        self.mmc24_latches = [0; 2];
         self.custom = [0; 4];
         self.sup = [0; 4];
         self.eeprom = [0; 16];

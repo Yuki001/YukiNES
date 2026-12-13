@@ -1960,13 +1960,17 @@
         {"op":"ppu_scanline","count":12},
         {"op":"expect_irq","val":true},
         {"op":"cpu_write","addr":"0x7002","val":0},
-        {"op":"expect_irq","val":false}
+        {"op":"expect_irq","val":false},
+        {"op":"cpu_write","addr":"0x7000","val":243},
+        {"op":"cpu_read16","addr":"0x8000","expect":408},
+        {"op":"cpu_write","addr":"0x6004","val":7},
+        {"op":"chr_read16","addr":"0x0000","expect":526}
       ]
     },
     {
       "name": "m91_hk_sf3_sub1_outer_irq",
       "mapper": 91,
-      "description": "HK-SF3 low-register banking, address-derived PRG/CHR outer bank, eight-scanline IRQ and submapper mirroring.",
+      "description": "EJ-006-1 decodes mirroring by address, with a signed timer that subtracts five per four CPU cycles.",
       "rom": {"mapper":91,"prg_16k":64,"chr_8k":128,"mirroring":"H","submapper":1},
       "steps": [
         {"op":"cpu_read16","addr":"0x8000","expect":0},
@@ -2005,16 +2009,18 @@
         {"op":"cpu_read16","addr":"0xC000","expect":496},
         {"op":"cpu_read16","addr":"0xE000","expect":504},
         {"op":"chr_read16","addr":"0x0000","expect":522},
-        {"op":"cpu_write","addr":"0x6004","val":1},
+        {"op":"cpu_write","addr":"0x6004","val":0},
         {"op":"expect_mirror","val":"H"},
-        {"op":"cpu_write","addr":"0x6005","val":0},
+        {"op":"cpu_write","addr":"0x6005","val":1},
         {"op":"expect_mirror","val":"V"},
-        {"op":"cpu_write","addr":"0x2000","val":16},
-        {"op":"cpu_write","addr":"0x2001","val":24},
         {"op":"cpu_write","addr":"0x7002","val":0},
+        {"op":"cpu_write","addr":"0x6006","val":11},
+        {"op":"cpu_write","addr":"0x6007","val":0},
         {"op":"cpu_write","addr":"0x7003","val":0},
         {"op":"expect_irq","val":false},
-        {"op":"ppu_scanline","count":12},
+        {"op":"cpu_tick","cycles":8},
+        {"op":"expect_irq","val":false},
+        {"op":"cpu_tick","cycles":1},
         {"op":"expect_irq","val":true},
         {"op":"cpu_write","addr":"0x7002","val":0},
         {"op":"expect_irq","val":false}

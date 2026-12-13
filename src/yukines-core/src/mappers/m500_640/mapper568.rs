@@ -113,17 +113,6 @@ impl Mapper568 {
         }
     }
 
-    fn peek_rom(&self, cart: &CartData, addr: u16, open_bus: u8) -> u8 {
-        if self.submapper == 1 && self.protected() {
-            return open_bus;
-        }
-        let target = if self.reg & 0x40 != 0 {
-            (addr & !0xF) | u16::from(self.pad & 0x0F)
-        } else {
-            addr
-        };
-        self.core.read_prg(cart, target)
-    }
 }
 
 impl Mapper for Mapper568 {
@@ -175,7 +164,7 @@ impl Mapper for Mapper568 {
         } else if addr < 0x8000 {
             self.read_low(addr)
         } else {
-            self.peek_rom(cart, addr, ctx.open_bus)
+            self.read_rom(cart, addr, ctx.open_bus)
         }
     }
 

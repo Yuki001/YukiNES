@@ -2,6 +2,54 @@
   "batch": "Legacy headers, multicarts and dedicated hardware",
   "cases": [
     {
+      "name": "m280_pattern_rom_stays_read_only",
+      "mapper": 280,
+      "description": "Enabling writes to a pattern RAM socket must not modify a fitted ROM.",
+      "rom": {"mapper":280,"prg_16k":32,"chr_8k":8},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8016","val":0},
+        {"op":"chr_read","addr":"0x0000","expect":0},
+        {"op":"chr_write","addr":"0x0000","val":175},
+        {"op":"chr_read","addr":"0x0000","expect":0}
+      ]
+    },
+    {
+      "name": "m289_pattern_rom_stays_read_only",
+      "mapper": 289,
+      "description": "Enabling writes to a pattern RAM socket must not modify a fitted ROM.",
+      "rom": {"mapper":289,"prg_16k":32,"chr_8k":8},
+      "steps": [
+        {"op":"cpu_write","addr":"0x6000","val":3},
+        {"op":"chr_read","addr":"0x0000","expect":0},
+        {"op":"chr_write","addr":"0x0000","val":175},
+        {"op":"chr_read","addr":"0x0000","expect":0}
+      ]
+    },
+    {
+      "name": "m310_pattern_rom_stays_read_only",
+      "mapper": 310,
+      "description": "Enabling writes to a pattern RAM socket must not modify a fitted ROM.",
+      "rom": {"mapper":310,"prg_16k":32,"chr_8k":8},
+      "steps": [
+        {"op":"cpu_write","addr":"0xC001","val":0},
+        {"op":"chr_read","addr":"0x0000","expect":0},
+        {"op":"chr_write","addr":"0x0000","val":175},
+        {"op":"chr_read","addr":"0x0000","expect":0}
+      ]
+    },
+    {
+      "name": "m375_pattern_rom_stays_read_only",
+      "mapper": 375,
+      "description": "Enabling writes to a pattern RAM socket must not modify a fitted ROM.",
+      "rom": {"mapper":375,"prg_16k":32,"chr_8k":8},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8516","val":0},
+        {"op":"chr_read","addr":"0x0000","expect":0},
+        {"op":"chr_write","addr":"0x0000","val":175},
+        {"op":"chr_read","addr":"0x0000","expect":0}
+      ]
+    },
+    {
       "name": "m005_mmc5_single_socket",
       "mapper": 5,
       "description": "An 8 KiB MMC5 chip mirrors in the first socket. The other socket leaves CPU data floating.",
