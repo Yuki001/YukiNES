@@ -2675,3 +2675,104 @@ fn unrom512_and_rainbow_publish_flash_before_writes_and_rollback_the_frontend_bu
         retro_unload_game();
     }
 }
+
+#[test]
+fn vs_dual_overscan_crops_each_monitor_before_composing_video() {
+    use yukines_desktop::video_frame::RgbaFrame;
+    use yukines_desktop::video_layout::FrameCrop;
+
+    let _guard = TestSessionGuard::acquire();
+    let mut rom = build(Spec {
+        mapper: 99,
+        prg_banks16k: 4,
+        chr_banks8k: 4,
+        ..Default::default()
+    });
+    rom[7] |= 1;
+    rom[13] = 0x50;
+    rom[15] = 4;
+    let (prg, chr) = rom[16..].split_at_mut(65536);
+    for (side, bank) in prg.chunks_exact_mut(32768).enumerate() {
+        let mut code = vec![0x78, 0xa2, 2, 0x2c, 2, 0x20, 0x10, 0xfb, 0xca, 0xd0, 0xf8];
+        let mut put = |reg, val| code.extend_from_slice(&[0xa9, val, 0x8d, reg, 0x20]);
+        // Give each screen a different background and put a bright tile
+        // at x=8, y=8, the first pixel visible after the per-screen crop.
+        put(6, 0x3f);
+        put(6, 0);
+        put(7, if side == 0 { 0x0f } else { 0x16 });
+        put(7, 0x30);
+        put(6, 0x20);
+        put(6, 0x21);
+        put(7, 1);
+        put(6, 0x20);
+        put(6, 0);
+        put(5, 0);
+        put(5, 0);
+        put(1, 0x0a);
+        code.extend_from_slice(&[0x4c, code.len() as u8, 0x80]);
+        bank[..code.len()].copy_from_slice(&code);
+        bank[0x7ffc..0x7ffe].copy_from_slice(&[0, 0x80]);
+    }
+    for bank in chr.chunks_exact_mut(8192) {
+        bank.fill(0);
+        bank[16..24].fill(0xff);
+    }
+
+    VT_GEOMETRY.lock().unwrap().clear();
+    VT_VIDEO_PIXELS.lock().unwrap().clear();
+    CALLBACK_ERRORS.store(0, Ordering::Relaxed);
+    LAST_WIDTH.store(480, Ordering::Relaxed);
+    retro_set_environment(Some(vt_environment));
+    retro_set_video_refresh(Some(vt_video));
+    retro_init();
+    let info = retro_game_info {
+        path: c"vs-dual.nes".as_ptr(),
+        data: rom.as_ptr().cast(),
+        size: rom.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&info));
+    let mut host = yukines_bridge::HostSession::new();
+    host.load_bytes(&rom, "vs-dual.nes").unwrap();
+    assert!(host.is_vs_dual());
+    let mut av = retro_system_av_info::default();
+    retro_get_system_av_info(&mut av);
+    assert_eq!(
+        (av.geometry.base_width, av.geometry.base_height),
+        (480, 224)
+    );
+    assert!((av.geometry.aspect_ratio - 8.0 / 3.0).abs() < 0.001);
+    for _ in 0..6 {
+        host.step_frame().unwrap();
+        retro_run();
+    }
+    let native = host.frame_view().unwrap();
+    let y8 = &native.pixels[8 * 512..9 * 512];
+    assert_ne!(y8[8], y8[16], "left edge pattern");
+    assert_ne!(y8[264], y8[272], "right edge pattern");
+    assert_ne!(y8[16], y8[272], "distinct backgrounds");
+    assert_eq!(LAST_PITCH.load(Ordering::Relaxed), 480 * 4);
+    let video = VT_VIDEO_PIXELS.lock().unwrap();
+    assert_eq!(video.len(), 480 * 224);
+    for (i, row) in video.chunks_exact(480).enumerate() {
+        let start = (i + 8) * 512 + 8;
+        assert_eq!(&row[..240], &native.pixels[start..start + 240]);
+        assert_eq!(&row[240..], &native.pixels[start + 256..start + 496]);
+    }
+    drop(video);
+    let rgba = RgbaFrame::from(native);
+    let crop = FrameCrop::from_overscan(rgba.size, [8, 4, 7, 9]);
+    let out = rgba.crop_vs_dual(crop).unwrap();
+    assert_eq!(out.size, (480, 228));
+    for (i, row) in out.pixels.chunks_exact(480 * 4).enumerate() {
+        let start = ((i + 8) * 512 + 7) * 4;
+        assert_eq!(&row[..960], &rgba.pixels[start..start + 960]);
+        assert_eq!(&row[960..], &rgba.pixels[start + 1024..start + 1984]);
+    }
+    let full = rgba
+        .crop_vs_dual(FrameCrop::from_overscan(rgba.size, [0; 4]))
+        .unwrap();
+    assert!(std::sync::Arc::ptr_eq(&full.pixels, &rgba.pixels));
+    assert_eq!(CALLBACK_ERRORS.load(Ordering::Relaxed), 0);
+    retro_unload_game();
+}

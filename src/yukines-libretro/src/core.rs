@@ -214,7 +214,7 @@ impl LibretroCore {
         // Preserve logical 256x240 aspect ratio under non-uniform horizontal oversampling (e.g. 512x240 composite).
         let logical_w = (width as f32) * (256.0 / full_w.max(1) as f32);
         let logical_h = (height as f32) * (240.0 / full_h.max(1) as f32);
-        let screens = if full_w == 512 && self.session.is_vs_system() { 2.0 } else { 1.0 };
+        let screens = if self.session.is_vs_dual() { 2.0 } else { 1.0 };
         let aspect_ratio = screens * match self.options.aspect_ratio.as_str() {
             "8:7" => (logical_w * 8.0) / (logical_h * 7.0),
             "1:1" | "auto" => logical_w / logical_h,

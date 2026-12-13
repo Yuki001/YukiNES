@@ -43,6 +43,43 @@ impl From<FrameView<'_>> for RgbaFrame {
 }
 
 impl RgbaFrame {
+    /// Crop the two monitor images independently. Keep the original frame
+    /// untouched for native screenshots, recordings and future redraws.
+    pub fn crop_vs_dual(&self, crop: crate::video_layout::FrameCrop) -> Result<Self, String> {
+        let (w, h) = self.size;
+        if (w, h) != (NES_SIZE.0 * 2, NES_SIZE.1)
+            || self.pixels.len() != (w * h * 4) as usize
+            || (crop.x | crop.width) & 1 != 0
+            || crop.width == 0
+            || crop.height == 0
+            || crop.x.saturating_add(crop.width) > w
+            || crop.y.saturating_add(crop.height) > h
+        {
+            return Err("Invalid VS dual-screen crop".into());
+        }
+        if (crop.width, crop.height) == self.size {
+            return Ok(self.clone());
+        }
+        let left = (crop.x / 2) as usize * 4;
+        let span = (crop.width / 2) as usize * 4;
+        let mut pixels = Vec::with_capacity((crop.width * crop.height * 4) as usize);
+        let stride = w as usize * 4;
+        for row in self
+            .pixels
+            .chunks_exact(stride)
+            .skip(crop.y as usize)
+            .take(crop.height as usize)
+        {
+            for screen in row.chunks_exact(stride / 2) {
+                pixels.extend_from_slice(&screen[left..left + span]);
+            }
+        }
+        Ok(Self {
+            size: (crop.width, crop.height),
+            pixels: pixels.into(),
+        })
+    }
+
     pub fn save_png(&self, path: &Path) -> Result<(), String> {
         save_rgba_png(path, self.size.0, self.size.1, &self.pixels)
     }

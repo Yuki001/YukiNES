@@ -550,8 +550,11 @@ pub extern "C" fn retro_run() {
                     let height = geometry.base_height as usize;
                     let offset = top as usize * stride + left as usize;
                     let required_span = height.saturating_mul(stride);
+                    // A single contiguous crop leaves the inner monitor borders
+                    // intact. Pack both visible spans when horizontal margins apply.
+                    let split = core.session.is_vs_dual() && width < frame.width as usize;
                     let (pointer, pitch_bytes) =
-                        if offset.saturating_add(required_span) <= frame.pixels.len() {
+                        if !split && offset.saturating_add(required_span) <= frame.pixels.len() {
                             (
                                 frame.pixels[offset..].as_ptr(),
                                 stride * std::mem::size_of::<u32>(),
@@ -559,11 +562,16 @@ pub extern "C" fn retro_run() {
                         } else {
                             core.video_scratch.clear();
                             core.video_scratch.reserve(width * height);
+                            let screens = if split { 2 } else { 1 };
+                            let span = width / screens;
                             for row in 0..height {
-                                let row_start = (top as usize + row) * stride + left as usize;
-                                core.video_scratch.extend_from_slice(
-                                    &frame.pixels[row_start..row_start + width],
-                                );
+                                let start = (top as usize + row) * stride + left as usize / screens;
+                                for side in 0..screens {
+                                    let base = start + side * (frame.width as usize / screens);
+                                    core.video_scratch.extend_from_slice(
+                                        &frame.pixels[base..base + span],
+                                    );
+                                }
                             }
                             (
                                 core.video_scratch.as_ptr(),

@@ -400,7 +400,8 @@ impl DesktopView {
         self.crop = (crop.x, crop.y);
         let rect = self.layout.output_rect;
         self.params = DisplayParams {
-            source_rect: crop.uv(self.source_size),
+            // The VS monitors are cropped separately before the GPU upload.
+            source_rect: if self.vs_dual { [0.0, 0.0, 1.0, 1.0] } else { crop.uv(self.source_size) },
             viewport_origin: [rect.x as f32, rect.y as f32],
             output_size: [rect.w as f32, rect.h as f32],
             rotation,
@@ -438,7 +439,11 @@ impl DesktopView {
     pub fn pointer(&self, x: i32, y: i32) -> Option<(u16, u16)> {
         self.layout.client_to_nes(x, y).map(|(x, y)| {
             (
-                ((u32::from(x) + self.crop.0) * NES_SIZE.0 / self.source_size.0) as u16,
+                if self.vs_dual {
+                    (u32::from(x) % (self.layout.source_w / 2) + self.crop.0 / 2) as u16
+                } else {
+                    ((u32::from(x) + self.crop.0) * NES_SIZE.0 / self.source_size.0) as u16
+                },
                 ((u32::from(y) + self.crop.1) * NES_SIZE.1 / self.source_size.1) as u16,
             )
         })
@@ -471,7 +476,7 @@ impl DesktopView {
                 published.video_epoch,
                 published.video_sequence,
                 published.video_direction,
-                published.media.is_vs_system && published.frame.size.0 == 2 * NES_SIZE.0,
+                published.media.is_vs_dual && published.frame.size == (2 * NES_SIZE.0, NES_SIZE.1),
                 FrameStep::Simulation {
                     count: published.video_count,
                     fps: if published.media.target_fps > 0.0 {
@@ -538,6 +543,18 @@ impl DesktopView {
         };
         let Some(surface) = self.surface.as_ref() else {
             return Ok(false);
+        };
+        let cropped;
+        let frame = if let Some(raw) = frame.filter(|_| self.vs_dual) {
+            cropped = raw.crop_vs_dual(FrameCrop {
+                x: self.crop.0,
+                y: self.crop.1,
+                width: self.layout.source_w,
+                height: self.layout.source_h,
+            })?;
+            Some(&cropped)
+        } else {
+            frame
         };
         let presented = self.display.present(
             surface,

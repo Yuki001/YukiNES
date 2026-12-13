@@ -48,6 +48,7 @@ pub struct MediaStatus {
     pub sb_drive: Option<bool>,
     pub sb_disk: bool,
     pub is_vs_system: bool,
+    pub is_vs_dual: bool,
     pub playchoice_seconds: Option<u32>,
     pub dip_switch: u8,
     pub study_box: bool,
@@ -254,6 +255,7 @@ impl AppSession {
             .floppy()
             .is_some_and(|drive| !drive.image().is_empty());
         self.media.is_vs_system = self.host.is_vs_system();
+        self.media.is_vs_dual = self.host.is_vs_dual();
         self.media.playchoice_seconds = self.host.playchoice_seconds();
         self.media.dip_switch = self.host.dip_switch();
         self.media.study_box = self.host.media_kind() == MediaKind::StudyBox;

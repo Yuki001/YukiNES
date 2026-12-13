@@ -641,6 +641,11 @@ impl HostSession {
         self.emu.is_vs_system()
     }
 
+    /// Two visible VS monitors, excluding the single-screen protection CPU.
+    pub fn is_vs_dual(&self) -> bool {
+        self.emu.vs_peer().is_some() && self.emu.cart().data.vs_hardware_type == 5
+    }
+
     pub fn dip_switch(&self) -> u8 {
         self.emu.dip_switch()
     }
