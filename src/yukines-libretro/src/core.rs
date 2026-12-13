@@ -250,7 +250,7 @@ impl LibretroCore {
                 }
                 _ => 0,
             };
-            (state, if cart.mapper_number == 342 { state } else { 0 })
+            (state, if matches!(cart.mapper_number, 342 | 682) { state } else { 0 })
         });
         self.serialize_size = if self.session.media_kind() == MediaKind::Nsf {
             0

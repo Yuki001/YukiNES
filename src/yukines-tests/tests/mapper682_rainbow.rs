@@ -230,3 +230,32 @@ fn mapper682_savestate_roundtrip_rendering() {
     emu.step_frame();
     assert_eq!(emu.framebuffer(), expected_fb.as_slice());
 }
+
+#[test]
+fn rainbow_power_cycle_clears_internal_memory_and_id_mode_but_keeps_flash() {
+    let mut cart = make_cart();
+    let mut board = create_mapper(&mut cart).unwrap();
+    let ctx = CpuBusCtx::default();
+    let clean = board.get_battery_blocks();
+    assert_eq!(clean.len(), 1);
+    board.cpu_write_exp(&mut cart, 0x5001, 0xb4, &ctx);
+    assert_eq!(board.cpu_read_exp(&cart, 0x5001, &ctx), 0xb4);
+    for (addr, value) in [
+        (0x8aaa, 0xaa),
+        (0x8555, 0x55),
+        (0x8aaa, 0xa0),
+        (0x8001, 0x5c),
+        (0x8aaa, 0xaa),
+        (0x8555, 0x55),
+        (0x8aaa, 0x90),
+    ] {
+        board.cpu_write(&mut cart, addr, value, &ctx);
+    }
+    assert_eq!(board.cpu_read(&cart, 0x8000, &ctx), 1);
+    board.power_on(&mut cart);
+    assert_eq!(board.cpu_read_exp(&cart, 0x5001, &ctx), 0);
+    assert_eq!(board.cpu_read(&cart, 0x8001, &ctx), 0x5c);
+    board.set_battery_blocks(&[]);
+    assert_eq!(board.cpu_read(&cart, 0x8001, &ctx), 0xff);
+    assert_eq!(board.get_battery_blocks(), clean);
+}

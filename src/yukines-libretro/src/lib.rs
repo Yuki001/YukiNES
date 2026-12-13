@@ -665,6 +665,9 @@ pub extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
             let state = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) };
             let ok = core.session.load_state(state).is_ok();
             if ok {
+                // A frontend may persist SAVE_RAM immediately after a state
+                // load, before the next frame gets a chance to refresh it.
+                core.update_sram_shadow();
                 disk::sync_after_load_state(core);
                 if !core.session.expansion_matches_config() {
                     core.session.reconnect_devices();

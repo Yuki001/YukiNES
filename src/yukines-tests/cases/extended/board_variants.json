@@ -2,6 +2,93 @@
   "batch": "Legacy headers, multicarts and dedicated hardware",
   "cases": [
     {
+      "name": "m005_mmc5_single_socket",
+      "mapper": 5,
+      "description": "An 8 KiB MMC5 chip mirrors in the first socket. The other socket leaves CPU data floating.",
+      "rom": {"mapper":5,"prg_16k":16,"chr_8k":8,"prg_ram_kb":8},
+      "steps": [
+        {"op":"cpu_write","addr":"0x5102","val":2},
+        {"op":"cpu_write","addr":"0x5103","val":1},
+        {"op":"cpu_write","addr":"0x5113","val":2},
+        {"op":"cpu_write","addr":"0x6167","val":73},
+        {"op":"cpu_write","addr":"0x5113","val":0},
+        {"op":"cpu_read","addr":"0x6167","expect":73},
+        {"op":"cpu_write","addr":"0x5113","val":5},
+        {"op":"open_bus","val":92},
+        {"op":"cpu_read","addr":"0x6167","expect":92},
+        {"op":"cpu_write","addr":"0x5100","val":3},
+        {"op":"cpu_write","addr":"0x5114","val":4},
+        {"op":"open_bus","val":33},
+        {"op":"cpu_read","addr":"0x8167","expect":33},
+        {"op":"cpu_write","addr":"0x5114","val":3},
+        {"op":"cpu_read","addr":"0x8167","expect":73}
+      ]
+    },
+    {
+      "name": "m005_mmc5_two_sockets",
+      "mapper": 5,
+      "description": "D2 selects the battery or volatile 8 KiB socket at both $6000 and $8000.",
+      "rom": {"mapper":5,"prg_16k":16,"chr_8k":8,"prg_ram_kb":8,"prg_nvram_kb":8,"battery":true},
+      "steps": [
+        {"op":"cpu_write","addr":"0x5102","val":2},
+        {"op":"cpu_write","addr":"0x5103","val":1},
+        {"op":"cpu_write","addr":"0x5113","val":1},
+        {"op":"cpu_write","addr":"0x6101","val":91},
+        {"op":"cpu_write","addr":"0x5113","val":4},
+        {"op":"cpu_write","addr":"0x6101","val":47},
+        {"op":"cpu_write","addr":"0x5113","val":2},
+        {"op":"cpu_read","addr":"0x6101","expect":91},
+        {"op":"cpu_write","addr":"0x5100","val":3},
+        {"op":"cpu_write","addr":"0x5114","val":7},
+        {"op":"cpu_read","addr":"0x8101","expect":47},
+        {"op":"soft_reset"},
+        {"op":"cpu_write","addr":"0x5113","val":0},
+        {"op":"cpu_read","addr":"0x6101","expect":91},
+        {"op":"cpu_write","addr":"0x5113","val":6},
+        {"op":"cpu_read","addr":"0x6101","expect":47}
+      ]
+    },
+    {
+      "name": "m030_unrom512_flash",
+      "mapper": 30,
+      "description": "SST unlock uses A0 through A14. Program a byte and keep it across reset.",
+      "rom": {"mapper":30,"prg_16k":32,"chr_8k":0,"chr_ram_kb":32,"battery":true,"patches":[{"region":"prg","offset":32,"bytes":[255]}]},
+      "steps": [
+        {"op":"cpu_write","addr":"0xC000","val":7},
+        {"op":"cpu_write","addr":"0x9555","val":170},
+        {"op":"cpu_write","addr":"0xC000","val":6},
+        {"op":"cpu_write","addr":"0xAAAA","val":85},
+        {"op":"cpu_write","addr":"0xC000","val":3},
+        {"op":"cpu_write","addr":"0x9555","val":160},
+        {"op":"cpu_write","addr":"0xC000","val":0},
+        {"op":"cpu_write","addr":"0x8020","val":90},
+        {"op":"cpu_read","addr":"0x8020","expect":90},
+        {"op":"soft_reset"},
+        {"op":"cpu_read","addr":"0x8020","expect":90}
+      ]
+    },
+    {
+      "name": "m682_rainbow_flash",
+      "mapper": 682,
+      "description": "Rainbow PRG flash and FPGA RAM are separate devices. Verify the software ID and byte programming paths.",
+      "rom": {"mapper":682,"prg_16k":32,"chr_8k":8,"prg_nvram_kb":32,"battery":true,"patches":[{"region":"prg","offset":32,"bytes":[255]}]},
+      "steps": [
+        {"op":"cpu_write","addr":"0x5001","val":92},
+        {"op":"cpu_read","addr":"0x5001","expect":92},
+        {"op":"cpu_write","addr":"0x8AAA","val":170},
+        {"op":"cpu_write","addr":"0x8555","val":85},
+        {"op":"cpu_write","addr":"0x8AAA","val":144},
+        {"op":"cpu_read","addr":"0x8000","expect":1},
+        {"op":"cpu_write","addr":"0x8000","val":240},
+        {"op":"cpu_write","addr":"0x8AAA","val":170},
+        {"op":"cpu_write","addr":"0x8555","val":85},
+        {"op":"cpu_write","addr":"0x8AAA","val":160},
+        {"op":"cpu_write","addr":"0x8020","val":90},
+        {"op":"cpu_read","addr":"0x8020","expect":90},
+        {"op":"cpu_read","addr":"0x5001","expect":92}
+      ]
+    },
+    {
       "name": "m024_vrc6_chr_pairing_and_cycle_irq",
       "mapper": 24,
       "description": "B003 bit 5 drives A10 in paired mode. Cycle IRQ overflows in two CPU clocks, then acknowledges and re-enables.",

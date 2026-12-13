@@ -24,6 +24,7 @@ pub struct Mapper178 {
     reg: [u8; 4],
     pad: [u8; 2],
     wram: Vec<u8>,
+    nvram_len: usize,
     pcm_enable: bool,
     pcm_latch: i32,
     pcm_clock: i32,
@@ -44,6 +45,11 @@ impl Mapper178 {
                 Vec::new()
             } else {
                 vec![0u8; 32768]
+            },
+            nvram_len: if submapper == 3 {
+                0
+            } else {
+                cart.saved_work_ram_len(32768)
             },
             pcm_enable: false,
             pcm_latch: 0x3F6,
@@ -91,9 +97,8 @@ impl Mapper178 {
 impl Mapper for Mapper178 {
     fn power_on(&mut self, cart: &mut CartData) {
         let mut fresh = Self::new(cart);
-        if cart.keeps_work_ram() {
-            fresh.wram = std::mem::take(&mut self.wram);
-        }
+        self.wram[self.nvram_len..].fill(0);
+        fresh.wram = std::mem::take(&mut self.wram);
         *self = fresh;
     }
 
@@ -242,17 +247,17 @@ impl Mapper for Mapper178 {
     }
 
     fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
-        if self.wram.is_empty() {
+        if self.nvram_len == 0 {
             Vec::new()
         } else {
-            vec![self.wram.clone()]
+            vec![self.wram[..self.nvram_len].to_vec()]
         }
     }
 
     fn set_battery_blocks(&mut self, blocks: &[Vec<u8>]) {
         if let Some(block) = blocks.first() {
             if !self.wram.is_empty() {
-                let len = block.len().min(self.wram.len());
+                let len = block.len().min(self.nvram_len);
                 self.wram[..len].copy_from_slice(&block[..len]);
             }
         }

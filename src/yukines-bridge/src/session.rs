@@ -727,29 +727,19 @@ impl HostSession {
     }
 
     pub fn has_direct_save_ram(&self) -> bool {
-        self.emu.machine.as_ref().is_some_and(|machine| {
-            machine.bus.cart.data.battery && machine.bus.cart.mapper.get_battery_blocks().is_empty()
-        })
+        self.direct_save_ram().is_some()
     }
 
     pub fn direct_save_ram(&self) -> Option<&[u8]> {
-        let machine = self.emu.machine.as_ref()?;
-        if !machine.bus.cart.data.battery
-            || !machine.bus.cart.mapper.get_battery_blocks().is_empty()
-        {
-            return None;
-        }
-        Some(&machine.bus.cart.data.wram)
+        let cart = &self.emu.machine.as_ref()?.bus.cart;
+        let len = cart.direct_save_ram_len()?;
+        Some(&cart.data.wram[..len])
     }
 
     pub fn direct_save_ram_mut(&mut self) -> Option<&mut [u8]> {
-        let machine = self.emu.machine.as_mut()?;
-        if !machine.bus.cart.data.battery
-            || !machine.bus.cart.mapper.get_battery_blocks().is_empty()
-        {
-            return None;
-        }
-        Some(&mut machine.bus.cart.data.wram)
+        let cart = &mut self.emu.machine.as_mut()?.bus.cart;
+        let len = cart.direct_save_ram_len()?;
+        Some(&mut cart.data.wram[..len])
     }
 
     pub fn export_battery_bytes(&self) -> EmuResult<Vec<u8>> {

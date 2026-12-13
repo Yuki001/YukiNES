@@ -18,6 +18,7 @@ const WRAM_SIZE: usize = 64 * 1024;
 /// MMC5 (mapper 5).
 pub struct Mapper005 {
     wram: Vec<u8>,
+    nvram_len: usize,
     /// `MMC5WRAMIndex`, 255 = unmapped.
     wram_index: [u8; 8],
     ex_ram: Vec<u8>, // $5C00-$5FFF / nametable
@@ -69,9 +70,10 @@ pub struct Mapper005 {
 
 impl Mapper005 {
     /// Creates the MMC5 board with the power-on register defaults.
-    pub fn new(_cart: &mut CartData) -> Mapper005 {
+    pub fn new(cart: &mut CartData) -> Mapper005 {
         let mut board = Mapper005 {
             wram: vec![0u8; WRAM_SIZE],
+            nvram_len: cart.saved_work_ram_len(WRAM_SIZE),
             wram_index: [0; 8],
             ex_ram: vec![0u8; 0x400],
             nt_ram: vec![0u8; 0x800],
@@ -111,14 +113,21 @@ impl Mapper005 {
             audio: Mmc5Audio::new(),
             machine: Machine::Ntsc,
         };
-        board.build_wram_index_table();
+        board.build_wram_index_table(cart);
         board
     }
 
-    fn build_wram_index_table(&mut self) {
-        for x in 0..8 {
-            self.wram_index[x] = x as u8;
-        }
+    fn build_wram_index_table(&mut self, cart: &CartData) {
+        // Bit 2 selects the socket. On an 8 KiB chip the other two
+        // address lines are disconnected. An empty socket floats.
+        let size = cart.prg_ram_size + cart.prg_ram_save_size;
+        self.wram_index = match (cart.nes2, size) {
+            (true, 0) if !cart.battery => [255; 8],
+            (true, 0..=8192) => [0, 0, 0, 0, 255, 255, 255, 255],
+            (true, 16384) => [0, 0, 0, 0, 1, 1, 1, 1],
+            (true, 32768) => [0, 1, 2, 3, 255, 255, 255, 255],
+            _ => [0, 1, 2, 3, 4, 5, 6, 7],
+        };
     }
 
     /// Maps one CPU slot; returns `(offset, is_wram)` or `None` when unmapped.
@@ -220,10 +229,10 @@ impl Mapper005 {
         }
     }
 
-    fn read_mapped(&mut self, cart: &CartData, addr: u16) -> u8 {
+    fn read_mapped(&mut self, cart: &CartData, addr: u16, open_bus: u8) -> u8 {
         let slot = ((addr - 0x6000) >> 13) as i32;
         let Some((offset, is_wram)) = self.map_slot(cart, slot) else {
-            return 0xFF; // unmapped: open bus
+            return open_bus;
         };
         let value = if is_wram {
             let index = (offset & 0xFFFF) | usize::from(addr & 0x1FFF);
@@ -415,9 +424,10 @@ impl Mapper005 {
         // page at $E000. Keep VRAM and ExRAM powered on a soft reset.
         let mut fresh = Self::new(cart);
         fresh.machine = self.machine;
-        if !hard || cart.keeps_work_ram() {
-            fresh.wram = std::mem::take(&mut self.wram);
+        if hard {
+            self.wram[self.nvram_len..].fill(0);
         }
+        fresh.wram = std::mem::take(&mut self.wram);
         if !hard {
             fresh.ex_ram = std::mem::take(&mut self.ex_ram);
             fresh.nt_ram = std::mem::take(&mut self.nt_ram);
@@ -486,14 +496,14 @@ impl Mapper for Mapper005 {
         self.machine = machine;
     }
 
-    fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        self.read_mapped(cart, addr)
+    fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.read_mapped(cart, addr, ctx.open_bus)
     }
 
-    fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         let slot = ((addr - 0x6000) >> 13) as i32;
         let Some((offset, is_wram)) = self.map_slot(cart, slot) else {
-            return 0xFF;
+            return ctx.open_bus;
         };
         if is_wram {
             let index = (offset & 0xFFFF) | usize::from(addr & 0x1FFF);
@@ -510,12 +520,8 @@ impl Mapper for Mapper005 {
         self.write_mapped(cart, addr, value);
     }
 
-    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        let Some((offset, _)) = self.map_slot(cart, 0) else {
-            return 0xFF;
-        };
-        let index = (offset & 0xFFFF) | usize::from(addr & 0x1FFF);
-        self.wram.get(index).copied().unwrap_or(0)
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_cpu(cart, addr, ctx)
     }
 
     fn cpu_write_wram(&mut self, cart: &mut CartData, addr: u16, val: u8, ctx: &CpuBusCtx) {
@@ -720,12 +726,16 @@ impl Mapper for Mapper005 {
     }
 
     fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
-        vec![self.wram.clone()]
+        if self.nvram_len == 0 {
+            Vec::new()
+        } else {
+            vec![self.wram[..self.nvram_len].to_vec()]
+        }
     }
 
     fn set_battery_blocks(&mut self, blocks: &[Vec<u8>]) {
         if let Some(block) = blocks.first() {
-            let len = block.len().min(self.wram.len());
+            let len = block.len().min(self.nvram_len);
             self.wram[..len].copy_from_slice(&block[..len]);
         }
     }

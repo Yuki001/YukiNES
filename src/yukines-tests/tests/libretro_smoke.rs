@@ -2575,3 +2575,103 @@ fn sb2000_libretro_disk_boot_change_and_resume() {
     FDS_SYS_DIR.store(std::ptr::null_mut(), Ordering::Relaxed);
     FDS_DISK_INTERFACE.store(std::ptr::null_mut(), Ordering::Relaxed);
 }
+
+#[test]
+fn unrom512_and_rainbow_publish_flash_before_writes_and_rollback_the_frontend_buffer() {
+    let _guard = TestSessionGuard::acquire();
+    retro_set_environment(Some(environment));
+    retro_init();
+    for mapper in [30, 682] {
+        let mut rom = build(Spec {
+            mapper,
+            prg_banks16k: 2,
+            chr_banks8k: usize::from(mapper == 682),
+            battery: true,
+            prg_ram_byte10: if mapper == 682 { 0x90 } else { 0 },
+            ..Default::default()
+        });
+        // Record the original byte, program it from the fixed page, then
+        // record readback. The first byte identifies a successful reload.
+        let mut code = vec![0xad, 0x20, 0x80, 0x85, 0x10];
+        let writes: &[(u16, u8)] = if mapper == 30 {
+            &[
+                (0xc000, 1),
+                (0x9555, 0xaa),
+                (0xc000, 0),
+                (0xaaaa, 0x55),
+                (0xc000, 1),
+                (0x9555, 0xa0),
+                (0xc000, 0),
+                (0x8020, 0x5a),
+            ]
+        } else {
+            &[
+                (0x8aaa, 0xaa),
+                (0x8555, 0x55),
+                (0x8aaa, 0xa0),
+                (0x8020, 0x5a),
+            ]
+        };
+        for &(addr, data) in writes {
+            code.extend([0xa9, data, 0x8d, addr as u8, (addr >> 8) as u8]);
+        }
+        code.extend([0xad, 0x20, 0x80, 0x85, 0x11]);
+        code.extend([0x4c, code.len() as u8, 0xe0]);
+        rom[16 + 0x20] = 0xff;
+        rom[16 + 0x6000..16 + 0x6000 + code.len()].copy_from_slice(&code);
+        rom[16 + 0x7ffc..16 + 0x7ffe].copy_from_slice(&[0, 0xe0]);
+        let info = retro_game_info {
+            path: c"program.nes".as_ptr(),
+            data: rom.as_ptr().cast(),
+            size: rom.len(),
+            meta: std::ptr::null(),
+        };
+        assert!(retro_load_game(&info));
+        let size = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+        let ram = || retro_get_memory_data(RETRO_MEMORY_SAVE_RAM).cast::<u8>();
+        let ptr = ram();
+        assert!(!ptr.is_null() && size > 32768, "mapper {mapper}");
+        let snapshot = || {
+            assert_eq!(size, retro_get_memory_size(RETRO_MEMORY_SAVE_RAM));
+            assert_eq!(ptr, ram());
+            unsafe { std::slice::from_raw_parts(ptr, size) }.to_vec()
+        };
+        let clean = snapshot();
+        let mut state = vec![0u8; retro_serialize_size()];
+        assert!(retro_serialize(state.as_mut_ptr().cast(), state.len()));
+        retro_run();
+        let result = || {
+            let memory = retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM).cast::<u8>();
+            assert!(!memory.is_null());
+            unsafe { [*memory.add(16), *memory.add(17)] }
+        };
+        assert_eq!(result(), [0xff, 0x5a], "mapper {mapper}");
+        let dirty = snapshot();
+        assert_ne!(clean, dirty);
+        let mut programmed = vec![0u8; state.len()];
+        assert!(retro_serialize(
+            programmed.as_mut_ptr().cast(),
+            programmed.len()
+        ));
+        assert!(retro_unserialize(state.as_ptr().cast(), state.len()));
+        assert_eq!(snapshot(), clean);
+        assert!(retro_unserialize(
+            programmed.as_ptr().cast(),
+            programmed.len()
+        ));
+        assert_eq!(snapshot(), dirty);
+        retro_reset();
+        assert_eq!(snapshot(), dirty);
+        retro_unload_game();
+        assert!(retro_load_game(&info));
+        assert_eq!(size, retro_get_memory_size(RETRO_MEMORY_SAVE_RAM));
+        let dest = ram();
+        assert!(!dest.is_null());
+        unsafe {
+            std::ptr::copy_nonoverlapping(dirty.as_ptr(), dest, size);
+        }
+        retro_run();
+        assert_eq!(result(), [0x5a, 0x5a], "mapper {mapper}");
+        retro_unload_game();
+    }
+}

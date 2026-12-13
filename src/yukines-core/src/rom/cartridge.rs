@@ -256,7 +256,33 @@ impl CartData {
     }
 
     pub(crate) fn keeps_work_ram(&self) -> bool {
-        self.battery || self.prg_ram_save_size != 0
+        self.saved_work_ram_len(1) != 0
+    }
+
+    /// Persistent PRG pages occupy the first socket, followed by scratch RAM.
+    /// A lone battery bit on a legacy image does not specify the capacity.
+    pub(crate) fn saved_work_ram_len(&self, capacity: usize) -> usize {
+        if self.mapper_number == 164 && self.prg_ram_save_size == 512 {
+            // The 93C66 has a separate serial interface and battery block.
+            return 0;
+        }
+        if self.prg_ram_save_size != 0 {
+            return capacity.min(self.prg_ram_save_size);
+        }
+        if !self.battery || (self.nes2 && (self.prg_ram_size != 0 || self.chr_ram_save_size != 0)) {
+            return 0;
+        }
+        capacity
+    }
+
+    /// The original NSV1 format also allows an explicit dump of RAM on
+    /// non-battery boards. Keep that path for tools and legacy saves.
+    fn primary_save_len(&self, capacity: usize) -> usize {
+        if self.battery || self.prg_ram_save_size != 0 {
+            self.saved_work_ram_len(capacity)
+        } else {
+            capacity
+        }
     }
 
     fn chr_nvram<'a>(&'a self, mapper: &'a dyn Mapper) -> &'a [u8] {
@@ -277,6 +303,7 @@ impl CartData {
     pub fn battery_bytes(&self, mapper: &dyn Mapper) -> Vec<u8> {
         let blocks = mapper.get_battery_blocks();
         let ram = mapper.private_wram().unwrap_or(&self.wram);
+        let ram = &ram[..self.primary_save_len(ram.len())];
         let mut w = StateWriter::with_capacity(16 + ram.len());
         w.write_u32(SAV_MAGIC);
         w.write_i32(1 + blocks.len() as i32 + i32::from(mapper.persistent_prg()));
@@ -320,10 +347,30 @@ impl CartData {
             self.load_chr_nvram(mapper, data);
             return Ok(());
         } else {
+            if !data.is_empty() && mapper.persistent_prg() && data.len() == self.prg.len() {
+                self.prg.copy_from_slice(data);
+                return Ok(());
+            }
+            // Standalone chip dumps (MMC6, MMC5, EEPROM and PRG flash)
+            // have no NSV1 header. Only route an unambiguous size match to
+            // the board. In particular, leave a full external WRAM image
+            // alone on a board with a small internal RAM block.
+            if !data.is_empty() && self.mapper_number != 20 {
+                let blocks = mapper.get_battery_blocks();
+                if let [block] = blocks.as_slice() {
+                    if data.len() == block.len()
+                        || (data.len() == self.prg_ram_save_size && data.len() < block.len())
+                    {
+                        mapper.set_battery_blocks(&[data.to_vec()]);
+                        return Ok(());
+                    }
+                }
+            }
             data
         };
+        let n = self.primary_save_len(wram.len());
         let ram = mapper.private_wram_mut().unwrap_or(&mut self.wram);
-        let n = wram.len().min(ram.len());
+        let n = n.min(ram.len());
         ram[..n].copy_from_slice(&wram[..n]);
         Ok(())
     }
@@ -464,11 +511,11 @@ impl Cartridge {
     /// A power cycle loses volatile work RAM and pattern memory independently.
     /// Flash and PRG batteries do not keep the pattern RAM powered.
     pub(crate) fn clear_volatile_ram(&mut self) {
-        if !self.data.keeps_work_ram() {
-            self.data.wram.fill(0);
-            if let Some(ram) = self.mapper.private_wram_mut() {
-                ram.fill(0);
-            }
+        let keep = self.data.saved_work_ram_len(self.data.wram.len());
+        self.data.wram[keep..].fill(0);
+        if let Some(ram) = self.mapper.private_wram_mut() {
+            let keep = self.data.saved_work_ram_len(ram.len());
+            ram[keep..].fill(0);
         }
         let keep = self.data.chr_ram_save_size;
         if self.data.chr_is_ram && self.data.chr_rom_size == 0 {
@@ -602,6 +649,22 @@ impl Cartridge {
             }
         }
         Ok(())
+    }
+
+    /// Only contiguous, cartridge-owned RAM can be exposed directly to a
+    /// frontend that may keep its pointer across resets and state restores.
+    pub fn direct_save_ram_len(&self) -> Option<usize> {
+        let size = self.data.saved_work_ram_len(self.data.wram.len());
+        if !self.data.battery || size == 0
+            || self.data.chr_ram_save_size != 0
+            || self.mapper.private_wram().is_some()
+            || self.mapper.persistent_prg()
+            || !self.mapper.get_battery_blocks().is_empty()
+        {
+            None
+        } else {
+            Some(size)
+        }
     }
 
     /// Battery payload for this cartridge.

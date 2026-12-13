@@ -20,7 +20,7 @@
 
 use std::path::{Path, PathBuf};
 
-use yukines_core::mappers::{CpuBusCtx, PpuBusCtx};
+use yukines_core::mappers::PpuBusCtx;
 use yukines_core::ppu::Mirroring;
 use yukines_core::Emulator;
 
@@ -1190,13 +1190,12 @@ fn snapshot(emu: &mut Emulator) -> Vec<u8> {
     let mut out = Vec::with_capacity(16);
     out.push(mirroring_code(emu.cart().data.mirroring));
     // A distinctive open bus makes M435's read interception observable.
-    let ctx = CpuBusCtx {
-        open_bus: 0xA5,
-        ..CpuBusCtx::default()
-    };
+    let saved_bus = emu.bus().open_bus;
+    emu.bus_mut().open_bus = 0xA5;
     for addr in [0x6000u16, 0x7FFF, 0x8000, 0xA000, 0xC000, 0xE000] {
-        out.push(emu.cart().peek_cpu(addr, &ctx));
+        out.push(emu.bus().peek(addr));
     }
+    emu.bus_mut().open_bus = saved_bus;
     let wram = &emu.cart().data.wram;
     out.push(wram.first().copied().unwrap_or(0));
     out.push(wram.last().copied().unwrap_or(0));
@@ -1261,10 +1260,16 @@ pub fn run_case(case: &Case) -> Result<(), String> {
     // Save/load round trip: the snapshot must be restored *into a fresh
     // machine*, otherwise a field that `load_state` silently forgets still
     // looks correct because the running machine never cleared it.
-    let before = snapshot(&mut emu);
+    // Snapshot reads can clock a PPU latch or scanline counter. Compare
+    // the serialized machines before probing either one, then apply the
+    // same sequence of reads to both and compare the resulting states.
     let state = emu
         .save_state()
         .map_err(|e| format!("{}: save_state failed: {e}", case.name))?;
+    let before = snapshot(&mut emu);
+    let probed = emu
+        .save_state()
+        .map_err(|e| format!("{}: post-probe save failed: {e}", case.name))?;
     drop(emu);
 
     let mut restored = Emulator::new();
@@ -1276,14 +1281,6 @@ pub fn run_case(case: &Case) -> Result<(), String> {
     restored
         .load_state(&state)
         .map_err(|e| format!("{}: load_state failed: {e}", case.name))?;
-    let after = snapshot(&mut restored);
-    if before != after {
-        return Err(format!(
-            "{}: save-state round trip changed the mapping ({before:02X?} != {after:02X?})",
-            case.name
-        ));
-    }
-
     // Saving the restored machine again must reproduce the snapshot byte for
     // byte, which catches fields `save_state` writes but `load_state` ignores.
     let again = restored
@@ -1301,6 +1298,20 @@ pub fn run_case(case: &Case) -> Result<(), String> {
             state.len(),
             again.len()
         ));
+    }
+    let after = snapshot(&mut restored);
+    if before != after {
+        return Err(format!(
+            "{}: save-state round trip changed the mapping ({before:02X?} != {after:02X?})",
+            case.name
+        ));
+    }
+
+    let probed_again = restored
+        .save_state()
+        .map_err(|e| format!("{}: restored post-probe save failed: {e}", case.name))?;
+    if probed != probed_again {
+        return Err(format!("{}: bus reads diverged after load", case.name));
     }
     Ok(())
 }

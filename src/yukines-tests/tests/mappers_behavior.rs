@@ -13,6 +13,7 @@ fn load(mapper: u16, prg16: usize, chr8: usize) -> Emulator {
         mapper,
         prg_banks16k: prg16,
         chr_banks8k: chr8,
+        prg_ram_byte10: if mapper == 5 { 10 } else { 0 },
         ..Spec::default()
     });
     let mut emu = Emulator::new();

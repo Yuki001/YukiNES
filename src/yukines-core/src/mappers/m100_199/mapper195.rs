@@ -15,6 +15,7 @@ pub struct M195 {
     ram_select: bool,
     fixed_chr_ram: bool,
     wram16: Vec<u8>,
+    nvram_len: usize,
 }
 
 impl M195 {
@@ -28,6 +29,7 @@ impl M195 {
             // Their $9000 upload and $F965 readback address the same RAM.
             fixed_chr_ram: matches!(cart.rom_crc32, 0x396A_5F92 | 0x9277_7B79),
             wram16: vec![0u8; 16 * 1024],
+            nvram_len: cart.saved_work_ram_len(16 * 1024),
         }
     }
 }
@@ -51,10 +53,8 @@ impl Mmc3Variant for M195 {
         }
     }
 
-    fn on_power_on(&mut self, _core: &mut Mmc3Core, cart: &mut CartData) {
-        if !cart.keeps_work_ram() {
-            self.wram16.fill(0);
-        }
+    fn on_power_on(&mut self, _core: &mut Mmc3Core, _cart: &mut CartData) {
+        self.wram16[self.nvram_len..].fill(0);
         self.mask = 0xFC;
         self.compare = 0;
         self.ram_select = false;
@@ -127,12 +127,16 @@ impl Mmc3Variant for M195 {
     }
 
     fn battery_blocks(&self) -> Vec<Vec<u8>> {
-        vec![self.wram16.clone()]
+        if self.nvram_len == 0 {
+            Vec::new()
+        } else {
+            vec![self.wram16[..self.nvram_len].to_vec()]
+        }
     }
 
     fn set_battery_blocks(&mut self, blocks: &[Vec<u8>]) {
         if let Some(block) = blocks.first() {
-            let len = block.len().min(self.wram16.len());
+            let len = block.len().min(self.nvram_len);
             self.wram16[..len].copy_from_slice(&block[..len]);
         }
     }

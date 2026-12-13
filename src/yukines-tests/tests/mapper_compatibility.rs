@@ -658,6 +658,7 @@ fn vrc2_hybrids_do_not_decode_a_ninth_chr_page() {
 #[test]
 fn mmc5_32k_uses_5117_and_reset_restores_vector_page_but_not_exram() {
     let mut rom = image(5, 0, 32, 8);
+    rom[10] = 7;
     let vector = 16 + 32 * 16384 - 4;
     rom[vector..vector + 2].copy_from_slice(&0xe009u16.to_le_bytes());
     let mut e = load(&rom);
@@ -2184,4 +2185,181 @@ fn unrom512_extended_single_chr_page_uses_d5_and_d6_for_prg() {
     assert_eq!(read(&mut e, 0x8000), 254);
     e.reset();
     assert_eq!(read(&mut e, 0x8000), 0);
+}
+
+#[test]
+fn mixed_prg_ram_retains_only_the_battery_socket_after_power_and_disk_load() {
+    for mapper in [1, 5, 547] {
+        let mut rom = image(mapper, 0, 32, 0);
+        rom[6] |= 2;
+        rom[10] = 0x77;
+        let bank = |e: &mut Emulator, volatile: bool| match mapper {
+            1 => serial(e, 0xa000, u8::from(volatile) << 3),
+            5 => {
+                write(e, 0x5102, 2);
+                write(e, 0x5103, 1);
+                write(e, 0x5113, u8::from(volatile) << 2);
+            }
+            _ => write(e, 0xd000, u8::from(volatile) << 3),
+        };
+        let mut e = load(&rom);
+        bank(&mut e, false);
+        write(&mut e, 0x6123, 0x43);
+        let before = e.cart().battery_bytes();
+        bank(&mut e, true);
+        write(&mut e, 0x6123, 0xa7);
+        assert_eq!(
+            e.cart().battery_bytes(),
+            before,
+            "{mapper} saved scratch RAM"
+        );
+        e = restored(&e, &rom);
+        e.soft_reset();
+        bank(&mut e, true);
+        assert_eq!(read(&mut e, 0x6123), 0xa7, "soft {mapper}");
+        bank(&mut e, false);
+        assert_eq!(read(&mut e, 0x6123), 0x43);
+        e.reset();
+        let mut other = load(&rom);
+        other.cart_mut().load_battery_bytes(&before).unwrap();
+        for cart in [&mut e, &mut other] {
+            bank(cart, true);
+            assert_eq!(read(cart, 0x6123), 0, "cold {mapper}");
+            bank(cart, false);
+            assert_eq!(read(cart, 0x6123), 0x43, "save {mapper}");
+            cart.cart_mut().load_battery_bytes(&[0x56; 8192]).unwrap();
+            assert_eq!(read(cart, 0x6123), 0x56, "raw {mapper}");
+        }
+    }
+}
+
+#[test]
+fn mmc5_mirrors_8k_chips_and_open_sockets_in_each_prg_mode() {
+    for (ram, banks) in [
+        (0, [None; 8]),
+        (
+            7,
+            [Some(0), Some(0), Some(0), Some(0), None, None, None, None],
+        ),
+        (
+            8,
+            [
+                Some(0),
+                Some(0),
+                Some(0),
+                Some(0),
+                Some(1),
+                Some(1),
+                Some(1),
+                Some(1),
+            ],
+        ),
+        (
+            9,
+            [Some(0), Some(1), Some(2), Some(3), None, None, None, None],
+        ),
+        (10, std::array::from_fn(|i| Some(i as u8))),
+    ] {
+        let mut rom = image(5, 0, 16, 8);
+        rom[10] = ram;
+        let mut e = load(&rom);
+        write(&mut e, 0x5102, 2);
+        write(&mut e, 0x5103, 1);
+        for (index, page) in banks.iter().enumerate() {
+            write(&mut e, 0x5113, index as u8);
+            write(&mut e, 0x6167, page.map_or(0xed, |n| 0x30 + n));
+        }
+        e = restored(&e, &rom);
+        for (index, page) in banks.iter().enumerate() {
+            let expected = page.map_or(0xac, |n| 0x30 + n);
+            for (mode, slot, port) in [
+                (3, 0x6000, 0x5113),
+                (3, 0x8000, 0x5114),
+                (2, 0xc000, 0x5116),
+                (1, 0x8000 + (index as u16 & 1) * 8192, 0x5115),
+            ] {
+                write(&mut e, 0x5100, mode);
+                write(&mut e, port, index as u8);
+                write(&mut e, 0, 0xac);
+                assert_eq!(e.bus().peek(slot + 0x167), expected);
+                assert_eq!(
+                    read(&mut e, slot + 0x167),
+                    expected,
+                    "RAM {ram} mode {mode} page {index}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn waixing_expansion_ram_is_volatile_and_independent_from_the_raw_save() {
+    for mapper in [195, 198, 199] {
+        let mut rom = image(mapper, 0, 32, 0);
+        rom[6] |= 2;
+        rom[10] = 0x76;
+        let mut e = load(&rom);
+        e.cart_mut().load_battery_bytes(&[0x63; 8192]).unwrap();
+        assert_eq!(read(&mut e, 0x6133), 0x63, "{mapper}");
+        write(&mut e, 0x6133, 0x54);
+        let battery = e.cart().battery_bytes();
+        write(&mut e, 0x5133, 0xa9);
+        assert_eq!(e.cart().battery_bytes(), battery);
+        e = restored(&e, &rom);
+        e.soft_reset();
+        assert_eq!(read(&mut e, 0x5133), 0xa9);
+        e.reset();
+        let mut other = load(&rom);
+        other.cart_mut().load_battery_bytes(&battery).unwrap();
+        for cart in [&mut e, &mut other] {
+            assert_eq!(read(cart, 0x6133), 0x54);
+            assert_eq!(read(cart, 0x5133), 0);
+        }
+    }
+}
+
+#[test]
+fn raw_save_images_reach_mmc6_banked_ram_eeprom_and_flash() {
+    let mut rom = image(4, 1, 16, 8);
+    rom[6] |= 2;
+    rom[10] = 0x40;
+    let mut e = load(&rom);
+    let mut raw = [0x68; 1024];
+    raw[0x22d] = 0xb7;
+    e.cart_mut().load_battery_bytes(&raw).unwrap();
+    e.reset();
+    write(&mut e, 0x8000, 0x20);
+    write(&mut e, 0xa001, 0xf0);
+    assert_eq!(read(&mut e, 0x702d), 0x68);
+    assert_eq!(read(&mut e, 0x762d), 0xb7);
+
+    let mut rom = image(178, 0, 32, 0);
+    rom[6] |= 2;
+    rom[10] = 0x70;
+    let mut e = load(&rom);
+    e.cart_mut().load_battery_bytes(&[0xc4; 8192]).unwrap();
+    assert_eq!(read(&mut e, 0x60ac), 0xc4);
+    let mut rom = image(164, 0, 32, 0);
+    rom[6] |= 2;
+    rom[10] = 0x35;
+    let mut e = load(&rom);
+    e.cart_mut().load_battery_bytes(&[0x4b; 512]).unwrap();
+    write(&mut e, 0x6084, 0x32);
+    e.soft_reset();
+    assert_eq!(read(&mut e, 0x6084), 0x32);
+    e.reset();
+    assert_eq!(read(&mut e, 0x6084), 0);
+    assert_eq!(e.cart().mapper.get_battery_blocks()[0], [0x4b; 512]);
+
+    for mapper in [30, 111, 406, 451, 595] {
+        let mut rom = image(mapper, 0, 32, 0);
+        rom[6] |= 2;
+        let mut e = load(&rom);
+        let mut flat = vec![0x9d; 512 * 1024];
+        flat[0..4].copy_from_slice(b"PRG!");
+        e.cart_mut().load_battery_bytes(&flat).unwrap();
+        e = restored(&e, &rom);
+        e.reset();
+        assert_eq!(read(&mut e, 0x8113), 0x9d, "mapper {mapper}");
+    }
 }

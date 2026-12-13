@@ -5,6 +5,10 @@ use yukines_tests::synthetic_rom::{build, Spec};
 #[test]
 fn board_variants() {
     for name in [
+        "m005_mmc5_single_socket",
+        "m005_mmc5_two_sockets",
+        "m030_unrom512_flash",
+        "m682_rainbow_flash",
         "m024_vrc6_chr_pairing_and_cycle_irq",
         "m026_vrc6_chr_pairing_and_cycle_irq",
         "m004_wram_protect",

@@ -328,6 +328,7 @@ pub struct Mapper682 {
     /// Dedicated CHR-RAM when the cartridge has both CHR-ROM and CHR-RAM.
     extra_chr_ram: Vec<u8>,
     prg_rom_len: usize,
+    battery: bool,
     chr_rom_len: usize,
 
     vrc6: Vrc6Audio,
@@ -441,6 +442,7 @@ impl Mapper682 {
             ciram: Box::new([0u8; 0x800]),
             extra_chr_ram,
             prg_rom_len: cart.prg.len(),
+            battery: cart.battery,
             chr_rom_len,
             vrc6: Vrc6Audio::new(),
             audio_exp_pin6: false,
@@ -1232,8 +1234,13 @@ impl Mapper for Mapper682 {
         }
     }
 
-    fn power_on(&mut self, _cart: &mut CartData) {
-        self.apply_reset_registers();
+    fn power_on(&mut self, cart: &mut CartData) {
+        // Remove power from the FPGA and both command decoders. Only
+        // programmed flash cells survive, including a partially erased chip.
+        let mut fresh = Self::new(cart);
+        fresh.prg_flash.overlay = std::mem::take(&mut self.prg_flash.overlay);
+        fresh.chr_flash.overlay = std::mem::take(&mut self.chr_flash.overlay);
+        *self = fresh;
     }
 
     fn reset(&mut self, _cart: &mut CartData) {
@@ -1478,7 +1485,9 @@ impl Mapper for Mapper682 {
     }
 
     fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
-        if self.prg_flash.overlay.is_empty() && self.chr_flash.overlay.is_empty() {
+        // A battery-backed board advertises both page tables before the
+        // first write, so hosts can reserve a stable save buffer at load.
+        if !self.battery && self.prg_flash.overlay.is_empty() && self.chr_flash.overlay.is_empty() {
             return Vec::new();
         }
         let mut w = StateWriter::new();
@@ -1490,6 +1499,9 @@ impl Mapper for Mapper682 {
 
     fn set_battery_blocks(&mut self, blocks: &[Vec<u8>]) {
         let Some(block) = blocks.first() else {
+            // Earlier clean saves omitted the Flash block entirely.
+            self.prg_flash.overlay = FlashOverlay::default();
+            self.chr_flash.overlay = FlashOverlay::default();
             return;
         };
         if block.len() < FLASH_BATTERY_MAGIC.len() || block[..4] != FLASH_BATTERY_MAGIC {

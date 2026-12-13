@@ -180,3 +180,51 @@ fn mono_audio_expands_to_interleaved_stereo() {
     assert_eq!(0, samples.len() % 2);
     assert!(samples.chunks_exact(2).all(|frame| frame[0] == frame[1]));
 }
+
+#[test]
+fn direct_battery_only_exposes_stable_live_nonvolatile_work_ram() {
+    for (mapper, sub, ram, chr, direct) in [
+        (1, 0, 0x77, 7, Some(8192)),
+        (4, 1, 0x40, 7, None),
+        (5, 0, 0x77, 7, None),
+        (30, 0, 0, 9, None),
+        (168, 0, 0, 0x99, None),
+        (176, 1, 0x70, 7, None),
+        (513, 0, 0, 0x90, None),
+        (595, 0, 0, 7, None),
+        (682, 0, 0x90, 7, None),
+    ] {
+        let mut rom = build(Spec {
+            mapper,
+            submapper: sub,
+            prg_banks16k: 32,
+            chr_banks8k: 0,
+            battery: true,
+            prg_ram_byte10: ram,
+            ..Spec::default()
+        });
+        rom[11] = chr;
+        let mut session = HostSession::new();
+        session.set_battery_mode(BatteryMode::HostManaged);
+        session.load_bytes(&rom, "mixed.nes").unwrap();
+        assert!(session.has_save_ram());
+        assert_eq!(
+            session.has_direct_save_ram(),
+            direct.is_some(),
+            "mapper {mapper}"
+        );
+        assert_eq!(session.direct_save_ram().map(<[u8]>::len), direct);
+        assert_eq!(session.direct_save_ram_mut().map(|v| v.len()), direct);
+        let before = session.export_battery_bytes().unwrap();
+        assert!(!before.is_empty());
+        if let Some(ram) = session.direct_save_ram_mut() {
+            ram[0] = 0x3c;
+            let data = session.export_battery_bytes().unwrap();
+            assert_ne!(data, before);
+            session.reset().unwrap();
+            assert_eq!(session.direct_save_ram().unwrap()[0], 0x3c);
+        }
+        session.import_battery_bytes(&before).unwrap();
+        assert_eq!(session.export_battery_bytes().unwrap(), before);
+    }
+}
