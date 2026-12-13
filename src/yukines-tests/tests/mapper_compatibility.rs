@@ -2629,12 +2629,20 @@ fn copier_reset_releases_only_the_installed_transfer_guard() {
         (&[0x40, 0x2c, 0xb8, 0x71, 0x30, 0xfa], 0x7f),
         (&[0x28, 0x40, 0x08, 0x2c, 0xb8, 0x71, 0x30, 0xf8], 0),
         (&[0x68, 0x40, 0x48, 0xad, 0xb8, 0x71, 0xd0, 0xf8], 0),
+        (
+            &[
+                0x40, 0x2c, 0x00, 0x01, 0x30, 0x4e, 0x2c, 0xb8, 0x71, 0x30, 0xf5,
+            ],
+            0x7f,
+        ),
+        (&[0x68, 0x40, 0x48, 0x20, 0xa0, 0x71, 0xd0, 0xf8], 0),
     ];
     for (id, sub) in [(6, 1), (8, 0), (12, 1), (561, 1), (562, 1)] {
         for &(code, idle) in guards {
             let mut trainer = [0; 512];
             trainer[0..4].copy_from_slice(&[0x4c, 0x41, 0x70, 0x60]);
             trainer[0x40..0x40 + code.len()].copy_from_slice(code);
+            trainer[0x1a0..0x1a8].copy_from_slice(&[0xa5, 4, 0xf0, 4, 0xad, 0xb8, 0x71, 0x60]);
             trainer[0x1b8] = idle;
             let mut rom = image(id, sub, 16, 0);
             rom[10] = 7;
@@ -2659,4 +2667,255 @@ fn copier_reset_releases_only_the_installed_transfer_guard() {
             }
         }
     }
+}
+
+#[test]
+fn copier_interrupted_boot_restarts_only_the_unfinished_loader() {
+    for (id, sub, entry) in [
+        (6, 1, 0x5000),
+        (8, 0, 0x5000),
+        (12, 1, 0x5000),
+        (561, 1, 0x0500),
+        (562, 1, 0x0500),
+    ] {
+        let mut rom = image(id, sub, 16, 0);
+        rom[10] = 7;
+        for bank in rom[16..].chunks_exact_mut(8192) {
+            bank[0x1ffc..0x1ffe].copy_from_slice(&0xe000u16.to_le_bytes());
+            bank[..3].copy_from_slice(&[0x4c, 0x00, 0xe0]);
+        }
+        let rom = with_trainer(rom, &[0, 0, 0, 0xe6, 0x1f, 0x60]);
+        let mut e = load(&rom);
+        write(&mut e, 0x1f, 0);
+        write(&mut e, 0x6345, 0x56);
+        e.step_cpu();
+        assert_eq!((e.cpu().pc, e.cpu().s), (0x7003, 0xfb));
+        write(&mut e, 0x7003, 0);
+        let mut other = restored(&e, &rom);
+        for c in [&mut e, &mut other] {
+            c.soft_reset();
+            assert_eq!((c.cpu().pc, c.cpu().s), (entry, 0xf8), "mapper {id}");
+            assert_eq!(read(c, 0x7003), 0xe6);
+            assert_eq!(read(c, 0x6345), 0x56);
+            for _ in 0..6 {
+                c.step_cpu();
+            }
+            assert_eq!(read(c, 0x1f), 1);
+            assert_eq!(c.cpu().pc, 0xe000);
+            c.soft_reset();
+            assert_eq!(c.cpu().pc, 0xe000);
+            assert_eq!(read(c, 0x1f), 1);
+        }
+    }
+}
+
+#[test]
+fn copier_handoff_restores_prg_only_for_interrupted_trainer_calls() {
+    for (id, sub) in [(6, 1), (12, 1), (561, 1), (562, 1)] {
+        let mut rom = image(id, sub, 16, 0);
+        rom[10] = 7;
+        for (i, bank) in rom[16..].chunks_exact_mut(8192).enumerate() {
+            bank[0x1ffc..0x1ffe].copy_from_slice(&0xe000u16.to_le_bytes());
+            bank[..3].copy_from_slice(&[0x4c, 0x20, 0x70]);
+            bank[0x100] = i as u8;
+        }
+        let mut trainer = [0xea; 512];
+        trainer[3] = 0x60;
+        trainer[0x20..0x29].copy_from_slice(&[0xb9, 0, 0x80, 0x8d, 7, 0x20, 0xc8, 0xd0, 0xf7]);
+        let rom = with_trainer(rom, &trainer);
+        let mut e = load(&rom);
+        for _ in 0..3 {
+            e.step_cpu();
+        }
+        assert_eq!(e.cpu().pc, 0xe000);
+        let expected = read(&mut e, 0x8100);
+        let mut game = restored(&e, &rom);
+        e.step_cpu();
+        assert_eq!(e.cpu().pc, 0x7020);
+        for c in [&mut e, &mut game] {
+            if id == 12 {
+                write(c, 0x4504, 3);
+            } else {
+                write(c, 0x8000, 12);
+            }
+            assert_ne!(read(c, 0x8100), expected, "mapper {id}");
+            write(c, 0x71fe, 0x67);
+        }
+        let mut copy = restored(&e, &rom);
+        let mut overwritten = restored(&e, &rom);
+        write(&mut overwritten, 0x7023, 0xea);
+        let selected = read(&mut overwritten, 0x8100);
+        overwritten.soft_reset();
+        assert_eq!(
+            read(&mut overwritten, 0x8100),
+            selected,
+            "RAM execution alone must not change banks"
+        );
+        for c in [&mut e, &mut copy] {
+            c.soft_reset();
+            assert_eq!(read(c, 0x8100), expected, "mapper {id}");
+            assert_eq!(read(c, 0x71fe), 0x67);
+        }
+        let selected = read(&mut game, 0x8100);
+        game.soft_reset();
+        assert_eq!(read(&mut game, 0x8100), selected);
+    }
+}
+
+#[test]
+fn copier_nmi_guard_follows_the_relocated_handler_and_requires_live_code() {
+    for id in [6, 561, 562] {
+        let mut rom = image(id, 1, 16, 0);
+        rom[10] = 7;
+        let mut trainer = [0; 512];
+        trainer[..4].copy_from_slice(&[0x4c, 0x41, 0x6d, 0x60]);
+        trainer[0x40..0x46].copy_from_slice(&[0x40, 0x2c, 0x49, 0x6e, 0x30, 0xfa]);
+        let rom = with_trainer(rom, &trainer);
+        let mut e = load(&rom);
+        for i in 0..3 {
+            e.step_cpu();
+            assert_ne!(e.cpu().pc, 0x6d41, "loader step {i}");
+        }
+        for (i, b) in trainer.iter().enumerate() {
+            write(&mut e, 0x6d00 + i as u16, *b);
+        }
+        write(&mut e, 0x6e49, 0x80);
+        write(&mut e, 0x7149, 0x80);
+        let mut copy = restored(&e, &rom);
+        for c in [&mut e, &mut copy] {
+            c.soft_reset();
+            assert_eq!(read(c, 0x6e49), 0);
+            assert_eq!(read(c, 0x7149), 0x80);
+            write(c, 0x6d00, 0xea);
+            write(c, 0x6e49, 0x80);
+            c.soft_reset();
+            assert_eq!(read(c, 0x6e49), 0x80);
+        }
+    }
+}
+
+#[test]
+fn copier_prg_nmi_guard_is_released_only_inside_the_copy_loop() {
+    for id in [6, 561] {
+        let mut rom = image(id, 1, 16, 0);
+        rom[10] = 7;
+        for bank in rom[16..].chunks_exact_mut(8192) {
+            bank[0x1ffa..0x1ffe].copy_from_slice(&[0, 0xfc, 0x50, 0xfd]);
+            bank[0x1c00..0x1c03].copy_from_slice(&[0x4c, 0x21, 0xfc]);
+            bank[0x1c20..0x1c26].copy_from_slice(&[0x40, 0x2c, 0x13, 0x70, 0x30, 0xfa]);
+            bank[0x1d50..0x1d58].copy_from_slice(&[0xb1, 0x50, 0x8d, 7, 0x20, 0xc8, 0xd0, 0xf8]);
+        }
+        let rom = with_trainer(rom, &[0, 0, 0, 0x60]);
+        let mut e = load(&rom);
+        for _ in 0..3 {
+            e.step_cpu();
+        }
+        assert_eq!(e.cpu().pc, 0xfd50);
+        write(&mut e, 0x7013, 0x80);
+        let mut c = restored(&e, &rom);
+        c.soft_reset();
+        assert_eq!(read(&mut c, 0x7013), 0);
+        e.machine.as_mut().unwrap().cpu.pc = 0xfca0;
+        e.soft_reset();
+        assert_eq!(read(&mut e, 0x7013), 0x80);
+    }
+}
+
+#[test]
+fn copier_partial_chr_cache_discards_only_the_interrupted_replacement() {
+    for id in [6, 561, 562] {
+        let mut rom = image(id, 1, 16, 0);
+        rom[10] = 7;
+        for bank in rom[16..].chunks_exact_mut(8192) {
+            bank[0x1ffc..0x1ffe].copy_from_slice(&[0x20, 0x70]);
+        }
+        let mut trainer = [0; 512];
+        trainer[..4].copy_from_slice(&[0x4c, 7, 0x70, 0x60]);
+        trainer[7..16].copy_from_slice(&[8, 0xcd, 0xa5, 0x70, 0xf0, 0x30, 0x8d, 0xa5, 0x70]);
+        trainer[0x20..0x29].copy_from_slice(&[0xb9, 0, 0xb0, 0x8d, 7, 0x20, 0xc8, 0xd0, 0xf7]);
+        trainer[0xa5..0xa8].fill(0xff);
+        trainer[0xaa..0xae].fill(16);
+        trainer[0xae..0xbe].fill(0x80);
+        let rom = with_trainer(rom, &trainer);
+        let mut e = load(&rom);
+        for _ in 0..3 {
+            e.step_cpu();
+        }
+        assert_eq!(e.cpu().pc, 0x7020);
+        for (addr, b) in [
+            (0x70a5, 0x4f),
+            (0x70a8, 3),
+            (0x70a9, 3),
+            (0x70ad, 15),
+            (0x70bd, 3),
+            (0x70ab, 5),
+            (0x70b3, 1),
+        ] {
+            write(&mut e, addr, b);
+        }
+        let mut copy = restored(&e, &rom);
+        let mut changed = restored(&e, &rom);
+        write(&mut changed, 0x70ad, 14);
+        changed.soft_reset();
+        assert_eq!(read(&mut changed, 0x70a5), 0x4f);
+        for c in [&mut e, &mut copy] {
+            c.soft_reset();
+            assert_eq!(read(c, 0x70a5), 0xff);
+            assert_eq!(read(c, 0x70a9), 0);
+            assert_eq!(read(c, 0x70ad), 16);
+            assert_eq!(read(c, 0x70bd), 0x80);
+            assert_eq!(read(c, 0x70ab), 5);
+            assert_eq!(read(c, 0x70b3), 1);
+        }
+    }
+}
+
+#[test]
+fn smc_reset_before_first_opcode_preserves_direct_loader_entry() {
+    for sub in 0..=3 {
+        let mut rom = image(17, sub, 16, 0);
+        for bank in rom[16..].chunks_exact_mut(8192) {
+            bank[0x1ffc..0x1ffe].copy_from_slice(&[0x34, 0x89]);
+        }
+        let rom = with_trainer(rom, &[0xea, 0xea]);
+        let mut e = load(&rom);
+        let mut copy = restored(&e, &rom);
+        for c in [&mut e, &mut copy] {
+            let entry = c.cpu().pc;
+            c.soft_reset();
+            assert_eq!(c.cpu().pc, entry);
+            c.step_cpu();
+            c.soft_reset();
+            assert_eq!(c.cpu().pc, 0x8934);
+        }
+    }
+}
+
+#[test]
+fn copier_interrupted_bulk_upload_invalidates_the_first_chr_tag() {
+    let mut rom = image(12, 1, 16, 0);
+    for bank in rom[16..].chunks_exact_mut(8192) {
+        bank[0x1ffc..0x1ffe].copy_from_slice(&[0x20, 0x70]);
+    }
+    let mut trainer = [0; 512];
+    trainer[3] = 0x60;
+    trainer[0x20..0x29].copy_from_slice(&[0xb9, 0, 0xc0, 0x8d, 7, 0x20, 0xc8, 0xd0, 0xf7]);
+    trainer[0x40..0x4b].copy_from_slice(&[
+        0xa2, 5, 0xa9, 0xff, 0x9d, 0x37, 0x71, 0xca, 0x10, 0xfa, 0x60,
+    ]);
+    trainer[0x60..0x63].copy_from_slice(&[0xdd, 0x37, 0x71]);
+    let rom = with_trainer(rom, &trainer);
+    let mut e = load(&rom);
+    for _ in 0..3 {
+        e.step_cpu();
+    }
+    write(&mut e, 0x7137, 0x70);
+    write(&mut e, 0x7138, 0x72);
+    let mut copy = restored(&e, &rom);
+    copy.soft_reset();
+    assert_eq!(read(&mut copy, 0x7137), 0xff);
+    assert_eq!(read(&mut copy, 0x7138), 0x72);
+    write(&mut e, 0x7060, 0xea);
+    e.soft_reset();
+    assert_eq!(read(&mut e, 0x7137), 0x70);
 }

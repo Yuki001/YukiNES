@@ -1168,6 +1168,7 @@ impl Emulator {
         core.bus.vs_protection_counter = 0;
         core.bus.vs_xev_select = false;
         core.bus.cart.reset();
+        let restart = crate::mappers::families::ffe::interrupted_trainer(core);
         core.bus.reset_vt(false);
         for addr in core.bus.cart.mapper.reset_cpu_ram_pokes() {
             core.bus.ram[(*addr & core.bus.ram_mask) as usize] = 0;
@@ -1179,6 +1180,9 @@ impl Emulator {
             gg.reset();
         }
         core.cpu.reset(&mut core.bus);
+        if let Some(pc) = restart {
+            core.cpu.pc = pc;
+        }
         core.reset_vs_peer();
     }
 

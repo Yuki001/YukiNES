@@ -19,6 +19,7 @@ use trace::TraceState;
 // Static dispatch gives the SPU its own memory map while sharing the 6502
 // instruction and addressing implementations with the main CPU.
 pub(crate) trait InstructionBus {
+    fn observe_reset_jump(&mut self, _next_pc: u16) {}
     fn read_cycle(&mut self, cpu: &mut Cpu6502, addr: u16) -> u8;
     fn write_cycle(&mut self, cpu: &mut Cpu6502, addr: u16, value: u8);
     fn take_nmi(&mut self) -> bool;
@@ -30,6 +31,12 @@ trait MainInstructionBus: InstructionBus {
 }
 
 impl InstructionBus for Bus {
+    fn observe_reset_jump(&mut self, next_pc: u16) {
+        if self.cart.data.trainer {
+            self.cart.mapper.trainer_handoff(next_pc);
+        }
+    }
+
     #[inline]
     fn read_cycle(&mut self, cpu: &mut Cpu6502, addr: u16) -> u8 {
         cpu.read_main::<false>(self, addr)

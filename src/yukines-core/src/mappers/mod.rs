@@ -192,6 +192,13 @@ pub trait Mapper: Send {
     fn hard_reset_pc(&self, _cart: &CartData) -> Option<u16> {
         None
     }
+    /// Firmware handoff through JMP ($FFFC), with PC past the operand.
+    fn trainer_handoff(&mut self, _next_pc: u16) {}
+    /// Recover an interrupted copier transfer. Return true only if the
+    /// one-shot bootstrap must be re-entered after the CPU reset sequence.
+    fn interrupt_trainer(&mut self, _cart: &mut CartData, _booting: bool, _copying: bool) -> bool {
+        false
+    }
     /// Selects the alternate MMC6/MMC3-rev-A IRQ revision (MMC3 boards only).
     fn set_mmc6_mode(&mut self, _on: bool) {}
     /// Optional SB-2000 disk drive.

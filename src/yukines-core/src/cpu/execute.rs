@@ -336,6 +336,9 @@ impl Cpu6502 {
                 self.poll_interrupts(bus);
                 let hi_addr = (p & 0xFF00) | (p.wrapping_add(1) & 0x00FF);
                 let hi = self.read(bus, hi_addr);
+                if p == 0xFFFC {
+                    bus.observe_reset_jump(self.pc);
+                }
                 self.pc = u16::from_le_bytes([lo, hi]);
                 self.trace.ptr_target = self.pc;
             }

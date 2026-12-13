@@ -11,6 +11,7 @@ use crate::mappers::common::fds_regs::FdsRegs;
 use crate::mappers::common::page_table::{
     code_from_mirroring, pow2_ceil, ChrPage, ChrSrc, PageTable, PrgPage, PrgSrc,
 };
+use crate::mappers::families::ffe::{discard_partial_page, release_copy_guard, CopierBoot};
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
 use crate::rom::CartData;
@@ -30,6 +31,7 @@ pub struct Mapper562 {
     submapper: u8,
     /// `prg8K[4]`.
     prg8k: [u8; 4],
+    boot: CopierBoot,
     /// `chr1K[12]`.
     chr1k: [u8; 12],
     /// `latchMMC4[2]` (MMC4-style CHR halves, kept for state parity).
@@ -73,9 +75,13 @@ impl Mapper562 {
             && cart.prg.len() == 8 * BLOCK
             && cart.chr.len() == 3 * BLOCK
             && cart.chr_rom_size == 3 * BLOCK
-            && [&cart.prg[4 * BLOCK..5 * BLOCK], &cart.prg[6 * BLOCK..7 * BLOCK], &cart.chr[BLOCK..2 * BLOCK]]
-                .iter()
-                .all(|block| block.iter().all(|&v| v == 0))
+            && [
+                &cart.prg[4 * BLOCK..5 * BLOCK],
+                &cart.prg[6 * BLOCK..7 * BLOCK],
+                &cart.chr[BLOCK..2 * BLOCK],
+            ]
+            .iter()
+            .all(|block| block.iter().all(|&v| v == 0))
         {
             cart.chr[BLOCK..2 * BLOCK].copy_from_slice(&cart.prg[5 * BLOCK..6 * BLOCK]);
             cart.chr.extend_from_slice(&cart.prg[7 * BLOCK..]);
@@ -87,6 +93,7 @@ impl Mapper562 {
             original_chr: (!cart.chr_is_ram).then(|| cart.chr.clone()),
             submapper: cart.submapper,
             prg8k: [0; 4],
+            boot: CopierBoot::default(),
             chr1k: [0; 12],
             latch_mmc4: [0; 2],
             reset_redirect: false,
@@ -120,6 +127,7 @@ impl Mapper562 {
     }
 
     fn clear_state(&mut self) {
+        self.boot = CopierBoot::default();
         self.pages.prg = [PrgPage::ZERO; 64];
         self.pages.chr = [ChrPage::ZERO; 8];
         self.pages.nt_page = [0; 4];
@@ -468,7 +476,7 @@ impl Mapper for Mapper562 {
 
     fn reset(&mut self, cart: &mut CartData) {
         if cart.trainer {
-            crate::mappers::families::ffe::release_copy_guard(&cart.trainer_data, &mut cart.wram);
+            release_copy_guard(&cart.trainer_data, &mut cart.wram);
         }
         self.reset_redirect = false;
     }
@@ -487,6 +495,36 @@ impl Mapper for Mapper562 {
 
     fn inhibit_frame_irq_on_boot(&self) -> bool {
         true
+    }
+
+    fn trainer_handoff(&mut self, next_pc: u16) {
+        if next_pc == 0x0506 && !self.boot.ready {
+            self.boot = CopierBoot {
+                ready: true,
+                prg: self.prg8k,
+                mc1: self.mc1_mode,
+                mc2: self.mc2_mode,
+                ext: self.ext_mode,
+                latch: self.copier_latch,
+            };
+        }
+    }
+
+    fn interrupt_trainer(&mut self, cart: &mut CartData, booting: bool, copying: bool) -> bool {
+        if !self.boot.ready && booting {
+            self.power_on(cart);
+            return true;
+        }
+        if self.boot.ready && copying {
+            discard_partial_page(&cart.trainer_data, &mut cart.wram);
+            self.prg8k = self.boot.prg;
+            self.mc1_mode = self.boot.mc1;
+            self.mc2_mode = self.boot.mc2;
+            self.ext_mode = self.boot.ext;
+            self.copier_latch = self.boot.latch;
+            self.sync(cart);
+        }
+        false
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
@@ -628,6 +666,7 @@ impl Mapper for Mapper562 {
         w.write_u16(self.tgd_counter);
         w.write_bool(self.irq);
         self.fds.save(w);
+        self.boot.save(w);
     }
 
     fn load_state(
@@ -659,7 +698,9 @@ impl Mapper for Mapper562 {
         self.irq_target = r.read_u16()?;
         self.tgd_counter = r.read_u16()?;
         self.irq = r.read_bool()?;
-        self.fds.load(r)
+        self.fds.load(r)?;
+        self.boot = CopierBoot::load(r)?;
+        Ok(())
     }
 }
 

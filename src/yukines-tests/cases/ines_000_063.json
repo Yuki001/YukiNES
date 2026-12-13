@@ -845,7 +845,14 @@
         {"op":"cpu_write","addr":"0x8100","val":165},
         {"op":"cpu_read","addr":"0x8100","expect":165},
         {"op":"soft_reset"},
-        {"op":"cpu_read","addr":"0x8100","expect":165}
+        {"op":"cpu_read","addr":"0x8100","expect":165},
+        {"op":"cpu_write","addr":"0x43FC","val":0},
+        {"op":"cpu_write","addr":"0x4504","val":5},
+        {"op":"cpu_read16","addr":"0x8000","expect":40},
+        {"op":"cpu_write","addr":"0x6E49","val":128},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":40},
+        {"op":"cpu_read","addr":"0x6E49","expect":128}
       ]
     },
     {
@@ -1351,7 +1358,14 @@
         {"op":"cpu_tick","cycles":4},
         {"op":"expect_irq","val":true},
         {"op":"cpu_write","addr":"0x4501","val":0},
-        {"op":"expect_irq","val":false}
+        {"op":"expect_irq","val":false},
+        {"op":"cpu_write","addr":"0x43FC","val":0},
+        {"op":"cpu_write","addr":"0x4504","val":5},
+        {"op":"cpu_read16","addr":"0x8000","expect":40},
+        {"op":"cpu_write","addr":"0x6E49","val":128},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":40},
+        {"op":"cpu_read","addr":"0x6E49","expect":128}
       ]
     },
     {
@@ -1967,7 +1981,10 @@
         {"op":"cpu_tick","cycles":4},
         {"op":"expect_irq","val":true},
         {"op":"cpu_write","addr":"0x4501","val":0},
-        {"op":"expect_irq","val":false}
+        {"op":"expect_irq","val":false},
+        {"op":"cpu_write","addr":"0x71E0","val":128},
+        {"op":"soft_reset"},
+        {"op":"cpu_read","addr":"0x71E0","expect":128}
       ]
     },
     {

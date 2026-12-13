@@ -3176,7 +3176,15 @@
         {"op": "cpu_read16", "addr": "0xE000", "expect": 248},
         {"op": "cpu_read", "addr": "0x6000", "expect": 41},
         {"op": "cpu_read", "addr": "0x7FFF", "expect": 143},
-        {"op": "expect_mirror", "val": "H"}
+        {"op": "expect_mirror", "val": "H"},
+        {"op":"cpu_write","addr":"0x42FF","val":32},
+        {"op":"cpu_write","addr":"0x43FF","val":0},
+        {"op":"cpu_write","addr":"0x8000","val":12},
+        {"op":"cpu_read16","addr":"0x8000","expect":48},
+        {"op":"cpu_write","addr":"0x6E49","val":128},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":48},
+        {"op":"cpu_read","addr":"0x6E49","expect":128}
       ]
     },
     {
@@ -3378,7 +3386,16 @@
         {"op": "cpu_read", "addr": "0x6000", "expect": 146},
         {"op": "cpu_read", "addr": "0x7FFF", "expect": 87},
         {"op": "chr_read", "addr": "0x022B", "expect": 116},
-        {"op": "expect_mirror", "val": "V"}
+        {"op": "expect_mirror", "val": "V"},
+        {"op":"cpu_write","addr":"0x4411","val":3},
+        {"op":"cpu_write","addr":"0x42FF","val":32},
+        {"op":"cpu_write","addr":"0x43FF","val":0},
+        {"op":"cpu_write","addr":"0x8000","val":12},
+        {"op":"cpu_read16","addr":"0x8000","expect":48},
+        {"op":"cpu_write","addr":"0x6E49","val":128},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":48},
+        {"op":"cpu_read","addr":"0x6E49","expect":128}
       ]
     },
     {
