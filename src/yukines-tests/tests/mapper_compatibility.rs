@@ -1733,3 +1733,101 @@ fn jy_low_prg_window_ignores_outer_bits_above_the_rom_size() {
         }
     }
 }
+
+#[test]
+fn stock_mmc3_a001_gates_ram_and_tfrom_ignores_mirror_writes() {
+    for sub in [0, 2, 3, 4, 6] {
+        let rom = build(Spec {
+            mapper: 4,
+            submapper: sub,
+            prg_banks16k: 16,
+            chr_banks8k: 8,
+            prg_ram_byte10: 7,
+            vertical: true,
+            ..Spec::default()
+        });
+        let mut e = load(&rom);
+        write(&mut e, 0x6123, 0x49);
+        write(&mut e, 0xbfff, 0xc0);
+        write(&mut e, 0x6123, 0x19);
+        assert_eq!(read(&mut e, 0x6123), if sub == 6 { 0x19 } else { 0x49 });
+        write(&mut e, 0xa001, 0);
+        write(&mut e, 0x6123, 0x22);
+        write(&mut e, 0xa000, 1);
+        let mut e = restored(&e, &rom);
+        assert_eq!(
+            e.cart().data.mirroring,
+            if sub == 2 {
+                Mirroring::Vertical
+            } else {
+                Mirroring::Horizontal
+            }
+        );
+        e.bus_mut().dma_drive_bus(0x6C);
+        assert_eq!(read(&mut e, 0x6123), if sub == 6 { 0x22 } else { 0x6C });
+        write(&mut e, 0xa001, 0x80);
+        assert_eq!(read(&mut e, 0x6123), if sub == 6 { 0x22 } else { 0x49 });
+        e.reset();
+        assert_eq!(read(&mut e, 0x6123), 0);
+        assert_eq!(e.cart().data.mirroring, Mirroring::Vertical);
+    }
+}
+
+#[test]
+fn mc_acc_reloads_on_first_falling_edge_and_restores_divider_mid_pulse() {
+    let rom = image(4, 3, 16, 8);
+    let mut e = load(&rom);
+    write(&mut e, 0xc000, 1);
+    write(&mut e, 0xc001, 0);
+    write(&mut e, 0xe001, 0);
+    let clock = |m: &mut Emulator, addr| m.cart_mut().ppu_clock(addr, &Default::default());
+    for _ in 0..4 {
+        clock(&mut e, 0x1000);
+        clock(&mut e, 0);
+    }
+    clock(&mut e, 0x1000);
+    let mut other = restored(&e, &rom);
+    for m in [&mut e, &mut other] {
+        for _ in 4..8 {
+            clock(m, 0);
+            clock(m, 0x1000);
+            clock(m, 0x1001);
+        }
+        assert!(!m.cart().irq_line());
+        clock(m, 0);
+        assert!(m.cart().irq_line());
+        write(m, 0xe000, 0);
+        write(m, 0xc000, 0);
+        write(m, 0xdfff, 0);
+        write(m, 0xe001, 1);
+        clock(m, 0x1000);
+        assert!(!m.cart().irq_line());
+        clock(m, 0x2000);
+        assert!(m.cart().irq_line());
+        m.soft_reset();
+        assert!(!m.cart().irq_line());
+    }
+}
+
+#[test]
+fn mmc3_zero_latch_retriggers_on_sharp_but_not_nec() {
+    for (sub, retriggers) in [(0, true), (4, false)] {
+        let rom = image(4, sub, 16, 8);
+        let mut e = load(&rom);
+        write(&mut e, 0xc000, 0);
+        write(&mut e, 0xc001, 0);
+        write(&mut e, 0xe001, 1);
+        e.cart_mut().ppu_clock(0x1000, &Default::default());
+        assert!(e.cart().irq_line());
+        write(&mut e, 0xe000, 0);
+        write(&mut e, 0xe001, 0);
+        let mut other = restored(&e, &rom);
+        for m in [&mut e, &mut other] {
+            for _ in 0..18 {
+                m.cart_mut().ppu_clock(0x2000, &Default::default());
+            }
+            m.cart_mut().ppu_clock(0x1000, &Default::default());
+            assert_eq!(m.cart().irq_line(), retriggers);
+        }
+    }
+}

@@ -107,11 +107,8 @@ impl Mmc3Variant for CoolX {
         core.exp[3] & 1 != 0
     }
 
-    fn read_wram_peek(&self, core: &Mmc3Core, cart: &CartData, addr: u16) -> u8 {
+    fn read_wram(&self, core: &Mmc3Core, cart: &CartData, addr: u16, _open_bus: u8) -> u8 {
         cart.wram[Self::wram_index(core, cart, addr)]
-    }
-    fn read_wram(&mut self, core: &Mmc3Core, cart: &CartData, addr: u16) -> u8 {
-        self.read_wram_peek(core, cart, addr)
     }
     fn write_wram(&mut self, core: &mut Mmc3Core, cart: &mut CartData, addr: u16, value: u8) {
         let index = Self::wram_index(core, cart, addr);

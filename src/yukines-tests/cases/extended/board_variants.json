@@ -2,6 +2,94 @@
   "batch": "Legacy headers, multicarts and dedicated hardware",
   "cases": [
     {
+      "name": "m004_wram_protect",
+      "mapper": 4,
+      "description": "MMC3 A001 bit 6 prevents writes and bit 7 disconnects the RAM bus.",
+      "rom": {"mapper":4,"prg_16k":16,"chr_8k":32,"submapper":0,"prg_ram_kb":8,"mirroring":"V"},
+      "steps": [
+        {"op":"cpu_write","addr":"0xA001","val":128},
+        {"op":"cpu_write","addr":"0x6123","val":81},
+        {"op":"cpu_write","addr":"0xA001","val":192},
+        {"op":"cpu_write","addr":"0x6123","val":119},
+        {"op":"cpu_read","addr":"0x6123","expect":81},
+        {"op":"cpu_write","addr":"0xA001","val":0},
+        {"op":"cpu_write","addr":"0x6123","val":68},
+        {"op":"open_bus","val":34},
+        {"op":"cpu_read","addr":"0x6123","expect":34},
+        {"op":"cpu_write","addr":"0xA001","val":128},
+        {"op":"cpu_read","addr":"0x6123","expect":81}
+      ]
+    },
+    {
+      "name": "m004_mmc6_disabled_half",
+      "mapper": 4,
+      "description": "An unselected MMC6 half drives zero while its neighbour is enabled. Disabling both releases the data bus.",
+      "rom": {"mapper":4,"prg_16k":16,"chr_8k":32,"submapper":1,"prg_ram_kb":1,"mirroring":"V"},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8000","val":32},
+        {"op":"cpu_write","addr":"0xA001","val":240},
+        {"op":"cpu_write","addr":"0x7222","val":114},
+        {"op":"cpu_write","addr":"0xA001","val":32},
+        {"op":"open_bus","val":181},
+        {"op":"cpu_read","addr":"0x7622","expect":0},
+        {"op":"cpu_write","addr":"0xA001","val":0},
+        {"op":"open_bus","val":55},
+        {"op":"cpu_read","addr":"0x7222","expect":55},
+        {"op":"cpu_write","addr":"0xA001","val":128},
+        {"op":"cpu_read","addr":"0x7A22","expect":114}
+      ]
+    },
+    {
+      "name": "m004_tfrom_mirror",
+      "mapper": 4,
+      "description": "TFROM hardwires the CIRAM A10 line.",
+      "rom": {"mapper":4,"prg_16k":16,"chr_8k":32,"submapper":2,"prg_ram_kb":8,"mirroring":"V"},
+      "steps": [
+        {"op":"cpu_write","addr":"0xA000","val":1},
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_write","addr":"0xA000","val":0},
+        {"op":"expect_mirror","val":"V"}
+      ]
+    },
+    {
+      "name": "m004_mc_acc_edges",
+      "mapper": 4,
+      "description": "MC-ACC clocks on the first falling A12 edge of an eight-pulse group.",
+      "rom": {"mapper":4,"prg_16k":16,"chr_8k":32,"submapper":3,"prg_ram_kb":8,"mirroring":"V"},
+      "steps": [
+        {"op":"cpu_write","addr":"0xC000","val":0},
+        {"op":"cpu_write","addr":"0xC001","val":0},
+        {"op":"cpu_write","addr":"0xE001","val":0},
+        {"op":"chr_read","addr":"0x1000","expect":4},
+        {"op":"expect_irq","val":false},
+        {"op":"chr_read","addr":"0x0000","expect":0},
+        {"op":"expect_irq","val":true}
+      ]
+    },
+    {
+      "name": "m004_nec_zero_latch",
+      "mapper": 4,
+      "description": "A zero latch alone does not retrigger an NEC IRQ.",
+      "rom": {"mapper":4,"prg_16k":16,"chr_8k":32,"submapper":4,"prg_ram_kb":8,"mirroring":"V"},
+      "steps": [
+        {"op":"cpu_write","addr":"0xC000","val":0},
+        {"op":"cpu_write","addr":"0xE001","val":1},
+        {"op":"chr_read","addr":"0x1000","expect":4},
+        {"op":"expect_irq","val":false}
+      ]
+    },
+    {
+      "name": "m004_sub6_wram",
+      "mapper": 4,
+      "description": "The compatibility board leaves PRG RAM enabled independently of A001.",
+      "rom": {"mapper":4,"prg_16k":16,"chr_8k":32,"submapper":6,"prg_ram_kb":8,"mirroring":"V"},
+      "steps": [
+        {"op":"cpu_write","addr":"0xA001","val":64},
+        {"op":"cpu_write","addr":"0x6123","val":41},
+        {"op":"cpu_read","addr":"0x6123","expect":41}
+      ]
+    },
+    {
       "name": "m223_fs309",
       "mapper": 223,
       "description": "Legacy 199 wiring, separate expansion RAM and WRAM.",

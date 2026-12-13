@@ -37,7 +37,7 @@ impl Mmc3Variant for M238 {
         core.exp[0] = M238_LUT[usize::from(value & 3)];
     }
 
-    fn read_wram(&mut self, core: &Mmc3Core, _cart: &CartData, _addr: u16) -> u8 {
+    fn read_wram(&self, core: &Mmc3Core, _cart: &CartData, _addr: u16, _open_bus: u8) -> u8 {
         core.exp[0]
     }
 

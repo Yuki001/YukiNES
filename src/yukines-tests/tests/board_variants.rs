@@ -5,6 +5,12 @@ use yukines_tests::synthetic_rom::{build, Spec};
 #[test]
 fn board_variants() {
     for name in [
+        "m004_wram_protect",
+        "m004_mmc6_disabled_half",
+        "m004_tfrom_mirror",
+        "m004_mc_acc_edges",
+        "m004_nec_zero_latch",
+        "m004_sub6_wram",
         "m223_fs309",
         "m442_golden_key_512k",
         "m469_blazepro",

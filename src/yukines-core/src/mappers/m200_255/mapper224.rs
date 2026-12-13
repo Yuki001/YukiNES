@@ -151,7 +151,7 @@ impl Mmc3Variant for M224 {
         core.default_cmd_write(cart, addr, value);
     }
 
-    fn read_wram(&mut self, core: &Mmc3Core, cart: &CartData, addr: u16) -> u8 {
+    fn read_wram(&self, core: &Mmc3Core, cart: &CartData, addr: u16, _open_bus: u8) -> u8 {
         if (core.a001b & 0xA0) != 0 {
             cart.wram
                 .get(usize::from(addr & 0x1FFF))

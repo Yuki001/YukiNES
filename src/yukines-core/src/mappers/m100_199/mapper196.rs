@@ -30,7 +30,7 @@ impl Mmc3Variant for M196 {
         false
     }
 
-    fn read_wram(&mut self, _core: &Mmc3Core, _cart: &CartData, _addr: u16) -> u8 {
+    fn read_wram(&self, _core: &Mmc3Core, _cart: &CartData, _addr: u16, _open_bus: u8) -> u8 {
         0xFF
     }
 

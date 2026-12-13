@@ -64,7 +64,7 @@ impl Mmc3Variant for M195 {
         false
     }
 
-    fn read_wram(&mut self, _core: &Mmc3Core, _cart: &CartData, addr: u16) -> u8 {
+    fn read_wram(&self, _core: &Mmc3Core, _cart: &CartData, addr: u16, _open_bus: u8) -> u8 {
         self.wram16[usize::from(addr & 0x1FFF)]
     }
 

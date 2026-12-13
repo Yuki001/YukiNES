@@ -151,7 +151,7 @@ impl Mmc3Variant for Bmc810131c {
         false
     }
 
-    fn read_wram(&mut self, _core: &Mmc3Core, cart: &CartData, addr: u16) -> u8 {
+    fn read_wram(&self, _core: &Mmc3Core, cart: &CartData, addr: u16, _open_bus: u8) -> u8 {
         cart.wram
             .get(usize::from(addr & 0x1FFF))
             .copied()
@@ -231,7 +231,7 @@ impl Mmc3Variant for Bmc810131c {
         }
     }
 
-    fn line_irq_clock(&mut self, core: &mut Mmc3Core, ctx: &PpuBusCtx) -> bool {
+    fn clock_irq_override(&mut self, core: &mut Mmc3Core, _addr: u16, ctx: &PpuBusCtx) -> bool {
         if ctx.rendered_hblank() {
             core.clock_counter();
         }

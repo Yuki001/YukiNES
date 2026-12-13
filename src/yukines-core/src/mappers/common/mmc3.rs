@@ -33,7 +33,7 @@ pub struct Mmc3Core {
     pub is_rev_b: bool,
     pub submapper: i32,
 
-    four_screen: bool,
+    fixed_mirroring: bool,
 }
 
 impl Mmc3Core {
@@ -55,9 +55,10 @@ impl Mmc3Core {
             prg_and: i32::min(0x3F, bank_mask(i32::max(1, cart.prg.len() as i32 / 8192))),
             chr_and: i32::min(0xFF, bank_mask(i32::max(1, cart.chr.len() as i32 / 1024))),
             chr_ram: None,
-            is_rev_b: !(cart.mapper_number == 4 && cart.nes2 && cart.submapper == 1),
+            is_rev_b: !(cart.mapper_number == 4 && cart.nes2 && matches!(cart.submapper, 1 | 4)),
             submapper: i32::from(cart.submapper),
-            four_screen: cart.mirroring == Mirroring::FourScreen,
+            fixed_mirroring: cart.mirroring == Mirroring::FourScreen
+                || (cart.mapper_number == 4 && cart.nes2 && cart.submapper == 2),
         };
         core.reset_regs();
         core
@@ -110,7 +111,7 @@ impl Mmc3Core {
 
     /// `$A000` mirroring latch (`$E000.7`/four-screen aware).
     pub fn set_mirroring(&self, cart: &mut CartData, value: u8) {
-        if !self.four_screen {
+        if !self.fixed_mirroring {
             cart.mirroring = if (value & 1) != 0 {
                 Mirroring::Horizontal
             } else {
@@ -250,10 +251,8 @@ pub trait Mmc3Variant: Send {
     /// (TKS-style boards); called from `Mapper::ppu_clock` before the IRQ clock.
     fn ppu_clock_hook(&mut self, _core: &Mmc3Core, _cart: &mut CartData, _addr: u16) {}
 
-    /// One MMC3 IRQ counter clock per PPU scanline (HBlank IRQ
-    /// model used by the UNIF multicarts). Returning `true` replaces the
-    /// A12-edge counter for this board.
-    fn line_irq_clock(&mut self, _core: &mut Mmc3Core, _ctx: &PpuBusCtx) -> bool {
+    /// Returning true replaces the standard filtered A12 rising-edge clock.
+    fn clock_irq_override(&mut self, _core: &mut Mmc3Core, _addr: u16, _ctx: &PpuBusCtx) -> bool {
         false
     }
 
@@ -330,16 +329,8 @@ pub trait Mmc3Variant: Send {
         false
     }
 
-    /// Side-effect-free `$6000-$7FFF` read for the snapshot/probe paths.
-    fn read_wram_peek(&self, _core: &Mmc3Core, cart: &CartData, addr: u16) -> u8 {
-        cart.wram
-            .get(usize::from(addr & 0x1FFF))
-            .copied()
-            .unwrap_or(0)
-    }
-
     /// `$6000-$7FFF` read.
-    fn read_wram(&mut self, _core: &Mmc3Core, cart: &CartData, addr: u16) -> u8 {
+    fn read_wram(&self, _core: &Mmc3Core, cart: &CartData, addr: u16, _open_bus: u8) -> u8 {
         cart.wram
             .get(usize::from(addr & 0x1FFF))
             .copied()
@@ -581,15 +572,12 @@ impl<V: Mmc3Variant> Mapper for Mmc3Board<V> {
     }
 
     fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
-        if addr < 0x8000 {
-            return self.variant.read_wram(&self.core, cart, addr);
-        }
         self.peek_cpu(cart, addr, ctx)
     }
 
-    fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if addr < 0x8000 {
-            return self.variant.read_wram_peek(&self.core, cart, addr);
+            return self.variant.read_wram(&self.core, cart, addr, ctx.open_bus);
         }
         if let Some(v) = self.variant.peek_prg_override(&self.core, cart, addr) {
             return v;
@@ -616,8 +604,8 @@ impl<V: Mmc3Variant> Mapper for Mmc3Board<V> {
         }
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        self.variant.read_wram(&self.core, cart, addr)
+    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.variant.read_wram(&self.core, cart, addr, ctx.open_bus)
     }
 
     fn cpu_write_wram(&mut self, cart: &mut CartData, addr: u16, val: u8, _ctx: &CpuBusCtx) {
@@ -669,7 +657,7 @@ impl<V: Mmc3Variant> Mapper for Mmc3Board<V> {
 
     fn ppu_clock(&mut self, cart: &mut CartData, addr_bus: u16, ctx: &PpuBusCtx) {
         self.variant.ppu_clock_hook(&self.core, cart, addr_bus);
-        if self.variant.line_irq_clock(&mut self.core, ctx) {
+        if self.variant.clock_irq_override(&mut self.core, addr_bus, ctx) {
             return;
         }
         self.core.ppu_clock(addr_bus);

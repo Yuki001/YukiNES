@@ -76,7 +76,7 @@ impl Mmc3Variant for M45 {
         core.exp[4] = (core.exp[4] + 1) & 3;
     }
 
-    fn read_wram(&mut self, core: &Mmc3Core, cart: &CartData, addr: u16) -> u8 {
+    fn read_wram(&self, core: &Mmc3Core, cart: &CartData, addr: u16, _open_bus: u8) -> u8 {
         if (core.exp[3] & 0x40) != 0 {
             return cart
                 .wram

@@ -87,6 +87,13 @@ fn mmc3_test2__name_mmc3t2_5_mmc3() {
 }
 
 #[test]
+fn mmc3_alt_uses_cartridge_revision_without_a_manual_override() {
+    // The cartridge database selects mapper 4.4 (NEC). A natural zero
+    // counter reload must not retrigger the IRQ on this die.
+    mmc3_test2("6-MMC3_alt");
+}
+
+#[test]
 fn mmc3_alt_expected_fail_on_rev_b() {
     // 6-MMC3_alt expects the ALTERNATE MMC3 die revision (some MMC3B chips,
     // e.g. Crystalis): reload-to-0 after a natural 0 must NOT set IRQ.
@@ -96,7 +103,10 @@ fn mmc3_alt_expected_fail_on_rev_b() {
         &testrom_path("mmc3_alt/6-MMC3_alt.nes"),
         1000,
         blargg::MAX_WALL_SECS,
-        |_| {},
+        |emu| {
+            assert_eq!(emu.cart().data.submapper, 4);
+            emu.cart_mut().mapper.set_mmc6_mode(false);
+        },
     );
     assert_eq!(2, result.code);
     assert!(

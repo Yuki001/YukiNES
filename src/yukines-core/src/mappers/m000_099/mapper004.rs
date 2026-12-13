@@ -1,12 +1,8 @@
-//! iNES mapper 4: stock MMC3/MMC6 board.
-//!
-//! Only the [`StockMmc3`] variant lives here; the shared register/IRQ core
-//! and the wrapping board are in `mappers/mmc3.rs` (`Mmc3Core`,
-//! `Mmc3Variant`, `Mmc3Board`). Split out of `mappers/mmc3.rs` with unchanged
-//! behaviour and save-state layout.
+//! Mapper 4 — MMC3, MMC6, fixed-mirroring TFROM and MC-ACC boards.
 
 use crate::error::EmuResult;
 use crate::mappers::common::mmc3::{Mmc3Core, Mmc3Variant};
+use crate::mappers::PpuBusCtx;
 use crate::rom::CartData;
 use crate::savestate::{StateReader, StateWriter};
 
@@ -35,9 +31,59 @@ impl StockMmc3 {
 
 impl Mmc3Variant for StockMmc3 {
     fn on_power_on(&mut self, core: &mut Mmc3Core, cart: &mut CartData) {
+        if self.mmc6_hardware {
+            if !cart.keeps_work_ram() {
+                self.mmc6_wram.fill(0);
+            }
+        } else {
+            core.a001b = 0x80;
+        }
         if cart.chr_is_ram && cart.prg.len() == 1024 * 1024 {
             core.prg_and = 0x7F;
         }
+    }
+
+    fn on_reset(&mut self, core: &mut Mmc3Core, _cart: &mut CartData) {
+        if core.submapper == 3 {
+            core.exp[..2].fill(0);
+        }
+    }
+
+    fn cpu_write_override(
+        &mut self,
+        core: &mut Mmc3Core,
+        _cart: &mut CartData,
+        addr: u16,
+        _value: u8,
+    ) -> bool {
+        if core.submapper == 3 && addr & 0xE001 == 0xC001 {
+            core.exp[0] = 0;
+        }
+        false
+    }
+
+    fn clock_irq_override(&mut self, core: &mut Mmc3Core, addr: u16, ctx: &PpuBusCtx) -> bool {
+        match core.submapper {
+            3 => {
+                // MC-ACC counts the first of each eight falling A12 edges.
+                // Both the divider phase and the line level are saved in EXP.
+                let high = ((addr >> 12) & 1) as u8;
+                if core.exp[1] != 0 && high == 0 {
+                    if core.exp[0] == 0 {
+                        core.clock_counter();
+                    }
+                    core.exp[0] = core.exp[0].wrapping_add(1) & 7;
+                }
+                core.exp[1] = high;
+            }
+            6 => {
+                if ctx.render_enabled && (0..240).contains(&ctx.scanline) && ctx.dot == 256 {
+                    core.clock_counter();
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn peek_prg_override(&self, _core: &Mmc3Core, cart: &CartData, addr: u16) -> Option<u8> {
@@ -51,8 +97,11 @@ impl Mmc3Variant for StockMmc3 {
         core.is_rev_b = !on;
     }
 
-    fn read_wram(&mut self, core: &Mmc3Core, cart: &CartData, addr: u16) -> u8 {
+    fn read_wram(&self, core: &Mmc3Core, cart: &CartData, addr: u16, open_bus: u8) -> u8 {
         if !self.mmc6_hardware {
+            if core.submapper != 6 && core.a001b & 0x80 == 0 {
+                return open_bus;
+            }
             return cart
                 .wram
                 .get(usize::from(addr & 0x1FFF))
@@ -61,11 +110,8 @@ impl Mmc3Variant for StockMmc3 {
         }
         // master enable $8000.5, halves gated by
         // $A001 bits 4/5 (lower) and 6/7 (upper); unmapped elsewhere.
-        if !(0x7000..0x8000).contains(&addr) {
-            return 0xFF;
-        }
-        if (core.bank_select & 0x20) == 0 {
-            return 0xFF;
+        if !(0x7000..0x8000).contains(&addr) || core.bank_select & 0x20 == 0 {
+            return open_bus;
         }
         let lower = (addr & 0x200) == 0;
         let read_enabled = if lower {
@@ -75,13 +121,19 @@ impl Mmc3Variant for StockMmc3 {
         };
         if read_enabled {
             self.mmc6_wram[usize::from(addr & 0x3FF)]
+        } else if core.a001b & 0xA0 != 0 {
+            // A disabled half drives zero while the other half is selected.
+            0
         } else {
-            0xFF
+            open_bus
         }
     }
 
     fn write_wram(&mut self, core: &mut Mmc3Core, cart: &mut CartData, addr: u16, value: u8) {
         if !self.mmc6_hardware {
+            if core.submapper != 6 && core.a001b & 0xC0 != 0x80 {
+                return;
+            }
             let index = usize::from(addr & 0x1FFF);
             if index < cart.wram.len() {
                 cart.wram[index] = value;

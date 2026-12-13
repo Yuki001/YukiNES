@@ -16,7 +16,7 @@ impl Mmc3Variant for M254 {
         core.exp[..2].fill(0);
     }
 
-    fn read_wram(&mut self, core: &Mmc3Core, cart: &CartData, addr: u16) -> u8 {
+    fn read_wram(&self, core: &Mmc3Core, cart: &CartData, addr: u16, _open_bus: u8) -> u8 {
         let v = cart
             .wram
             .get(usize::from(addr & 0x1FFF))

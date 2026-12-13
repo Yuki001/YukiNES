@@ -56,7 +56,7 @@ impl Mmc3Variant for M115 {
         core.exp[usize::from(addr & 3)] = value;
     }
 
-    fn read_wram(&mut self, core: &Mmc3Core, _cart: &CartData, addr: u16) -> u8 {
+    fn read_wram(&self, core: &Mmc3Core, _cart: &CartData, addr: u16, _open_bus: u8) -> u8 {
         if (addr & 3) == 2 {
             core.exp[2]
         } else {

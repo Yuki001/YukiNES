@@ -529,6 +529,7 @@
         {"op":"cpu_write","addr":"0xA001","val":240},
         {"op":"cpu_read","addr":"0x7010","expect":165},
         {"op":"cpu_write","addr":"0x8000","val":0},
+        {"op":"open_bus","val":255},
         {"op":"cpu_read","addr":"0x7010","expect":255},
         {"op":"cpu_write","addr":"0x8000","val":32},
         {"op":"cpu_write","addr":"0xA001","val":240},
