@@ -152,7 +152,7 @@ impl Mapper for Mapper069 {
 
     /// `$6000-$7FFF` read:
     /// `preg[3] & 0xC0 == 0x40` -> open bus, `== 0xC0` -> WRAM, else PRG ROM.
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         match self.preg[3] & 0xC0 {
             0x40 => ctx.open_bus,
             0xC0 => cart.wram[usize::from(addr & 0x1FFF)],

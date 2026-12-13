@@ -93,7 +93,7 @@ impl Mapper for Mapper614 {
         }
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         self.pages.read_prg(cart, addr)
     }
 

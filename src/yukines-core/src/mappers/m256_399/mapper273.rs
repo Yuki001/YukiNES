@@ -114,7 +114,7 @@ impl Mapper for Mapper273 {
         }
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if addr < 0x7000 {
             self.core.pins
         } else {

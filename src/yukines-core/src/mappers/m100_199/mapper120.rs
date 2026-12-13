@@ -26,7 +26,7 @@ impl Mapper for Mapper120 {
         false
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         let prg_banks = i32::max(1, cart.prg.len() as i32 / 8192);
         cart.prg
             .get(

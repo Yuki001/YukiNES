@@ -25,7 +25,7 @@ impl Mmc3Variant for M238 {
         v & 0x0F
     }
 
-    fn read_exp(&mut self, core: &Mmc3Core, _cart: &CartData, _addr: u16) -> u8 {
+    fn read_exp(&self, core: &Mmc3Core, _cart: &CartData, _addr: u16) -> u8 {
         core.exp[0]
     }
 

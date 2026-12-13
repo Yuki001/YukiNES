@@ -100,7 +100,7 @@ impl Mapper for Mapper034 {
         self.regs[0] = value as i32;
     }
     // no read handler for $7FFD-$7FFF in NINA mode -> open bus
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if !self.nina {
             return 0xFF;
         }

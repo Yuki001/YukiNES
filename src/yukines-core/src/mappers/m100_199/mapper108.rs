@@ -31,10 +31,6 @@ impl Mapper108 {
 }
 
 impl Mapper for Mapper108 {
-    fn peek_low(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> Option<u8> {
-        Some(self.peek_cpu(cart, addr, ctx))
-    }
-
     crate::mappers::common::fds_regs::fds_audio!();
 
     fn power_on(&mut self, _cart: &mut CartData) {
@@ -50,7 +46,7 @@ impl Mapper for Mapper108 {
         true
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         self.fds.read(addr, ctx.open_bus)
     }
 
@@ -58,7 +54,7 @@ impl Mapper for Mapper108 {
         self.fds.write(addr, value);
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         self.peek_cpu(cart, addr, ctx)
     }
 

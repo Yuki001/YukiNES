@@ -370,7 +370,7 @@ impl Mapper for MapperFfe {
         }
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         self.wram[usize::from(addr & 0x1FFF)]
     }
 
@@ -386,17 +386,12 @@ impl Mapper for MapperFfe {
         self.read_prg(cart, addr)
     }
 
-    fn peek_low(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> Option<u8> {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         match addr {
-            0x4500 => Some(self.ext_mode),
-            0x5000..=0x5FFF => Some(self.wram[0x2000 | usize::from(addr & 0xFFF)]),
-            0x6000..=0x7FFF => Some(self.wram[usize::from(addr & 0x1FFF)]),
-            _ => None,
+            0x4500 => self.ext_mode,
+            0x5000..=0x5FFF => self.wram[0x2000 | usize::from(addr & 0xFFF)],
+            _ => (addr >> 8) as u8,
         }
-    }
-
-    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
-        self.peek_low(cart, addr, ctx).unwrap_or((addr >> 8) as u8)
     }
 
     fn cpu_write_exp(&mut self, _cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {

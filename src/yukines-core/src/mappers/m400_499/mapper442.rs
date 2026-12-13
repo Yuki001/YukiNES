@@ -52,17 +52,13 @@ impl Mapper for Mapper442 {
         true
     }
 
-    fn peek_low(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> Option<u8> {
+    fn peek_cpu_exp(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         match addr & 0xF700 {
-            0x5300 => Some((ctx.open_bus & !4) | (u8::from(ctx.tape_in) << 2)),
+            0x5300 => (ctx.open_bus & !4) | (u8::from(ctx.tape_in) << 2),
             // The menu checks D6 here to select the keyboard input line.
-            0x5500 => Some(PEC_BR_TBL[usize::from(self.reg[4] >> 4)] | cart.dip_switch),
-            _ => None,
+            0x5500 => PEC_BR_TBL[usize::from(self.reg[4] >> 4)] | cart.dip_switch,
+            _ => ctx.open_bus,
         }
-    }
-
-    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
-        self.peek_low(cart, addr, ctx).unwrap_or(ctx.open_bus)
     }
 
     fn pec586_bg_fetch(&self) -> bool {

@@ -47,7 +47,7 @@ impl Mmc3Variant for M199 {
         self.wram16[usize::from(addr & 0x1FFF)] = value;
     }
 
-    fn read_exp(&mut self, _core: &Mmc3Core, _cart: &CartData, addr: u16) -> u8 {
+    fn read_exp(&self, _core: &Mmc3Core, _cart: &CartData, addr: u16) -> u8 {
         // setprg4r(0x10, 0x5000, 2): $5000-$5FFF maps WRAM offset $2000
         if (0x5000..=0x5FFF).contains(&addr) {
             self.wram16[0x2000 | usize::from(addr & 0x0FFF)]

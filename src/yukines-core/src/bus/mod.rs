@@ -869,16 +869,13 @@ impl Bus {
         if (0x6000..0x8000).contains(&addr) && self.vs.ram_blocked() {
             return self.open_bus;
         }
-        if addr < 0x8000 {
-            if let Some(value) = self.cart.mapper.peek_low(&self.cart.data, addr, &self.cpu_ctx(0)) {
-                return value;
-            }
-        }
         if addr < 0x6000 {
             return if self.vt_regs.is_some() {
                 self.apu
                     .read_vt32_register(addr)
                     .unwrap_or_else(|| self.cart.peek_cpu(addr, &self.cpu_ctx(0)))
+            } else if self.mapper_has_exp_reads {
+                self.cart.mapper.peek_cpu_exp(&self.cart.data, addr, &self.cpu_ctx(0))
             } else {
                 self.open_bus
             };
@@ -887,7 +884,7 @@ impl Bus {
             return if self.cart.mapper.wram_enabled() {
                 self.cart.data.wram[(addr & 0x1FFF) as usize]
             } else {
-                self.open_bus
+                self.cart.mapper.peek_cpu_wram(&self.cart.data, addr, &self.cpu_ctx(0))
             };
         }
         let ctx = self.cpu_ctx(0);

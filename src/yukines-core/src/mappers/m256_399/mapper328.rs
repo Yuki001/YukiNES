@@ -51,13 +51,12 @@ impl Mapper328 {
     }
 
     /// `rt-01.c`'s `weakbits_next()` (`xorshift32`).
-    fn weak_bits(&mut self) -> u8 {
+    fn next_prng(&self) -> u32 {
         let mut x = self.prng;
         x ^= x << 13;
         x ^= x >> 17;
         x ^= x << 5;
-        self.prng = x;
-        0xF2 | (x as u8 & 0x0D)
+        x
     }
 
     /// `PPUCHR` write; the chip drops writes past its own unpadded tail.
@@ -85,7 +84,8 @@ impl Mapper for Mapper328 {
             return ctx.open_bus;
         }
         if Self::weak_range(addr) {
-            self.weak_bits()
+            self.prng = self.next_prng();
+            0xF2 | (self.prng as u8 & 0x0D)
         } else {
             self.pages.read_prg(cart, addr)
         }
@@ -96,8 +96,8 @@ impl Mapper for Mapper328 {
             return ctx.open_bus;
         }
         if Self::weak_range(addr) {
-            // Peeking must not advance the generator.
-            0xF2 | (self.prng as u8 & 0x0D)
+            // Predict the next read without advancing the generator.
+            0xF2 | (self.next_prng() as u8 & 0x0D)
         } else {
             self.pages.read_prg(cart, addr)
         }

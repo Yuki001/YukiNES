@@ -237,7 +237,7 @@ impl Mapper for MapperX1005 {
         prg8(cart, bank, addr)
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if self.kind == X1005Kind::M80 && addr >= 0x7F00 && self.wram_enable == 0xA3 {
             return self.wram[usize::from(addr & 0xFF)];
         }

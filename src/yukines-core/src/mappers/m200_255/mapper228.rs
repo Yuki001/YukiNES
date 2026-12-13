@@ -93,7 +93,7 @@ impl Mapper for Mapper228 {
         self.update_mirror(cart);
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if addr >= 0x5000 {
             self.mram[usize::from(addr & 3)]
         } else {

@@ -97,7 +97,7 @@ impl Mapper for Mapper546 {
         self.core.cpu_tick();
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         let size = Self::wram_bytes(cart);
         if size == 0 {
             return 0;

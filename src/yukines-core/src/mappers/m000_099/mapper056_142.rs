@@ -102,7 +102,7 @@ impl Mapper for MapperKs7032 {
         self.is_ks7032
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         self.fds.read(addr, ctx.open_bus)
     }
 
@@ -116,7 +116,7 @@ impl Mapper for MapperKs7032 {
         self.reg[4] & 4 == 0
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         prg_page(cart, i32::from(self.reg[3]), 8192, addr)
     }
 

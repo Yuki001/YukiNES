@@ -51,7 +51,7 @@ impl Mmc3Variant for M198 {
         self.wram16[usize::from(addr & 0x1FFF)] = value;
     }
 
-    fn read_exp(&mut self, _core: &Mmc3Core, _cart: &CartData, addr: u16) -> u8 {
+    fn read_exp(&self, _core: &Mmc3Core, _cart: &CartData, addr: u16) -> u8 {
         if addr >= 0x5000 {
             self.wram16[0x2000 | usize::from(addr & 0x0FFF)]
         } else {

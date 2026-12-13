@@ -61,7 +61,7 @@ impl Mapper for Mapper106 {
         true
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         cart.wram
             .get(usize::from(addr & 0x1FFF))
             .copied()

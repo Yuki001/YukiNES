@@ -58,7 +58,7 @@ impl Mapper for Mapper051 {
         false
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         let bank = if (self.mode & 2) != 0 {
             (i32::from(self.bank & 7) << 2) | 0x23
         } else {

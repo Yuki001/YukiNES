@@ -105,7 +105,7 @@ impl Mapper for Mapper225 {
     }
 
     // $5000-$5FFF: extra nibble RAM, only when A11 set (M225LoRead/M225LoWrite).
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if addr >= 0x5000 && (addr & 0x800) != 0 {
             self.extra_ram[usize::from(addr & 3)]
         } else {

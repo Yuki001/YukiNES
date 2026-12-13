@@ -52,7 +52,7 @@ impl Mapper for Mapper055 {
     fn wram_enabled(&self) -> bool {
         false
     }
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if addr < 0x7000 {
             let offset = 8 * 4096 + (addr & 0x0FFF) as usize;
             return prg_at(cart, offset);

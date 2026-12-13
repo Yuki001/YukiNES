@@ -52,7 +52,7 @@ impl Mapper for Mapper103 {
         false
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         // When reg2 bit 4 is set, reads see the selected PRG bank while writes
         // still reach the first 8 KiB of WRAM (the board wires /WE separately).
         if (self.reg2 & 0x10) != 0 {

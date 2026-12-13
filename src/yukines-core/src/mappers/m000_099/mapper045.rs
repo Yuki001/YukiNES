@@ -87,7 +87,7 @@ impl Mmc3Variant for M45 {
         0xFF
     }
 
-    fn read_exp(&mut self, core: &Mmc3Core, _cart: &CartData, addr: u16) -> u8 {
+    fn read_exp(&self, core: &Mmc3Core, _cart: &CartData, addr: u16) -> u8 {
         let open_bus = 0xFF;
         if addr < 0x5000 {
             return open_bus;

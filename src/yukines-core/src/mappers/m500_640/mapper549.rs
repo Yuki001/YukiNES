@@ -89,11 +89,11 @@ impl Mapper for Mapper549 {
         self.sync(cart);
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         self.mapped_read(cart, addr)
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if (0x4040..=0x407F).contains(&addr) || addr == 0x4090 || addr == 0x4092 {
             return self.fds.read(addr, ctx.open_bus);
         }

@@ -149,6 +149,13 @@ impl Mapper for Transformer {
         }
     }
 
+    fn peek_cpu_exp(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if !(0x5000..=0x5004).contains(&addr) {
+            return ctx.open_bus;
+        }
+        self.peek_cpu(cart, addr, ctx)
+    }
+
     fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if !(0x5000..=0x5004).contains(&addr) {
             return ctx.open_bus;

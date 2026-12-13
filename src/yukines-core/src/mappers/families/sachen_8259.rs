@@ -194,11 +194,11 @@ impl Mapper for MapperS8259 {
         self.write_reg(cart, addr, value);
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
         0xFF // open bus
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
         0xFF // open bus
     }
 

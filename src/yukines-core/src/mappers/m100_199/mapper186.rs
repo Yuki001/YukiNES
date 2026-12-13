@@ -298,7 +298,7 @@ impl Mapper for Mapper186 {
 
     fn cpu_write(&mut self, _cart: &mut CartData, _addr: u16, _value: u8, _ctx: &CpuBusCtx) {}
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         let index = (i32::from(self.regs[0] >> 6) * 8192 + i32::from(addr & 0x1FFF)) as usize;
         self.ram.get(index).copied().unwrap_or(0)
     }
@@ -310,13 +310,12 @@ impl Mapper for Mapper186 {
         }
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if (0x4400..=0x5FFF).contains(&addr) {
             return self.ram[self.ram_offset(addr)];
         }
         match addr {
             0x4200 => {
-                self.irq = false;
                 let tape = &self.tape;
                 match tape {
                     Some(tape)
@@ -330,11 +329,9 @@ impl Mapper for Mapper186 {
                 }
             }
             0x4201 => {
-                let status = (u8::from(self.data_region) << 5)
+                (u8::from(self.data_region) << 5)
                     | (u8::from(self.found) << 6)
-                    | (u8::from((self.regs[2] & 1) != 0) << 7);
-                self.found = false;
-                status
+                    | (u8::from((self.regs[2] & 1) != 0) << 7)
             }
             0x4202 => {
                 if self.ready {
@@ -346,6 +343,16 @@ impl Mapper for Mapper186 {
             0x4203 => 0,
             _ => 0xFF,
         }
+    }
+
+    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        let result = self.peek_cpu_exp(cart, addr, ctx);
+        match addr {
+            0x4200 => self.irq = false,
+            0x4201 => self.found = false,
+            _ => {}
+        }
+        result
     }
 
     fn cpu_write_exp(&mut self, _cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {

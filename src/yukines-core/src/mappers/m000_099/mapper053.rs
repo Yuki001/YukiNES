@@ -64,7 +64,7 @@ impl Mapper for Mapper053 {
         false
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         let bank = ((i32::from(self.cmd0 & 0xF) << 4) | 0xF) + 4;
         prg_page(cart, bank, 8192, addr)
     }

@@ -444,7 +444,7 @@ impl Mapper for MapperJyasic {
         cart.prg.get(index).copied().unwrap_or(0)
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         // $6000-$7FFF with WramEnabled=false: PRG (mode[0] bit 7) or open bus
         if self.prg6000_bank >= 0 {
             let index = (self.prg6000_bank * 8192) as usize | usize::from(addr & 0x1FFF);
@@ -455,7 +455,7 @@ impl Mapper for MapperJyasic {
 
     fn cpu_write_wram(&mut self, _cart: &mut CartData, _addr: u16, _value: u8, _ctx: &CpuBusCtx) {}
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if (0x5000..=0x5FFF).contains(&addr) {
             self.read_alu_dip(addr, ctx.open_bus)
         } else {

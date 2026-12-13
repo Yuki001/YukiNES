@@ -125,7 +125,7 @@ impl Mapper for Mapper368 {
         }
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         self.read_exp(addr, ctx.open_bus)
     }
 
@@ -133,7 +133,7 @@ impl Mapper for Mapper368 {
         self.write_exp(cart, addr, value);
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         self.pages.read_prg(cart, addr)
     }
 

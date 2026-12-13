@@ -149,7 +149,7 @@ impl Mapper for Mapper543 {
         }
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if !self.core.wram_enabled() {
             return ctx.open_bus;
         }

@@ -108,6 +108,14 @@ impl Mapper for Mapper515 {
         self.read_prg(cart, addr, ctx)
     }
 
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if (0x6000..0x7000).contains(&addr) && addr & 3 == 3 {
+            self.adc_data & 0x80
+        } else {
+            ctx.open_bus
+        }
+    }
+
     fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if (0x6000..0x7000).contains(&addr) && (addr & 3) == 3 {
             let ret = self.adc_data & 0x80;

@@ -428,7 +428,7 @@ impl Mapper for MapperFds {
         }
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         cart.wram
             .get(addr.wrapping_sub(0x6000) as usize)
             .copied()
@@ -446,59 +446,21 @@ impl Mapper for MapperFds {
         true
     }
 
-    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         let open = ctx.open_bus;
         if addr >= 0x4040 {
             return self.audio.read(addr, open);
         }
         match addr {
             0x4030 => {
-                let status = (open & 0x24)
+                (open & 0x24)
                     | u8::from(self.timer_irq)
                     | (u8::from(self.transferred) << 1)
                     | (u8::from(cart.mirroring == Mirroring::Horizontal) << 3)
-                    | (u8::from(self.bad_crc) << 4);
-                self.timer_irq = false;
-                self.disk_irq = false;
-                self.transferred = false;
-                status
+                    | (u8::from(self.bad_crc) << 4)
             }
-            0x4031 => {
-                self.disk_irq = false;
-                self.transferred = false;
-                self.read_data
-            }
+            0x4031 => self.read_data,
             0x4032 => {
-                if self.auto_insert_enabled
-                    && !self.manual_ejected
-                    && !self.auto_insert_disabled_ambiguous
-                    && !self.motor
-                    && !self.fds_is_writing()
-                    && self.pending_side < 0
-                    && self.side >= 0
-                    && self.sides.len() > 1
-                    && self.current_frame != self.last_4032_frame
-                {
-                    if self.current_frame.saturating_sub(self.last_4032_frame) < 100 {
-                        self.successive_4032_checks = self.successive_4032_checks.saturating_add(1);
-                    } else {
-                        self.successive_4032_checks = 1;
-                    }
-                    self.last_4032_frame = self.current_frame;
-
-                    if self.successive_4032_checks > 20
-                        && self.auto_eject_frames == 0
-                        && self.auto_switch_frames < 0
-                    {
-                        self.last_4032_frame = 0;
-                        self.successive_4032_checks = 0;
-                        self.pending_side = -1;
-                        self.change_delay = 0;
-                        self.side = -1;
-                        self.stop_drive();
-                        self.auto_switch_frames = 77;
-                    }
-                }
                 (open & 0xF8)
                     | if self.side < 0 {
                         5
@@ -516,6 +478,49 @@ impl Mapper for MapperFds {
             0x4033 => self.external,
             _ => open,
         }
+    }
+
+    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if addr == 0x4032
+            && self.auto_insert_enabled
+            && !self.manual_ejected
+            && !self.auto_insert_disabled_ambiguous
+            && !self.motor
+            && !self.fds_is_writing()
+            && self.pending_side < 0
+            && self.side >= 0
+            && self.sides.len() > 1
+            && self.current_frame != self.last_4032_frame
+        {
+            if self.current_frame.saturating_sub(self.last_4032_frame) < 100 {
+                self.successive_4032_checks = self.successive_4032_checks.saturating_add(1);
+            } else {
+                self.successive_4032_checks = 1;
+            }
+            self.last_4032_frame = self.current_frame;
+
+            if self.successive_4032_checks > 20
+                && self.auto_eject_frames == 0
+                && self.auto_switch_frames < 0
+            {
+                self.last_4032_frame = 0;
+                self.successive_4032_checks = 0;
+                self.pending_side = -1;
+                self.change_delay = 0;
+                self.side = -1;
+                self.stop_drive();
+                self.auto_switch_frames = 77;
+            }
+        }
+        let result = self.peek_cpu_exp(cart, addr, ctx);
+        if addr == 0x4030 {
+            self.timer_irq = false;
+        }
+        if matches!(addr, 0x4030 | 0x4031) {
+            self.disk_irq = false;
+            self.transferred = false;
+        }
+        result
     }
 
     fn cpu_write_exp(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {

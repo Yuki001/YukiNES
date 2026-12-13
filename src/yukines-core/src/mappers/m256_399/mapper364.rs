@@ -96,7 +96,7 @@ impl Mapper for Mapper364 {
         }
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         self.read_low(addr, ctx)
     }
 

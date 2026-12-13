@@ -1831,3 +1831,44 @@ fn mmc3_zero_latch_retriggers_on_sharp_but_not_nec() {
         }
     }
 }
+
+#[test]
+fn expansion_peeks_do_not_advance_namco_audio_or_acknowledge_mmc5_irq() {
+    let rom = image(19, 0, 16, 16);
+    let mut namco = load(&rom);
+    write(&mut namco, 0xf800, 0x87);
+    write(&mut namco, 0x4800, 0x52);
+    write(&mut namco, 0x4800, 0x8a);
+    write(&mut namco, 0xf800, 0x87);
+    for _ in 0..2 {
+        assert_eq!(namco.bus().peek(0x4800), 0x52);
+    }
+    let mut namco = restored(&namco, &rom);
+    assert_eq!(read(&mut namco, 0x4800), 0x52);
+    assert_eq!(namco.bus().peek(0x4800), 0x8a);
+    assert_eq!(read(&mut namco, 0x4800), 0x8a);
+
+    let rom = image(5, 0, 16, 16);
+    let mut mmc5 = load(&rom);
+    write(&mut mmc5, 0x5203, 1);
+    write(&mut mmc5, 0x5204, 0x80);
+    for scanline in [0, 1] {
+        mmc5.cart_mut().ppu_clock(
+            0x2000,
+            &yukines_core::mappers::PpuBusCtx {
+                dot: 1,
+                scanline,
+                render_enabled: true,
+                ..Default::default()
+            },
+        );
+    }
+    for _ in 0..2 {
+        assert_eq!(mmc5.bus().peek(0x5204), 0xc0);
+        assert!(mmc5.cart().irq_line());
+    }
+    let mut mmc5 = restored(&mmc5, &rom);
+    assert_eq!(read(&mut mmc5, 0x5204), 0xc0);
+    assert!(!mmc5.cart().irq_line());
+    assert_eq!(mmc5.bus().peek(0x5204), 0x40);
+}

@@ -126,7 +126,7 @@ impl Mmc3Variant for M121 {
         }
     }
 
-    fn read_exp(&mut self, core: &Mmc3Core, _cart: &CartData, addr: u16) -> u8 {
+    fn read_exp(&self, core: &Mmc3Core, _cart: &CartData, addr: u16) -> u8 {
         if (0x5000..=0x5FFF).contains(&addr) {
             core.exp[4]
         } else {

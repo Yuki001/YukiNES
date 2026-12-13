@@ -541,7 +541,7 @@ impl Mapper for MapperBandai {
         cart.prg.get(index).copied().unwrap_or(0)
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         // (X.DB & 0xEF) | (out << 4); open bus approximated by the address high byte
         let db = (addr >> 8) as u8;
         match self.kind {

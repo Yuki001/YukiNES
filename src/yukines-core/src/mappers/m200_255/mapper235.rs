@@ -109,25 +109,16 @@ impl Mapper for Mapper235 {
         self.sync(cart);
     }
 
-    fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        if self.openbus {
-            self.openbus = false;
-            return 0xFF;
-        }
-        let banks16 = i32::max(1, cart.prg.len() as i32 / 16384);
-        if self.unrom {
-            if addr < 0xC000 {
-                return prg_page(cart, self.mapped_bank, 16384, addr);
-            }
-            return prg_page(cart, (banks16 & 0xC0) | 7, 16384, addr);
-        }
-        if self.mapped16 {
-            return prg_page(cart, self.mapped_bank, 16384, addr);
-        }
-        prg_page(cart, self.mapped_bank, 32768, addr)
+    fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        let result = self.peek_cpu(cart, addr, ctx);
+        self.openbus = false;
+        result
     }
 
     fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+        if self.openbus {
+            return 0xFF;
+        }
         let banks16 = i32::max(1, cart.prg.len() as i32 / 16384);
         if self.unrom {
             if addr < 0xC000 {

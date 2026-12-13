@@ -55,7 +55,7 @@ impl Mapper for Mapper125 {
         false
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         prg_page(cart, i32::from(self.reg), 8192, addr) // setprg8(0x6000, reg)
     }
 

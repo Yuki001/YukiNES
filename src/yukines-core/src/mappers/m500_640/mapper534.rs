@@ -359,7 +359,7 @@ impl Mapper for Mapper534 {
         self.write_rom(cart, addr, value);
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         self.wram_read(addr)
     }
 

@@ -94,7 +94,7 @@ impl Mapper for Mapper502 {
         self.sync(cart);
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         // `$7000-$7FFF` is a 4 KiB read-only PRG window.
         if addr >= 0x7000 {
             self.mapped_read(cart, addr)

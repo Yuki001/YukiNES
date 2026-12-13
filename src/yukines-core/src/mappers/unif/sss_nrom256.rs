@@ -108,7 +108,7 @@ impl Mapper for SssNrom256 {
         // `SSSNROMWrite` is empty.
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         // `setprg8r(0x10, 0x6000, 1)`: the second 8 KiB WRAM bank.
         self.wram
             .get(0x2000 + usize::from(addr & 0x1FFF))
@@ -134,16 +134,20 @@ impl Mapper for SssNrom256 {
         }
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         match addr & 7 {
-            0 => {
-                self.regs[0] = 0xFF;
-                0xFF
-            }
+            0 => 0xFF,
             2 => 0xC0,
             7 => 0x22,
             _ => 0,
         }
+    }
+
+    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if addr & 7 == 0 {
+            self.regs[0] = 0xFF;
+        }
+        self.peek_cpu_exp(cart, addr, ctx)
     }
 
     fn cpu_write_exp(&mut self, _cart: &mut CartData, _addr: u16, _value: u8, _ctx: &CpuBusCtx) {}

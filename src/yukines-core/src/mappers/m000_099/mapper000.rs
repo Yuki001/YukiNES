@@ -51,10 +51,6 @@ impl Default for MapperNrom {
 }
 
 impl Mapper for MapperNrom {
-    fn peek_low(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> Option<u8> {
-        self.extended.then(|| self.peek_cpu(cart, addr, ctx))
-    }
-
     fn observes_ppu_bus(&self) -> bool {
         false
     }
@@ -67,11 +63,11 @@ impl Mapper for MapperNrom {
         !self.extended
     }
 
-    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         self.peek_cpu(cart, addr, ctx)
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         self.peek_cpu(cart, addr, ctx)
     }
 

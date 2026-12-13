@@ -87,7 +87,7 @@ impl Mapper440 {
     /// Side-effect-free view of [`Mapper440::read_5000`] for snapshots.
     fn peek_5000(&self, addr: u16, open_bus: u8) -> u8 {
         match addr & 0x0700 {
-            0x0300 => self.extra,
+            0x0300 => self.extra ^ 4,
             0x0500 => (open_bus & 0xD8) | PEC_BR_TBL[usize::from(self.reg[4] >> 4)],
             _ => open_bus,
         }
@@ -151,6 +151,14 @@ impl Mapper for Mapper440 {
             if index < cart.wram.len() {
                 cart.wram[index] = value;
             }
+        }
+    }
+
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if (0x5000..0x6000).contains(&addr) {
+            self.peek_5000(addr, ctx.open_bus)
+        } else {
+            ctx.open_bus
         }
     }
 

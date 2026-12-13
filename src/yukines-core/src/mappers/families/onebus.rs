@@ -1132,7 +1132,7 @@ impl Mapper for MapperOneBus {
         }
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         match addr {
             0x412D if self.kind == OneBusKind::M296 => self.dipswitch,
             0x412C => {

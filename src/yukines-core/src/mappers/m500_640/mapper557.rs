@@ -102,7 +102,7 @@ impl Mapper for Mapper557 {
         self.prg_read(cart, addr)
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         let index = usize::from(addr & 0x1FFF) % self.wram_size(cart);
         cart.wram.get(index).copied().unwrap_or(0)
     }

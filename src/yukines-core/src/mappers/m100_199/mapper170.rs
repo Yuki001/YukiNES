@@ -29,7 +29,7 @@ impl Mapper for Mapper170 {
 
     fn cpu_write(&mut self, _cart: &mut CartData, _addr: u16, _value: u8, _ctx: &CpuBusCtx) {}
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         // reg | (X.DB & 0x7F); X.DB approximated as 0xFF
         if addr == 0x7001 || addr == 0x7777 {
             self.reg | 0x7F

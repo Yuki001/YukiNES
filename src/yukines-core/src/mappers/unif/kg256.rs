@@ -120,7 +120,7 @@ impl Mapper for Kg256 {
         self.sync(cart);
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, _addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, _addr: u16, ctx: &CpuBusCtx) -> u8 {
         // No read handler at `$6000-$7FFF`: open bus.
         ctx.open_bus
     }

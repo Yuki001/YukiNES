@@ -177,7 +177,7 @@ impl Mapper for Mapper083 {
         self.sync(cart);
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if self.submapper == 2 {
             if !self.wram.is_empty() {
                 let banks = i32::max(1, self.wram.len() as i32 / 8192);
@@ -202,7 +202,7 @@ impl Mapper for Mapper083 {
         }
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         // readPadScratch: bit 8 selects the scratch registers, else the DIP pad
         if (addr & 0x100) != 0 {
             self.scratch[usize::from(addr & 3)]

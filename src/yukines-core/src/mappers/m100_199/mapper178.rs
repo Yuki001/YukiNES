@@ -115,7 +115,7 @@ impl Mapper for Mapper178 {
         self.update_mirroring(cart);
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         // submapper 3: no read handler at $6000-$7FFF hardware (open bus)
         if self.is_sub3() {
             return 0xFF;
@@ -225,7 +225,7 @@ impl Mapper for Mapper178 {
         }
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         // M178ReadSnd: (X.DB & 0xBF) | ((pcm_enable ^ 1) << 6); X.DB ~= 0xFF
         if addr == 0x5800 {
             0xBF | (u8::from(!self.pcm_enable) << 6)

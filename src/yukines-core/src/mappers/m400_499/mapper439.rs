@@ -92,7 +92,7 @@ impl Mapper for Mapper439 {
         self.sync(cart);
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
         // The board answers with the DIP value everywhere in the window.
         self.pad
     }

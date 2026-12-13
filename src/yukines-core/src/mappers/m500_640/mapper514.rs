@@ -119,7 +119,7 @@ impl Mapper for Mapper514 {
         self.sync(cart);
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         let size = wram_size(cart);
         let index = usize::from(addr & 0x1FFF) % size;
         cart.wram.get(index).copied().unwrap_or(0)

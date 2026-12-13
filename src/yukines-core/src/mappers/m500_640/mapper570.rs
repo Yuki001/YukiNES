@@ -89,7 +89,7 @@ impl Mapper for Mapper570 {
         }
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         (addr >> 8) as u8
     }
 

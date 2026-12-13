@@ -84,7 +84,7 @@ impl Mmc3Variant for M215 {
     }
 
     // UNL8237ProtRead
-    fn read_exp(&mut self, core: &Mmc3Core, _cart: &CartData, addr: u16) -> u8 {
+    fn read_exp(&self, core: &Mmc3Core, _cart: &CartData, addr: u16) -> u8 {
         (M215_PROT[usize::from(core.exp[3] & 7)][usize::from(addr & 7)] & 0x0F) | 0x50
     }
 

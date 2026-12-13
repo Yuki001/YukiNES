@@ -148,7 +148,7 @@ impl Mapper for Mapper449 {
         self.sync(cart);
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         self.mapped_read(cart, addr)
     }
 
@@ -159,7 +159,7 @@ impl Mapper for Mapper449 {
         }
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if self.submapper == 1 && (0x5000..=0x5FFF).contains(&addr) {
             self.pad
         } else {

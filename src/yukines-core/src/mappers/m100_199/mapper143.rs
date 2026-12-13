@@ -49,7 +49,7 @@ impl Mapper for Mapper143 {
 
     fn cpu_write(&mut self, _cart: &mut CartData, _addr: u16, _value: u8, _ctx: &CpuBusCtx) {}
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         // SetReadHandler(0x4100, 0x5FFF, TCA01Read); X.DB approximated with 0xFF
         if addr < 0x4100 {
             return 0xFF;

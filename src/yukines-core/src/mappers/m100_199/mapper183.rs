@@ -67,7 +67,7 @@ impl Mapper for Mapper183 {
 
     // the $6000 PRG bank register is the WRAM slot, gated by
     // misc bit 0 like VRC24 readWRAM/writeWRAM.
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         self.peek_wram(cart, addr)
     }
 

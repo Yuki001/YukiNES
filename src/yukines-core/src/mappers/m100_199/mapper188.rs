@@ -41,7 +41,7 @@ impl Mapper for Mapper188 {
         false
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, _addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, _addr: u16, ctx: &CpuBusCtx) -> u8 {
         (ctx.open_bus & 0xF8) | (u8::from(ctx.mic_active) << 2) | (!ctx.pad1 & 3)
     }
 

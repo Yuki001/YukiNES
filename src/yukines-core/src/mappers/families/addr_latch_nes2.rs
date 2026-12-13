@@ -477,7 +477,7 @@ impl Mapper for MapperAddrLatch2 {
         self.sync(cart);
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         match self.kind.low_window() {
             LowWindow::Prg => self.pages.read(cart, addr).unwrap_or(0),
             LowWindow::Zero => 0,

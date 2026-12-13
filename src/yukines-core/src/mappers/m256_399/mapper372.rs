@@ -243,7 +243,7 @@ impl Mapper for Mapper372 {
         self.write_rom(cart, addr, value);
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         self.read_exp(addr, ctx)
     }
 
@@ -251,7 +251,7 @@ impl Mapper for Mapper372 {
         self.write_exp(cart, addr, value);
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         self.read_low(cart, addr)
     }
 

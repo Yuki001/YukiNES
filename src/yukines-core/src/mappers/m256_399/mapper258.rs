@@ -215,7 +215,7 @@ impl Mapper for Mapper258 {
         self.write_rom(cart, addr, value);
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         self.read_exp(addr)
     }
 

@@ -402,7 +402,7 @@ impl Mapper for MapperDataLatch2 {
         self.sync(cart);
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         match self.kind.low_window() {
             LowWindow::Prg => self.pages.read(cart, addr).unwrap_or(0),
             LowWindow::Zero => 0,
@@ -437,7 +437,7 @@ impl Mapper for MapperDataLatch2 {
         }
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if (0x4040..=0x4097).contains(&addr) {
             self.fds.read(addr, ctx.open_bus)
         } else {

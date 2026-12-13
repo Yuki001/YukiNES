@@ -121,7 +121,7 @@ impl Mapper for Mapper262 {
         }
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
         self.pad2
     }
 

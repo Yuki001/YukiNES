@@ -668,6 +668,10 @@ impl Mapper for Mapper342 {
         self.coolgirl_write(cart, addr, value);
     }
 
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.read_exp(addr, ctx)
+    }
+
     fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         self.read_exp_live(addr, ctx)
     }
@@ -677,7 +681,7 @@ impl Mapper for Mapper342 {
         self.coolgirl_write(cart, addr, val);
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         self.read_low(cart, addr, ctx)
     }
 

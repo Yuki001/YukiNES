@@ -119,6 +119,14 @@ impl Mapper for Mapper292 {
         }
     }
 
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if (0x6000..0x7000).contains(&addr) {
+            0
+        } else {
+            ctx.open_bus
+        }
+    }
+
     fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if (0x6000..0x7000).contains(&addr) {
             if (addr & 1) == 0 {

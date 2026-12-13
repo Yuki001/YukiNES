@@ -1277,7 +1277,7 @@ impl Mapper for Mapper682 {
         val
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if (0x4800..=0x4FFF).contains(&addr) {
             return self.fpga_ram[0x1800 + usize::from(addr & 0x07FF)];
         }
@@ -1303,17 +1303,12 @@ impl Mapper for Mapper682 {
                 }
             }
             0x4151 => {
-                self.sl_irq_pending = false;
-                self.update_irq_status();
                 (u8::from(self.in_hblank) << 7) | (u8::from(self.in_frame) << 6)
             }
             0x4154 => self.jitter_counter,
             0x4157 => u8::from(self.parity_counter) << 7,
             0x415F => {
-                let value = self.fpga_ram[usize::from(self.fpga_ram_addr & 0x1FFF)];
-                self.fpga_ram_addr =
-                    self.fpga_ram_addr.wrapping_add(u16::from(self.fpga_ram_inc)) & 0x1FFF;
-                value
+                self.fpga_ram[usize::from(self.fpga_ram_addr & 0x1FFF)]
             }
             0x4160 => MAPPER_VERSION,
             0x4161 => {
@@ -1325,13 +1320,8 @@ impl Mapper for Mapper682 {
             0x4191 => (u8::from(self.data_ready) << 6) | (u8::from(self.data_received) << 7),
             0x4192 => u8::from(self.data_sent) << 7,
             0x4280..=0x47FF => {
-                if addr == 0x4280 {
-                    self.generate_oam_slow_update();
-                } else if addr == 0x4282 {
-                    self.generate_ext_update();
-                }
-                if addr >= 0x4282 {
-                    self.oam_code_locked = false;
+                if matches!(addr, 0x4280 | 0x4282) && !self.oam_code_locked {
+                    return 0xA9; // Generated code begins with LDA #imm.
                 }
                 let off = usize::from(addr - 0x4280);
                 if off < OAM_CODE_SIZE {
@@ -1342,6 +1332,29 @@ impl Mapper for Mapper682 {
             }
             _ => ctx.open_bus,
         }
+    }
+
+    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        let value = self.peek_cpu_exp(cart, addr, ctx);
+        match addr {
+            0x4151 => {
+                self.sl_irq_pending = false;
+                self.update_irq_status();
+            }
+            0x415F => {
+                self.fpga_ram_addr =
+                    self.fpga_ram_addr.wrapping_add(u16::from(self.fpga_ram_inc)) & 0x1FFF;
+            }
+            0x4280 => self.generate_oam_slow_update(),
+            0x4282..=0x47FF => {
+                if addr == 0x4282 {
+                    self.generate_ext_update();
+                }
+                self.oam_code_locked = false;
+            }
+            _ => {}
+        }
+        value
     }
 
     fn cpu_write_exp(&mut self, _cart: &mut CartData, addr: u16, val: u8, _ctx: &CpuBusCtx) {
@@ -1359,7 +1372,7 @@ impl Mapper for Mapper682 {
         }
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         let src = self.resolve_low(addr);
         self.read_cpu_source(cart, src, true)
     }
@@ -1419,7 +1432,7 @@ impl Mapper for Mapper682 {
             _ => {}
         }
         let src = self.resolve_high(addr);
-        self.read_cpu_source(cart, src, false)
+        self.read_cpu_source(cart, src, !matches!(addr, 0xFFFA | 0xFFFB | 0xFFFE | 0xFFFF))
     }
 
     fn cpu_write(&mut self, cart: &mut CartData, addr: u16, val: u8, _ctx: &CpuBusCtx) {

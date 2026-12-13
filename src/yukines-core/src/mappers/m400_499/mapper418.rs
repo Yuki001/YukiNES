@@ -95,7 +95,7 @@ impl Mapper for Mapper418 {
         self.prg_read(cart, addr)
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
         // `CartBR` over the untouched page table: the shared zero page.
         0
     }

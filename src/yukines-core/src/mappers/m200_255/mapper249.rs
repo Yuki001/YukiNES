@@ -53,7 +53,7 @@ impl Mmc3Variant for M249 {
         true
     }
 
-    fn read_exp(&mut self, _core: &Mmc3Core, _cart: &CartData, _addr: u16) -> u8 {
+    fn read_exp(&self, _core: &Mmc3Core, _cart: &CartData, _addr: u16) -> u8 {
         0xFF
     }
 

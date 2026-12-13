@@ -121,12 +121,9 @@ impl MapperTxc {
     }
 
     /// `TXC_CMDRead()`.
-    fn cmd_read(&mut self) -> u8 {
+    fn cmd_read(&self) -> u8 {
         let mask = self.mask();
-        let ret = (self.accumulator & mask) | ((self.inverter ^ self.invert) & !mask);
-        self.y_flag = self.invert == 0 || (ret & 0x10) != 0;
-        self.sync(None);
-        ret
+        (self.accumulator & mask) | ((self.inverter ^ self.invert) & !mask)
     }
 
     /// `TXC_CMDWrite()`; `value` is the board-transformed data byte.
@@ -202,7 +199,7 @@ impl MapperTxc {
     }
 
     /// Board read handler, addr in `$4100-$5FFF`.
-    fn tx_read(&mut self, addr: u16) -> u8 {
+    fn tx_read(&self, addr: u16) -> u8 {
         if (addr & 0x103) != 0x100 {
             return 0xFF; // A8=1 and A0=A1=0
         }
@@ -271,7 +268,7 @@ impl Mapper for MapperTxc {
         self.tx_write(cart, addr, value);
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if addr >= 0x4100 {
             self.tx_read(addr)
         } else {
@@ -279,7 +276,16 @@ impl Mapper for MapperTxc {
         }
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        let result = self.peek_cpu_exp(cart, addr, ctx);
+        if addr >= 0x4100 && addr & 0x103 == 0x100 {
+            self.y_flag = self.invert == 0 || self.cmd_read() & 0x10 != 0;
+            self.sync(None);
+        }
+        result
+    }
+
+    fn peek_cpu_wram(&self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
         0xFF // open bus
     }
 

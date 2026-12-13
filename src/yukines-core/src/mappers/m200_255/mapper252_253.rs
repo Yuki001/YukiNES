@@ -124,7 +124,7 @@ impl Mapper for Mapper252 {
     }
 
     // VRC24_readWRAM/writeWRAM: WRAM only while the misc bit 0 is set
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if (self.misc & 1) != 0 {
             cart.wram
                 .get(usize::from(addr & 0x1FFF))

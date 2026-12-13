@@ -314,7 +314,7 @@ impl Mapper for MapperW2Hsk007 {
         }
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if self.jy_mode {
             self.jy.read_alu_dip(addr, ctx.open_bus)
         } else {
@@ -350,7 +350,7 @@ impl Mapper for MapperW2Hsk007 {
         }
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if self.jy_mode {
             return self.jy.read_low(cart, addr);
         }

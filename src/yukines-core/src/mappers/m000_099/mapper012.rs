@@ -28,7 +28,7 @@ impl Mmc3Variant for M12 {
         core.exp[1] = (value & 0x10) >> 4;
     }
 
-    fn read_exp(&mut self, core: &Mmc3Core, _cart: &CartData, addr: u16) -> u8 {
+    fn read_exp(&self, core: &Mmc3Core, _cart: &CartData, addr: u16) -> u8 {
         if addr >= 0x4100 {
             core.exp[2]
         } else {

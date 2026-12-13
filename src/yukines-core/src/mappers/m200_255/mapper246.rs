@@ -51,7 +51,7 @@ impl Mapper for Mapper246 {
         false
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         match addr {
             0x6800..=0x6FFF => cart.wram[usize::from(addr & 0x7FF)],
             0x7000..=0x7FFF => self.upper_ram[usize::from(addr & 0xFFF)],

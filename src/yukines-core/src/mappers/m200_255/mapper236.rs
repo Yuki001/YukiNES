@@ -81,28 +81,17 @@ impl Mapper for Mapper236 {
         self.update_mirror(cart);
     }
 
-    fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        // M236Read: mode 1 replaces the low address nibble with the DIP value
+    fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_cpu(cart, addr, ctx)
+    }
+
+    fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+        // Mode 1 replaces the low address nibble with the DIP value.
         let addr = if ((self.reg[1] >> 4) & 3) == 1 {
             (addr & !0x0F) | u16::from(self.dip & 0x0F)
         } else {
             addr
         };
-        let prg = self.prg();
-        match (self.reg[1] >> 4) & 3 {
-            0 | 1 => {
-                if addr < 0xC000 {
-                    prg_page(cart, prg, 16384, addr)
-                } else {
-                    prg_page(cart, prg | 7, 16384, addr)
-                }
-            }
-            2 => prg_page(cart, prg >> 1, 32768, addr),
-            _ => prg_page(cart, prg, 16384, addr),
-        }
-    }
-
-    fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         let prg = self.prg();
         match (self.reg[1] >> 4) & 3 {
             0 | 1 => {

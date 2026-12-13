@@ -377,7 +377,11 @@ impl Mapper for MapperAddrLatch {
         }
     }
 
-    fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_cpu(cart, addr, ctx)
+    }
+
+    fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         match self.kind {
             AddrLatchKind::M59 => {
                 if (self.core.latche & 0x100) != 0 {
@@ -404,10 +408,6 @@ impl Mapper for MapperAddrLatch {
         }
     }
 
-    fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        self.read_prg(cart, addr)
-    }
-
     fn cpu_write(&mut self, cart: &mut CartData, addr: u16, _value: u8, _ctx: &CpuBusCtx) {
         if addr < 0x8000 {
             return;
@@ -421,7 +421,7 @@ impl Mapper for MapperAddrLatch {
         self.sync(cart);
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if self.kind == AddrLatchKind::M212 {
             // A4 low pulls D7 high. All other lines float.
             ctx.open_bus | if addr & 0x10 == 0 { 0x80 } else { 0 }

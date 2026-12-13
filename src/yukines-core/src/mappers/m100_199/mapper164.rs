@@ -348,7 +348,7 @@ impl Mapper for Mapper164 {
 
     fn cpu_write(&mut self, _cart: &mut CartData, _addr: u16, _value: u8, _ctx: &CpuBusCtx) {}
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         // hardware read handler covers $5400-$57FF only
         if (0x5400..=0x57FF).contains(&addr) {
             if self.eeprom.read() != 0 {

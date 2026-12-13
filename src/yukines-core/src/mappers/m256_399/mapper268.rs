@@ -357,7 +357,7 @@ impl Mapper for Mapper268 {
         }
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         // The `$6000` window only answers when `$A001` enables it.
         if (self.core.a001b & 0xA0) != 0 {
             return self.wram_page_read(addr);

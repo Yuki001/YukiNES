@@ -352,7 +352,7 @@ pub trait Mmc3Variant: Send {
     }
 
     /// `$4020-$5FFF` read (`CpuReadExp`); the default is open bus.
-    fn read_exp(&mut self, _core: &Mmc3Core, _cart: &CartData, _addr: u16) -> u8 {
+    fn read_exp(&self, _core: &Mmc3Core, _cart: &CartData, _addr: u16) -> u8 {
         0xFF
     }
 
@@ -604,7 +604,7 @@ impl<V: Mmc3Variant> Mapper for Mmc3Board<V> {
         }
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         self.variant.read_wram(&self.core, cart, addr, ctx.open_bus)
     }
 
@@ -612,7 +612,7 @@ impl<V: Mmc3Variant> Mapper for Mmc3Board<V> {
         self.variant.write_wram(&mut self.core, cart, addr, val);
     }
 
-    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         self.variant.read_exp(&self.core, cart, addr)
     }
 

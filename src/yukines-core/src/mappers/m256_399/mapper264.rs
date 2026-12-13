@@ -222,7 +222,7 @@ impl Mapper for Mapper264 {
         }
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         self.read_exp(addr, ctx.open_bus)
     }
 
@@ -232,7 +232,7 @@ impl Mapper for Mapper264 {
         }
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         self.read_low(cart, addr, ctx.open_bus)
     }
 

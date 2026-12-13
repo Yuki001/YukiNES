@@ -68,7 +68,7 @@ impl Mapper for Mapper043 {
         true
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         // $6000-$7FFF is PRG bank (swap ? 0 : 2), not WRAM
         let bank = if self.swap != 0 { 0 } else { 2 };
         prg_page(cart, bank, 8192, addr)
@@ -78,7 +78,7 @@ impl Mapper for Mapper043 {
         self.cpu_write(cart, addr, value, ctx);
     }
 
-    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         // $5000-$5FFF: fixed 4KB PRG page (setprg4(0x5000, 8 << 1))
         prg_page(cart, 16, 4096, addr)
     }

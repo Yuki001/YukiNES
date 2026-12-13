@@ -158,7 +158,7 @@ impl Mapper for MapperW2Tc3294 {
         }
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
         // Type AX5202P with no `MMC3_syncWRAM` call: the page table keeps the
         // power-on zero page at `$6000-$7FFF`.
         0

@@ -153,7 +153,7 @@ impl Mapper for MapperWaixing {
             .unwrap_or(0)
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         // hardware read handler covers $5000-$57FF only
         if (0x5000..=0x57FF).contains(&addr) {
             self.read_reg()

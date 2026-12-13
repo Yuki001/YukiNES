@@ -140,7 +140,7 @@ impl Mapper for MapperMmc1 {
         self.ram_accessible() && !self.banked_wram
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if !self.ram_accessible() {
             return ctx.open_bus;
         }

@@ -329,11 +329,6 @@ pub trait Mapper: Send {
     // ---- CPU bus ----
     fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8;
     fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8;
-    /// A debugger can fetch code in expansion or banked RAM windows without
-    /// acknowledging an IRQ or advancing a serial port.
-    fn peek_low(&self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> Option<u8> {
-        None
-    }
     fn cpu_write(&mut self, cart: &mut CartData, addr: u16, val: u8, ctx: &CpuBusCtx);
     /// Reads through the VT register or PRG window with the full CPU address.
     fn cpu_read_vt(
@@ -375,12 +370,22 @@ pub trait Mapper: Send {
         }
     }
     /// Expansion-area (`$4020-$5FFF`) read; default is open bus.
-    fn cpu_read_exp(&mut self, _cart: &CartData, _addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_cpu_exp(cart, addr, ctx)
+    }
+    /// Decode the same window without clocking a port or acknowledging IRQ.
+    /// Boards with destructive reads override the CPU path separately.
+    fn peek_cpu_exp(&self, _cart: &CartData, _addr: u16, ctx: &CpuBusCtx) -> u8 {
         ctx.open_bus
     }
     fn cpu_write_exp(&mut self, _cart: &mut CartData, _addr: u16, _val: u8, _ctx: &CpuBusCtx) {}
     /// Read of `$6000-$7FFF` while [`Mapper::wram_enabled`] is false.
-    fn cpu_read_wram(&mut self, _cart: &CartData, _addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_cpu_wram(cart, addr, ctx)
+    }
+    /// Decode the same window without clocking a port or acknowledging IRQ.
+    /// Boards with destructive reads override the CPU path separately.
+    fn peek_cpu_wram(&self, _cart: &CartData, _addr: u16, ctx: &CpuBusCtx) -> u8 {
         ctx.open_bus
     }
     fn cpu_write_wram(&mut self, _cart: &mut CartData, _addr: u16, _val: u8, _ctx: &CpuBusCtx) {}

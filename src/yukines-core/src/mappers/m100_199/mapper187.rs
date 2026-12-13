@@ -71,7 +71,7 @@ impl Mmc3Variant for M187 {
         }
     }
 
-    fn read_exp(&mut self, core: &Mmc3Core, _cart: &CartData, addr: u16) -> u8 {
+    fn read_exp(&self, core: &Mmc3Core, _cart: &CartData, addr: u16) -> u8 {
         if addr < 0x6000 {
             PROT_187[usize::from(core.exp[1] & 3)]
         } else {

@@ -59,7 +59,7 @@ impl Mapper for Mapper099 {
         false
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         Self::read_wram(cart, addr)
     }
 
@@ -102,10 +102,6 @@ impl Mapper for Mapper099 {
     fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         let mut clone = Mapper099 { latch: self.latch };
         clone.cpu_read(cart, addr, ctx)
-    }
-
-    fn peek_low(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> Option<u8> {
-        (addr >= 0x6000).then(|| Self::read_wram(cart, addr))
     }
 
     fn cpu_write(&mut self, _cart: &mut CartData, _addr: u16, _val: u8, _ctx: &CpuBusCtx) {}

@@ -454,10 +454,6 @@ impl Mapper005 {
 }
 
 impl Mapper for Mapper005 {
-    fn peek_low(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> Option<u8> {
-        (addr >= 0x6000).then(|| self.peek_cpu(cart, addr, ctx))
-    }
-
     fn power_on(&mut self, cart: &mut CartData) {
         self.reset_registers(cart, true);
     }
@@ -514,7 +510,7 @@ impl Mapper for Mapper005 {
         self.write_mapped(cart, addr, value);
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         let Some((offset, _)) = self.map_slot(cart, 0) else {
             return 0xFF;
         };
@@ -526,19 +522,23 @@ impl Mapper for Mapper005 {
         self.cpu_write(cart, addr, val, ctx);
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        let value = self.peek_cpu_exp(cart, addr, ctx);
+        if addr == 0x5204 {
+            self.irqr &= 0x40;
+            self.irq_asserted = false;
+        }
+        value
+    }
+
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if addr >= 0x5C00 {
             return self.ex_ram[usize::from(addr & 0x3FF)];
         }
         match addr {
             0x5010 => self.audio.read_register(0x10),
             0x5015 => self.audio.read_register(0x15),
-            0x5204 => {
-                let x = self.irqr;
-                self.irqr &= 0x40; // read clears the pending flag (bit7)
-                self.irq_asserted = false;
-                x
-            }
+            0x5204 => self.irqr,
             0x5205 => (u16::from(self.mul0) * u16::from(self.mul1)) as u8,
             0x5206 => ((u16::from(self.mul0) * u16::from(self.mul1)) >> 8) as u8,
             _ => 0xFF,

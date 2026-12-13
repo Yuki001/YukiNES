@@ -317,7 +317,7 @@ impl Mapper for Mapper124 {
         true
     }
 
-    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if (0x4F00..=0x4FFF).contains(&addr) {
             return if (addr & 0x0F) == 0x0F {
                 (if ctx.vs_coin { 0x80 } else { 0 }) | (self.dip & 0x7F)
@@ -349,7 +349,7 @@ impl Mapper for Mapper124 {
         self.apply_mirroring(cart);
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if (self.reg[1] & 0x20) != 0 {
             return self.read_prg8(cart, 0x386 >> 1, addr);
         }

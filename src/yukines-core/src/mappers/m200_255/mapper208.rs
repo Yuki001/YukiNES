@@ -95,7 +95,7 @@ impl Mmc3Variant for M208 {
         }
     }
 
-    fn read_exp(&mut self, core: &Mmc3Core, _cart: &CartData, addr: u16) -> u8 {
+    fn read_exp(&self, core: &Mmc3Core, _cart: &CartData, addr: u16) -> u8 {
         if (0x5800..=0x5FFF).contains(&addr) {
             core.exp[usize::from(addr & 0x03)]
         } else {

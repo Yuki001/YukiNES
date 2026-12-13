@@ -356,10 +356,6 @@ impl Mapper561 {
 }
 
 impl Mapper for Mapper561 {
-    fn peek_low(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> Option<u8> {
-        Some(self.peek_cpu(cart, addr, ctx))
-    }
-
     fn irq_line(&self) -> bool {
         self.irq
     }
@@ -465,7 +461,7 @@ impl Mapper for Mapper561 {
         }
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         self.read_exp(addr, ctx.open_bus)
     }
 
@@ -473,7 +469,7 @@ impl Mapper for Mapper561 {
         self.write_reg(cart, addr, value);
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         self.pages.read_prg(cart, addr)
     }
 

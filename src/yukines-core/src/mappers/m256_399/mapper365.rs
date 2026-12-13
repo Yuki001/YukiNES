@@ -32,7 +32,7 @@ impl Mapper for Mapper365 {
         true
     }
 
-    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         self.peek_cpu(cart, addr, ctx)
     }
 

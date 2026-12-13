@@ -286,7 +286,7 @@ impl Mapper for Mapper284 {
         self.read_prg(cart, addr)
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if (0x4800..=0x4FFF).contains(&addr) {
             return self.jumper | b'd';
         }
@@ -296,7 +296,7 @@ impl Mapper for Mapper284 {
         ctx.open_bus
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if !self.wram_enabled() {
             return ctx.open_bus;
         }

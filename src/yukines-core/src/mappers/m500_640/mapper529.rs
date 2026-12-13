@@ -99,13 +99,13 @@ impl Mapper for Mapper529 {
         }
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         (addr >> 8) as u8
     }
 
     fn cpu_write_wram(&mut self, _cart: &mut CartData, _addr: u16, _value: u8, _ctx: &CpuBusCtx) {}
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         match self.eeprom.as_ref() {
             Some(eeprom) if (0x5000..0x6000).contains(&addr) => u8::from(eeprom.read() != 0),
             _ => ctx.open_bus,

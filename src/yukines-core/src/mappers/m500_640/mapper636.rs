@@ -82,7 +82,7 @@ impl Mapper for Mapper636 {
         self.sync(cart);
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
         self.eeprom.out
     }
 

@@ -189,7 +189,7 @@ impl Mapper for Mapper068 {
         false
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if (self.prg_reg & 0x10) != 0 {
             cart.wram[usize::from(addr & 0x1FFF)]
         } else {

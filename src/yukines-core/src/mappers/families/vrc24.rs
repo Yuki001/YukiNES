@@ -390,7 +390,7 @@ impl Mapper for MapperVrc24 {
         self.write_prg(cart, addr, value);
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         self.wram_read(cart, addr)
     }
 

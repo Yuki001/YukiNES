@@ -140,14 +140,6 @@ impl MapperNamco163 {
         Some(usize::from(bank & self.nta_page_mask()) << 10 | usize::from(addr & 0x3FF))
     }
 
-    fn read_4800(&mut self) -> u8 {
-        let ret = self.audio.iram[usize::from(self.dopol & 0x7F)];
-        if (self.dopol & 0x80) != 0 {
-            self.dopol = (self.dopol & 0x80) | (self.dopol.wrapping_add(1) & 0x7F);
-        }
-        ret
-    }
-
     /// `$E000` write, also feeding the audio sound-disable bit.
     fn write_e000(&mut self, cart: &mut CartData, value: u8) {
         self.gorko = value & 0xC0;
@@ -255,12 +247,12 @@ impl Mapper for MapperNamco163 {
         self.prg_read(cart, addr)
     }
 
-    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if self.is210 {
             return 0xFF;
         }
         match addr & 0xF800 {
-            0x4800 => self.read_4800(),
+            0x4800 => self.audio.iram[usize::from(self.dopol & 0x7F)],
             0x5000 => self.irq_count as u8,
             0x5800 if cart.mapper_number == 532 => {
                 (self.irq_count >> 8) as u8 | (u8::from(self.irq_enabled) << 7)
@@ -270,7 +262,15 @@ impl Mapper for MapperNamco163 {
         }
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        let result = self.peek_cpu_exp(cart, addr, ctx);
+        if !self.is210 && addr & 0xF800 == 0x4800 && self.dopol & 0x80 != 0 {
+            self.dopol = 0x80 | (self.dopol.wrapping_add(1) & 0x7F);
+        }
+        result
+    }
+
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if cart.mapper_number == 532 || self.wram_page_writable(addr) {
             cart.wram[usize::from(addr & 0x1FFF)]
         } else {

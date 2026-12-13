@@ -428,7 +428,7 @@ impl Mapper for Mapper176 {
         self.prg_read(cart, addr)
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if !self.wram_on() && !self.wram_ext() {
             return 0xFF; // WRAM disabled: open bus
         }
@@ -442,7 +442,7 @@ impl Mapper for Mapper176 {
     }
 
     /// `fk23c SyncWRAM`: extended WRAM mode maps bank `(mmc3_wram&3)+1` at `$4000`.
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if (0x4000..0x5000).contains(&addr) && self.wram_ext() {
             let index = (((i32::from(self.m3_wram & 3) + 1) * 8192 + i32::from(addr & 0xFFF))
                 as usize)

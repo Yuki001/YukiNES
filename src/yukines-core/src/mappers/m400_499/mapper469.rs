@@ -117,19 +117,25 @@ impl Mapper for Mapper469 {
         self.delay = self.delay.saturating_sub(1);
     }
 
-    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         match addr {
             0x5030 => {
-                let status = if self.timer_irq {
+                if self.timer_irq {
                     1
                 } else {
                     u8::from(self.data_irq) << 1
-                };
-                self.data_irq = false;
-                self.timer_irq = false;
-                status
+                }
             }
-            0x5032 => self.poll_disk(),
+            0x5032 => {
+                // A poll transitions to the ejected phase when delay expires.
+                if (self.change == 1 && self.delay == 0)
+                    || (self.change == 2 && self.delay != 0)
+                {
+                    5
+                } else {
+                    0
+                }
+            }
             0x5103 => {
                 let block =
                     i32::from(self.disk.wrapping_sub(2)) * 2 + i32::from(self.pointer >> 15);
@@ -137,6 +143,18 @@ impl Mapper for Mapper469 {
             }
             _ => ctx.open_bus,
         }
+    }
+
+    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if addr == 0x5032 {
+            return self.poll_disk();
+        }
+        let value = self.peek_cpu_exp(cart, addr, ctx);
+        if addr == 0x5030 {
+            self.data_irq = false;
+            self.timer_irq = false;
+        }
+        value
     }
 
     fn cpu_write_exp(&mut self, cart: &mut CartData, addr: u16, value: u8, _: &CpuBusCtx) {
@@ -178,7 +196,7 @@ impl Mapper for Mapper469 {
         }
     }
 
-    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         self.peek_cpu(cart, addr, ctx)
     }
     fn cpu_write_wram(&mut self, cart: &mut CartData, addr: u16, value: u8, ctx: &CpuBusCtx) {
