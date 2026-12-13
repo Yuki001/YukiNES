@@ -221,6 +221,11 @@
         {"op": "chr_read16", "addr": "0x0C00", "expect": 103},
         {"op": "chr_read16", "addr": "0x1000", "expect": 12},
         {"op": "chr_read16", "addr": "0x1C00", "expect": 15},
+        {"op": "chr_read", "addr": "0x0FE0", "expect": 0},
+        {"op": "chr_read", "addr": "0x1FE0", "expect": 0},
+        {"op": "soft_reset"},
+        {"op": "chr_read16", "addr": "0x0000", "expect": 100},
+        {"op": "chr_read16", "addr": "0x1000", "expect": 12},
         {"op": "cpu_write", "addr": "0xD003", "val": 0},
         {"op": "chr_read16", "addr": "0x0000", "expect": 100},
         {"op": "chr_read16", "addr": "0x0C00", "expect": 103},
@@ -400,6 +405,7 @@
         {"op": "cpu_write", "addr": "0xCFFF", "val": 255},
         {"op": "cpu_write", "addr": "0xC001", "val": 68},
         {"op": "cpu_write", "addr": "0xC006", "val": 165},
+        {"op":"cpu_write","addr":"0xC007","val":0},
         {"op": "cpu_write", "addr": "0xC004", "val": 163},
         {"op": "cpu_write", "addr": "0xC005", "val": 90},
         {"op": "cpu_write", "addr": "0xC003", "val": 0},
@@ -464,7 +470,7 @@
     {
       "name": "m281_irq_ppu_a12_ppu_reads_and_cpu_writes",
       "mapper": 281,
-      "description": "The remaining three IRQ sources clock on scanlines, changed PPU addresses, or CPU writes respectively.",
+      "description": "Sprite pattern fetches make eight A12 rises per rendered line. The other sources count PPU read strobes or CPU writes.",
       "rom": {"mapper":281,"prg_16k":32,"chr_8k":32},
       "steps": [
         {"op": "cpu_read16", "addr": "0x8000", "expect": 224},
@@ -476,7 +482,9 @@
         {"op": "chr_read16", "addr": "0x1C00", "expect": 7},
         {"op": "expect_mirror", "val": "V"},
         {"op": "expect_irq", "val": false},
-        {"op": "cpu_write", "addr": "0xC001", "val": 69},
+        {"op":"cpu_write","addr":"0x2000","val":8},
+        {"op":"cpu_write","addr":"0x2001","val":24},
+        {"op":"cpu_write","addr":"0xC001","val":69},
         {"op": "cpu_write", "addr": "0xC004", "val": 0},
         {"op": "cpu_write", "addr": "0xC005", "val": 254},
         {"op": "cpu_write", "addr": "0xC003", "val": 0},
@@ -489,7 +497,7 @@
         {"op": "cpu_write", "addr": "0xC002", "val": 0},
         {"op": "expect_irq", "val": false},
         {"op": "cpu_write", "addr": "0xC001", "val": 70},
-        {"op": "cpu_write", "addr": "0xC004", "val": 4},
+        {"op": "cpu_write", "addr": "0xC004", "val": 5},
         {"op": "cpu_write", "addr": "0xC005", "val": 255},
         {"op": "cpu_write", "addr": "0xC003", "val": 0},
         {"op": "cpu_tick", "cycles": 12},
@@ -1571,7 +1579,12 @@
         {"op": "cpu_read16", "addr": "0xC000", "expect": 1632},
         {"op": "cpu_read16", "addr": "0xE000", "expect": 1992},
         {"op": "chr_read16", "addr": "0x0000", "expect": 421},
-        {"op": "expect_mirror", "val": "H"}
+        {"op": "expect_mirror", "val": "H"},
+        {"op":"cpu_write","addr":"0xD003","val":240},
+        {"op":"cpu_write","addr":"0x8003","val":25},
+        {"op":"cpu_write","addr":"0xD000","val":134},
+        {"op":"cpu_read16","addr":"0xE000","expect":6344},
+        {"op":"cpu_read16","addr":"0x6000","expect":6344}
       ]
     },
     {

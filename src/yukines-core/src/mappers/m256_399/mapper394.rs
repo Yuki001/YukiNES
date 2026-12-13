@@ -226,7 +226,7 @@ impl MapperW2Hsk007 {
 
 impl Mapper for MapperW2Hsk007 {
     fn irq_line(&self) -> bool {
-        self.jy.asserted || self.mmc3.asserted
+        if self.jy_mode { self.jy.asserted } else { self.mmc3.asserted }
     }
 
     fn clear_irq_line(&mut self) {
@@ -235,7 +235,7 @@ impl Mapper for MapperW2Hsk007 {
     }
 
     fn wants_cpu_tick(&self) -> bool {
-        !self.jy_mode || self.jy.irq_control & 0x03 == 0x00
+        self.jy_mode && self.jy.irq_control & 0x03 == 0x00
     }
 
     fn handles_nametables(&self) -> bool {
@@ -259,17 +259,16 @@ impl Mapper for MapperW2Hsk007 {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
+        self.jy.nt_ram.fill(0);
+        self.reset(cart);
+    }
+
+    fn reset(&mut self, cart: &mut CartData) {
         self.reg = [0x00, 0x0F, 0x00, 0x90];
         self.jy_mode = false;
         self.mmc3.reset();
         self.mmc3_scanline = -2;
         self.mmc3_fix(cart);
-    }
-
-    fn reset(&mut self, cart: &mut CartData) {
-        // `info->Reset = Mapper394_power`: both power and reset re-enter MMC3
-        // mode with the default register file.
-        self.power_on(cart);
     }
 
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
@@ -366,6 +365,7 @@ impl Mapper for MapperW2Hsk007 {
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, ctx: &PpuBusCtx) -> u8 {
         if self.jy_mode {
+            self.jy.ppu_read_clock();
             return self.jy.read_chr(cart, addr);
         }
         let _ = ctx;
@@ -402,14 +402,15 @@ impl Mapper for MapperW2Hsk007 {
     }
 
     fn ppu_clock(&mut self, cart: &mut CartData, addr_bus: u16, ctx: &PpuBusCtx) {
-        // The J.Y. hook stays installed in MMC3 mode (its state makes it inert).
-        self.jy.ppu_clock(cart, addr_bus, ctx);
-        if self.mmc3_scanline_tick(ctx) {
+        if self.jy_mode {
+            self.jy.ppu_clock(cart, addr_bus, ctx);
+        } else if self.mmc3_scanline_tick(ctx) {
             self.mmc3.clock();
         }
     }
 
     fn read_nt(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
+        self.jy.ppu_read_clock();
         self.jy_nt_read(cart, addr)
     }
 

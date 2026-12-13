@@ -89,6 +89,10 @@ impl Mapper535 {
 }
 
 impl Mapper for Mapper535 {
+    fn peek_low(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> Option<u8> {
+        Some(self.peek_cpu(cart, addr, ctx))
+    }
+
     crate::mappers::common::fds_regs::fds_audio!();
 
     fn irq_line(&self) -> bool {

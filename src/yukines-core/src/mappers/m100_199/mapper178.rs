@@ -87,6 +87,14 @@ impl Mapper178 {
 }
 
 impl Mapper for Mapper178 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        let mut fresh = Self::new(cart);
+        if cart.keeps_work_ram() {
+            fresh.wram = std::mem::take(&mut self.wram);
+        }
+        *self = fresh;
+    }
+
     fn wram_enabled(&self) -> bool {
         false // custom banking / pad latch
     }

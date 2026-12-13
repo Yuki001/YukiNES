@@ -25,6 +25,12 @@ impl M199 {
 }
 
 impl Mmc3Variant for M199 {
+    fn on_power_on(&mut self, _core: &mut Mmc3Core, cart: &mut CartData) {
+        if !cart.keeps_work_ram() {
+            self.wram16.fill(0);
+        }
+    }
+
     fn has_exp_reads(&self) -> bool {
         true
     }

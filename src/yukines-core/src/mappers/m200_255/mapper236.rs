@@ -70,6 +70,10 @@ impl Mapper236 {
 }
 
 impl Mapper for Mapper236 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn reset(&mut self, cart: &mut CartData) {
         // soft reset returns to menu and advances DIP (M236Reset)
         self.dip = self.dip.wrapping_add(1);

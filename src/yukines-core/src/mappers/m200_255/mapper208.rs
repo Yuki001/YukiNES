@@ -5,7 +5,6 @@
 //! [`Mmc3Variant`] over the shared [`Mmc3Core`].
 
 use crate::mappers::common::mmc3::{Mmc3Core, Mmc3Variant, positive_modulo};
-use crate::ppu::Mirroring;
 use crate::rom::CartData;
 
 fn prg_bank(cart: &CartData, bank: i32, size: usize, addr: u16) -> u8 {
@@ -47,8 +46,8 @@ impl Mmc3Variant for M208 {
         true
     }
 
-    fn cpu_read_override(
-        &mut self,
+    fn peek_prg_override(
+        &self,
         core: &Mmc3Core,
         cart: &CartData,
         addr: u16,
@@ -67,20 +66,8 @@ impl Mmc3Variant for M208 {
     fn cmd_write(&mut self, core: &mut Mmc3Core, cart: &mut CartData, addr: u16, value: u8) {
         // mirroring via EXPREGS for non-submapper-1
         if (addr & 0xE001) == 0xA000 {
-            if self.submapper1 {
-                // M208MW: setmirror((V & 1) ^ 1) -> V bit0=0 is vertical
-                cart.mirroring = if (value & 1) != 0 {
-                    Mirroring::Horizontal
-                } else {
-                    Mirroring::Vertical
-                };
-            } else {
-                cart.mirroring = if (((core.exp[5] >> 5) & 1) ^ 1) != 0 {
-                    Mirroring::Vertical
-                } else {
-                    Mirroring::Horizontal
-                };
-            }
+            let mirror = if self.submapper1 { value } else { core.exp[5] >> 5 };
+            core.default_cmd_write(cart, addr, mirror);
             return;
         }
         core.default_cmd_write(cart, addr, value);

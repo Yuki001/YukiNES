@@ -9,6 +9,7 @@
 //! latch value instead of open bus.
 
 use crate::error::EmuResult;
+use crate::mappers::unif::pec586::PEC_BR_TBL;
 use crate::mappers::unif::{chr_byte, prg_byte};
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
@@ -17,11 +18,6 @@ use crate::savestate::{StateReader, StateWriter};
 
 /// `addr_order_lut`: source bit feeding each decoded address bit.
 const ADDR_ORDER_LUT: [u8; 15] = [11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 12, 13, 14];
-
-/// `protect_lut`: protection-bit readback for `reg[4]` bits 4-7.
-const PROTECT_LUT: [u8; 16] = [
-    0x00, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
-];
 
 /// Mapper 440.
 pub struct Mapper440 {
@@ -83,7 +79,7 @@ impl Mapper440 {
                 self.extra ^= 4;
                 self.extra
             }
-            0x0500 => (open_bus & 0xD8) | PROTECT_LUT[usize::from(self.reg[4] >> 4)],
+            0x0500 => (open_bus & 0xD8) | PEC_BR_TBL[usize::from(self.reg[4] >> 4)],
             _ => open_bus,
         }
     }
@@ -92,7 +88,7 @@ impl Mapper440 {
     fn peek_5000(&self, addr: u16, open_bus: u8) -> u8 {
         match addr & 0x0700 {
             0x0300 => self.extra,
-            0x0500 => (open_bus & 0xD8) | PROTECT_LUT[usize::from(self.reg[4] >> 4)],
+            0x0500 => (open_bus & 0xD8) | PEC_BR_TBL[usize::from(self.reg[4] >> 4)],
             _ => open_bus,
         }
     }
@@ -105,6 +101,10 @@ impl Mapper440 {
 }
 
 impl Mapper for Mapper440 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn has_exp_reads(&self) -> bool {
         true
     }

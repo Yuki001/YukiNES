@@ -16,6 +16,7 @@ impl InputPorts {
     pub(crate) fn has_stage3_state(&self, header: u8) -> bool {
         let expansion = &self.expansion;
         !self.expansion_auto || header == 0x2b || expansion.storage.has_memory()
+            || expansion.pinball.is_some()
             || expansion.classic.is_some() || expansion.barcode.is_some()
             || expansion.city_patrolman.is_some() || self.snes_pads.iter().any(Option::is_some)
     }
@@ -30,10 +31,18 @@ impl InputPorts {
         for pad in &self.snes_pads {
             save(w, pad, SnesController::save);
         }
+        if let Some(device) = &expansion.pinball {
+            w.write_bytes(b"PLNG");
+            w.write_u8(device.phase);
+            w.write_u16(device.queued_cycles);
+        }
     }
 
     pub(crate) fn load_stage3(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
         let expansion = &mut self.expansion;
+        if let Some(device) = &mut expansion.pinball {
+            *device = Default::default();
+        }
         if !r.consume_prefix(STAGE3_MAGIC) {
             if let Some(controller) = &expansion.classic {
                 expansion.classic = ClassicController::from_id(controller.device() as u8);
@@ -57,6 +66,16 @@ impl InputPorts {
         let city_patrolman = load(r, CityPatrolmanLightgun::load)?;
         let mut storage = StoragePort::load(r)?;
         let snes_pads = [load(r, SnesController::load)?, load(r, SnesController::load)?];
+        if r.consume_prefix(b"PLNG") {
+            let Some(device) = &mut expansion.pinball else {
+                return Err(EmuError::corrupt_state("Unexpected pinball controller."));
+            };
+            device.phase = r.read_u8()?;
+            device.queued_cycles = r.read_u16()?;
+            if device.phase > 132 || device.queued_cycles > super::AblPinball::CAPACITY {
+                return Err(EmuError::corrupt_state("Invalid plunger phase."));
+            }
+        }
         let connected = [
             classic.is_some(),
             barcode.is_some(),
@@ -125,6 +144,7 @@ impl InputPorts {
             self.oeka_tablet = (expansion_auto && header == 0x17).then(OekaKidsTablet::new);
             self.bandai_hyper_shot =
                 (expansion_auto && header == 0x0a).then(BandaiHyperShot::default);
+            super::connect(&mut self.expansion.pinball, expansion_auto && header == 0x33);
             self.expansion_auto = expansion_auto;
         }
         self.header_famicom_four_player = header_famicom_four_player;

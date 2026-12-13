@@ -51,6 +51,15 @@ impl Mapper053 {
 }
 
 impl Mapper for Mapper053 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+        self.update_mirror(cart);
+    }
+
+    fn reset(&mut self, cart: &mut CartData) {
+        self.power_on(cart);
+    }
+
     fn wram_enabled(&self) -> bool {
         false
     }
@@ -121,12 +130,13 @@ impl Mapper for Mapper053 {
 
     fn load_state(
         &mut self,
-        _cart: &mut CartData,
+        cart: &mut CartData,
         r: &mut StateReader<'_>,
         _version: i32,
     ) -> EmuResult<()> {
         self.cmd0 = r.read_u8()?;
         self.cmd1 = r.read_u8()?;
+        self.update_mirror(cart);
         Ok(())
     }
 }

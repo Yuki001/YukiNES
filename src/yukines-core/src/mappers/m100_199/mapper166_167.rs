@@ -74,6 +74,10 @@ impl MapperSubor {
 }
 
 impl Mapper for MapperSubor {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(self.is167, cart);
+    }
+
     // mapper 166 has no WRAM; the Subor 167 board keeps the default 8 KiB RAM
     fn wram_enabled(&self) -> bool {
         self.is167

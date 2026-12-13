@@ -78,6 +78,10 @@ impl Mapper230 {
 }
 
 impl Mapper for Mapper230 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     // M230Reset: toggles the reset flip-flop.
     fn reset(&mut self, cart: &mut CartData) {
         self.reset_flag ^= 1;

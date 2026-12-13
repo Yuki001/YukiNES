@@ -231,17 +231,17 @@ const BIT_79: [[Key; 8]; 10] = [
 
 #[rustfmt::skip]
 const GOLDEN: [[Key; 8]; 11] = [
-    [Unmapped; 8],
+    [Grave, Tab, CapsLock, Shift, Num1, Q, A, Z],
     [Num2, W, S, X, Num3, E, D, C],
     [Num4, R, F, V, Num5, T, G, B],
     [Num6, Y, H, N, Num7, U, J, M],
     [Num8, I, K, Comma, Num9, O, L, Dot],
     [Num0, P, Semicolon, Slash, Minus, LeftBracket, Apostrophe, Backslash],
-    [Equal, RightBracket, Unmapped, Unmapped, Unmapped, Unmapped, Unmapped, Unmapped],
-    [Unmapped, Unmapped, Unmapped, Unmapped, Esc, Unmapped, Unmapped, Unmapped],
-    [Unmapped, Unmapped, Space, Unmapped, Unmapped, Unmapped, Unmapped, Unmapped],
+    [Equal, RightBracket, Enter, Backspace, NumLock, Home, Left, End],
+    [Pause, Up, Numpad5, Down, Esc, PageUp, Right, PageDown],
+    [Ctrl, Alt, Space, Insert, NumpadEnter, Unmapped, Unmapped, Delete],
     [F1, F2, F3, F4, F5, F6, F7, F8],
-    [Unmapped, Unmapped, Unmapped, Unmapped, Unmapped, LeftShift, Unmapped, Unmapped],
+    [F9, F10, F11, F12, NumpadDivide, NumpadMultiply, NumpadMinus, NumpadPlus],
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -317,7 +317,7 @@ impl Keyboard {
                 // Row 9 is an extension indicator, not a permanently held key.
                 self.pressed[9] = u8::from(self.pressed[10..].iter().any(|&v| v != 0)) << 4;
             }
-            KeyboardKind::Pec586 | KeyboardKind::Golden => {
+            KeyboardKind::Pec586 => {
                 self.pressed[7] |= u8::from(keys.contains(RightShift)) << 7;
                 self.pressed[5] |= u8::from(keys.contains(RightCtrl)) << 7;
             }

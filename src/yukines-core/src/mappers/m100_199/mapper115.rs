@@ -28,8 +28,8 @@ impl M115 {
 }
 
 impl Mmc3Variant for M115 {
-    fn cpu_read_override(
-        &mut self,
+    fn peek_prg_override(
+        &self,
         core: &Mmc3Core,
         cart: &CartData,
         addr: u16,

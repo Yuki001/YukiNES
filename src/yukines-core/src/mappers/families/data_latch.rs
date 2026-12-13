@@ -405,6 +405,7 @@ impl Mapper for MapperDataLatch {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
+        self.core.mirroring = cart.mirroring;
         self.core.latche = self.core.latche_init;
         self.sync(cart);
     }

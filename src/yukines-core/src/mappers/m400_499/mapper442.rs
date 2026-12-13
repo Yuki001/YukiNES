@@ -1,14 +1,9 @@
-//! Mapper 442 — Golden Key (`442.c`), the keyboard variant of the Dongda
-//! `PEC-586` family.
-//!
-//! The eight-register `$5000-$7FFF` file selects a 32 KiB PRG bank from
-//! `reg[0]` (`((reg[0] >> 1) & 0x20) | (reg[0] & 0x1F)`) and nothing else: CHR
-//! is one fixed 8 KiB bank, the mirroring is whatever the container header
-//! asked for, and `reg[0]` bit 7 drives the shared `PEC586Hack` background
-//! fetch. Both power-on and the reset button clear the register file. Keyboard
-//! Input is not modelled.
+//! Mapper 442 — Golden Key, a keyboard variant of the Dongda PEC-586.
+//! Register 0 selects a 32 KiB PRG page and enables 1 bpp background
+//! fetches. CHR RAM is fixed, and the header selects mirroring.
 
 use crate::error::EmuResult;
+use crate::mappers::unif::pec586::PEC_BR_TBL;
 use crate::mappers::unif::{chr_byte, prg_byte};
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::rom::CartData;
@@ -16,7 +11,7 @@ use crate::savestate::{StateReader, StateWriter};
 
 /// Mapper 442.
 pub struct Mapper442 {
-    /// `REGS[0..8]`: `$5000-$7FFF` register file, zeroed at power-on/reset.
+    /// Register file at `$5000-$5FFF`, cleared on both types of reset.
     reg: [u8; 8],
 }
 
@@ -35,9 +30,11 @@ impl Mapper442 {
         usize::from(((self.reg[0] >> 1) & 0x20) | (self.reg[0] & 0x1F))
     }
 
-    /// `CartBR` over the 32 KiB window.
     fn read_prg(&self, cart: &CartData, addr: u16) -> u8 {
-        prg_byte(cart, self.prg_bank() * 32768 + usize::from(addr & 0x7FFF))
+        // The 512 KiB board does not connect PRG A19/A20. Its boot
+        // trampoline writes $7C before jumping to $FF00 in page 12.
+        let bank = self.prg_bank() % (cart.prg.len() / 32768).max(1);
+        prg_byte(cart, bank * 32768 + usize::from(addr & 0x7FFF))
     }
 
     /// `WriteReg`.
@@ -47,6 +44,27 @@ impl Mapper442 {
 }
 
 impl Mapper for Mapper442 {
+    fn has_exp_reads(&self) -> bool {
+        true
+    }
+
+    fn set_dip_switch(&mut self, _cart: &mut CartData, _value: u8) -> bool {
+        true
+    }
+
+    fn peek_low(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> Option<u8> {
+        match addr & 0xF700 {
+            0x5300 => Some((ctx.open_bus & !4) | (u8::from(ctx.tape_in) << 2)),
+            // The menu checks D6 here to select the keyboard input line.
+            0x5500 => Some(PEC_BR_TBL[usize::from(self.reg[4] >> 4)] | cart.dip_switch),
+            _ => None,
+        }
+    }
+
+    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_low(cart, addr, ctx).unwrap_or(ctx.open_bus)
+    }
+
     fn pec586_bg_fetch(&self) -> bool {
         (self.reg[0] & 0x80) != 0
     }

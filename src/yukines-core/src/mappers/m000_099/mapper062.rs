@@ -102,12 +102,17 @@ impl Mapper for Mapper062 {
 
     fn load_state(
         &mut self,
-        _cart: &mut CartData,
+        cart: &mut CartData,
         r: &mut StateReader<'_>,
         _version: i32,
     ) -> EmuResult<()> {
         self.mode = r.read_u16()?;
         self.bank = r.read_u8()?;
+        cart.mirroring = if self.mode & 0x80 != 0 {
+            Mirroring::Horizontal
+        } else {
+            Mirroring::Vertical
+        };
         Ok(())
     }
 }

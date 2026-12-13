@@ -11,7 +11,7 @@ use crate::savestate::{StateReader, StateWriter};
 /// Mappers 181 and 185 (185 has the protection check).
 pub struct Mapper185 {
     datareg: u8,
-    /// Protection dummy CHR RAM, filled with 0xFF.c.
+    /// Protection dummy CHR RAM, filled with 0xFF.
     chr_ram: Vec<u8>,
     hummer: bool, // mapper 181: Hummer/Ninja single-screen variant
 }
@@ -26,10 +26,12 @@ impl Mapper185 {
         }
     }
 
-    fn chr_rom_enabled(&self) -> bool {
+    fn chr_rom_enabled(&self, cart: &CartData) -> bool {
         // mapper 181 only tests bit 0; mapper 185 also rejects the $13 key
         if self.hummer {
             (self.datareg & 1) != 0
+        } else if (4..=7).contains(&cart.submapper) {
+            self.datareg & 3 == cart.submapper & 3
         } else {
             (self.datareg & 3) != 0 && self.datareg != 0x13
         }
@@ -37,6 +39,11 @@ impl Mapper185 {
 }
 
 impl Mapper for Mapper185 {
+    fn power_on(&mut self, _cart: &mut CartData) {
+        self.datareg = 0;
+        self.chr_ram.fill(0xFF);
+    }
+
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         let banks16 = i32::max(1, cart.prg.len() as i32 / 16384);
         let bank = if addr < 0xC000 { 0 } else { banks16 - 1 };
@@ -55,13 +62,17 @@ impl Mapper for Mapper185 {
             .unwrap_or(0)
     }
 
-    fn cpu_write(&mut self, _cart: &mut CartData, _addr: u16, value: u8, _ctx: &CpuBusCtx) {
-        self.datareg = value;
+    fn cpu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, ctx: &CpuBusCtx) {
+        self.datareg = if !self.hummer && (4..=7).contains(&cart.submapper) {
+            value & self.peek_cpu(cart, addr, ctx)
+        } else {
+            value
+        };
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
         let index = usize::from(addr & 0x1FFF);
-        if self.chr_rom_enabled() {
+        if self.chr_rom_enabled(cart) {
             cart.chr.get(index).copied().unwrap_or(0)
         } else {
             self.chr_ram.get(index).copied().unwrap_or(0xFF)
@@ -70,8 +81,10 @@ impl Mapper for Mapper185 {
 
     fn ppu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &PpuBusCtx) {
         let index = usize::from(addr & 0x1FFF);
-        if !self.chr_rom_enabled() {
-            self.chr_ram[index] = value;
+        if !self.chr_rom_enabled(cart) {
+            if self.hummer || !(4..=7).contains(&cart.submapper) {
+                self.chr_ram[index] = value;
+            }
         } else if cart.chr_is_ram && index < cart.chr.len() {
             cart.chr[index] = value;
         }

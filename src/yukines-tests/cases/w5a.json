@@ -3606,7 +3606,12 @@
         {"op": "cpu_read16", "addr": "0x8000", "expect": 408},
         {"op": "cpu_read16", "addr": "0xA000", "expect": 392},
         {"op": "cpu_read16", "addr": "0xC000", "expect": 496},
-        {"op": "cpu_read16", "addr": "0xE000", "expect": 504}
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 504},
+        {"op":"cpu_write","addr":"0x8000","val":130},
+        {"op":"chr_read16","addr":"0x0000","expect":419},
+        {"op":"soft_reset"},
+        {"op":"chr_read16","addr":"0x0000","expect":0},
+        {"op":"chr_read16","addr":"0x1000","expect":35}
       ]
     },
     {
@@ -3672,7 +3677,12 @@
         {"op": "cpu_read16", "addr": "0x8000", "expect": 408},
         {"op": "cpu_read16", "addr": "0xA000", "expect": 392},
         {"op": "cpu_read16", "addr": "0xC000", "expect": 496},
-        {"op": "cpu_read16", "addr": "0xE000", "expect": 504}
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 504},
+        {"op":"cpu_write","addr":"0x8000","val":130},
+        {"op":"chr_read16","addr":"0x0000","expect":419},
+        {"op":"soft_reset"},
+        {"op":"chr_read16","addr":"0x0000","expect":0},
+        {"op":"chr_read16","addr":"0x1000","expect":35}
       ]
     },
     {

@@ -99,10 +99,6 @@ impl Mmc3Variant for CoolX {
         Some(cart.read_prg_bank(bank, size, usize::from(addr)))
     }
 
-    fn cpu_read_override(&mut self, core: &Mmc3Core, cart: &CartData, addr: u16) -> Option<u8> {
-        self.peek_prg_override(core, cart, addr)
-    }
-
     fn c_wrap(&mut self, core: &Mmc3Core, _: i32, bank: i32) -> i32 {
         bank & i32::from((core.exp[4] << 3) | 7)
     }

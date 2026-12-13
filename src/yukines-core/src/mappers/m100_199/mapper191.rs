@@ -38,8 +38,8 @@ impl M191 {
 }
 
 impl Mmc3Variant for M191 {
-    fn cpu_read_override(
-        &mut self,
+    fn peek_prg_override(
+        &self,
         core: &Mmc3Core,
         cart: &CartData,
         addr: u16,

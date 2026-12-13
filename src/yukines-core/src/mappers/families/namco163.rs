@@ -202,6 +202,14 @@ impl MapperNamco163 {
 }
 
 impl Mapper for MapperNamco163 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        let mut fresh = if self.is210 { Self::create210(cart) } else { Self::new(cart) };
+        if self.battery {
+            std::mem::swap(&mut fresh.audio.iram, &mut self.audio.iram);
+        }
+        *self = fresh;
+    }
+
     fn wants_cpu_tick(&self) -> bool {
         !self.is210
     }

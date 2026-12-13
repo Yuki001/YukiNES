@@ -19,8 +19,8 @@ fn prg_bank(cart: &CartData, bank: i32, size: usize, addr: u16) -> u8 {
 pub struct M189;
 
 impl Mmc3Variant for M189 {
-    fn cpu_read_override(
-        &mut self,
+    fn peek_prg_override(
+        &self,
         core: &Mmc3Core,
         cart: &CartData,
         addr: u16,

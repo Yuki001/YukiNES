@@ -37,8 +37,4 @@ impl Mmc3Variant for LittleCom {
             usize::from(addr & 8191),
         ))
     }
-
-    fn cpu_read_override(&mut self, core: &Mmc3Core, cart: &CartData, addr: u16) -> Option<u8> {
-        self.peek_prg_override(core, cart, addr)
-    }
 }

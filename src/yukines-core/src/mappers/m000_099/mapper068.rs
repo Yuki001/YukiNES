@@ -85,6 +85,10 @@ impl Mapper068 {
 }
 
 impl Mapper for Mapper068 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn handles_nametables(&self) -> bool {
         true
     }

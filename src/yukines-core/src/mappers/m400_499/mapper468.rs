@@ -1240,6 +1240,8 @@ fn mirror_hv4(value: u8) -> Mirroring {
 }
 
 impl Mapper for Mapper468 {
+    crate::mappers::private_ram!(wram);
+
     fn has_exp_reads(&self) -> bool {
         true
     }

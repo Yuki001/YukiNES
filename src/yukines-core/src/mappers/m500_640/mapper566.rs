@@ -85,6 +85,7 @@ impl Mapper for Mapper566 {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
+        self.reg = 0;
         self.core.reset_regs();
         self.sync(cart);
     }

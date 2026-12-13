@@ -25,6 +25,7 @@ pub struct DesktopView {
     params: DisplayParams,
     crop: (u32, u32),
     source_size: (u32, u32),
+    vs_dual: bool,
     display_size: (f64, f64),
     config: Config,
     stretch: bool,
@@ -54,6 +55,7 @@ impl DesktopView {
             params: DisplayParams::default(),
             crop: (0, 0),
             source_size: NES_SIZE,
+            vs_dual: false,
             display_size: (f64::from(NES_SIZE.0), f64::from(NES_SIZE.1)),
             config: Config::default(),
             stretch: false,
@@ -372,7 +374,8 @@ impl DesktopView {
         };
         // Non-uniform oversampling (e.g., 512x240 composite video) keeps the logical
         // 256x240 display aspect while preserving full horizontal sample resolution.
-        let effective_aspect = aspect
+        let screens = if self.vs_dual { 2.0 } else { 1.0 };
+        let effective_aspect = aspect * screens
             * (f64::from(NES_SIZE.0) / f64::from(self.source_size.0.max(1)))
             * (f64::from(self.source_size.1.max(1)) / f64::from(NES_SIZE.1));
         let rotation = match cfg.int("Rotation", 0) {
@@ -460,7 +463,7 @@ impl DesktopView {
     /// Returns whether the visible frame geometry changed.
     pub fn present(&mut self, worker: &SessionWorker, repeat: bool) -> Result<bool, String> {
         let ready = self.display.poll_shader()?;
-        let (revision, frame, epoch, sequence, direction, seed) = {
+        let (revision, frame, epoch, sequence, direction, vs_dual, seed) = {
             let published = worker.published.lock().expect("published frame poisoned");
             (
                 published.revision,
@@ -468,6 +471,7 @@ impl DesktopView {
                 published.video_epoch,
                 published.video_sequence,
                 published.video_direction,
+                published.media.is_vs_system && published.frame.size.0 == 2 * NES_SIZE.0,
                 FrameStep::Simulation {
                     count: published.video_count,
                     fps: if published.media.target_fps > 0.0 {
@@ -480,7 +484,10 @@ impl DesktopView {
             )
         };
         let previous_size = self.display_size;
-        if let Some(frame) = frame.as_ref().filter(|frame| self.source_size != frame.size) {
+        if let Some(frame) = frame.as_ref().filter(|frame| {
+            self.source_size != frame.size || self.vs_dual != vs_dual
+        }) {
+            self.vs_dual = vs_dual;
             self.source_size = frame.size;
             self.update_layout();
         }
@@ -511,6 +518,7 @@ impl DesktopView {
     pub(crate) fn present_probe_frame(&mut self, frame: Option<&RgbaFrame>, advance: bool) -> Result<(), String> {
         self.display.poll_shader()?;
         if let Some(frame) = frame {
+            self.vs_dual = false;
             self.source_size = frame.size;
             self.update_layout();
         }

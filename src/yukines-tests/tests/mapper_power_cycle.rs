@@ -1,0 +1,172 @@
+//! Exercise the cartridge bus with synthetic data, including partially
+//! decoded register addresses that a game's normal startup might never hit.
+use yukines_core::error::EmuError;
+use yukines_core::ppu::Mirroring;
+use yukines_core::Emulator;
+use yukines_tests::synthetic_rom::{build, Spec};
+
+#[derive(Debug, PartialEq, Eq)]
+struct Mapping {
+    prg: [u8; 8],
+    low: [u8; 8],
+    chr: [u8; 8],
+    mirroring: Mirroring,
+    irq: bool,
+}
+
+fn sample(e: &mut Emulator) -> Mapping {
+    Mapping {
+        prg: std::array::from_fn(|i| e.bus_mut().cpu_read(0x8000 + 4096 * i as u16, 0)),
+        low: std::array::from_fn(|i| e.bus_mut().cpu_read(0x6000 + 1024 * i as u16, 0)),
+        chr: std::array::from_fn(|i| e.cart_mut().ppu_read(1024 * i as u16, &Default::default())),
+        mirroring: e.cart().data.mirroring,
+        irq: e.cart().irq_line(),
+    }
+}
+
+fn machine(rom: &[u8]) -> Result<Emulator, EmuError> {
+    let mut e = Emulator::new();
+    e.config.auto_patch = false;
+    e.config.auto_save_battery = false;
+    e.config.load_battery_from_disk = false;
+    e.load_rom_from_bytes(rom, "power.nes")?;
+    Ok(e)
+}
+
+fn program(e: &mut Emulator, pass: u32) {
+    match pass {
+        0 => (), // Save before the first latch write.
+        1 => {
+            for value in [0x33, 0xA2, 0x17, 0x00, 0x86, 0x01] {
+                for addr in [
+                    0x4100, 0x5000, 0x5001, 0x5002, 0x5100, 0x5117, 0x5800, 0x5FF0, 0x6000, 0x6001,
+                    0x6002, 0x6003, 0x6500, 0x7000, 0x7FFF, 0x8000, 0x8001, 0x8003, 0x8155, 0x9000,
+                    0x9FFF, 0xA000, 0xA001, 0xA003, 0xB000, 0xB001, 0xC000, 0xC001, 0xD000, 0xE000,
+                    0xE001, 0xF000, 0xFFF3, 0xFFFF,
+                ] {
+                    e.bus_mut().cpu_write(addr, value, 17);
+                }
+            }
+        }
+        _ => {
+            // Fixed seeds make an address-decoder failure reproducible.
+            let mut seed = pass * 17 + 23;
+            for _ in 0..100 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let addr = 0x4020 + (seed % 0xBFE0) as u16;
+                e.bus_mut().cpu_write(addr, (seed >> 23) as u8, 2000);
+            }
+        }
+    }
+}
+
+fn exercise_ram(e: &mut Emulator) {
+    let cart = e.cart_mut();
+    for page in 0..8 {
+        let addr = page * 1024;
+        cart.ppu_clock(addr, &Default::default());
+        cart.ppu_write(addr, (5 + page * 13) as u8, &Default::default());
+    }
+    for _ in 0..164 {
+        cart.mapper.cpu_tick(&mut cart.data, &Default::default());
+    }
+}
+
+fn check_boards(vertical: bool, ram: bool) {
+    let mut rom = build(Spec {
+        prg_banks16k: 32,
+        chr_banks8k: if ram { 0 } else { 32 },
+        prg_ram_byte10: 7,
+        vertical,
+        ..Spec::default()
+    });
+    if ram {
+        rom[11] = 9; // 32 KiB of volatile pattern RAM.
+    }
+    for (index, bank) in rom[16..].chunks_exact_mut(1024).enumerate() {
+        bank.fill(index as u8);
+        // Leave some high bits available on boards with bus conflicts.
+        bank[3] = 255;
+        bank[0x155] = 255;
+    }
+    let mut count = 0;
+    for id in 0u16..=682 {
+        if id == 20 {
+            continue; // FDS requires a disk image and BIOS.
+        }
+        rom[6] = ((id as u8) << 4) | u8::from(vertical);
+        rom[7] = (id as u8 & 0xF0) | 8;
+        rom[8] = (id >> 8) as u8;
+        let mut e = match machine(&rom) {
+            Ok(e) => e,
+            Err(EmuError::UnsupportedMapper(n)) if n == id => continue,
+            Err(err) => panic!("mapper {id} failed to load: {err}"),
+        };
+        count += 1;
+        let boot = sample(&mut e);
+        let pc = e.cpu().pc;
+        for pass in 0..6 {
+            program(&mut e, pass);
+            if ram && pass != 0 {
+                exercise_ram(&mut e);
+            }
+            // Sample after saving. Some read ports have side effects.
+            let state = e.save_state().unwrap();
+            let written = sample(&mut e);
+            let mut other = machine(&rom).unwrap();
+            other
+                .load_state(&state)
+                .unwrap_or_else(|err| panic!("mapper {id} pass {pass}: {err}"));
+            assert_eq!(sample(&mut other), written, "mapper {id} pass {pass} load");
+            // Reset may change the actual mapping without changing the
+            // bank-select latch. Saving at that point must preserve both.
+            e.soft_reset();
+            other.soft_reset();
+            let reset_state = e.save_state().unwrap();
+            assert_eq!(
+                other.cpu().pc,
+                e.cpu().pc,
+                "mapper {id} pass {pass} soft vector"
+            );
+            let reset = sample(&mut e);
+            assert_eq!(
+                sample(&mut other),
+                reset,
+                "mapper {id} pass {pass} soft reset"
+            );
+            other.load_state(&reset_state).unwrap();
+            assert_eq!(
+                sample(&mut other),
+                reset,
+                "mapper {id} pass {pass} warm load"
+            );
+            e.reset();
+            assert_eq!(e.cpu().pc, pc, "mapper {id} pass {pass} vector");
+            assert_eq!(sample(&mut e), boot, "mapper {id} pass {pass} power");
+        }
+    }
+    assert_eq!(
+        count + 1,
+        yukines_core::mappers::registry::registered_count()
+    );
+}
+
+#[test]
+fn horizontal_header_mapper_states_and_power_cycles() {
+    check_boards(false, false);
+}
+
+#[test]
+fn vertical_header_mapper_states_and_power_cycles() {
+    check_boards(true, false);
+}
+
+#[test]
+fn horizontal_header_volatile_ram_and_power_cycles() {
+    check_boards(false, true);
+}
+
+#[test]
+fn vertical_header_volatile_ram_and_power_cycles() {
+    check_boards(true, true);
+}

@@ -2023,7 +2023,7 @@
     {
       "name": "m92_jaleco_address_commands",
       "mapper": 92,
-      "description": "Address-only latch uses 8xB/8x7 and 9xD/9xE commands; ignored commands retain banks. Ends with canonical CHR because the existing state format stores only the last address, losing independently latched CHR.",
+      "description": "Separate PRG and CHR commands, ignored commands, soft reset and a final pair of independent nonzero banks for state replay.",
       "rom": {"mapper":92,"prg_16k":32,"chr_8k":64,"mirroring":"H"},
       "steps": [
         {"op":"cpu_read16","addr":"0x8000","expect":0},
@@ -2048,8 +2048,9 @@
         {"op":"soft_reset"},
         {"op":"cpu_read16","addr":"0xC000","expect":0},
         {"op":"chr_read16","addr":"0x0000","expect":48},
-        {"op":"cpu_write","addr":"0x8070","val":0},
-        {"op":"chr_read16","addr":"0x0000","expect":0}
+        {"op":"cpu_write","addr":"0x80B2","val":0},
+        {"op":"cpu_read16","addr":"0xC000","expect":32},
+        {"op":"chr_read16","addr":"0x0000","expect":48}
       ]
     },
     {
@@ -2165,7 +2166,7 @@
     {
       "name": "m99_vs_4016_chr_prg_and_wram",
       "mapper": 99,
-      "description": "VS System 4016 D2 selects CHR and first PRG window; 2K WRAM aliases. DIFFERENCE: YukiNES masks WRAM addresses to 2K; classic mapper 99 exposes distinct 8K offsets.",
+      "description": "OUT2 selects CHR and the first PRG window on a single VS board. OUT1 leaves these banks alone, and soft reset preserves them. The DualSystem CPU link has a separate paired-CPU test. DIFFERENCE: classic exposes distinct 8K WRAM offsets instead of 2K aliases.",
       "rom": {"mapper":99,"prg_16k":4,"chr_8k":2,"mirroring":"H","prg_ram_kb":8},
       "steps": [
         {"op":"cpu_read16","addr":"0x8000","expect":0},
@@ -2193,6 +2194,10 @@
         {"op":"chr_read16","addr":"0x1400","expect":13},
         {"op":"chr_read16","addr":"0x1800","expect":14},
         {"op":"chr_read16","addr":"0x1C00","expect":15},
+        {"op":"cpu_write","addr":"0x4016","val":6},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":32},
+        {"op":"chr_read16","addr":"0x0000","expect":8},
         {"op":"cpu_write","addr":"0x4016","val":0},
         {"op":"cpu_read16","addr":"0x8000","expect":0},
         {"op":"chr_read16","addr":"0x0000","expect":0},
@@ -2668,7 +2673,7 @@
     {
       "name": "m111_cheapocabra_chr_nt_pages",
       "mapper": 111,
-      "description": "Cheapocabra 5000/7000 latch, PRG bank, independent CHR and four-screen nametable pages.",
+      "description": "GTROM latch and independent pattern/nametable pages. The SST39SF040 is present even without battery-backed file persistence. DIFFERENCE: classic disables Flash when the battery flag is clear.",
       "rom": {"mapper":111,"prg_16k":32,"chr_8k":0,"mirroring":"H"},
       "steps": [
         {"op":"cpu_read16","addr":"0x8000","expect":480},
@@ -2699,7 +2704,14 @@
         {"op":"cpu_read16","addr":"0x8000","expect":96},
         {"op":"cpu_write","addr":"0x5000","val":3},
         {"op":"chr_read","addr":"0x0123","expect":77},
-        {"op":"nt_read","addr":"0x2000","expect":66}
+        {"op":"nt_read","addr":"0x2000","expect":66},
+        {"op":"cpu_write","addr":"0xD555","val":170},
+        {"op":"cpu_write","addr":"0xAAAA","val":85},
+        {"op":"cpu_write","addr":"0xD555","val":144},
+        {"op":"cpu_read","addr":"0x8000","expect":191},
+        {"op":"cpu_read","addr":"0x8001","expect":183},
+        {"op":"cpu_write","addr":"0x8000","val":240},
+        {"op":"cpu_read16","addr":"0x8000","expect":96}
       ]
     },
     {
@@ -2982,6 +2994,8 @@
         {"op":"chr_read16","addr":"0x1000","expect":4},
         {"op":"chr_read16","addr":"0x1400","expect":5},
         {"op":"chr_read16","addr":"0x1800","expect":6},
+        {"op":"cpu_write","addr":"0xF000","val":15},
+        {"op":"cpu_write","addr":"0xFFFF","val":255},
         {"op":"chr_read16","addr":"0x1C00","expect":7},
         {"op":"expect_mirror","val":"V"},
         {"op":"cpu_write","addr":"0x8000","val":6},
@@ -3436,7 +3450,7 @@
     {
       "name": "m117_futuremedia_banks_prescaler_irq",
       "mapper": 117,
-      "description": "Future Media four PRG/eight CHR registers, mirror, 114-cycle IRQ countdown, reload and acknowledge. Enable precedes C003: E000 currently clears the arm bit. Ends in header mirroring for existing load_state limitation. Classic D000 takes effect on the next banking Sync; tests explicitly trigger it. PPU scanlines clock the native CPU prescaler and classic scanline hook.",
+      "description": "Future Media banking, mirroring, timer and acknowledge. The CPU timer and the legacy C scanline hook have both fired after eight rendered scanlines.",
       "rom": {"mapper":117,"prg_16k":32,"chr_8k":64,"mirroring":"H"},
       "steps": [
         {"op":"cpu_read16","addr":"0x8000","expect":480},
@@ -3757,6 +3771,8 @@
         {"op":"cpu_write","addr":"0x8000","val":1},
         {"op":"cpu_write","addr":"0x8001","val":19},
         {"op":"chr_read16","addr":"0x1400","expect":19},
+        {"op":"cpu_write","addr":"0x4800","val":69},
+        {"op":"cpu_read16","addr":"0x8000","expect":40},
         {"op":"cpu_write","addr":"0x5000","val":69},
         {"op":"cpu_read16","addr":"0x8000","expect":40},
         {"op":"cpu_write","addr":"0x5800","val":69},

@@ -29,10 +29,10 @@ pub struct Mapper112 {
 
 impl Mapper112 {
     /// Creates the board.
-    pub fn new(_cart: &mut CartData) -> Mapper112 {
+    pub fn new(cart: &mut CartData) -> Mapper112 {
         Mapper112 {
             reg: [0; 8],
-            mirror: 0,
+            mirror: u8::from(cart.mirroring == Mirroring::Horizontal),
             cmd: 0,
             bank: 0,
         }
@@ -40,6 +40,10 @@ impl Mapper112 {
 }
 
 impl Mapper for Mapper112 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn wram_enabled(&self) -> bool {
         false
     }
@@ -166,7 +170,7 @@ impl Mapper for Mapper112 {
 
     fn load_state(
         &mut self,
-        _cart: &mut CartData,
+        cart: &mut CartData,
         r: &mut StateReader<'_>,
         _version: i32,
     ) -> EmuResult<()> {
@@ -174,6 +178,7 @@ impl Mapper for Mapper112 {
         self.mirror = r.read_u8()?;
         self.cmd = r.read_u8()?;
         self.bank = r.read_u8()?;
+        cart.mirroring = mirror_from_bit(self.mirror & 1 != 0);
         Ok(())
     }
 }

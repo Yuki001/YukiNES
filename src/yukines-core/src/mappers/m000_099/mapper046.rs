@@ -41,6 +41,10 @@ impl Mapper046 {
 }
 
 impl Mapper for Mapper046 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     // M46Write0 ($6000-$7FFF): the board has no WRAM
     fn wram_enabled(&self) -> bool {
         false

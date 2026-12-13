@@ -30,10 +30,6 @@ impl Mmc3Variant for Pmmc3 {
         Some(cart.read_prg_bank(i32::from(bank), 8192, usize::from(addr)))
     }
 
-    fn cpu_read_override(&mut self, core: &Mmc3Core, cart: &CartData, addr: u16) -> Option<u8> {
-        self.peek_prg_override(core, cart, addr)
-    }
-
     fn map_chr_override(&mut self, core: &Mmc3Core, addr: u16) -> Option<(i32, bool)> {
         let bank = core.regs[usize::from(addr >> 12 & 1)];
         Some((i32::from(bank) * 4 + i32::from(addr >> 10 & 3), false))

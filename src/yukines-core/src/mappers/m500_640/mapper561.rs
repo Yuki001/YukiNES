@@ -12,6 +12,9 @@ use crate::savestate::{StateReader, StateWriter};
 
 pub struct Mapper561 {
     pages: PageTable,
+    initial_mirroring: Mirroring,
+    original_prg: Vec<u8>,
+    original_chr: Option<Vec<u8>>,
     submapper: u8,
     prg8k: [u8; 4],
     chr1k: [u8; 12],
@@ -34,8 +37,14 @@ pub struct Mapper561 {
 
 impl Mapper561 {
     pub fn new(cart: &mut CartData) -> Mapper561 {
+        if cart.submapper == 3 && cart.prg.len() == 131_072 {
+            cart.prg.resize(262_144, 0xFF);
+        }
         let mut mapper = Mapper561 {
             pages: Self::new_pages(cart),
+            initial_mirroring: cart.mirroring,
+            original_prg: cart.prg.clone(),
+            original_chr: (!cart.chr_is_ram).then(|| cart.chr.clone()),
             submapper: cart.submapper,
             prg8k: [0; 4],
             chr1k: [0; 12],
@@ -90,10 +99,6 @@ impl Mapper561 {
     }
 
     fn copier_power(&mut self, cart: &mut CartData) {
-        if self.submapper == 3 && cart.prg.len() == 131_072 {
-            cart.prg.resize(262_144, 0xFF);
-            self.pages.prg_size = 262_144;
-        }
         if cart.chr_rom_size == 0 {
             cart.chr.fill(0xFF);
         }
@@ -351,6 +356,10 @@ impl Mapper561 {
 }
 
 impl Mapper for Mapper561 {
+    fn peek_low(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> Option<u8> {
+        Some(self.peek_cpu(cart, addr, ctx))
+    }
+
     fn irq_line(&self) -> bool {
         self.irq
     }
@@ -367,8 +376,30 @@ impl Mapper for Mapper561 {
         false
     }
 
+    fn original_prg(&self) -> Option<&[u8]> {
+        Some(&self.original_prg)
+    }
+
+    fn persistent_prg(&self) -> bool {
+        false
+    }
+
+    fn original_chr(&self) -> Option<&[u8]> {
+        self.original_chr.as_deref()
+    }
+
+    fn inhibit_frame_irq_on_boot(&self) -> bool {
+        true
+    }
+
     fn power_on(&mut self, cart: &mut CartData) {
         self.clear_state();
+        self.fds = FdsRegs::default();
+        cart.mirroring = self.initial_mirroring;
+        cart.prg.copy_from_slice(&self.original_prg);
+        if let Some(chr) = &self.original_chr {
+            cart.chr.copy_from_slice(chr);
+        }
         self.pages.mirror = cart.mirroring;
         self.pages.mirror_code = match cart.mirroring {
             Mirroring::Horizontal => 0,
@@ -384,8 +415,8 @@ impl Mapper for Mapper561 {
         &self.ram_pokes
     }
 
-    fn hard_reset_pc(&self, _cart: &CartData) -> Option<u16> {
-        None
+    fn reset(&mut self, _cart: &mut CartData) {
+        self.reset_redirect = false;
     }
 
     fn clear_irq_line(&mut self) {
@@ -451,6 +482,9 @@ impl Mapper for Mapper561 {
     }
 
     fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {
+        // Reset vector probes do not consume reads. Once the first CPU
+        // instruction starts, JMP ($FFFC) must see the real game vector.
+        self.reset_redirect = false;
         self.clock_fds_counter();
         if self.irq_counter < 0 {
             self.irq_counter = self.irq_counter.wrapping_add(1);

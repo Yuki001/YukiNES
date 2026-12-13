@@ -111,8 +111,8 @@ impl M126 {
 }
 
 impl Mmc3Variant for M126 {
-    fn cpu_read_override(
-        &mut self,
+    fn peek_prg_override(
+        &self,
         core: &Mmc3Core,
         cart: &CartData,
         addr: u16,
@@ -290,9 +290,13 @@ impl Mmc3Variant for M126 {
         }
     }
 
+    fn on_power_on(&mut self, _core: &mut Mmc3Core, _cart: &mut CartData) {
+        self.sl0 = 0;
+    }
+
     fn on_reset(&mut self, core: &mut Mmc3Core, _cart: &mut CartData) {
         // reset(): cycle the SL0 DIP input, clear the outer registers
-        self.sl0 += 1;
+        self.sl0 ^= 1;
         core.exp[0] = 0;
         core.exp[1] = 0;
         core.exp[2] = 0;

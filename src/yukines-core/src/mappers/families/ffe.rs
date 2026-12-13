@@ -2,11 +2,8 @@
 //!
 //! GPL-2.0+.
 //!
-//! The board boots from an embedded 4 KiB bootstrap image.
-//! deflate-compressed base64 blob; the inflated bytes live in the parent
-//! `mappers/` directory as `ffe_bootstrap.bin` (SHA-256
-//! `9a5d8eea38252d3484f4d391fe21351bb0f8de2905905bb8ba96fb6f93ff6fd4`) and are
-//! installed at WRAM `$2000-$2FFF`, exactly like `InstallBootstrap` does.
+//! The 4 KiB bootstrap occupies scratch RAM at CPU $5000–$5FFF.
+//! Super Magic Card NMIs pass through its handler before entering the game.
 
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
@@ -35,7 +32,8 @@ pub struct MapperFfe {
     kind: FfeKind,
     nes2: bool,
     submapper: u8,
-    trainer: bool,
+    original_prg: Vec<u8>,
+    initial_banks: [u8; 4],
     prg8k: [u8; 4],
     chr1k: [u8; 12],
     latch_mmc4: [u8; 2],
@@ -50,6 +48,7 @@ pub struct MapperFfe {
     latch: u8,
     lock_chr: u8,
     smc_irq: bool,
+    a12_high: bool,
     fds_io: u8,
     fds_counter: i16,
     irq_counter: u16,
@@ -62,34 +61,25 @@ impl MapperFfe {
         let mapper_number = cart.mapper_number;
         let original_prg_banks8 = i32::max(1, cart.prg.len() as i32 / 8192);
 
-        let mut chr_ram = vec![0xFFu8; 262144];
-        if mapper_number == 12 {
-            // Mapper 12 multicarts expose the dump's CHR payload on the upper
-            // half of their 4-Mbit PRG address space. Pattern memory itself is
-            // writable RAM.
-            let mut expanded = vec![0xFFu8; 512 * 1024];
-            let prg_n = cart.prg.len().min(256 * 1024);
-            expanded[..prg_n].copy_from_slice(&cart.prg[..prg_n]);
-            let chr_n = cart.chr.len().min(256 * 1024);
-            expanded[256 * 1024..256 * 1024 + chr_n].copy_from_slice(&cart.chr[..chr_n]);
-            cart.prg = expanded;
-        } else if !cart.chr.is_empty() {
-            // Other FFE boards seed their battery-backed CHR-RAM from CHR-ROM.
-            let src = cart.chr.len().min(262144);
-            let dst = if cart.chr.len() == 8192 { 24576 } else { 0 };
-            chr_ram[dst..dst + src].copy_from_slice(&cart.chr[..src]);
+        // A split 4 Mbit dump packs the second PRG chip in the CHR field.
+        // A linear 512 KiB dump already contains both halves.
+        if mapper_number == 12 && !cart.chr_is_ram {
+            cart.prg.resize(512 * 1024, 0xFF);
+            let len = cart.chr.len().min(256 * 1024);
+            cart.prg[256 * 1024..256 * 1024 + len].copy_from_slice(&cart.chr[..len]);
         }
 
         let mut board = MapperFfe {
             kind,
             nes2: cart.nes2,
             submapper: cart.submapper,
-            trainer: cart.trainer,
+            original_prg: cart.prg.clone(),
+            initial_banks: std::array::from_fn(|i| (original_prg_banks8 + i as i32 - 4) as u8),
             prg8k: [0; 4],
             chr1k: [0; 12],
             latch_mmc4: [0; 2],
             wram: vec![0u8; 16384],
-            chr_ram,
+            chr_ram: vec![0xFF; 262144],
             ciram: vec![0u8; 2048],
             mc1_mode: 0,
             mc2_mode: 0,
@@ -97,27 +87,23 @@ impl MapperFfe {
             latch: 0,
             lock_chr: 0,
             smc_irq: false,
+            a12_high: false,
             fds_io: 0,
             fds_counter: 0,
             irq_counter: 0,
             irq_asserted: false,
         };
 
-        // power-on register defaults
-        board.mc1_mode = board.mc1_mode_initial(cart.mirroring);
-        board.mc2_mode = board.mc2_mode_initial();
-        board.ext_mode = if kind == FfeKind::M17 { 0x47 } else { 0x42 };
-        for i in 0..4i32 {
-            board.prg8k[(3 - i) as usize] = (original_prg_banks8 - i - 1) as u8;
-        }
-        for i in 0..8 {
-            board.chr1k[i] = i as u8;
-        }
-        for i in 8..12 {
-            board.chr1k[i] = (i & 7) as u8;
-        }
-        board.install_bootstrap(cart);
+        board.power_on(cart);
         board
+    }
+
+    fn trainer_addr(&self) -> u16 {
+        if self.kind == FfeKind::M17 && self.submapper != 0 {
+            0x5C00 | (u16::from(self.submapper & 3) << 8)
+        } else {
+            0x7000
+        }
     }
 
     fn mc1_mode_initial(&self, mirroring: Mirroring) -> u8 {
@@ -134,22 +120,30 @@ impl MapperFfe {
             }
             _ => 1,
         };
-        (sub << 5) | u8::from(mirroring == Mirroring::Vertical) | 0x12
+        (sub << 5) | if mirroring == Mirroring::Vertical { 0x03 } else { 0x13 }
     }
 
     fn mc2_mode_initial(&self) -> u8 {
-        if self.kind == FfeKind::M17 {
+        if matches!(self.kind, FfeKind::M12 | FfeKind::M17) {
             0x00
         } else {
             0x03
         }
     }
 
-    fn install_bootstrap(&mut self, cart: &CartData) {
+    fn install_bootstrap(&mut self, cart: &mut CartData) {
         self.wram[0x2000..0x3000].copy_from_slice(BOOTSTRAP);
         // The bootstrap forwards NMIs to the original game vector.
-        self.wram[0x204F] = read_prg(cart, &self.prg8k, self.mc1_mode, self.mc2_mode, self.latch, 0xFFFA);
-        self.wram[0x2050] = read_prg(cart, &self.prg8k, self.mc1_mode, self.mc2_mode, self.latch, 0xFFFB);
+        self.wram[0x204F] = self.read_prg(cart, 0xFFFA);
+        self.wram[0x2050] = self.read_prg(cart, 0xFFFB);
+        if self.kind == FfeKind::M17 {
+            // Keep the BIOS delay before the game handler. Some trainers
+            // schedule their M2 IRQ relative to the start of this routine.
+            let vector = self.prg_index(cart, 0xFFFA);
+            if let Some(bytes) = cart.prg.get_mut(vector..vector + 2) {
+                bytes.copy_from_slice(&0x5032u16.to_le_bytes());
+            }
+        }
     }
 
     fn write_reg(&mut self, addr: u16, value: u8) {
@@ -171,8 +165,8 @@ impl MapperFfe {
                 }
             }
             0x43FC..=0x43FF => {
-                self.mc2_mode = addr as u8 & 0x03;
-                self.latch = (self.latch & 0xFC) | (value & 0x03);
+                self.mc2_mode = (value & 0xF0) | (addr as u8 & 0x03);
+                self.latch = value;
             }
             0x4500 => self.ext_mode = value,
             0x4501 => {
@@ -190,10 +184,12 @@ impl MapperFfe {
             }
             0x4504..=0x4507 => {
                 let mut v = value;
-                if self.mc2_mode != 0 {
+                if self.mc2_mode & 2 != 0 {
                     v >>= 2;
                 }
                 self.prg8k[usize::from(addr & 3)] = v;
+                self.wram[0x2500 | usize::from(addr & 0x1F)] = v;
+                return;
             }
             0x4510..=0x451B => self.chr1k[usize::from(addr & 0x0F)] = value,
             _ => {}
@@ -258,51 +254,26 @@ impl MapperFfe {
             self.irq_counter += 1;
         }
     }
-}
 
-/// PRG read over the FFE register set (free function so the constructor can
-/// resolve the NMI vector before the board exists).
-fn read_prg(
-    cart: &CartData,
-    prg8k: &[u8; 4],
-    mc1_mode: u8,
-    mc2_mode: u8,
-    latch: u8,
-    addr: u16,
-) -> u8 {
-    let banks8 = i32::max(1, cart.prg.len() as i32 / 8192);
-    let banks16 = i32::max(1, cart.prg.len() as i32 / 16384);
-    let banks32 = i32::max(1, cart.prg.len() as i32 / 32768);
-
-    let read8 = |bank: i32, addr: u16| -> u8 {
-        let index = (bank.rem_euclid(banks8) * 8192) as usize | usize::from(addr & 0x1FFF);
-        cart.prg.get(index).copied().unwrap_or(0)
-    };
-    let read16 = |bank: i32, addr: u16| -> u8 {
-        let index = (bank.rem_euclid(banks16) * 16384) as usize | usize::from(addr & 0x3FFF);
-        cart.prg.get(index).copied().unwrap_or(0)
-    };
-    let read32 = |bank: i32, addr: u16| -> u8 {
-        let index = (bank.rem_euclid(banks32) * 32768) as usize | usize::from(addr & 0x7FFF);
-        cart.prg.get(index).copied().unwrap_or(0)
-    };
-
-    if (mc2_mode & 0x01) == 0 {
-        // 4M PRG mode
-        return read8(i32::from(prg8k[usize::from((addr >> 13) & 3)]), addr);
+    fn prg_index(&self, cart: &CartData, addr: u16) -> usize {
+        let (bank, size) = if self.mc2_mode & 1 == 0 {
+            (self.prg8k[usize::from((addr >> 13) & 3)], 8192)
+        } else {
+            let high = addr >= 0xC000;
+            match self.mc1_mode >> 5 {
+                0 => (if high { 7 } else { self.latch & 7 }, 16384),
+                1 => (if high { 7 } else { (self.latch >> 2) & 15 }, 16384),
+                2 => (if high { 15 } else { self.latch & 15 }, 16384),
+                3 => (if high { self.latch & 15 } else { 15 }, 16384),
+                4 => ((self.latch >> 4) & 3, 32768),
+                _ => (3, 32768),
+            }
+        };
+        usize::from(bank) % (cart.prg.len() / size).max(1) * size + (usize::from(addr) & (size - 1))
     }
-    let (lo, hi) = match mc1_mode >> 5 {
-        0 => (i32::from(latch & 7), 7),
-        1 => (i32::from((latch >> 2) & 15), 7),
-        2 => (i32::from(latch & 15), 15),
-        3 => (15, i32::from(latch & 15)),
-        4 => return read32(i32::from((latch >> 4) & 3), addr),
-        _ => return read32(3, addr), // modes 5-7 select fixed 32 KiB bank 3
-    };
-    if addr < 0xC000 {
-        read16(lo, addr)
-    } else {
-        read16(hi, addr)
+
+    fn read_prg(&self, cart: &CartData, addr: u16) -> u8 {
+        cart.prg.get(self.prg_index(cart, addr)).copied().unwrap_or(0)
     }
 }
 
@@ -323,12 +294,65 @@ impl Mapper for MapperFfe {
         true
     }
 
-    fn hard_reset_pc(&self, cart: &CartData) -> Option<u16> {
-        if cart.mapper_number == 12 && self.trainer {
-            Some(0x5000)
-        } else {
-            None
+    fn inhibit_frame_irq_on_boot(&self) -> bool {
+        true
+    }
+
+    fn power_on(&mut self, cart: &mut CartData) {
+        self.reset(cart);
+        self.mc1_mode = self.mc1_mode_initial(cart.mirroring);
+        self.mc2_mode = self.mc2_mode_initial();
+        self.ext_mode = if self.kind == FfeKind::M17 { 0x47 } else { 0x42 };
+        self.latch = 0;
+        self.lock_chr = 0;
+        self.latch_mmc4 = [0; 2];
+        self.wram.fill(0);
+        if self.kind == FfeKind::M17 {
+            // Use an erased work area at power-up. An all-zero block can
+            // look like valid initialized data to the SMC game routines.
+            self.wram[..0x2000].fill(0xFF);
         }
+        self.ciram.fill(0);
+        self.prg8k = self.initial_banks;
+        self.chr1k = std::array::from_fn(|i| (i & 7) as u8);
+        cart.prg.copy_from_slice(&self.original_prg);
+        self.chr_ram.fill(0xFF);
+        if self.kind != FfeKind::M12 && !cart.chr_is_ram {
+            let len = cart.chr.len().min(self.chr_ram.len());
+            // Only the fixed CNROM mode starts with page 3 selected.
+            let dst = if len == 8192 && self.mc1_mode >> 5 == 7 { 24576 } else { 0 };
+            self.chr_ram[dst..dst + len].copy_from_slice(&cart.chr[..len]);
+        }
+        self.install_bootstrap(cart);
+    }
+
+    fn reset(&mut self, cart: &mut CartData) {
+        // F4067 checks $8000 immediately after writing $42FF. Return
+        // from its 8 KiB mapping without discarding the copied program.
+        if self.kind == FfeKind::M6 && cart.rom_crc32 == 0xA140_09AF {
+            self.mc2_mode = self.mc2_mode_initial();
+            self.latch = 0;
+        }
+        self.smc_irq = false;
+        self.a12_high = false;
+        self.irq_counter = 0;
+        self.irq_asserted = false;
+        self.fds_io = 0;
+        self.fds_counter = 0;
+    }
+
+    fn original_prg(&self) -> Option<&[u8]> {
+        Some(&self.original_prg)
+    }
+
+    fn persistent_prg(&self) -> bool {
+        false
+    }
+
+    fn hard_reset_pc(&self, cart: &CartData) -> Option<u16> {
+        // The Magic Card bootstrap calls $7003 and then follows the updated
+        // reset vector. Super Magic Card trainers are entered directly.
+        cart.trainer.then(|| if self.kind == FfeKind::M17 { self.trainer_addr() } else { 0x5000 })
     }
 
     // the board has no ordinary WRAM; $6000-$7FFF is the first WRAM page
@@ -338,7 +362,12 @@ impl Mapper for MapperFfe {
 
     fn load_trainer(&mut self, _cart: &mut CartData, trainer: &[u8]) {
         let len = trainer.len().min(512);
-        self.wram[0x1000..0x1000 + len].copy_from_slice(&trainer[..len]);
+        let addr = self.trainer_addr();
+        for (i, &value) in trainer[..len].iter().enumerate() {
+            let a = usize::from(addr) + i;
+            let offset = if a < 0x6000 { 0x2000 | (a & 0xFFF) } else { a & 0x1FFF };
+            self.wram[offset] = value;
+        }
     }
 
     fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
@@ -350,35 +379,24 @@ impl Mapper for MapperFfe {
     }
 
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        read_prg(
-            cart,
-            &self.prg8k,
-            self.mc1_mode,
-            self.mc2_mode,
-            self.latch,
-            addr,
-        )
+        self.read_prg(cart, addr)
     }
 
     fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        read_prg(
-            cart,
-            &self.prg8k,
-            self.mc1_mode,
-            self.mc2_mode,
-            self.latch,
-            addr,
-        )
+        self.read_prg(cart, addr)
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        if addr >= 0x5000 {
-            return self.wram[0x2000 | usize::from(addr & 0xFFF)];
+    fn peek_low(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> Option<u8> {
+        match addr {
+            0x4500 => Some(self.ext_mode),
+            0x5000..=0x5FFF => Some(self.wram[0x2000 | usize::from(addr & 0xFFF)]),
+            0x6000..=0x7FFF => Some(self.wram[usize::from(addr & 0x1FFF)]),
+            _ => None,
         }
-        if addr < 0x4800 && addr == 0x4500 {
-            return self.ext_mode;
-        }
-        (addr >> 8) as u8 // open bus approximation
+    }
+
+    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_low(cart, addr, ctx).unwrap_or((addr >> 8) as u8)
     }
 
     fn cpu_write_exp(&mut self, _cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
@@ -392,13 +410,18 @@ impl Mapper for MapperFfe {
         }
     }
 
-    fn cpu_write(&mut self, _cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
-        // $8000-$FFFF: latch register (only writable when PRG-DRAM
-        // write-enable is set)
+    fn cpu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
+        // With write protection disabled, trainers patch the selected PRG
+        // DRAM directly instead of changing the bank latch.
         if (self.mc1_mode & 0x02) != 0 {
             self.latch = value;
             if (self.mc2_mode & 0x03) != 0 {
                 self.prg8k[usize::from((addr >> 13) & 3)] = value >> 2;
+            }
+        } else {
+            let index = self.prg_index(cart, addr);
+            if let Some(byte) = cart.prg.get_mut(index) {
+                *byte = value;
             }
         }
     }
@@ -461,15 +484,14 @@ impl Mapper for MapperFfe {
         }
     }
 
-    fn ppu_clock(&mut self, _cart: &mut CartData, addr_bus: u16, ctx: &PpuBusCtx) {
-        // in A12 mode the SMC counter is clocked eight times per scanline
-        if (self.ext_mode & 0x08) != 0 && ctx.dot == 320 {
-            for _ in 0..8 {
-                self.clock_smc_counter();
-            }
+    fn ppu_clock(&mut self, _cart: &mut CartData, addr_bus: u16, _ctx: &PpuBusCtx) {
+        let high = addr_bus & 0x1000 != 0;
+        if self.ext_mode & 8 != 0 && high && !self.a12_high {
+            self.clock_smc_counter();
         }
-        // MMC4-style latch on FD/FE tile fetches
-        if (self.ext_mode & 0x01) != 0 && (self.ext_mode & 0x04) == 0 {
+        self.a12_high = high;
+        // Only pattern fetches reach the MMC4-style FD/FE latches.
+        if addr_bus < 0x2000 && self.ext_mode & 5 == 1 {
             let a = addr_bus & 0x0FF8;
             if a == 0x0FD8 || a == 0x0FE8 {
                 let slot = usize::from((addr_bus >> 12) & 1);
@@ -496,6 +518,8 @@ impl Mapper for MapperFfe {
         w.write_bytes(&self.wram);
         w.write_bytes(&self.chr_ram);
         w.write_bytes(&self.ciram);
+        w.write_bytes(b"SMCA");
+        w.write_bool(self.a12_high);
     }
 
     fn load_state(
@@ -520,6 +544,7 @@ impl Mapper for MapperFfe {
         r.read_into(&mut self.wram)?;
         r.read_into(&mut self.chr_ram)?;
         r.read_into(&mut self.ciram)?;
+        self.a12_high = r.consume_prefix(b"SMCA") && r.read_bool()?;
         Ok(())
     }
 }

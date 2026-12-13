@@ -141,16 +141,6 @@ impl Mmc3Variant for T2271 {
         self.fix(core);
     }
 
-    fn cpu_read_override(
-        &mut self,
-        core: &Mmc3Core,
-        cart: &CartData,
-        addr: u16,
-    ) -> Option<u8> {
-        let addr = self.read_addr(core, addr);
-        Some(self.map.prg_byte(cart, addr))
-    }
-
     fn peek_prg_override(&self, core: &Mmc3Core, cart: &CartData, addr: u16) -> Option<u8> {
         let addr = self.read_addr(core, addr);
         Some(self.map.prg_byte(cart, addr))

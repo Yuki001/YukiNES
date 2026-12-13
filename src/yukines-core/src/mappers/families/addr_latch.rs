@@ -355,7 +355,7 @@ impl Mapper for MapperAddrLatch {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
-        self.core.latche = self.kind.latch_init();
+        self.core = AddrLatchCore::new(self.kind);
         self.sync(cart);
     }
 
@@ -421,14 +421,10 @@ impl Mapper for MapperAddrLatch {
         self.sync(cart);
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if self.kind == AddrLatchKind::M212 {
-            // open bus with bit7 forced at $6000-$7x0F
-            if (addr & 0xE010) == 0x6000 {
-                0x80
-            } else {
-                0xFF
-            }
+            // A4 low pulls D7 high. All other lines float.
+            ctx.open_bus | if addr & 0x10 == 0 { 0x80 } else { 0 }
         } else {
             0xFF
         }
@@ -458,6 +454,12 @@ impl Mapper for MapperAddrLatch {
         w.write_bool(self.core.chr_writable);
         if self.kind == AddrLatchKind::M63 {
             w.write_bool(self.core.open_bus);
+        } else if self.kind == AddrLatchKind::M92 {
+            // Separate commands clock the CPU and PPU latches. The last
+            // command alone cannot reconstruct both windows.
+            w.write_bytes(b"J092");
+            w.write_u8(self.core.prg_hi16 as u8);
+            w.write_u8(self.core.chr8 as u8);
         }
     }
 
@@ -472,6 +474,13 @@ impl Mapper for MapperAddrLatch {
         self.core.chr_writable = r.read_bool()?;
         if self.kind == AddrLatchKind::M63 {
             self.core.open_bus = r.read_bool()?;
+        } else if self.kind == AddrLatchKind::M92 {
+            self.core.prg_hi16 = 0;
+            self.core.chr8 = 0;
+            if r.consume_prefix(b"J092") {
+                self.core.prg_hi16 = i32::from(r.read_u8()? & 15);
+                self.core.chr8 = i32::from(r.read_u8()? & 15);
+            }
         }
         self.sync(cart);
         Ok(())

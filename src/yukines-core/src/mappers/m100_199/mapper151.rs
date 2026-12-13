@@ -22,6 +22,10 @@ impl Mapper151 {
 }
 
 impl Mapper for Mapper151 {
+    fn power_on(&mut self, _cart: &mut CartData) {
+        self.regs.fill(0);
+    }
+
     fn wram_enabled(&self) -> bool {
         false // no WRAM on this board
     }

@@ -29,6 +29,7 @@ pub mod ppu;
 pub mod rewind;
 pub mod rom;
 pub mod savestate;
+mod vs_dual;
 pub mod vt;
 
 pub use bus::Bus;

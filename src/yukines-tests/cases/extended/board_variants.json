@@ -19,6 +19,27 @@
       ]
     },
     {
+      "name": "m442_golden_key_512k",
+      "mapper": 442,
+      "description": "A19 and A20 are unconnected on the 512 KiB Golden Key board. Its RAM bootstrap selects page $3C and enters page $0C.",
+      "rom": {"mapper":442,"prg_16k":32,"chr_8k":0,"prg_ram_kb":8},
+      "steps": [
+        {"op":"cpu_write","addr":"0x5400","val":16},
+        {"op":"cpu_read","addr":"0x5500","expect":9},
+        {"op":"cpu_write","addr":"0x5C00","val":112},
+        {"op":"cpu_read","addr":"0x5D00","expect":32},
+        {"op":"cpu_write","addr":"0x6E00","val":169},
+        {"op":"cpu_write","addr":"0x5000","val":124},
+        {"op":"cpu_read16","addr":"0x8000","expect":384},
+        {"op":"cpu_read16","addr":"0xE000","expect":408},
+        {"op":"soft_reset"},
+        {"op":"cpu_read","addr":"0x6E00","expect":169},
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"cpu_write","addr":"0x5800","val":252},
+        {"op":"cpu_read16","addr":"0xE000","expect":408}
+      ]
+    },
+    {
       "name": "m469_blazepro",
       "mapper": 469,
       "description": "Menu, RAM and BIOS windows, timer priority and IRQ acknowledgement.",

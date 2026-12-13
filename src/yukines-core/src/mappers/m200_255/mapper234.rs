@@ -55,6 +55,10 @@ impl Mapper234 {
 }
 
 impl Mapper for Mapper234 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         let bank = if (self.bank & 0x40) != 0 {
             i32::from(self.bank & 0xE) | i32::from(self.preg & 1)

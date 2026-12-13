@@ -127,8 +127,8 @@ impl Mapper for Mapper333 {
         _version: i32,
     ) -> EmuResult<()> {
         r.read_into(&mut self.exp)?;
-        self.core.load(cart, r)?;
-        self.sync(cart);
-        Ok(())
+        // Reset rebuilds the map with command 0 while preserving the
+        // command latch for the next write. The state contains both.
+        self.core.load(cart, r)
     }
 }

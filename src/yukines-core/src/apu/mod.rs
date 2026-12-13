@@ -433,6 +433,23 @@ impl Apu {
         self.available
     }
 
+    /// Mix newly produced samples of both VS cabinets. The other CPU can be
+    /// ahead by an instruction or a DMA, so leave its surplus samples queued.
+    pub(crate) fn mix_vs_samples(&mut self, other: &mut Self, previous: usize) {
+        let count = self.available.saturating_sub(previous).min(other.available);
+        if count == 0 {
+            return;
+        }
+        let dst = self.write_pos + SAMPLE_BUFFER_LEN - count;
+        let src = other.write_pos + SAMPLE_BUFFER_LEN - other.available;
+        for i in 0..count {
+            let a = &mut self.samples[(dst + i) % SAMPLE_BUFFER_LEN];
+            let b = other.samples[(src + i) % SAMPLE_BUFFER_LEN];
+            *a = ((i32::from(*a) + i32::from(b)) / 2) as i16;
+        }
+        other.available -= count;
+    }
+
     /// Reads generated samples from the ring buffer.
     pub fn read_samples(&mut self, out: &mut [i16]) -> usize {
         let n = out.len().min(self.available);

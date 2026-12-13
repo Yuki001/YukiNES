@@ -50,6 +50,10 @@ impl Mapper175 {
 }
 
 impl Mapper for Mapper175 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn wram_enabled(&self) -> bool {
         false // no WRAM on this board
     }

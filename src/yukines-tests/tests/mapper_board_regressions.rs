@@ -100,7 +100,7 @@ fn msm6585_consumes_high_then_low_and_restores_pending_nibble() {
 
 #[test]
 fn fds_conversions_mix_wave_and_resume_at_same_phase() {
-    for id in [303, 305, 306, 307, 309, 347, 353, 359, 535, 539, 540, 548] {
+    for id in [108, 142, 303, 305, 306, 307, 309, 347, 353, 359, 535, 539, 540, 548] {
         let mut c = board(id);
         assert!(c.mapper.wants_audio_clock());
         c.cpu_write_exp(0x4089, 128, &Default::default());

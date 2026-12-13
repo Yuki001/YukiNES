@@ -31,6 +31,10 @@ impl Mapper177 {
 }
 
 impl Mapper for Mapper177 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     // soft reset returns to the menu bank
     fn reset(&mut self, cart: &mut CartData) {
         self.reg = 0;

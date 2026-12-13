@@ -150,7 +150,7 @@ impl Mapper for Mapper015 {
 
     fn load_state(
         &mut self,
-        _cart: &mut CartData,
+        cart: &mut CartData,
         r: &mut StateReader<'_>,
         _version: i32,
     ) -> EmuResult<()> {
@@ -158,6 +158,7 @@ impl Mapper for Mapper015 {
         self.latched = r.read_u8()?;
         r.read_into(&mut self.preg)?;
         self.chr_writable = r.read_bool()?;
+        self.sync_state(cart);
         Ok(())
     }
 }

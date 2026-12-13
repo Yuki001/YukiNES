@@ -30,6 +30,10 @@ impl Mapper072 {
 }
 
 impl Mapper for Mapper072 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     // no WRAM at $6000-$7FFF
     fn wram_enabled(&self) -> bool {
         false

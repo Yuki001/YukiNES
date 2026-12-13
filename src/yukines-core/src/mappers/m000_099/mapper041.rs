@@ -55,6 +55,10 @@ impl Mapper041 {
 }
 
 impl Mapper for Mapper041 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     // the board has no WRAM; $6000-$67FF writes are the game-select latch
     fn wram_enabled(&self) -> bool {
         false

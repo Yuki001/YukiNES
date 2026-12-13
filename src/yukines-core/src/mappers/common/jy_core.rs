@@ -172,7 +172,7 @@ impl JyCore {
             irq_counter: 0,
             irq_xor: 0,
             asserted: false,
-            last_ppu_address: -1,
+            last_ppu_address: 0,
             last_scanline: -2,
             prg8: [0; 4],
             low: LowWindow::Unmapped,
@@ -470,7 +470,8 @@ impl JyCore {
             3 => self.irq_enabled = 1,
             4 => self.irq_prescaler = value ^ self.irq_xor,
             5 => self.irq_counter = value ^ self.irq_xor,
-            _ => self.irq_xor = value,
+            6 => self.irq_xor = value,
+            _ => {}
         }
     }
 
@@ -552,11 +553,9 @@ impl JyCore {
     /// `$6000-$7FFF` reads: ROM page, WRAM or the (possibly stale) zero page.
     pub(crate) fn read_low(&self, cart: &CartData, addr: u16) -> u8 {
         match self.low {
-            LowWindow::Rom(page) => cart
-                .prg
-                .get(page as usize * 8192 + usize::from(addr & 0x1FFF))
-                .copied()
-                .unwrap_or(0),
+            // The low window shares the same physical PRG address lines as
+            // the four high slots. Outer bits beyond the ROM are not decoded.
+            LowWindow::Rom(page) => cart.read_prg_bank(page as i32, 8192, usize::from(addr)),
             LowWindow::Wram => {
                 let index = usize::from(addr & 0x1FFF) % self.wram_size.max(1);
                 cart.wram.get(index).copied().unwrap_or(0)
@@ -575,11 +574,18 @@ impl JyCore {
         }
     }
 
-    /// PPU address-bus hook (`trapPPUAddressChange` + the scanline hook).
+    /// /RD pulses on each CHR and nametable read, even at a repeated address.
+    pub(crate) fn ppu_read_clock(&mut self) {
+        if self.irq_control & 3 == 2 {
+            self.clock_irq();
+        }
+    }
+
+    /// Source 1 counts rising edges on the pattern address bus. Blanking
+    /// can stop the fetches entirely while the CPU changes the IRQ bank.
     pub(crate) fn ppu_clock(&mut self, cart: &mut CartData, addr_bus: u16, ctx: &PpuBusCtx) {
         let addr = i32::from(addr_bus);
-        if self.irq_control & 0x03 == 0x02 && self.last_ppu_address != addr {
-            self.clock_irq();
+        if self.irq_control & 3 == 1 && self.last_ppu_address & 0x1000 == 0 && addr & 0x1000 != 0 {
             self.clock_irq();
         }
         if self.mode[3] & 0x80 != 0
@@ -591,18 +597,13 @@ impl JyCore {
             self.sync(cart);
         }
         self.last_ppu_address = addr;
-        if ctx.scanline != self.last_scanline {
-            self.last_scanline = ctx.scanline;
-            if ctx.scanline >= 0 && ctx.scanline < 240 && self.irq_control & 0x03 == 0x01 {
-                for _ in 0..8 {
-                    self.clock_irq();
-                }
-            }
-        }
+        self.last_scanline = ctx.scanline;
     }
 
-    /// `JYASIC_reset`: rotate the DIP switch, keep everything else.
+    /// Reset the two automatic CHR latches without losing the bank registers.
     pub(crate) fn reset(&mut self) {
+        self.asserted = false;
+        self.latch = [0, 4];
         self.dip = self.dip.wrapping_add(0x40) & 0xC0;
     }
 
@@ -623,7 +624,7 @@ impl JyCore {
         self.irq_counter = 0;
         self.irq_xor = 0;
         self.asserted = false;
-        self.last_ppu_address = -1;
+        self.last_ppu_address = 0;
         self.last_scanline = -2;
         self.sync(cart);
     }

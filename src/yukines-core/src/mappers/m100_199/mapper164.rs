@@ -307,6 +307,15 @@ impl Mapper164 {
 }
 
 impl Mapper for Mapper164 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        self.reg.fill(0);
+        self.sync(cart);
+    }
+
+    fn reset(&mut self, cart: &mut CartData) {
+        self.power_on(cart);
+    }
+
     fn has_exp_reads(&self) -> bool {
         true
     }

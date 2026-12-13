@@ -214,7 +214,8 @@ impl LibretroCore {
         // Preserve logical 256x240 aspect ratio under non-uniform horizontal oversampling (e.g. 512x240 composite).
         let logical_w = (width as f32) * (256.0 / full_w.max(1) as f32);
         let logical_h = (height as f32) * (240.0 / full_h.max(1) as f32);
-        let aspect_ratio = match self.options.aspect_ratio.as_str() {
+        let screens = if full_w == 512 && self.session.is_vs_system() { 2.0 } else { 1.0 };
+        let aspect_ratio = screens * match self.options.aspect_ratio.as_str() {
             "8:7" => (logical_w * 8.0) / (logical_h * 7.0),
             "1:1" | "auto" => logical_w / logical_h,
             _ => 4.0 / 3.0,
@@ -238,12 +239,13 @@ impl LibretroCore {
             let pages = |size: usize| size.div_ceil(4096) * (4096 + 4);
             let state = match cart.mapper_number {
                 30 if cart.battery => cart.prg_len.max(16384),
-                111 if cart.battery => pages(512 * 1024),
+                111 if cart.chr_is_ram || cart.battery => pages(512 * 1024),
                 342 => yukines_core::mappers::m256_399::mapper342::MAX_FLASH_PAYLOAD,
-                406 | 451 | 595 => pages(cart.prg_len),
+                6 | 8 | 17 | 406 | 451 | 595 => pages(cart.prg_len),
+                12 if cart.submapper == 1 => pages(cart.prg_len),
                 602 => yukines_core::mappers::families::um6578::MAX_IMAGE
                     .saturating_sub(self.session.floppy().map_or(0, |d| d.image().len())),
-                446 | 682 => {
+                446 | 561 | 562 | 682 => {
                     pages(cart.prg_len) + if cart.chr_is_ram { 0 } else { pages(cart.chr_len) }
                 }
                 _ => 0,

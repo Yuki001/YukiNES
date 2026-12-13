@@ -254,6 +254,10 @@ impl MapperVrc6 {
 }
 
 impl Mapper for MapperVrc6 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart, self.is26);
+    }
+
     fn irq_line(&self) -> bool {
         self.irq_asserted
     }

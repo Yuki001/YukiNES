@@ -12,6 +12,8 @@ pub struct Mapper297 {
     submapper: u8,
     mode: u8,
     latch: u8,
+    /// MMC1 drives the bus until the first mode or latch write.
+    boot_mapping: bool,
 }
 
 impl Mapper297 {
@@ -21,6 +23,7 @@ impl Mapper297 {
             submapper: cart.submapper,
             mode: 0,
             latch: 0,
+            boot_mapping: false,
         };
         board.sync(cart);
         board
@@ -76,7 +79,7 @@ impl Mapper297 {
 
     fn sync(&mut self, cart: &mut CartData) {
         self.core.chr_writable = true;
-        if self.mode & 1 != 0 {
+        if self.boot_mapping || self.mode & 1 != 0 {
             self.sync_mmc1(cart);
             return;
         }
@@ -104,7 +107,8 @@ impl Mapper for Mapper297 {
         self.core.clear();
         self.mode = 0;
         self.latch = 0;
-        self.sync_mmc1(cart);
+        self.boot_mapping = true;
+        self.sync(cart);
     }
 
     fn reset(&mut self, _cart: &mut CartData) {}
@@ -124,6 +128,7 @@ impl Mapper for Mapper297 {
         if self.mode & 1 != 0 {
             self.write_mmc1(cart, ctx.cpu_cycle, addr, value);
         } else {
+            self.boot_mapping = false;
             self.latch = value;
             self.sync(cart);
         }
@@ -131,6 +136,7 @@ impl Mapper for Mapper297 {
 
     fn cpu_write_exp(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
         if addr == 0x4120 {
+            self.boot_mapping = false;
             self.mode = value;
             self.sync(cart);
         }
@@ -148,6 +154,9 @@ impl Mapper for Mapper297 {
         self.core.save(w);
         w.write_u8(self.mode);
         w.write_u8(self.latch);
+        if self.boot_mapping {
+            w.write_bytes(b"B297");
+        }
     }
 
     fn load_state(
@@ -159,6 +168,7 @@ impl Mapper for Mapper297 {
         self.core.load(r)?;
         self.mode = r.read_u8()?;
         self.latch = r.read_u8()?;
+        self.boot_mapping = r.consume_prefix(b"B297");
         self.sync(cart);
         Ok(())
     }

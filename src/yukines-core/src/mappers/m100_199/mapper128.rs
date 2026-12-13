@@ -37,6 +37,10 @@ impl Mapper128 {
 }
 
 impl Mapper for Mapper128 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         let banks16 = i32::max(1, cart.prg.len() as i32 / 16384);
         let bank = if addr < 0xC000 {

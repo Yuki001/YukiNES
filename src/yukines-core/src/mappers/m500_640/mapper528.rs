@@ -210,15 +210,19 @@ impl Mapper for Mapper528 {
         if !self.irq_vrc_a {
             return;
         }
-        self.irq_prescaler -= 3;
-        if self.irq_vrc_m || self.irq_prescaler < 0 {
-            self.irq_prescaler += 341;
-            if self.irq_vrc_count == 0xFF {
-                self.irq = true;
-                self.irq_vrc_count = self.irq_vrc_latch;
-            } else {
-                self.irq_vrc_count = self.irq_vrc_count.wrapping_add(1);
+        // In CPU mode the counter bypasses the scanline divider.
+        if !self.irq_vrc_m {
+            self.irq_prescaler -= 3;
+            if self.irq_prescaler >= 0 {
+                return;
             }
+            self.irq_prescaler += 341;
+        }
+        if self.irq_vrc_count == 0xFF {
+            self.irq = true;
+            self.irq_vrc_count = self.irq_vrc_latch;
+        } else {
+            self.irq_vrc_count += 1;
         }
     }
 

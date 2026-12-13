@@ -75,8 +75,8 @@ impl Mmc3Variant for M224 {
         false
     }
 
-    fn cpu_read_override(
-        &mut self,
+    fn peek_prg_override(
+        &self,
         core: &Mmc3Core,
         cart: &CartData,
         addr: u16,

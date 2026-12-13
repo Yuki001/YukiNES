@@ -40,6 +40,14 @@ impl Mapper103 {
 }
 
 impl Mapper for Mapper103 {
+    crate::mappers::private_ram!(wram);
+
+    fn power_on(&mut self, _cart: &mut CartData) {
+        self.reg0 = 0;
+        self.reg1 = 0;
+        self.reg2 = 0;
+    }
+
     fn wram_enabled(&self) -> bool {
         false
     }

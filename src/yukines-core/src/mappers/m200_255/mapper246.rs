@@ -28,7 +28,7 @@ fn write_chr_page(cart: &mut CartData, page: i32, size: usize, addr: u16, value:
 /// Mapper 246.
 pub struct Mapper246 {
     regs: [u8; 8],
-    wram: Vec<u8>,
+    upper_ram: Vec<u8>,
 }
 
 impl Mapper246 {
@@ -36,49 +36,50 @@ impl Mapper246 {
     pub fn new(_cart: &mut CartData) -> Mapper246 {
         Mapper246 {
             regs: [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0],
-            wram: vec![0u8; 8192],
+            upper_ram: vec![0u8; 4096],
         }
     }
 }
 
 impl Mapper for Mapper246 {
+    fn power_on(&mut self, _cart: &mut CartData) {
+        self.regs = [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0];
+        self.upper_ram.fill(0);
+    }
+
     fn wram_enabled(&self) -> bool {
         false
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        if addr >= 0x6800 {
-            return self.wram[usize::from(addr & 0x1FFF)];
+    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+        match addr {
+            0x6800..=0x6FFF => cart.wram[usize::from(addr & 0x7FF)],
+            0x7000..=0x7FFF => self.upper_ram[usize::from(addr & 0xFFF)],
+            _ => 0xFF,
         }
-        0xFF
     }
 
-    fn cpu_write_wram(&mut self, _cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
+    fn cpu_write_wram(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
         if addr < 0x6800 {
             self.regs[usize::from(addr & 7)] = value;
+        } else if addr < 0x7000 {
+            cart.wram[usize::from(addr & 0x7FF)] = value;
         } else {
-            self.wram[usize::from(addr & 0x1FFF)] = value;
+            self.upper_ram[usize::from(addr & 0xFFF)] = value;
         }
     }
 
-    fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        let bank = match addr {
-            a if a < 0xA000 => i32::from(self.regs[0]),
-            a if a < 0xC000 => i32::from(self.regs[1]),
-            a if a < 0xE000 => i32::from(self.regs[2]),
-            _ => i32::from(self.regs[3]),
-        };
-        prg_page(cart, bank, 8192, addr)
+    fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_cpu(cart, addr, ctx)
     }
 
     fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        let bank = match addr {
-            a if a < 0xA000 => i32::from(self.regs[0]),
-            a if a < 0xC000 => i32::from(self.regs[1]),
-            a if a < 0xE000 => i32::from(self.regs[2]),
-            _ => i32::from(self.regs[3]),
-        };
-        prg_page(cart, bank, 8192, addr)
+        let mut bank = self.regs[usize::from((addr >> 13) & 3)];
+        // The vector area forces PRG A17 high even with a low bank at $E000.
+        if addr & 0xFFE4 == 0xFFE4 {
+            bank |= 0x10;
+        }
+        prg_page(cart, i32::from(bank), 8192, addr)
     }
 
     fn cpu_write(&mut self, _cart: &mut CartData, _addr: u16, _value: u8, _ctx: &CpuBusCtx) {}
@@ -94,22 +95,29 @@ impl Mapper for Mapper246 {
     }
 
     fn ppu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &PpuBusCtx) {
-        write_chr_page(cart, 0, 8192, addr, value);
+        let page = self.regs[4 + usize::from((addr >> 11) & 3)];
+        write_chr_page(cart, i32::from(page), 2048, addr, value);
     }
 
     fn save_state(&self, w: &mut StateWriter) {
         w.write_bytes(&self.regs);
-        w.write_bytes(&self.wram);
+        w.write_bytes(b"246W");
+        w.write_bytes(&self.upper_ram);
     }
 
     fn load_state(
         &mut self,
-        _cart: &mut CartData,
+        cart: &mut CartData,
         r: &mut StateReader<'_>,
         _version: i32,
     ) -> EmuResult<()> {
         r.read_into(&mut self.regs)?;
-        r.read_into(&mut self.wram)?;
+        if !r.consume_prefix(b"246W") {
+            // Older snapshots kept all of $6000-$7FFF in a private buffer.
+            r.read_bytes(0x800)?;
+            r.read_into(&mut cart.wram[..0x800])?;
+        }
+        r.read_into(&mut self.upper_ram)?;
         Ok(())
     }
 }

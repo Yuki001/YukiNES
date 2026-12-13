@@ -95,6 +95,10 @@ impl Mapper028 {
 }
 
 impl Mapper for Mapper028 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn has_exp_reads(&self) -> bool {
         true
     }

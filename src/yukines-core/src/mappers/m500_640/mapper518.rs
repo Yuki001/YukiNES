@@ -85,6 +85,10 @@ impl Mapper518 {
 }
 
 impl Mapper for Mapper518 {
+    fn inhibit_frame_irq_on_boot(&self) -> bool {
+        true
+    }
+
     fn has_exp_reads(&self) -> bool {
         true
     }

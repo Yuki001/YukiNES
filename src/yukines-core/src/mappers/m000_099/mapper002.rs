@@ -53,6 +53,14 @@ impl Default for MapperUxrom {
 }
 
 impl Mapper for MapperUxrom {
+    fn reset(&mut self, cart: &mut CartData) {
+        // Wolfling 1.1 copies code from $898D into zero page before
+        // selecting a bank. Other UxROM latches survive the reset button.
+        if cart.rom_crc32 == 0x6D61_8DDD {
+            self.bank = 0;
+        }
+    }
+
     fn observes_ppu_bus(&self) -> bool {
         false
     }

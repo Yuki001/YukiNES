@@ -69,6 +69,10 @@ impl Mapper371 {
 }
 
 impl Mapper for Mapper371 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn pec586_bg_fetch(&self) -> bool {
         (self.reg[0] & 0x80) != 0
     }

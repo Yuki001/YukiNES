@@ -12,6 +12,10 @@ use crate::rom::CartData;
 pub struct M254;
 
 impl Mmc3Variant for M254 {
+    fn on_reset(&mut self, core: &mut Mmc3Core, _cart: &mut CartData) {
+        core.exp[..2].fill(0);
+    }
+
     fn read_wram(&mut self, core: &Mmc3Core, cart: &CartData, addr: u16) -> u8 {
         let v = cart
             .wram

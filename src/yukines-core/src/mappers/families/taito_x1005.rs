@@ -198,6 +198,14 @@ impl MapperX1005 {
 }
 
 impl Mapper for MapperX1005 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        let mut fresh = Self::new(self.kind, cart);
+        if self.kind == X1005Kind::M80 {
+            std::mem::swap(&mut fresh.wram, &mut self.wram);
+        }
+        *self = fresh;
+    }
+
     // No normal 8 KiB WRAM: the whole $6000-$7FFF range is mapper-controlled.
     fn wram_enabled(&self) -> bool {
         false

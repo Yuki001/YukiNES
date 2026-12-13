@@ -6,6 +6,7 @@ use yukines_tests::synthetic_rom::{build, Spec};
 fn board_variants() {
     for name in [
         "m223_fs309",
+        "m442_golden_key_512k",
         "m469_blazepro",
         "m479_coolx",
         "m496_onebus",

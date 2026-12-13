@@ -263,6 +263,8 @@ impl Mapper124 {
 }
 
 impl Mapper for Mapper124 {
+    crate::mappers::private_ram!(chr_ram);
+
     fn handles_cpu_ram_window(&self) -> bool {
         true
     }
@@ -276,6 +278,7 @@ impl Mapper for Mapper124 {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
+        self.ex_ram.fill(0);
         self.reg = [0; 2];
         self.mmc1_reg = [0x0C, 0, 0, 0];
         self.mmc3_reg = [0, 2, 4, 5, 6, 7, 0, 1];

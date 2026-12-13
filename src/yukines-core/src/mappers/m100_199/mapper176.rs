@@ -31,6 +31,9 @@ pub struct Mapper176 {
     latch: u8, // CNROM/UNROM data latch
     dipswitch: i32,
     sub_type: i32, // NES 2.0 submapper / iNES heuristic
+    // Some 1 MiB single-game RPG boards were assigned 176.1. They expose
+    // seven MMC3 PRG bits and have no FK23 outer registers.
+    wide_mmc3: bool,
     dipsw_enable: bool,
     after_power: bool,
     wram: Vec<u8>,
@@ -99,6 +102,8 @@ impl Mapper176 {
             latch: 0,
             dipswitch: 0,
             sub_type,
+            wide_mmc3: sub_type == 1 && cart.battery && cart.chr_is_ram
+                && cart.prg.len() == 1024 * 1024 && wram_size == 8192,
             dipsw_enable: false,
             after_power,
             wram: vec![0u8; wram_size],
@@ -233,8 +238,12 @@ impl Mapper176 {
         if mode <= 2 {
             // MMC3 with 512/256/128 KiB (or 2 MiB extended) addressable
             let mut mask = 0x3F >> mode;
-            if self.sub_type == 1 && mode == 0 && self.mmc3_ext() {
-                mask = 0xFF; // FK-xxx
+            if self.sub_type == 1 && mode == 0 {
+                if self.mmc3_ext() {
+                    mask = 0xFF; // FK-xxx
+                } else if self.wide_mmc3 {
+                    mask = 0x7F;
+                }
             }
             if self.sub_type == 3 && mode == 0 {
                 mask = 0xFF; // JX9003B
@@ -373,6 +382,9 @@ impl Mapper176 {
 }
 
 impl Mapper for Mapper176 {
+    crate::mappers::private_ram!(wram);
+    crate::mappers::private_ram!(chr_ram);
+
     fn wants_cpu_tick(&self) -> bool {
         true
     }
@@ -392,6 +404,10 @@ impl Mapper for Mapper176 {
 
     fn power_on(&mut self, cart: &mut CartData) {
         self.dipswitch = 0;
+        self.dipsw_enable = false;
+        self.after_power = self.sub_type != 2;
+        self.hb_acc = 0;
+        self.latch = 0;
         self.reset_registers(cart);
     }
 
@@ -450,6 +466,9 @@ impl Mapper for Mapper176 {
     }
 
     fn cpu_write_exp(&mut self, _cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
+        if self.wide_mmc3 {
+            return;
+        }
         if self.sub_type == 5 && (0x4800..0x5000).contains(&addr) {
             self.fk[5] = value; // Write4800: HST-162 separate outer-bank register
             return;

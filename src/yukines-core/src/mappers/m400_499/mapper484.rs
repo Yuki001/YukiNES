@@ -266,6 +266,8 @@ fn kick_master_signature(core: &Nes2Mmc3Core, cart: &CartData) -> bool {
 }
 
 impl Mapper for Mapper484 {
+    crate::mappers::private_ram!(wram);
+
     fn irq_line(&self) -> bool {
         self.core.irq_asserted
     }

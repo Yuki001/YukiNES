@@ -442,8 +442,8 @@ impl Ppu {
         self.ppu_open_bus
     }
 
-    /// `/RESET` line: control/mask registers cleared (NMI off), vblank flag and
-    /// write latch cleared; VRAM/OAM contents preserved.
+    /// Release /RESET at the start of a new field. Keep the host frame
+    /// counter, current VRAM address, palette, VRAM and primary OAM.
     pub fn soft_reset(&mut self) {
         self.nmi_on_vblank = false;
         self.increment32 = false;
@@ -451,12 +451,43 @@ impl Ppu {
         self.bg_pat_addr = 0;
         self.sprite_size8 = true;
         self.sprite_16 = false;
-        self.show_bg = false;
-        self.show_sprites = false;
-        self.show_bg_left8 = false;
-        self.show_sprites_left8 = false;
+        self.apply_mask(0);
+        self.scanline = 0;
+        self.dot = 0;
+        self.odd_frame = false;
+        self.skip_at_frame_end = false;
+        self.frame_complete = false;
+        self.t = 0;
+        self.fine_x = 0;
+        self.pending_v_update = 0;
+        self.read2007_cooldown = 0;
+        self.pending2007_read = 0;
+        self.ale_read_collision_pending = false;
+        self.read_buffer = 0;
+        self.ppu_bus_data = 0;
+        self.ppu_open_bus = 0;
+        self.open_bus_stamp.fill(self.frame_count);
+        self.addr_bus = 0;
         self.bg_reload_suppression = 0;
-        self.tint_bits = 0;
+        self.bg_fetch = false;
+        self.sprite_fetch = false;
+        self.bg_shift_lo = 0;
+        self.bg_shift_hi = 0;
+        self.at_shift_lo = 0;
+        self.at_shift_hi = 0;
+        self.at_latch_lo = 0;
+        self.at_latch_hi = 0;
+        self.oam_addr = 0;
+        self.s0_on_cur_scanline = false;
+        self.s0_on_next_scanline = false;
+        self.oam_corruption_pending = false;
+        self.oam_corruption_delay = 0;
+        self.copy_sprite_signal = 0;
+        self.sprite_in_range = false;
+        self.sprite_pat_lo.fill(0);
+        self.sprite_pat_hi.fill(0);
+        self.ext_scanline = -1;
+        self.ext_count = 0;
         self.in_vblank = false;
         self.sprite_zero_hit = false;
         self.sprite_overflow = false;
@@ -818,7 +849,9 @@ impl Ppu {
         // board keeps the stock two-plane fetch (single capability check).
         let pec586 = cart.mapper.pec586_bg_fetch();
         let pat_base = if pec586 {
-            (self.v & 0x0200) << 3
+            // In 1 bpp mode nametable A9 and A0 drive CHR A12 and A3.
+            // Both pattern fetches must address the selected plane.
+            (self.v & 0x0201) << 3
         } else {
             self.bg_pat_addr
         };
@@ -850,16 +883,11 @@ impl Ppu {
                 let addr = pat_base
                     .wrapping_add(16u16.wrapping_mul(self.nt_byte as u16))
                     .wrapping_add(self.v >> 12)
-                    .wrapping_add(8);
+                    .wrapping_add(if pec586 { 0 } else { 8 });
                 self.set_render_address(addr);
             }
             7 => {
-                let value = self.read_render_bus::<VT>(cart, gg, regs);
-                if pec586 && (self.v & 1) != 0 {
-                    // `pshift[0] |= C[8]; pshift[1] |= C[8];`
-                    self.bg_lo = value;
-                }
-                self.bg_hi = value;
+                self.bg_hi = self.read_render_bus::<VT>(cart, gg, regs);
                 if VT && self.extended.is_some() {
                     self.fetch_vt03_bg_high(cart, gg, regs.unwrap(), 1);
                 }
@@ -1645,7 +1673,7 @@ impl Ppu {
 
     // The outer device drives CIRAM while its BIOS or RAM is mapped.
     // Otherwise, None delegates the access to the board's own nametable ports.
-    fn ciram_mirroring(cart: &Cartridge, gg: Option<&GameGenieBios>) -> Option<Mirroring> {
+    fn outer_mirroring(cart: &Cartridge, gg: Option<&GameGenieBios>) -> Option<Mirroring> {
         gg.filter(|g| g.booting())
             .map(GameGenieBios::bios_mirroring)
             .or_else(|| {
@@ -1654,14 +1682,19 @@ impl Ppu {
                     .as_ref()
                     .and_then(|dev| dev.mirroring())
             })
+    }
+
+    fn ciram_mirroring(cart: &Cartridge, gg: Option<&GameGenieBios>) -> Option<Mirroring> {
+        Self::outer_mirroring(cart, gg)
             .or_else(|| (!cart.mapper.handles_nametables()).then_some(cart.data.mirroring))
     }
 
     fn read_nametable(&mut self, cart: &mut Cartridge, gg: Option<&GameGenieBios>, addr: u16) -> u8 {
-        let addr = addr & 0x0FFF;
-        match Self::ciram_mirroring(cart, gg) {
+        let ciram = Self::outer_mirroring(cart, gg)
+            .or_else(|| (!cart.mapper.begin_nt_read()).then_some(cart.data.mirroring));
+        match ciram {
             Some(mode) => self.vram[mode.ciram_index(addr)],
-            None => cart.read_nt(addr, &self.bus_ctx()),
+            None => cart.read_nt(addr & cart.mapper.nametable_mask(), &self.bus_ctx()),
         }
     }
 
@@ -1693,13 +1726,12 @@ impl Ppu {
         gg: Option<&GameGenieBios>,
         addr: u16,
     ) -> u8 {
-        let addr = addr & 0x0FFF;
         if let Some(video) = &self.um6578 {
-            return video.read(0x2000 | addr);
+            return video.read(0x2000 | (addr & 0x0FFF));
         }
         match Self::ciram_mirroring(cart, gg) {
             Some(mode) => self.vram[mode.ciram_index(addr)],
-            None => cart.peek_nt(addr, &self.bus_ctx()),
+            None => cart.peek_nt(addr & cart.mapper.nametable_mask(), &self.bus_ctx()),
         }
     }
 
@@ -1712,13 +1744,12 @@ impl Ppu {
         addr: u16,
         value: u8,
     ) {
-        let addr = addr & 0x0FFF;
         if let Some(video) = &mut self.um6578 {
-            return video.write(0x2000 | addr, value);
+            return video.write(0x2000 | (addr & 0x0FFF), value);
         }
         match Self::ciram_mirroring(cart, gg) {
             Some(mode) => self.vram[mode.ciram_index(addr)] = value,
-            None => cart.write_nt(addr, value),
+            None => cart.write_nt(addr & cart.mapper.nametable_mask(), value),
         }
     }
 
@@ -1945,6 +1976,16 @@ impl Ppu {
     ) {
         self.refresh_open_bus(value, 0xFF);
         let mut reg = reg & 7;
+        // Taabou rev. 0 enables NMI before the first vblank, while the
+        // 2C02 still holds its control registers in reset. Only this dump
+        // opts into the power-up write inhibit on the first visible field.
+        if self.frame_count == 0
+            && cart.data.mapper_number == 3
+            && cart.data.rom_crc32 == 0x5550_42B3
+            && matches!(reg, 0 | 1 | 5 | 6)
+        {
+            return;
+        }
         if cart.data.console_type == 1 && (8..=12).contains(&cart.data.vs_ppu_model) && reg <= 1 {
             reg ^= 1; // 2C05 swaps the $2000 and $2001 register selects
         }
@@ -2192,6 +2233,33 @@ impl Ppu {
         w.write_u16(self.addr_bus);
     }
 
+    // A frame-boundary snapshot normally has its last bus refresh in the
+    // previous frame. Only charged bits with a different age need a trailer.
+    fn default_bus_stamp(&self) -> i64 {
+        self.frame_count.saturating_sub(1).max(0)
+    }
+
+    pub(crate) fn save_bus_decay(&self, w: &mut StateWriter) {
+        let default = self.default_bus_stamp();
+        if self.open_bus_stamp.iter().enumerate().any(|(bit, stamp)| {
+            self.ppu_open_bus & (1 << bit) != 0 && *stamp != default
+        }) {
+            w.write_bytes(b"PPUD");
+            for stamp in self.open_bus_stamp {
+                w.write_u8(self.frame_count.saturating_sub(stamp).clamp(0, 255) as u8);
+            }
+        }
+    }
+
+    pub(crate) fn load_bus_decay(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
+        if r.consume_prefix(b"PPUD") {
+            for stamp in &mut self.open_bus_stamp {
+                *stamp = self.frame_count.saturating_sub(i64::from(r.read_u8()?));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn save_vt_state(&self, w: &mut StateWriter) {
         w.write_bool(self.skip_at_frame_end);
         for stamp in self.open_bus_stamp {
@@ -2321,6 +2389,7 @@ impl Ppu {
         self.dot = r.read_i32()?;
         self.odd_frame = r.read_bool()?;
         self.frame_count = r.read_i64()?;
+        self.open_bus_stamp = [self.default_bus_stamp(); 8];
         self.frame_complete = r.read_bool()?;
         self.nt_byte = r.read_u8()?;
         self.at_byte = r.read_u8()?;

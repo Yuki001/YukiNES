@@ -45,6 +45,10 @@ impl Mapper027 {
 }
 
 impl Mapper for Mapper027 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         prg_page(cart, -1, 32768, addr)
     }

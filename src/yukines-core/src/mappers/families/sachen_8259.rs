@@ -151,6 +151,10 @@ impl MapperS8259 {
 }
 
 impl Mapper for MapperS8259 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(self.kind, cart);
+    }
+
     fn handles_nametables(&self) -> bool {
         true
     }

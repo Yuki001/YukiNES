@@ -135,6 +135,7 @@ impl Mapper for Mapper460 {
     fn power_on(&mut self, cart: &mut CartData) {
         self.exp0 = 0;
         self.pad = 0;
+        self.core.chr1k.fill(ChrSrc::Chip(0));
         self.mmc3.clear();
         self.sync(cart);
     }

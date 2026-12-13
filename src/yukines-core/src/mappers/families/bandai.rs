@@ -443,6 +443,14 @@ impl Mapper for MapperBandai {
         self.irq_count = 0;
         self.irq_latch = 0;
         self.irq_asserted = false;
+        // A power loss releases the serial bus and stops a scan in progress.
+        // EEPROM cells retain their contents independently of the interface.
+        self.eeprom01 = X24c0x::new(false, 0);
+        self.eeprom02 = X24c0x::new(true, 256);
+        self.barcode_data[0] = 0xFF;
+        self.barcode_read_pos = 0;
+        self.barcode_cycle_count = 0;
+        self.barcode_out = 0;
         self.sync_mirror(cart);
     }
 

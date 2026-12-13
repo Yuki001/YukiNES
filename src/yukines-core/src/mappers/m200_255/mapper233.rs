@@ -70,6 +70,10 @@ impl Mapper233 {
 }
 
 impl Mapper for Mapper233 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     // M233Reset: clears the latch and toggles the reset bit.
     fn reset(&mut self, cart: &mut CartData) {
         self.latche = 0;

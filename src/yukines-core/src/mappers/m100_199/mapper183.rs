@@ -27,6 +27,10 @@ impl Mapper183 {
 }
 
 impl Mapper for Mapper183 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn irq_line(&self) -> bool {
         false
     }

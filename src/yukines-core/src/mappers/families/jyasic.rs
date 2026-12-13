@@ -338,7 +338,8 @@ impl MapperJyasic {
             3 => self.irq_enabled = 1,
             4 => self.irq_prescaler = value ^ self.irq_xor,
             5 => self.irq_counter = value ^ self.irq_xor,
-            _ => self.irq_xor = value,
+            6 => self.irq_xor = value,
+            _ => {}
         }
     }
 
@@ -388,6 +389,10 @@ impl MapperJyasic {
 }
 
 impl Mapper for MapperJyasic {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(self.allow_extended_mirroring, cart);
+    }
+
     fn irq_line(&self) -> bool {
         self.irq_asserted
     }
@@ -404,9 +409,11 @@ impl Mapper for MapperJyasic {
         true
     }
 
-    /// `JYASIC_reset`: the reset button rotates the DIP switch.
-    fn reset(&mut self, _cart: &mut CartData) {
+    fn reset(&mut self, cart: &mut CartData) {
+        self.irq_asserted = false;
+        self.latch = [0, 4];
         self.dip_switch = self.dip_switch.wrapping_add(0x40) & 0xC0;
+        self.sync(cart);
     }
 
     fn wram_enabled(&self) -> bool {
@@ -509,7 +516,18 @@ impl Mapper for MapperJyasic {
         }
     }
 
+    fn begin_nt_read(&mut self) -> bool {
+        let mapped = self.handles_nametables();
+        if !mapped && self.irq_control & 3 == 2 {
+            self.clock_irq();
+        }
+        mapped
+    }
+
     fn read_nt(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
+        if self.irq_control & 3 == 2 {
+            self.clock_irq();
+        }
         self.read_nt_impl(cart, addr)
     }
 
@@ -535,6 +553,9 @@ impl Mapper for MapperJyasic {
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
+        if self.irq_control & 3 == 2 {
+            self.clock_irq();
+        }
         let addr = addr & 0x1FFF;
         let index = (self.chr_map[usize::from(addr >> 10)] * 1024) as usize
             | usize::from(addr & 0x3FF);
@@ -568,26 +589,13 @@ impl Mapper for MapperJyasic {
         }
     }
 
-    fn ppu_clock(&mut self, cart: &mut CartData, addr_bus: u16, ctx: &PpuBusCtx) {
+    fn ppu_clock(&mut self, cart: &mut CartData, addr_bus: u16, _ctx: &PpuBusCtx) {
         let last_addr = self.last_ppu_address;
-
-        // The ASIC's scanline mode receives eight clocks at the end of each
-        // rendered scanline.
-        if (self.irq_control & 0x03) == 0x01
-            && ctx.render_enabled
-            && ctx.scanline < 240
-            && ctx.dot == 320
-        {
-            for _ in 0..8 {
-                self.clock_irq();
-            }
-        }
-
-        // MMC4 latch / PPU-read IRQ (mode 10)
-        if (self.irq_control & 0x03) == 0x02 && last_addr != u32::from(addr_bus) {
-            self.clock_irq();
+        if self.irq_control & 3 == 1 && last_addr & 0x1000 == 0 && addr_bus & 0x1000 != 0 {
             self.clock_irq();
         }
+
+        // Automatic 4 KiB CHR latch.
         if (self.mode[3] & 0x80) != 0
             && (self.mode[0] & 0x18) == 0x08
             && ((addr_bus & 0x2FF0) == 0xFD0 || (addr_bus & 0x2FF0) == 0xFE0)

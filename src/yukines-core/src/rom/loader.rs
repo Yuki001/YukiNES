@@ -236,6 +236,10 @@ fn parse_ines_parts(header: &[u8; 16], payload: &[u8], path: &str) -> EmuResult<
         },
         vs_hardware_type: if nes2 && console_type == 1 {
             header[13] >> 4
+        } else if !nes2 && console_type == 1 && mapper == 99 && prg_size == 0x10000 {
+            // Legacy VS headers omit the cabinet type. Two full sets of
+            // PRG sockets identify a dual board.
+            5
         } else {
             0
         },
@@ -251,6 +255,7 @@ fn parse_ines_parts(header: &[u8; 16], payload: &[u8], path: &str) -> EmuResult<
         prg: vec![0u8; prg_size],
         chr_rom_size: if use_chr_ram { 0 } else { chr_size },
         chr_ram_size,
+        chr_ram_save_size: if nes2 { decode_ram_size((header[11] >> 4) as usize) } else { 0 },
         ..CartData::default()
     };
 

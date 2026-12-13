@@ -39,8 +39,8 @@ impl Mapper545 {
         board
     }
 
-    /// `Power`: the outer latch is *not* cleared (`reg` = 0 from construction).
     fn power(&mut self, cart: &mut CartData) {
+        self.reg = 0;
         self.core.reset_regs();
         self.sync(cart);
     }
@@ -169,6 +169,8 @@ fn kick_master_signature(core: &Nes2Mmc3Core, cart: &CartData) -> bool {
 }
 
 impl Mapper for Mapper545 {
+    crate::mappers::private_ram!(wram);
+
     fn irq_line(&self) -> bool {
         self.core.irq_asserted
     }

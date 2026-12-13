@@ -600,7 +600,7 @@
         {"op":"cpu_write","addr":"0x9000","val":15},
         {"op":"cpu_write","addr":"0xA000","val":15},
         {"op":"cpu_write","addr":"0xB000","val":15},
-        {"op":"cpu_write","addr":"0xC000","val":1},
+        {"op":"cpu_write","addr":"0xC000","val":2},
         {"op":"expect_irq","val":false},
         {"op":"cpu_tick","cycles":2},
         {"op":"expect_irq","val":false},
@@ -2158,7 +2158,7 @@
     {
       "name": "m168_racermate_chr_protection_and_irq_yukines",
       "mapper": 168,
-      "description": "YukiNES hardware extension (already present before mapper refactor): F080->F000 unlocks CHR, A7 acknowledges/disables a 10-bit CPU IRQ. Classic fceumm 168.c treats those ports as dummy writes and has no IRQ or initial CHR protection.",
+      "description": "The $F080 to $F000 transition unlocks pattern writes. A7 acknowledges and disables the 10-bit IRQ. The battery-backed upper half is checked separately across power cycles.",
       "rom": {"mapper":168,"prg_16k":32,"chr_8k":0,"mirroring":"V"},
       "steps": [
         {"op":"cpu_write","addr":"0xF080","val":0},
@@ -4085,18 +4085,25 @@
         {"op":"cpu_read","addr":"0x6123","expect":89},
         {"op":"cpu_write","addr":"0x6123","val":166},
         {"op":"open_bus","val":60},
-        {"op":"cpu_read","addr":"0x6123","expect":166}
+        {"op":"cpu_read","addr":"0x6123","expect":166},
+        {"op":"cpu_write","addr":"0x8000","val":2},
+        {"op":"cpu_write","addr":"0x8001","val":130},
+        {"op":"cpu_write","addr":"0x2006","val":16},
+        {"op":"cpu_write","addr":"0x2006","val":0},
+        {"op":"cpu_write","addr":"0x2007","val":0},
+        {"op":"cpu_write","addr":"0x8001","val":0},
+        {"op":"chr_read","addr":"0x1000","expect":91}
       ]
     },
     {
-      "name": "m195_expansion_wram_reference_gap",
+      "name": "m195_expansion_wram_independent",
       "mapper": 195,
-      "description": "Legacy YukiNES mapper195 does not implement fceumm's extra 4 KiB WRAM window at 5000 (fceumm maps WRAM offset2000 there). Assert its current open-bus path separately from working 6000 WRAM.",
+      "description": "The extra 4 KiB WRAM at $5000 is independent of the 8 KiB at $6000.",
       "rom": {"mapper":195,"prg_16k":32,"chr_8k":64,"mirroring":"V","prg_ram_kb":16},
       "steps": [
         {"op":"cpu_write","addr":"0x5123","val":49},
         {"op":"open_bus","val":165},
-        {"op":"cpu_read","addr":"0x5123","expect":165},
+        {"op":"cpu_read","addr":"0x5123","expect":49},
         {"op":"cpu_write","addr":"0x6123","val":89},
         {"op":"open_bus","val":60},
         {"op":"cpu_read","addr":"0x6123","expect":89},
@@ -4104,7 +4111,7 @@
         {"op":"open_bus","val":60},
         {"op":"cpu_read","addr":"0x6123","expect":166},
         {"op":"open_bus","val":90},
-        {"op":"cpu_read","addr":"0x5123","expect":90}
+        {"op":"cpu_read","addr":"0x5123","expect":49}
       ]
     },
     {

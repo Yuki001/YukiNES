@@ -153,6 +153,17 @@ impl Mapper422 {
             ((i32::from(exp0 ^ 0x20) << 4) & 0x380) | ((i32::from(exp0) << 8) & 0x400)
         };
         chr_or &= !chr_and;
+        // Early dumps place the two 512 KiB halves of CHR in reverse
+        // order. Some games also read code tables through the PPU.
+        if cart.chr.len() == 0x100000
+            && matches!(
+                cart.rom_crc32,
+                0x6D61_FE21 | 0x3FF4_6175 | 0xA3FF_9D9B | 0x2BDD_0FC2
+                    | 0x5789_017D | 0x46A0_1871 | 0x2466_B80A
+            )
+        {
+            chr_or ^= 0x200;
+        }
         if self.submapper == 3 && (exp0 & 0x04) != 0 {
             chr_and &= !0x10;
             if (exp0 & 0x20) == 0 {
@@ -285,6 +296,8 @@ impl Mapper422 {
 }
 
 impl Mapper for Mapper422 {
+    crate::mappers::private_ram!(wram);
+
     fn irq_line(&self) -> bool {
         self.mmc3.irq_asserted
     }

@@ -146,18 +146,13 @@ impl Mapper for Mapper539 {
     }
 
     fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
-        match addr {
-            0x4020..=0x5FFF => self.fds.read(addr, ctx.open_bus),
-            0x6000..=0xFFFF => self.read_board(cart, addr),
-            _ => ctx.open_bus,
-        }
+        self.peek_cpu(cart, addr, ctx)
     }
 
     fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         match addr {
             0x4020..=0x5FFF => self.fds.read(addr, ctx.open_bus),
-            0x6000..=0x7FFF => self.read_board(cart, addr),
-            0x8000..=0xFFFF => self.pages.read_prg(cart, addr),
+            0x6000..=0xFFFF => self.read_board(cart, addr),
             _ => ctx.open_bus,
         }
     }

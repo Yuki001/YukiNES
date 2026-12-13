@@ -35,6 +35,16 @@ impl Mapper168 {
 }
 
 impl Mapper for Mapper168 {
+    crate::mappers::private_ram!(chr_ram);
+
+    fn power_on(&mut self, _cart: &mut CartData) {
+        self.reg = 0;
+        self.irq_counter = 0;
+        self.irq_disabled = false;
+        self.irq_asserted = false;
+        self.chr_protected = true;
+    }
+
     fn wram_enabled(&self) -> bool {
         false // writes $4020-$7FFF are dummy
     }

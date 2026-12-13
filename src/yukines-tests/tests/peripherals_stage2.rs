@@ -145,9 +145,9 @@ fn serial_keyboards_scan_their_own_addresses_rows_and_bit_order() {
             0x35,
             1,
             [Key::C, Key::Num2, Key::LeftShift],
-            0,
+            0x08,
             0x81,
-            0x20,
+            0,
             11,
         ),
     ] {

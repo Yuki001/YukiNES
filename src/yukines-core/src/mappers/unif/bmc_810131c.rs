@@ -185,15 +185,6 @@ impl Mmc3Variant for Bmc810131c {
         Some(self.map.prg_byte(cart, addr))
     }
 
-    fn cpu_read_override(
-        &mut self,
-        _core: &Mmc3Core,
-        cart: &CartData,
-        addr: u16,
-    ) -> Option<u8> {
-        Some(self.map.prg_byte(cart, addr))
-    }
-
     fn ppu_read_override(&mut self, _core: &Mmc3Core, cart: &CartData, addr: u16) -> Option<u8> {
         let addr = addr & 0x1FFF;
         let slot = usize::from((addr >> 10) & 7);

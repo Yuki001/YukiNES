@@ -110,6 +110,10 @@ impl MapperTc0190 {
 }
 
 impl Mapper for MapperTc0190 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(self.kind, cart);
+    }
+
     fn irq_line(&self) -> bool {
         self.irq_asserted
     }

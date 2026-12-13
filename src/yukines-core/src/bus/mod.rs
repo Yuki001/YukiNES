@@ -33,6 +33,8 @@ pub struct Bus {
     pub apu: Apu,
     pub epsm: Option<Box<Epsm>>,
     pub cart: Cartridge,
+    /// Fixed wiring (or constructor default) before any runtime latch writes.
+    pub(crate) power_on_mirroring: crate::ppu::Mirroring,
     pub game_genie: Option<GameGenieBios>,
     pub input: InputPorts,
     /// External data bus (updated by CPU and DMA accesses).
@@ -69,6 +71,7 @@ pub struct Bus {
     pub(crate) vs_protection_counter: u8,
     /// Toggle latch for VS Super Xevious `$5567` protection reads.
     pub(crate) vs_xev_select: bool,
+    pub(crate) vs: crate::vs_dual::VsPort,
     // ---- legacy save-state slots (kept for byte-compatible layouts) ----
     pub(crate) oam_dma_page: u8,
     pub(crate) oam_dma_pending: bool,
@@ -103,6 +106,7 @@ impl Bus {
             ppu: Ppu::new(machine),
             apu: Apu::new(),
             epsm: (kind == ConsoleKind::Epsm).then(Box::default),
+            power_on_mirroring: cart.data.mirroring,
             cart,
             game_genie,
             input: InputPorts::new(),
@@ -123,6 +127,7 @@ impl Bus {
             is_fds: false,
             vs_protection_counter: 0,
             vs_xev_select: false,
+            vs: crate::vs_dual::VsPort::default(),
             oam_dma_page: 0,
             oam_dma_pending: false,
             dmc_dma_requested: false,
@@ -165,6 +170,19 @@ impl Bus {
         bus.mapper_bus_engine = bus.cart.mapper.has_bus_engine();
         bus.is_fds = bus.cart.data.mapper_number == 20;
         bus.cart.power_on();
+        // A few conversions enable CPU interrupts before touching $4017
+        // and acknowledge only the cartridge IRQ. Limit the bootstrap
+        // setting to those exact images so ordinary consoles keep frame IRQs.
+        let data = &bus.cart.data;
+        let needs_inhibit = matches!(
+            (data.mapper_number, data.rom_crc32),
+            (3, 0x189A_CA12)
+                | (4, 0xFFB3_E74A | 0x08F3_544B | 0x2CC4_08D8)
+                | (256, 0x100F_2760 | 0x0688_6D00)
+        );
+        if needs_inhibit || bus.cart.mapper.inhibit_frame_irq_on_boot() {
+            bus.apu.write_register(0x4017, 0x40);
+        }
         bus.reset_vt(true);
         for (addr, value) in bus.cart.mapper.power_on_ram_pokes().to_vec() {
             bus.ram[(addr & bus.ram_mask) as usize] = value;
@@ -190,6 +208,7 @@ impl Bus {
             cpu_cycle,
             vs_coin: self.input.vs_coin,
             mic_active: self.input.mic_active,
+            tape_in: self.input.tape_in(),
             pad1: self.input.controller1.live_state(),
             vt_mouse: self.input.vt_mouse.unwrap_or_default(),
         }
@@ -439,6 +458,7 @@ impl Bus {
     /// IRQ line shared by the APU, EPSM and cartridge mapper.
     pub fn irq_line(&self) -> bool {
         self.apu.irq_line()
+            || self.vs.irq
             || self.um6578_input_irq() != 0
             || self.epsm.as_deref().is_some_and(Epsm::irq_pending)
             || self
@@ -525,12 +545,12 @@ impl Bus {
                 None => {
                     let scanline = self.ppu.scanline;
                     if addr == 0x4016 {
-                        self.input.read_4016(
+                        self.vs.status(self.input.read_4016(
                             self.open_bus,
                             &self.cart.data,
                             scanline,
                             &self.ppu.framebuffer[..],
-                        )
+                        ))
                     } else {
                         self.input.read_4017(
                             self.open_bus,
@@ -557,7 +577,9 @@ impl Bus {
                 let len = self.ram_len();
                 self.cart.mapper.set_cpu_ram(&self.ram[..len]);
             }
-            v = if self.cart.mapper.wram_enabled() {
+            v = if self.vs.ram_blocked() {
+                self.open_bus
+            } else if self.cart.mapper.wram_enabled() {
                 self.cart.data.wram[(addr & 0x1FFF) as usize]
             } else {
                 self.cart.cpu_read_wram(addr, &ctx)
@@ -691,6 +713,7 @@ impl Bus {
                         shutter.next_right = value & 2 != 0;
                     }
                     self.input.write_strobe(value);
+                    self.vs.write(value);
                     // VS System DIP latch (mapper 99) observes the strobe write
                     self.cart.mapper.cpu_write_4016(&mut self.cart.data, value);
                 } else if self.ppu.um6578.is_some() {
@@ -710,10 +733,12 @@ impl Bus {
                 self.cart.cpu_write_exp(addr, value, &ctx);
             }
         } else if addr < 0x8000 {
-            if self.cart.mapper.wram_enabled() {
-                self.cart.data.wram[(addr & 0x1FFF) as usize] = value;
+            if !self.vs.ram_blocked() {
+                if self.cart.mapper.wram_enabled() {
+                    self.cart.data.wram[(addr & 0x1FFF) as usize] = value;
+                }
+                self.cart.cpu_write_wram(addr, value, &ctx);
             }
-            self.cart.cpu_write_wram(addr, value, &ctx);
         } else if self.game_genie.as_ref().map(|g| g.booting()) == Some(true) {
             if let Some(gg) = self.game_genie.as_mut() {
                 gg.write(addr, value);
@@ -752,6 +777,8 @@ impl Bus {
         } else if addr >= 0x4020 {
             v = if addr < 0x6000 {
                 self.read_expansion(addr, &ctx)
+            } else if self.vs.ram_blocked() {
+                self.open_bus
             } else if self.cart.mapper.wram_enabled() {
                 self.cart.data.wram[(addr & 0x1FFF) as usize]
             } else {
@@ -838,6 +865,14 @@ impl Bus {
             } else {
                 0xFF
             };
+        }
+        if (0x6000..0x8000).contains(&addr) && self.vs.ram_blocked() {
+            return self.open_bus;
+        }
+        if addr < 0x8000 {
+            if let Some(value) = self.cart.mapper.peek_low(&self.cart.data, addr, &self.cpu_ctx(0)) {
+                return value;
+            }
         }
         if addr < 0x6000 {
             return if self.vt_regs.is_some() {

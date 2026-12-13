@@ -41,6 +41,10 @@ impl Mapper081 {
 }
 
 impl Mapper for Mapper081 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         // latch.c: setprg16(0x8000, (latch.addr >> 2) & 3), setprg16(0xC000, ~0)
         if addr < 0xC000 {

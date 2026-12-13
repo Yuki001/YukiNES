@@ -436,6 +436,8 @@ impl Mapper for MapperAddrLatch2 {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
+        // $6000 can hold a page independently of the current address latch.
+        self.pages = PrgPages::EMPTY;
         self.latche = 0;
         // `CartData::dip_switch` is the host-configured value; the live board
         // value moves on every reset (see `reset`).

@@ -221,6 +221,10 @@ impl FlashImage {
         self.changes.erase_range(&self.base, start, end);
     }
 
+    pub(crate) fn clear_changes(&mut self) {
+        self.changes = FlashOverlay::default();
+    }
+
     pub(crate) fn export(&self) -> Vec<u8> {
         let mut image = self.base.clone();
         self.changes.apply(&mut image);

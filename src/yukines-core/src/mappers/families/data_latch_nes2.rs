@@ -156,7 +156,7 @@ pub enum DataLatch2Kind {
 impl DataLatch2Kind {
     fn write_window(self) -> (u16, u16) {
         match self {
-            DataLatch2Kind::M538 => (0xC000, 0xCFFF),
+            DataLatch2Kind::M538 => (0xC000, 0xDFFF),
             _ => (0x8000, 0xFFFF),
         }
     }
@@ -173,7 +173,7 @@ impl DataLatch2Kind {
     }
 }
 
-/// 60-1064-16L PRG lookup table.
+/// Alternate bank order of the early 60-1064-16L dump.
 const M538_BANKS: [i32; 16] = [0, 1, 2, 1, 3, 1, 4, 1, 5, 5, 1, 1, 6, 6, 7, 7];
 
 /// A data-latch multicart board.
@@ -310,11 +310,18 @@ impl MapperDataLatch2 {
                 self.set_chr8(cart, 0);
             }
             DataLatch2Kind::M538 => {
-                self.pages.set8(cart, 0x6000, i32::from((latche >> 1) | 8));
-                self.pages
-                    .set8(cart, 0x8000, M538_BANKS[(latche & 15) as usize]);
-                self.pages.set8(cart, 0xA000, 14);
-                self.pages.set8(cart, 0xC000, 7);
+                if cart.rom_crc32 == 0xA8C6_D77D {
+                    self.pages.set8(cart, 0x6000, i32::from((latche >> 1) | 8));
+                    self.pages.set8(cart, 0x8000, M538_BANKS[(latche & 15) as usize]);
+                    self.pages.set8(cart, 0xA000, 14);
+                    self.pages.set8(cart, 0xC000, 7);
+                } else {
+                    let bank = if latche & 9 == 1 { 10 } else { latche & !1 };
+                    self.pages.set8(cart, 0x6000, i32::from(latche | 1));
+                    self.pages.set8(cart, 0x8000, i32::from(bank));
+                    self.pages.set8(cart, 0xA000, 13);
+                    self.pages.set8(cart, 0xC000, 14);
+                }
                 self.pages.set8(cart, 0xE000, 15);
                 self.set_chr8(cart, 0);
                 cart.mirroring = Mirroring::Vertical;
@@ -340,6 +347,7 @@ impl Mapper for MapperDataLatch2 {
     fn power_on(&mut self, cart: &mut CartData) {
         self.latche = 0;
         self.outer = 0;
+        self.reset_selector = 0;
         if self.kind.has_fds_audio() {
             // `M538Power` calls `FDSSoundPower` before `LatchPower`.
             self.fds = FdsAudio::new();

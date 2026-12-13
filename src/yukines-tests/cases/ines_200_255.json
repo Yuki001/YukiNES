@@ -634,7 +634,7 @@
     {
       "name": "m212_address_latch_modes_and_reset",
       "mapper": 212,
-      "description": "Address latch covers 16/32 KiB PRG, CHR banks, mirroring and soft reset. The low-window open-bus difference has its own case.",
+      "description": "Address latch covers 16/32 KiB PRG, CHR banks, mirroring and soft reset. A separate case checks the low-window open bus.",
       "rom": {"mapper":212,"prg_16k":64,"chr_8k":64,"mirroring":"V"},
       "steps": [
         {"op":"cpu_read16","addr":"0x8000","expect":0},
@@ -4330,7 +4330,7 @@
       "name": "m232_quattro_outer_inner_banks",
       "mapper": 232,
       "description": "Independent 8000 outer and C000 inner latches; outer bits 3 and 4 are exchanged.",
-      "rom": {"mapper":232,"prg_16k":64,"chr_8k":64,"mirroring":"V"},
+      "rom": {"mapper":232,"submapper":1,"prg_16k":64,"chr_8k":64,"mirroring":"V"},
       "steps": [
         {"op":"cpu_read16","addr":"0x8000","expect":0},
         {"op":"cpu_read16","addr":"0xA000","expect":8},
@@ -5920,15 +5920,15 @@
       ]
     },
     {
-      "name": "m212_low_read_legacy_ff",
+      "name": "m212_low_read_open_bus",
       "mapper": 212,
-      "description": "Reference difference (also fbfc410): 6010 returns FF in YukiNES, while fceumm returns open bus (55); 6000 forces bit 7.",
+      "description": "The board drives D7 high when A4 is low, and releases D7 when A4 is high.",
       "rom": {"mapper":212,"prg_16k":64,"chr_8k":64,"mirroring":"V"},
       "steps": [
         {"op":"open_bus","val":85},
         {"op":"cpu_read","addr":"0x6000","expect":128,"mask":128},
         {"op":"open_bus","val":85},
-        {"op":"cpu_read","addr":"0x6010","expect":128,"mask":128}
+        {"op":"cpu_read","addr":"0x6010","expect":0,"mask":128}
       ]
     },
     {
@@ -6215,16 +6215,25 @@
       ]
     },
     {
-      "name": "m237_dip_soft_reset_legacy_noop",
+      "name": "m237_dip_soft_reset_cycle",
       "mapper": 237,
-      "description": "Reference difference (also fbfc410): Rust has no mapper reset override and preserves DIP=0 and latched state; fceumm clears registers and increments DIP.",
+      "description": "Reset clears the outer bank lock and advances the two-bit menu selector.",
       "rom": {"mapper":237,"prg_16k":64,"chr_8k":64,"mirroring":"V"},
       "steps": [
         {"op":"cpu_write","addr":"0x8001","val":0},
         {"op":"cpu_read","addr":"0x8000","expect":0},
+        {"op":"cpu_write","addr":"0x8002","val":255},
         {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0xC000","expect":112},
+        {"op":"cpu_write","addr":"0x8001","val":0},
+        {"op":"cpu_read","addr":"0x8000","expect":1},
+        {"op":"soft_reset"},
+        {"op":"cpu_write","addr":"0x8001","val":0},
+        {"op":"cpu_read","addr":"0x8000","expect":2},
+        {"op":"soft_reset"},
+        {"op":"soft_reset"},
+        {"op":"cpu_write","addr":"0x8001","val":0},
         {"op":"cpu_read","addr":"0x8000","expect":0},
-        {"op":"cpu_read","addr":"0x8002","expect":0},
         {"op":"cpu_write","addr":"0x8000","val":0},
         {"op":"cpu_read16","addr":"0x8000","expect":0},
         {"op":"cpu_read16","addr":"0xA000","expect":8},

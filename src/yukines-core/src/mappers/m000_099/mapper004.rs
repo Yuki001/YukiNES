@@ -34,6 +34,19 @@ impl StockMmc3 {
 }
 
 impl Mmc3Variant for StockMmc3 {
+    fn on_power_on(&mut self, core: &mut Mmc3Core, cart: &mut CartData) {
+        if cart.chr_is_ram && cart.prg.len() == 1024 * 1024 {
+            core.prg_and = 0x7F;
+        }
+    }
+
+    fn peek_prg_override(&self, _core: &Mmc3Core, cart: &CartData, addr: u16) -> Option<u8> {
+        // Mini Mix replaces the first INX in a four-byte stride with a
+        // host opcode. This site lives in the permanently wired last page.
+        (addr == 0xFEC9 && cart.rom_crc32 == 0xA55F_66D7 && cart.prg.get(0x1FEC9) == Some(&0xFC))
+            .then_some(0xE8)
+    }
+
     fn set_mmc6_mode(&mut self, core: &mut Mmc3Core, on: bool) {
         core.is_rev_b = !on;
     }
@@ -48,7 +61,7 @@ impl Mmc3Variant for StockMmc3 {
         }
         // master enable $8000.5, halves gated by
         // $A001 bits 4/5 (lower) and 6/7 (upper); unmapped elsewhere.
-        if !(0x7000..0x7400).contains(&addr) {
+        if !(0x7000..0x8000).contains(&addr) {
             return 0xFF;
         }
         if (core.bank_select & 0x20) == 0 {
@@ -75,7 +88,7 @@ impl Mmc3Variant for StockMmc3 {
             }
             return;
         }
-        if !(0x7000..0x7400).contains(&addr) {
+        if !(0x7000..0x8000).contains(&addr) {
             return;
         }
         if (core.bank_select & 0x20) == 0 {
@@ -87,7 +100,8 @@ impl Mmc3Variant for StockMmc3 {
         } else {
             (core.a001b & 0x40) != 0
         };
-        if write_enabled {
+        let read_enabled = if lower { 0x20 } else { 0x80 };
+        if write_enabled && (core.a001b & read_enabled) != 0 {
             self.mmc6_wram[usize::from(addr & 0x3FF)] = value;
         }
     }
@@ -100,9 +114,7 @@ impl Mmc3Variant for StockMmc3 {
 
     fn load_extra(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
         if self.mmc6_hardware {
-            let mut wram = std::mem::take(&mut self.mmc6_wram);
-            r.read_into(&mut wram)?;
-            self.mmc6_wram = wram;
+            r.read_into(&mut self.mmc6_wram)?;
         }
         Ok(())
     }

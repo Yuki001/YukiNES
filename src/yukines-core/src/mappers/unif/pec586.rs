@@ -25,7 +25,7 @@ const PEC_BS_TBL: [u8; 128] = [
 ];
 
 /// `br_tbl`: protection-bit readback for `$5000-$5FFF`.
-const PEC_BR_TBL: [u8; 16] = [
+pub(crate) const PEC_BR_TBL: [u8; 16] = [
     0x00, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
 ];
 
@@ -101,6 +101,10 @@ impl Pec586 {
 }
 
 impl Mapper for Pec586 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn has_exp_reads(&self) -> bool {
         true
     }

@@ -156,7 +156,7 @@ impl Mapper for Mapper448 {
     ) -> EmuResult<()> {
         self.core.load(r)?;
         self.reg = r.read_u8()?;
-        self.core.sync_mirror(cart);
+        self.sync(cart);
         Ok(())
     }
 }

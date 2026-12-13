@@ -1100,7 +1100,7 @@
     {
       "name": "m411_sub0_extension_decode_and_nrom",
       "mapper": 411,
-      "description": "Submapper 2 accepts writes below $5800 and changes the PRG mask bit. Reset changes the pad only.",
+      "description": "Submapper 2 accepts writes below $5800 and changes the PRG mask bit. Reset releases NROM mode and restores the menu window while retaining the MMC3 register file.",
       "rom": {"mapper":411,"submapper":0,"prg_16k":64,"chr_8k":128},
       "steps": [
         {"op": "cpu_read16", "addr": "0x8000", "expect": 0},
@@ -1161,18 +1161,18 @@
         {"op": "ppu_scanline", "count": 3},
         {"op": "expect_irq", "val": false},
         {"op": "soft_reset"},
-        {"op": "cpu_read16", "addr": "0x8000", "expect": 992},
-        {"op": "cpu_read16", "addr": "0xA000", "expect": 1000},
-        {"op": "cpu_read16", "addr": "0xC000", "expect": 1008},
-        {"op": "cpu_read16", "addr": "0xE000", "expect": 1016},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 72},
+        {"op": "cpu_read16", "addr": "0xA000", "expect": 8},
+        {"op": "cpu_read16", "addr": "0xC000", "expect": 240},
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 248},
         {"op": "cpu_read", "addr": "0x5FFF", "expect": 47},
-        {"op": "chr_read16", "addr": "0x1000", "expect": 677}
+        {"op": "chr_read16", "addr": "0x1000", "expect": 165}
       ]
     },
     {
       "name": "m411_sub1_extension_decode_and_nrom",
       "mapper": 411,
-      "description": "Submapper 2 accepts writes below $5800 and changes the PRG mask bit. Reset changes the pad only.",
+      "description": "Submapper 2 accepts writes below $5800 and changes the PRG mask bit. Reset releases NROM mode and restores the menu window while retaining the MMC3 register file.",
       "rom": {"mapper":411,"submapper":1,"prg_16k":64,"chr_8k":128},
       "steps": [
         {"op": "cpu_read16", "addr": "0x8000", "expect": 0},
@@ -1233,18 +1233,18 @@
         {"op": "ppu_scanline", "count": 3},
         {"op": "expect_irq", "val": false},
         {"op": "soft_reset"},
-        {"op": "cpu_read16", "addr": "0x8000", "expect": 992},
-        {"op": "cpu_read16", "addr": "0xA000", "expect": 1000},
-        {"op": "cpu_read16", "addr": "0xC000", "expect": 1008},
-        {"op": "cpu_read16", "addr": "0xE000", "expect": 1016},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 72},
+        {"op": "cpu_read16", "addr": "0xA000", "expect": 8},
+        {"op": "cpu_read16", "addr": "0xC000", "expect": 240},
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 248},
         {"op": "cpu_read", "addr": "0x5FFF", "expect": 47},
-        {"op": "chr_read16", "addr": "0x1000", "expect": 421}
+        {"op": "chr_read16", "addr": "0x1000", "expect": 165}
       ]
     },
     {
       "name": "m411_sub2_extension_decode_and_nrom",
       "mapper": 411,
-      "description": "Submapper 2 accepts writes below $5800 and changes the PRG mask bit. Reset changes the pad only.",
+      "description": "Submapper 2 accepts writes below $5800 and changes the PRG mask bit. Reset releases NROM mode and restores the menu window while retaining the MMC3 register file.",
       "rom": {"mapper":411,"submapper":2,"prg_16k":64,"chr_8k":128},
       "steps": [
         {"op": "cpu_read16", "addr": "0x8000", "expect": 0},
@@ -1305,12 +1305,12 @@
         {"op": "ppu_scanline", "count": 3},
         {"op": "expect_irq", "val": false},
         {"op": "soft_reset"},
-        {"op": "cpu_read16", "addr": "0x8000", "expect": 992},
-        {"op": "cpu_read16", "addr": "0xA000", "expect": 1000},
-        {"op": "cpu_read16", "addr": "0xC000", "expect": 1008},
-        {"op": "cpu_read16", "addr": "0xE000", "expect": 1016},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 72},
+        {"op": "cpu_read16", "addr": "0xA000", "expect": 8},
+        {"op": "cpu_read16", "addr": "0xC000", "expect": 240},
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 248},
         {"op": "cpu_read", "addr": "0x5FFF", "expect": 47},
-        {"op": "chr_read16", "addr": "0x1000", "expect": 677}
+        {"op": "chr_read16", "addr": "0x1000", "expect": 165}
       ]
     },
     {
@@ -1614,7 +1614,13 @@
         {"op": "set_dip", "val": 2},
         {"op": "cpu_read", "addr": "0x8001", "expect": 0},
         {"op": "cpu_write", "addr": "0x6001", "val": 0},
-        {"op": "cpu_read16", "addr": "0x8000", "expect": 2048}
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 2048},
+        {"op":"cpu_write","addr":"0x6000","val":32},
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"chr_read16","addr":"0x0000","expect":0},
+        {"op":"cpu_write","addr":"0x6000","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":2048},
+        {"op":"chr_read16","addr":"0x0000","expect":512}
       ]
     },
     {
@@ -7013,7 +7019,13 @@
         {"op": "set_dip", "val": 2},
         {"op": "cpu_read", "addr": "0x8001", "expect": 0},
         {"op": "cpu_write", "addr": "0x6001", "val": 0},
-        {"op": "cpu_read16", "addr": "0x8000", "expect": 2048}
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 2048},
+        {"op":"cpu_write","addr":"0x6000","val":32},
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"chr_read16","addr":"0x0000","expect":0},
+        {"op":"cpu_write","addr":"0x6000","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":2048},
+        {"op":"chr_read16","addr":"0x0000","expect":512}
       ]
     },
     {

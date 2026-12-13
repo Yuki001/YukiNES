@@ -113,6 +113,10 @@ impl Mapper74Ls374n {
 }
 
 impl Mapper for Mapper74Ls374n {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(self.is150, cart);
+    }
+
     fn handles_nametables(&self) -> bool {
         true
     }

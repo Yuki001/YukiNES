@@ -98,6 +98,10 @@ impl MapperSaSimple {
 }
 
 impl Mapper for MapperSaSimple {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(self.kind, cart);
+    }
+
     // SA-boards have no WRAM
     fn wram_enabled(&self) -> bool {
         false

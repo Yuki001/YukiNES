@@ -26,6 +26,10 @@ impl Mapper190 {
 }
 
 impl Mapper for Mapper190 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if addr < 0x8000 {
             return cart

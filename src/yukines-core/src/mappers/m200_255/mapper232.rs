@@ -36,17 +36,26 @@ fn write_chr_page(cart: &mut CartData, page: i32, size: usize, addr: u16, value:
 pub struct Mapper232 {
     bank: u8,
     preg: u8,
+    swapped: bool,
 }
 
 impl Mapper232 {
     /// Creates the board.
-    pub fn new(_cart: &mut CartData) -> Mapper232 {
-        Mapper232 { bank: 0, preg: 0 }
+    pub fn new(cart: &mut CartData) -> Mapper232 {
+        Mapper232 {
+            bank: 0,
+            preg: 0,
+            swapped: !cart.nes2 || cart.submapper == 1,
+        }
     }
 
     fn page(&self, addr: u16) -> i32 {
-        // some dumps have bbanks swapped
-        let bbank = i32::from(((self.bank & 0x10) >> 2) | (self.bank & 8));
+        // The alternate PCB interchanges the two outer PRG address lines.
+        let bbank = i32::from(if self.swapped {
+            ((self.bank & 0x10) >> 2) | (self.bank & 8)
+        } else {
+            (self.bank & 0x18) >> 1
+        });
         let b16 = if addr < 0xC000 {
             bbank | i32::from(self.preg & 3)
         } else {
@@ -57,6 +66,10 @@ impl Mapper232 {
 }
 
 impl Mapper for Mapper232 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         prg_page(cart, self.page(addr), 8192, addr)
     }

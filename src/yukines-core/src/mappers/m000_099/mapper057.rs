@@ -53,6 +53,10 @@ impl Mapper057 {
 }
 
 impl Mapper for Mapper057 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     // no WRAM; $6000 returns the hard-wired DIP/protect flag
     fn wram_enabled(&self) -> bool {
         false

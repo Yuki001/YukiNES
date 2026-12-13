@@ -1,7 +1,7 @@
 //! Mapper 123 — UNL-H2288 (MMC3 clone with command permutation).
 //!
 //! `$8000` command
-//! writes run through the H2288 permutation table, `$5000-$5FFF` holds the outer
+//! writes run through the H2288 permutation table, `$5800-$5FFF` holds the outer
 //! registers, and when `exp[0].6` is set the whole `$8000-$FFFF` window is
 //! replaced by one 16 KiB/32 KiB outer page.
 
@@ -32,23 +32,15 @@ impl Mmc3Variant for M123 {
 
     fn write_wram(&mut self, _core: &mut Mmc3Core, _cart: &mut CartData, _addr: u16, _v: u8) {}
 
-    fn has_exp_reads(&self) -> bool {
-        true
-    }
-
-    fn read_exp(&mut self, _core: &Mmc3Core, _cart: &CartData, _addr: u16) -> u8 {
-        0xFF
-    }
-
     fn write_exp(&mut self, core: &mut Mmc3Core, _cart: &mut CartData, addr: u16, value: u8) {
-        // $5000-$5FFF, decoded on A11
-        if (addr & 0x800) != 0 {
+        // $4800-$4FFF shares A11 with the latch but does not select it.
+        if (0x5800..=0x5FFF).contains(&addr) {
             core.exp[usize::from(addr & 1)] = value;
         }
     }
 
-    fn cpu_read_override(
-        &mut self,
+    fn peek_prg_override(
+        &self,
         core: &Mmc3Core,
         cart: &CartData,
         addr: u16,

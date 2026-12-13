@@ -22,6 +22,10 @@ impl Mapper122 {
 }
 
 impl Mapper for Mapper122 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn reset(&mut self, _cart: &mut CartData) {
         self.reg = [0; 2];
     }

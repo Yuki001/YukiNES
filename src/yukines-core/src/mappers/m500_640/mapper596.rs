@@ -93,6 +93,8 @@ impl Mapper596 {
 }
 
 impl Mapper for Mapper596 {
+    crate::mappers::private_ram!(wram);
+
     fn irq_line(&self) -> bool {
         self.core.irq_asserted
     }
@@ -102,6 +104,7 @@ impl Mapper for Mapper596 {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
+        self.reg = 0;
         self.core.reset_regs();
         self.sync(cart);
     }

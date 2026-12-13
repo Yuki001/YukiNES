@@ -24,6 +24,9 @@ const TGD_BIOS: [u8; 32] = [
 
 pub struct Mapper562 {
     pages: PageTable,
+    initial_mirroring: Mirroring,
+    original_prg: Vec<u8>,
+    original_chr: Option<Vec<u8>>,
     submapper: u8,
     /// `prg8K[4]`.
     prg8k: [u8; 4],
@@ -63,6 +66,9 @@ impl Mapper562 {
     pub fn new(cart: &mut CartData) -> Mapper562 {
         let mut mapper = Mapper562 {
             pages: Self::new_pages(cart),
+            initial_mirroring: cart.mirroring,
+            original_prg: cart.prg.clone(),
+            original_chr: (!cart.chr_is_ram).then(|| cart.chr.clone()),
             submapper: cart.submapper,
             prg8k: [0; 4],
             chr1k: [0; 12],
@@ -220,7 +226,13 @@ impl Mapper562 {
         self.pages.set_prg_ram(0x6000, 0, 8192);
         if self.ext_mode & 0x80 != 0 {
             for (index, at) in [0x8000u16, 0xA000, 0xC000, 0xE000].iter().enumerate() {
-                self.pages.set_prg8(*at, i32::from(self.prg8k[index]));
+                let mut bank = self.prg8k[index];
+                // On 3 Mbit images, the upper 1 Mbit DRAM chip is mirrored.
+                // A trainer can probe the final page using bank $3F.
+                if cart.prg.len() == 384 * 1024 && bank & 0x20 != 0 {
+                    bank &= !0x10;
+                }
+                self.pages.set_prg8(*at, i32::from(bank));
             }
         } else if self.mc2_mode & 0x01 == 0 {
             let high = i32::from((self.mc2_mode >> 2) & 0x10);
@@ -422,6 +434,10 @@ impl Mapper562 {
 }
 
 impl Mapper for Mapper562 {
+    fn peek_low(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> Option<u8> {
+        Some(self.peek_cpu(cart, addr, ctx))
+    }
+
     fn irq_line(&self) -> bool {
         self.irq
     }
@@ -438,12 +454,34 @@ impl Mapper for Mapper562 {
         false
     }
 
-    fn hard_reset_pc(&self, _cart: &CartData) -> Option<u16> {
-        None
+    fn reset(&mut self, _cart: &mut CartData) {
+        self.reset_redirect = false;
+    }
+
+    fn original_prg(&self) -> Option<&[u8]> {
+        Some(&self.original_prg)
+    }
+
+    fn persistent_prg(&self) -> bool {
+        false
+    }
+
+    fn original_chr(&self) -> Option<&[u8]> {
+        self.original_chr.as_deref()
+    }
+
+    fn inhibit_frame_irq_on_boot(&self) -> bool {
+        true
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
         self.clear_state();
+        self.fds = FdsRegs::default();
+        cart.mirroring = self.initial_mirroring;
+        cart.prg.copy_from_slice(&self.original_prg);
+        if let Some(chr) = &self.original_chr {
+            cart.chr.copy_from_slice(chr);
+        }
         self.pages.mirror = cart.mirroring;
         self.pages.mirror_code = code_from_mirroring(cart.mirroring);
         self.copier_power(cart);
@@ -518,6 +556,9 @@ impl Mapper for Mapper562 {
     }
 
     fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {
+        // Reset vector probes do not consume reads. Once the first CPU
+        // instruction starts, JMP ($FFFC) must see the real game vector.
+        self.reset_redirect = false;
         self.clock_fds_counter();
         if self.irq_target & 0x8000 != 0 {
             if self.tgd_counter == self.irq_target && self.tgd_counter != 0xFFFF {

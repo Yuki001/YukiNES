@@ -143,10 +143,10 @@ impl MapperVrc24 {
         // a number of Contra hacks have an odd number of 16 KiB PRG banks and
         // expect the last 16 KiB to be determined via subtraction
         if addr >= 0xC000 && (cart.prg.len() % 32768) != 0 {
-            let base = cart.prg.len() as u16 - 16384;
+            let base = cart.prg.len().saturating_sub(16384);
             return cart
                 .prg
-                .get((base | (addr & 0x3FFF)) as usize)
+                .get(base + usize::from(addr & 0x3FFF))
                 .copied()
                 .unwrap_or(0);
         }
@@ -165,9 +165,17 @@ impl MapperVrc24 {
         Self::prg_read(cart, bank, addr)
     }
 
+    fn wram_accessible(&self, cart: &CartData) -> bool {
+        // VRC4e boards with a separately decoded 8 KiB RAM chip keep it
+        // mapped even when the internal WRAM signal is disabled.
+        self.misc & 1 != 0
+            || (cart.mapper_number == 23 && cart.submapper == 2
+                && cart.prg_ram_size + cart.prg_ram_save_size >= 8192)
+    }
+
     fn wram_read(&self, cart: &CartData, addr: u16) -> u8 {
         if self.is_vrc4 {
-            return if (self.misc & 1) != 0 {
+            return if self.wram_accessible(cart) {
                 cart.wram
                     .get((addr & 0x1FFF) as usize)
                     .copied()
@@ -192,7 +200,7 @@ impl MapperVrc24 {
 
     fn wram_write(&mut self, cart: &mut CartData, addr: u16, value: u8) {
         if self.is_vrc4 {
-            if (self.misc & 1) != 0 {
+            if self.wram_accessible(cart) {
                 let index = (addr & 0x1FFF) as usize;
                 if index < cart.wram.len() {
                     cart.wram[index] = value;
@@ -341,6 +349,10 @@ impl MapperVrc24 {
 }
 
 impl Mapper for MapperVrc24 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart, self.is_vrc4, self.a0, self.a1, self.use_repeat_bit, self.chr_shift);
+    }
+
     fn irq_line(&self) -> bool {
         self.irq_asserted
     }

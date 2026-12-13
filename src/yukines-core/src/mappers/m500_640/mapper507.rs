@@ -34,8 +34,8 @@ impl Mapper507 {
         board
     }
 
-    /// `Power`: the outer latch is *not* cleared (`reg` = 0 from construction).
     fn power(&mut self, cart: &mut CartData) {
+        self.reg = 0;
         self.pad = 0;
         self.core.reset_regs();
         self.sync(cart);

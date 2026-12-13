@@ -382,6 +382,9 @@ impl Mapper for Mapper523 {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
+        if !cart.keeps_work_ram() {
+            self.wram.fill(0);
+        }
         self.power(cart);
     }
 

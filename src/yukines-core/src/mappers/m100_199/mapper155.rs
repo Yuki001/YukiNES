@@ -39,6 +39,10 @@ impl Mapper155 {
 }
 
 impl Mapper for Mapper155 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         let offs = i32::from(self.dregs[1] & 0x10); // SUROM-style high PRG bit
         let prg = i32::from(self.dregs[3]);

@@ -66,7 +66,7 @@ impl Mapper for Mapper225 {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
-        self.console_reset(cart);
+        *self = Self::new(self.is255, cart);
     }
 
     fn reset(&mut self, cart: &mut CartData) {

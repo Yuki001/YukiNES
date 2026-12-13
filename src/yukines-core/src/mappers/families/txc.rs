@@ -223,6 +223,10 @@ impl MapperTxc {
 }
 
 impl Mapper for MapperTxc {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(self.kind, cart);
+    }
+
     // These boards carry no WRAM; the register handler spans $4100-$FFFF.
     fn wram_enabled(&self) -> bool {
         false

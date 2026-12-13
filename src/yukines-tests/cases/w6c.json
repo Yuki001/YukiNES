@@ -1192,6 +1192,12 @@
         {"op": "expect_irq", "val": false},
         {"op": "cpu_tick", "cycles": 2},
         {"op": "expect_irq", "val": true},
+        {"op": "cpu_tick", "cycles": 1024},
+        {"op": "cpu_write", "addr": "0xA00E", "val": 0},
+        {"op": "cpu_tick", "cycles": 1},
+        {"op": "expect_irq", "val": false},
+        {"op": "cpu_tick", "cycles": 1},
+        {"op": "expect_irq", "val": true},
         {"op": "cpu_write", "addr": "0xC00D", "val": 2},
         {"op": "expect_irq", "val": false},
         {"op": "cpu_tick", "cycles": 227},
@@ -1582,7 +1588,11 @@
         {"op": "cpu_read", "addr": "0xD0FF", "expect": 197},
         {"op": "cpu_read", "addr": "0xD1FF", "expect": 198},
         {"op": "cpu_read", "addr": "0xDFFF", "expect": 199},
-        {"op": "expect_mirror", "val": "V"}
+        {"op": "expect_mirror", "val": "V"},
+        {"op":"cpu_write","addr":"0x82A0","val":85},
+        {"op":"cpu_write","addr":"0xC0D0","val":57},
+        {"op":"cpu_read","addr":"0x82A0","expect":85},
+        {"op":"cpu_read","addr":"0xC0D0","expect":57}
       ]
     },
     {

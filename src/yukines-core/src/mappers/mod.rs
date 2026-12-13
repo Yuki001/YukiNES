@@ -38,6 +38,8 @@ pub struct CpuBusCtx {
     pub vs_coin: bool,
     /// Host microphone input.
     pub mic_active: bool,
+    /// Current cassette comparator level.
+    pub tape_in: bool,
     /// Live first controller buttons, with A/B in bits 0/1.
     pub pad1: u8,
     /// VT369 parallel mouse X, Y and button byte.
@@ -120,6 +122,16 @@ pub trait Mapper: Send {
     /// True when the board provides its own nametable storage/mirroring.
     fn handles_nametables(&self) -> bool {
         false
+    }
+    /// Route a real nametable read. A board can observe /RD even when
+    /// the PPU's internal CIRAM supplies the data. Peeks bypass this hook.
+    fn begin_nt_read(&mut self) -> bool {
+        self.handles_nametables()
+    }
+    /// Connected address lines at the board's nametable input. Most boards
+    /// mirror the lower 4 KiB at $3000, but some wire A12 to additional RAM.
+    fn nametable_mask(&self) -> u16 {
+        0x0FFF
     }
     /// True when the board replaces the CPU `$0800-$0FFF` RAM mirror.
     fn handles_cpu_ram_window(&self) -> bool {
@@ -263,6 +275,12 @@ pub trait Mapper: Send {
 
     // ---- lifecycle ----
     fn power_on(&mut self, _cart: &mut CartData) {}
+
+    /// The copier firmware inhibits the APU frame interrupt before handing
+    /// control to the trainer or the game.
+    fn inhibit_frame_irq_on_boot(&self) -> bool {
+        false
+    }
     fn reset(&mut self, _cart: &mut CartData) {}
 
     /// Initializes shared OneBus registers after a board power-on or reset.
@@ -311,6 +329,11 @@ pub trait Mapper: Send {
     // ---- CPU bus ----
     fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8;
     fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8;
+    /// A debugger can fetch code in expansion or banked RAM windows without
+    /// acknowledging an IRQ or advancing a serial port.
+    fn peek_low(&self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> Option<u8> {
+        None
+    }
     fn cpu_write(&mut self, cart: &mut CartData, addr: u16, val: u8, ctx: &CpuBusCtx);
     /// Reads through the VT register or PRG window with the full CPU address.
     fn cpu_read_vt(
@@ -503,7 +526,26 @@ pub trait Mapper: Send {
         None
     }
 
+    /// Initial CHR image when ROM data is loaded into writable copier DRAM.
+    fn original_chr(&self) -> Option<&[u8]> {
+        None
+    }
+
     // ---- persistence ----
+    /// Primary work RAM when the board owns the CPU window itself.
+    fn private_wram(&self) -> Option<&[u8]> {
+        None
+    }
+    fn private_wram_mut(&mut self) -> Option<&mut [u8]> {
+        None
+    }
+    /// Pattern memory implemented separately from the cartridge CHR buffer.
+    fn private_chr_ram(&self) -> Option<&[u8]> {
+        None
+    }
+    fn private_chr_ram_mut(&mut self) -> Option<&mut [u8]> {
+        None
+    }
     /// Mapper-private battery regions appended to the `.sav` file after WRAM.
     fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
         Vec::new()
@@ -520,3 +562,26 @@ pub trait Mapper: Send {
         Ok(())
     }
 }
+
+// A banked RAM chip has the same physical backing for the CPU/PPU,
+// power cycling and battery I/O. Keep the shared buffers as a fallback
+// for board variants with no separate chip populated.
+macro_rules! private_ram {
+    (wram) => {
+        fn private_wram(&self) -> Option<&[u8]> {
+            (!self.wram.is_empty()).then_some(self.wram.as_slice())
+        }
+        fn private_wram_mut(&mut self) -> Option<&mut [u8]> {
+            (!self.wram.is_empty()).then_some(self.wram.as_mut_slice())
+        }
+    };
+    (chr_ram) => {
+        fn private_chr_ram(&self) -> Option<&[u8]> {
+            (!self.chr_ram.is_empty()).then_some(self.chr_ram.as_slice())
+        }
+        fn private_chr_ram_mut(&mut self) -> Option<&mut [u8]> {
+            (!self.chr_ram.is_empty()).then_some(self.chr_ram.as_mut_slice())
+        }
+    };
+}
+pub(crate) use private_ram;

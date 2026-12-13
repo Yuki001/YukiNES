@@ -138,6 +138,10 @@ impl Mapper014 {
 }
 
 impl Mapper for Mapper014 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn irq_line(&self) -> bool {
         (self.reg & 2) != 0 && self.irq_asserted
     }
@@ -202,7 +206,7 @@ impl Mapper for Mapper014 {
                         cart.mirroring = mirror_from_bit((self.vrc_mirr & 1) != 0);
                     }
                 }
-                _ => {
+                0xB000..=0xE000 => {
                     let index = (((a - 0xB000) >> 11) | ((a >> 1) & 1)) as usize;
                     if (a & 1) != 0 {
                         self.vrc_chr[index] =
@@ -211,6 +215,7 @@ impl Mapper for Mapper014 {
                         self.vrc_chr[index] = (self.vrc_chr[index] & !0x0F) | u16::from(value & 0x0F);
                     }
                 }
+                _ => {}
             }
         }
     }

@@ -168,6 +168,9 @@ impl Mapper353 {
 }
 
 impl Mapper for Mapper353 {
+    crate::mappers::private_ram!(wram);
+    crate::mappers::private_ram!(chr_ram);
+
     crate::mappers::common::fds_regs::fds_audio!();
 
     fn irq_line(&self) -> bool {

@@ -83,6 +83,10 @@ impl MapperMmc2 {
 }
 
 impl Mapper for MapperMmc2 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(self.kind, cart);
+    }
+
     // only maps WRAM at $6000-$7FFF when the battery flag is set
     // (Mike Tyson's Punch-Out!! PC10 save RAM); otherwise open bus.
     fn wram_enabled(&self) -> bool {

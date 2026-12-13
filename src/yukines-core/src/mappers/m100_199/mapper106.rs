@@ -45,6 +45,10 @@ impl Mapper106 {
 }
 
 impl Mapper for Mapper106 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn wram_enabled(&self) -> bool {
         false
     }

@@ -383,7 +383,7 @@ impl Mapper for Mapper116 {
                     cart.mirroring = mirror_from_bit((self.vrc_mirr & 1) != 0);
                 }
             }
-            _ => {
+            0xB000..=0xE000 => {
                 let index = (((a - 0xB000) >> 11) | ((a >> 1) & 1)) as usize;
                 if (a & 1) != 0 {
                     self.vrc_chr[index] = (self.vrc_chr[index] & 0x0F) | (u16::from(value) << 4);
@@ -391,6 +391,7 @@ impl Mapper for Mapper116 {
                     self.vrc_chr[index] = (self.vrc_chr[index] & !0x0F) | u16::from(value & 0x0F);
                 }
             }
+            _ => {}
         }
     }
 

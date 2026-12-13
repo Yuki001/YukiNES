@@ -44,6 +44,12 @@ impl Mapper125 {
 }
 
 impl Mapper for Mapper125 {
+    crate::mappers::private_ram!(wram);
+
+    fn power_on(&mut self, _cart: &mut CartData) {
+        self.reg = 0;
+    }
+
     // $6000-7FFF is PRG ROM, not WRAM
     fn wram_enabled(&self) -> bool {
         false

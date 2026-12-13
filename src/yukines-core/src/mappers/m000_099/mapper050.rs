@@ -48,6 +48,10 @@ impl Mapper050 {
 }
 
 impl Mapper for Mapper050 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn irq_line(&self) -> bool {
         self.irq_asserted
     }

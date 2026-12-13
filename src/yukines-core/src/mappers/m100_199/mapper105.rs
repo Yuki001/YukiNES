@@ -107,6 +107,10 @@ impl Mapper105 {
 }
 
 impl Mapper for Mapper105 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn wants_cpu_tick(&self) -> bool {
         true
     }

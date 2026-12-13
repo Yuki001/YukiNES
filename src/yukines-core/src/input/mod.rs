@@ -81,6 +81,44 @@ struct ExpansionPort {
     barcode: Option<BarcodeBattler>,
     city_patrolman: Option<CityPatrolmanLightgun>,
     storage: StoragePort,
+    pinball: Option<AblPinball>,
+}
+
+/// NES 2.0 device $33. The VT console polls a pulse-width plunger and
+/// sends nibbles to the cabinet on a separate request/acknowledge line.
+#[derive(Clone, Debug, Default)]
+struct AblPinball {
+    phase: u8,
+    queued_cycles: u16,
+}
+
+impl AblPinball {
+    // Approximate the external audio receiver. Each falling edge clocks
+    // the second nibble. D4 must be stable throughout a burst, and drop
+    // when there is no longer room for another eight-byte packet.
+    const BYTE_CYCLES: u16 = 512;
+    const CAPACITY: u16 = 64 * Self::BYTE_CYCLES;
+
+    fn push_byte(&mut self) {
+        self.queued_cycles = (self.queued_cycles + Self::BYTE_CYCLES).min(Self::CAPACITY);
+    }
+
+    fn read_plunger(&mut self, pad: u8) -> u8 {
+        // A digital Down substitutes for pulling the plunger. The program
+        // counts low samples between rising edges, up to 128 reads.
+        let low = if pad & 0x20 != 0 { 128 } else { 1 };
+        self.phase = if self.phase >= 4 + low { 0 } else { self.phase + 1 };
+        u8::from(self.phase < 5) | ((pad & 4) >> 1)
+    }
+
+    fn read_switches(&self, lines: u8, pad: u8) -> u8 {
+        // D3 acknowledges OUT2 with inverted polarity.
+        let ready = self.queued_cycles <= Self::CAPACITY - 8 * Self::BYTE_CYCLES;
+        let start = (pad & 8) >> 3;
+        let left = u8::from(pad & 0x42 != 0) << 1; // Left or B
+        let right = u8::from(pad & 0x81 != 0) << 2; // Right or A
+        start | left | right | ((!lines & 4) << 1) | (u8::from(ready) << 4)
+    }
 }
 
 impl ExpansionPort {
@@ -160,7 +198,7 @@ pub struct InputPorts {
     vs_zapper: Option<VsZapper>,
     header_zappers: [Option<Zapper>; 2],
     famicom_arkanoid: [Option<FamicomArkanoid>; 2],
-    pc95_keyboard: Option<KeyboardKind>,
+    board_keyboard: Option<KeyboardKind>,
     pub(crate) vt_mouse: Option<[u8; 3]>,
     has_at_port: bool,
     pub(crate) um_mouse: Option<Box<um6578_mouse::UmMouse>>,
@@ -199,7 +237,7 @@ impl Default for InputPorts {
             vs_zapper: None,
             header_zappers: [None, None],
             famicom_arkanoid: [None, None],
-            pc95_keyboard: None,
+            board_keyboard: None,
             vt_mouse: None,
             has_at_port: false,
             um_mouse: None,
@@ -277,7 +315,8 @@ impl InputPorts {
         } else {
             self.vt_mouse = None;
         }
-        self.pc95_keyboard = match cart.mapper_number {
+        self.board_keyboard = match cart.mapper_number {
+            442 => Some(KeyboardKind::Golden),
             365 => Some(KeyboardKind::Asder),
             531 => Some(KeyboardKind::LittleCom),
             _ => None,
@@ -297,6 +336,7 @@ impl InputPorts {
         if self.expansion.classic.as_ref().map(ClassicController::device).map(|device| device as u8) != Some(exp_id) {
             self.expansion.classic = ClassicController::from_id(exp_id);
         }
+        connect(&mut self.expansion.pinball, exp_id == 0x33);
         connect(&mut self.expansion.barcode, exp_id == 0x18);
         connect(&mut self.expansion.city_patrolman, exp_id == 0x2f);
         self.expansion.storage.connect(exp_id, cart, load_storage);
@@ -364,10 +404,13 @@ impl InputPorts {
 
     fn keyboard_kind(&self, id: u8, auto: bool) -> Option<KeyboardKind> {
         let kind = KeyboardKind::from_id(id);
-        if self.pc95_keyboard.is_some() && ((auto && id <= 1) || kind == Some(KeyboardKind::Subor)) {
-            self.pc95_keyboard
-        } else {
-            kind
+        match self.board_keyboard {
+            // Older Golden Key headers use the PEC-586 device number,
+            // but its firmware scans the eleven-row keyboard.
+            Some(KeyboardKind::Golden) if auto && matches!(id, 0 | 1 | 0x24) => self.board_keyboard,
+            Some(KeyboardKind::Asder | KeyboardKind::LittleCom)
+                if (auto && id <= 1) || kind == Some(KeyboardKind::Subor) => self.board_keyboard,
+            _ => kind,
         }
     }
 
@@ -445,6 +488,7 @@ impl InputPorts {
             && self.at_keyboard.is_some()
                 == (self.has_at_port && exp_id == ExpansionDevice::Um6578Keyboard as u8)
             && self.header_famicom_four_player == (exp_id == 0x03)
+            && self.expansion.pinball.is_some() == (exp_id == 0x33)
             && self.family_trainer.is_some() == matches!(exp_id, 0x0D..=0x0E)
             && self.famicom_arkanoid[0].is_some() == matches!(exp_id, 0x10..=0x11)
             && self.famicom_arkanoid[1].is_some() == (exp_id == 0x11)
@@ -542,6 +586,10 @@ impl InputPorts {
         self.expansion.tape_available
     }
 
+    pub(crate) fn tape_in(&self) -> bool {
+        self.expansion.tape.signal()
+    }
+
     pub fn tape_status(&self) -> TapeStatus {
         self.expansion.tape.status
     }
@@ -575,6 +623,9 @@ impl InputPorts {
         if let Some(barcode) = &mut self.expansion.barcode {
             barcode.tick(machine);
         }
+        if let Some(device) = &mut self.expansion.pinball {
+            device.queued_cycles = device.queued_cycles.saturating_sub(1);
+        }
         if let Some(gun) = &mut self.expansion.city_patrolman {
             gun.tick();
         }
@@ -583,6 +634,11 @@ impl InputPorts {
     fn read_expansion(&mut self, port: usize, mut value: u8) -> u8 {
         if let Some(keyboard) = &mut self.expansion.keyboard {
             value |= keyboard.read(port);
+            if port == 1 && matches!(keyboard.kind, KeyboardKind::Pec586 | KeyboardKind::Golden) {
+                // Both variants of the serial keyboard input circuit exist.
+                // D1 and D6 carry the same sample on the combined connector.
+                value = (value & !0x40) | ((value & 2) << 5);
+            }
         }
         let lines = self.expansion.lines;
         if let Some(controller) = &mut self.expansion.classic {
@@ -731,6 +787,9 @@ impl InputPorts {
 
     /// `$4016` read.
     pub fn read_4016(&mut self, open_bus: u8, cart: &CartData, scanline: i32, framebuffer: &[u32]) -> u8 {
+        if let Some(device) = &mut self.expansion.pinball {
+            return (open_bus & 0xe0) | device.read_plunger(self.controller1.live_state());
+        }
         let mut v;
         let vs = Self::vs_system(cart);
         let mode = self.effective_controller_mode();
@@ -775,6 +834,10 @@ impl InputPorts {
 
     /// `$4017` read.
     pub fn read_4017(&mut self, open_bus: u8, cart: &CartData, scanline: i32, framebuffer: &[u32]) -> u8 {
+        if let Some(device) = &self.expansion.pinball {
+            return (open_bus & 0xe0)
+                | device.read_switches(self.expansion.lines, self.controller1.live_state());
+        }
         if Self::vs_system(cart) {
             let v = (self.controller2.read(open_bus) & 0x01) | (cart.dip_switch & 0xFC);
             self.controller_strobed = false;
@@ -850,6 +913,11 @@ impl InputPorts {
         }
         let previous = self.expansion.lines;
         self.expansion.lines = value & 7;
+        if previous & !value & 4 != 0 {
+            if let Some(device) = &mut self.expansion.pinball {
+                device.push_byte();
+            }
+        }
         self.expansion.storage.write(value, previous);
         if let Some(controller) = &mut self.expansion.classic {
             controller.write(value, previous, self.controller1.live_state());

@@ -58,6 +58,8 @@ impl Mapper513 {
         self.core.irq_count = 0;
         self.core.irq_latch = 0;
         self.core.irq_enabled = false;
+        self.core.irq_asserted = false;
+        self.core.irq_reload = false;
         self.core.cmd = 0;
         self.core.regs = [0, 2, 4, 5, 6, 7, 0, 1];
         self.fix_prg(cart, 0);

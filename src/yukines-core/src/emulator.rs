@@ -226,6 +226,11 @@ impl Emulator {
         self.machine.is_some()
     }
 
+    /// The other CPU and screen on a VS. DualSystem or protection board.
+    pub fn vs_peer(&self) -> Option<&MachineCore> {
+        self.machine.as_ref()?.vs_peer.as_deref()
+    }
+
     /// The 256×240 ARGB8888 compatibility framebuffer.
     pub fn framebuffer(&self) -> &[u32] {
         &self.bus().ppu.framebuffer[..]
@@ -237,12 +242,17 @@ impl Emulator {
             return (COMPOSITE_WIDTH, COMPOSITE_HEIGHT);
         }
         self.machine.as_ref().map_or((FB_WIDTH, FB_HEIGHT), |core| {
-            core.bus.ppu.vt369_dimensions()
+            if core.vs_frame.is_empty() {
+                core.bus.ppu.vt369_dimensions()
+            } else {
+                (2 * FB_WIDTH, FB_HEIGHT)
+            }
         })
     }
 
     /// Borrows a native frame. VT369 resolution changes publish at frame completion,
-    /// and composite NTSC/PAL modes publish a 512×240 decoded frame.
+    /// composite NTSC/PAL modes publish a 512×240 decoded frame, and the VS.
+    /// DualSystem publishes both 256×240 screens side by side.
     pub fn frame_view(&self) -> FrameView<'_> {
         if self.composite_active {
             if let Some(decoder) = self.composite_decoder.as_ref() {
@@ -257,6 +267,7 @@ impl Emulator {
         let (width, height) = self.framebuffer_size();
         let ppu = &self.bus().ppu;
         let pixels: &[u32] = match ppu.vt369_video() {
+            _ if !self.core().vs_frame.is_empty() => &self.core().vs_frame,
             Some(video) if video.frame_hires => &video.published,
             _ => &ppu.framebuffer[..],
         };
@@ -900,6 +911,11 @@ impl Emulator {
             &bus.cart.data, &self.config.port1_device, &self.config.port2_device,
             self.config.expansion_device, self.config.load_battery_from_disk,
         );
+        // These VS cabinets hold a protection input high even when the
+        // frontend has never submitted a controller packet.
+        if matches!(bus.cart.data.vs_hardware_type, 4 | 6) {
+            self.apply_controller_buttons();
+        }
         self.sync_mat_buttons();
     }
 
@@ -1014,7 +1030,7 @@ impl Emulator {
             core.cpu.cycle = 0;
         }
         {
-            let MachineCore { cpu, bus } = self.machine.as_mut().unwrap();
+            let MachineCore { cpu, bus, .. } = self.machine.as_mut().unwrap();
             cpu.reset(bus);
         }
         let entry = {
@@ -1028,6 +1044,7 @@ impl Emulator {
             let trainer = self.core().bus.cart.data.trainer_data.clone();
             self.core_mut().bus.cart.load_trainer(&trainer);
         }
+        self.core_mut().start_vs_peer();
     }
 
     fn apply_power_up_alignment(&mut self) {
@@ -1109,6 +1126,8 @@ impl Emulator {
             return;
         };
         let mut cart = old.bus.cart;
+        cart.data.mirroring = old.bus.power_on_mirroring;
+        cart.clear_volatile_ram();
         let old_input = old.bus.input;
         // A power cycle also picks up a changed device or disabled BIOS.
         let gg = self.load_pass_through(&mut cart).ok().flatten();
@@ -1118,47 +1137,16 @@ impl Emulator {
         self.machine = Some(MachineCore::new(bus));
         let machine = self.resolve_machine();
         self.core_mut().bus.set_machine(machine);
+        self.core_mut().bus.cart.mapper.set_machine_hint(machine);
         self.core_mut().bus.input.preserve_media(old_input);
         self.connect_devices();
-        self.vs_coin_frames = 0;
-        self.vs_coin2_frames = 0;
-        self.vs_service_frames = 0;
-        self.composite_active = false;
-        {
-            let auto_insert = self.config.fds_auto_insert_disk;
-            let dip = self.config.dip_switch;
-            let bus = &mut self.core_mut().bus;
-            bus.input.vs_coin = false;
-            bus.input.vs_coin2 = false;
-            bus.input.vs_service = false;
-            bus.vs_protection_counter = 0;
-            bus.vs_xev_select = false;
-            bus.cart.mapper.set_fds_auto_insert(auto_insert);
-            if let Some(dip) = dip {
-                bus.cart.data.dip_switch = dip;
-                let Cartridge { data, mapper } = &mut bus.cart;
-                let _ = mapper.set_dip_switch(data, dip);
-            }
+        let auto_insert = self.config.fds_auto_insert_disk;
+        self.core_mut().bus.cart.mapper.set_fds_auto_insert(auto_insert);
+        if let Some(dip) = self.config.dip_switch {
+            self.set_dip_switch(dip);
         }
+        self.power_on();
         self.apply_power_up_alignment();
-        self.fill_ram();
-        self.install_power_on_ram();
-        {
-            let core = self.core_mut();
-            core.cpu.s = 0xFD;
-            core.cpu.set_p(0x24);
-        }
-        {
-            let MachineCore { cpu, bus } = self.machine.as_mut().unwrap();
-            cpu.reset(bus);
-        }
-        let entry = {
-            let core = self.core();
-            core.bus.cart.mapper.hard_reset_pc(&core.bus.cart.data)
-        };
-        if let Some(pc) = entry {
-            self.core_mut().cpu.pc = pc;
-        }
         self.rewind.clear();
     }
 
@@ -1191,6 +1179,7 @@ impl Emulator {
             gg.reset();
         }
         core.cpu.reset(&mut core.bus);
+        core.reset_vs_peer();
     }
 
     /// Applies a host DIP-switch value to the board.
@@ -1265,7 +1254,11 @@ impl Emulator {
         }
         let input = &core.bus.input;
         let stage3 = input.has_stage3_state(core.bus.cart.data.input_device);
-        input.save_peripherals(&mut w, core.bus.cart.data.mapper_number == 188, stage3);
+        input.save_peripherals(
+            &mut w,
+            core.bus.cart.data.mapper_number == 188,
+            stage3 || core.vs_peer.is_some(),
+        );
         input.save_stage2(&mut w, stage3);
         if stage3 {
             input.save_stage3(&mut w);
@@ -1295,6 +1288,16 @@ impl Emulator {
         if core.bus.cart.data.mapper_number == 20 {
             w.write_bytes(FDS_AUTO_STATE_TAG);
             core.bus.cart.mapper.save_fds_auto_state(&mut w);
+        }
+        if !kind.is_vt() {
+            core.bus.ppu.save_bus_decay(&mut w);
+            core.save_vs_peer(&mut w);
+            if core.vs_peer.is_some() {
+                w.write_bytes(b"VSIN");
+                w.write_u8(self.vs_coin_frames as u8);
+                w.write_u8(self.vs_coin2_frames as u8);
+                w.write_u8(self.vs_service_frames as u8);
+            }
         }
         if kind.is_vt() {
             let caps = crate::vt::VtCapabilities::for_console(kind);
@@ -1382,6 +1385,11 @@ impl Emulator {
         let core = self.core_mut();
         let legacy_version = version.min(CURRENT_STATE_VERSION);
         core.load_state(&mut r, legacy_version)?;
+        // On PAL hardware the PPU advances 16 dots every 5 CPU cycles.
+        // The legacy CPU state stores the cycle count but omits the fraction.
+        if core.bus.machine == Machine::Pal {
+            core.cpu.set_dot_accum(core.cpu.cycle.rem_euclid(5) as i32);
+        }
         core.bus.cart.load_state(&mut r, legacy_version)?;
         if let Some(gg) = core.bus.game_genie.as_mut() {
             gg.load_state(&mut r)?;
@@ -1485,7 +1493,15 @@ impl Emulator {
                 core.bus.cart.mapper.sync_vt(&mut core.bus.cart.data, regs);
             }
             core.bus.oam_dma_active = core.cpu.oam_dma_active();
+        } else {
+            core.bus.ppu.load_bus_decay(&mut r)?;
+            core.load_vs_peer(&mut r, legacy_version)?;
         }
+        let pulses = if core.vs_peer.is_some() && r.consume_prefix(b"VSIN") {
+            [r.read_u8()?, r.read_u8()?, r.read_u8()?].map(|n| i32::from(n.min(4)))
+        } else {
+            [0; 3]
+        };
         let sound_mode = core.bus.vt369_sound_mode();
         let corrected = core.bus.ppu.vt32_remove_blueish_cast();
         if let Some(mode) = sound_mode {
@@ -1494,14 +1510,12 @@ impl Emulator {
         if kind == crate::rom::ConsoleKind::Vt32 {
             self.config.vt32_remove_blueish_cast = corrected;
         }
-        self.vs_coin_frames = 0;
-        self.vs_coin2_frames = 0;
-        self.vs_service_frames = 0;
+        [self.vs_coin_frames, self.vs_coin2_frames, self.vs_service_frames] = pulses;
         {
             let bus = &mut self.core_mut().bus;
-            bus.input.vs_coin = false;
-            bus.input.vs_coin2 = false;
-            bus.input.vs_service = false;
+            bus.input.vs_coin = pulses[0] != 0;
+            bus.input.vs_coin2 = pulses[1] != 0;
+            bus.input.vs_service = pulses[2] != 0;
         }
         self.composite_active = false;
         Ok(())
@@ -1596,6 +1610,12 @@ impl Emulator {
             )
         };
 
+        let saved_peer = self.vs_peer().map(|peer| {
+            (
+                peer.bus.ppu.raw_pixels.clone(),
+                peer.bus.apu.snapshot_filter_state(),
+            )
+        });
         self.save_state_into(state_scratch)?;
         let count = frames.min(4);
         for _ in 0..count {
@@ -1632,6 +1652,11 @@ impl Emulator {
                 .restore_expansion_transient(saved_expansion_transient);
             core.bus.vs_protection_counter = saved_vs_prot;
             core.bus.vs_xev_select = saved_vs_xev;
+            if let (Some(peer), Some((raw, filters))) = (&mut core.vs_peer, saved_peer) {
+                peer.bus.ppu.raw_pixels = raw;
+                peer.bus.apu.restore_filter_state(filters);
+                core.refresh_vs_frame();
+            }
             core.bus.apu.restore_filter_state(saved_apu_filters);
             core.bus.apu.discard_buffered_samples();
         }
@@ -1746,30 +1771,11 @@ impl Emulator {
         let cart = self.cart();
         let vs = cart.data.console_type == 1 || matches!(cart.data.input_device, 4..=6);
         let has_coin_input = vs || cart.data.mapper_number == 124;
-        let input_device = cart.data.input_device;
-        let vs_hardware_type = cart.data.vs_hardware_type;
         let coin_pulse = self.vs_coin_frames > 0;
         let bus = self.bus_mut();
         bus.input.vs_coin = has_coin_input && coin_pulse;
         if vs {
-            if input_device == 5 {
-                // Swap player controls, but the two cabinet Start/Select lines
-                // remain attached to their original player.
-                let old1 = p1;
-                p1 = (p1 & 0x0C) | (p2 & 0xF3);
-                p2 = (p2 & 0x0C) | (old1 & 0xF3);
-            } else if input_device == 6 {
-                let p1b = (p1 & 0x02) != 0;
-                let p2a = (p2 & 0x01) != 0;
-                p1 = (p1 & !0x02) | if p2a { 0x02 } else { 0 };
-                p2 = (p2 & !0x01) | if p1b { 0x01 } else { 0 };
-            }
-            p1 = swap_start_select(p1);
-            p2 = swap_start_select(p2);
-            if vs_hardware_type == 4 || vs_hardware_type == 6 {
-                p1 |= 0x08;
-                p2 |= 0x08;
-            }
+            (p1, p2) = crate::vs_dual::cabinet_buttons(&bus.cart.data, p1, p2);
         }
         if bus.playchoice_frames.is_some() {
             p2 &= !4;
@@ -1829,8 +1835,4 @@ fn is_fds_bytes(data: &[u8], path: &str) -> bool {
         || (has_extension(path, "qd")
             && !data.is_empty()
             && data.len() % crate::rom::fds::QD_SIDE_SIZE == 0)
-}
-
-fn swap_start_select(buttons: u8) -> u8 {
-    (buttons & !0x0C) | ((buttons & 0x04) << 1) | ((buttons & 0x08) >> 1)
 }

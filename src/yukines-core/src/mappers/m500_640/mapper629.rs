@@ -43,6 +43,7 @@ impl Mapper629 {
         let reg = i32::from(self.reg);
         if self.reg & 0x40 != 0 {
             self.core.set_prg32(reg >> 4);
+            self.update_kick_master(cart);
         } else {
             self.sync_prg(cart, 0x0F, (reg >> 3) & !0x0F);
         }
@@ -76,6 +77,7 @@ impl Mapper for Mapper629 {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
+        self.reg = 0;
         self.core.reset_regs();
         self.sync(cart);
     }

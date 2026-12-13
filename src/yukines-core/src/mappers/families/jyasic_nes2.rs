@@ -13,8 +13,8 @@
 //! | `irqControl & 3` | source |
 //! |---|---|
 //! | 0 | M2 CPU cycles (`Mapper::cpu_tick`) |
-//! | 1 | scanlines, eight clocks each (`Mapper::ppu_clock` transitions) |
-//! | 2 | PPU address changes, two clocks each |
+//! | 1 | PPU A12 rising edges |
+//! | 2 | PPU /RD pulses on pattern and nametable reads |
 //! | 3 | CPU writes, clocked before the write is dispatched |
 //!
 //! Audio: none. Expansion DPCM is not synthesized by these boards.
@@ -81,13 +81,18 @@ impl Mapper for MapperW2Jy {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
+        self.core.nt_ram.fill(0);
         self.core.power(cart);
     }
 
     fn reset(&mut self, cart: &mut CartData) {
         self.core.reset();
-        // The reference only re-syncs on restore; window state is unchanged by
-        // the reset handler.
+        // JY-088 runs its menu from RAM with the last 8 KiB window
+        // pointing at an empty page. Expose the menu's $FF00 vector again.
+        if cart.mapper_number == 281 && cart.rom_crc32 == 0xE7D7_FA3C {
+            self.core.mode[0] = 0;
+            self.core.mode[3] = 0;
+        }
         self.core.sync(cart);
     }
 
@@ -170,6 +175,7 @@ impl Mapper for MapperW2Jy {
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
+        self.core.ppu_read_clock();
         self.core.read_chr(cart, addr)
     }
 
@@ -190,6 +196,7 @@ impl Mapper for MapperW2Jy {
     }
 
     fn read_nt(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
+        self.core.ppu_read_clock();
         self.nt_read_impl(cart, addr)
     }
 

@@ -28,8 +28,14 @@ impl Mapper347 {
         self.pages.chr_writable = self.pages.chr_chip_ram;
         self.pages.set_chr8(0);
         self.pages.set_prg32(0x8000, -1);
-        self.pages.set_prg4(0xB800, i32::from(self.reg[0] & 0x07));
-        self.pages.set_prg4(0xC800, 8 + i32::from(self.reg[1]));
+        // $7000 selects an upper 4 KiB page. A lower page is split between
+        // $C000 (first 3 KiB) and $6C00 (last 1 KiB). Early dumps rotated
+        // those fragments and stored the $7000 banks first.
+        let legacy = cart.rom_crc32 == 0xFA4D_AC91;
+        let upper = if legacy { 0 } else { 16 };
+        let lower = if legacy { 8 } else { 0 };
+        self.pages.set_prg4(0x7000, upper + i32::from(self.reg[0] & 7));
+        self.pages.set_prg4(0xC000, lower + i32::from(self.reg[1] & 15));
         self.pages.set_mirror_code(((self.reg[0] >> 3) & 1) ^ 1);
         self.pages.apply_mirror(cart);
     }
@@ -52,9 +58,10 @@ impl Mapper347 {
         if (0x6000..=0x6BFF).contains(&addr) {
             self.read_wram(cart, usize::from(addr - 0x6000))
         } else if (0x6C00..=0x6FFF).contains(&addr) {
-            self.pages.read_prg(cart, 0xC800 + (addr - 0x6C00))
+            let base = if cart.rom_crc32 == 0xFA4D_AC91 { 0xC000 } else { 0xCC00 };
+            self.pages.read_prg(cart, base + (addr - 0x6C00))
         } else if (0x7000..=0x7FFF).contains(&addr) {
-            self.pages.read_prg(cart, 0xB800 + (addr - 0x7000))
+            self.pages.read_prg(cart, addr)
         } else {
             0
         }
@@ -64,7 +71,8 @@ impl Mapper347 {
         if (0xB800..=0xBFFF).contains(&addr) {
             self.read_wram(cart, 0x0C00 + usize::from(addr - 0xB800))
         } else if (0xC000..=0xCBFF).contains(&addr) {
-            self.pages.read_prg(cart, 0xCC00 + (addr - 0xC000))
+            let offset = if cart.rom_crc32 == 0xFA4D_AC91 { 0x400 } else { 0 };
+            self.pages.read_prg(cart, addr + offset)
         } else if (0xCC00..=0xD7FF).contains(&addr) {
             self.read_wram(cart, 0x1400 + usize::from(addr - 0xCC00))
         } else {
@@ -75,21 +83,12 @@ impl Mapper347 {
     fn write_low(&self, cart: &mut CartData, addr: u16, value: u8) {
         if (0x6000..=0x6BFF).contains(&addr) {
             self.write_wram(cart, usize::from(addr - 0x6000), value);
-        } else if (0x6C00..=0x6FFF).contains(&addr) {
-            self.pages
-                .write_prg_wram(cart, 0xC800 + (addr - 0x6C00), value);
-        } else if (0x7000..=0x7FFF).contains(&addr) {
-            self.pages
-                .write_prg_wram(cart, 0xB800 + (addr - 0x7000), value);
         }
     }
 
     fn write_high(&mut self, cart: &mut CartData, addr: u16, value: u8) {
         if (0xB800..=0xBFFF).contains(&addr) {
             self.write_wram(cart, 0x0C00 + usize::from(addr - 0xB800), value);
-        } else if (0xC000..=0xCBFF).contains(&addr) {
-            self.pages
-                .write_prg_wram(cart, 0xCC00 + (addr - 0xC000), value);
         } else if (0xCC00..=0xD7FF).contains(&addr) {
             self.write_wram(cart, 0x1400 + usize::from(addr - 0xCC00), value);
         } else if (0x8000..=0x8FFF).contains(&addr) {
@@ -188,6 +187,7 @@ impl Mapper for Mapper347 {
         self.pages.load(cart, r, false)?;
         r.read_into(&mut self.reg)?;
         self.fds.load(r)?;
+        self.sync(cart);
         Ok(())
     }
 }

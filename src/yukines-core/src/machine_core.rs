@@ -13,6 +13,8 @@ use crate::savestate::{StateReader, StateWriter};
 pub struct MachineCore {
     pub cpu: Cpu6502,
     pub bus: Bus,
+    pub(crate) vs_peer: Option<Box<MachineCore>>,
+    pub(crate) vs_frame: Vec<u32>,
 }
 
 impl MachineCore {
@@ -21,16 +23,34 @@ impl MachineCore {
         MachineCore {
             cpu: Cpu6502::new(),
             bus,
+            vs_peer: None,
+            vs_frame: Vec::new(),
         }
     }
 
     /// Executes one CPU instruction, interrupt entry, or in-progress VT DMA cycle.
     pub fn step_cpu(&mut self) {
+        let Some(peer) = &mut self.vs_peer else {
+            self.cpu.step(&mut self.bus);
+            return;
+        };
+        let frame = self.bus.ppu.frame_count;
+        let audio = self.bus.apu.available();
         self.cpu.step(&mut self.bus);
+        peer.advance_vs(&mut self.bus, self.cpu.cycle);
+        if self.bus.cart.data.vs_hardware_type == 5 {
+            self.bus.apu.mix_vs_samples(&mut peer.bus.apu, audio);
+        }
+        if frame != self.bus.ppu.frame_count {
+            self.refresh_vs_frame();
+        }
     }
 
     /// Runs until the PPU completes a frame.
     pub fn step_frame(&mut self) {
+        if let Some(peer) = &mut self.vs_peer {
+            peer.configure_vs_peer(&self.bus);
+        }
         self.bus.ppu.frame_complete = false;
         while !self.bus.ppu.frame_complete {
             self.step_cpu();

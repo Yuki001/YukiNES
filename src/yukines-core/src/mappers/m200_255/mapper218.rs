@@ -34,6 +34,10 @@ impl Mapper218 {
 }
 
 impl Mapper for Mapper218 {
+    fn power_on(&mut self, _cart: &mut CartData) {
+        self.chr.fill(0);
+    }
+
     fn wram_enabled(&self) -> bool {
         false
     }

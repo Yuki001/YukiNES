@@ -45,14 +45,18 @@ pub struct Mapper242 {
 impl Mapper242 {
     /// Creates the board.
     pub fn new(cart: &mut CartData) -> Mapper242 {
-        // M242TwoChips: PRG made of two 128KB chips
+        Self::with_submapper(cart, cart.submapper)
+    }
+
+    pub(crate) fn with_submapper(cart: &CartData, submapper: u8) -> Mapper242 {
+        // Some boards use two PRG chips of unequal size.
         let two_chips = (cart.prg.len() & 0x20000) != 0 && cart.prg.len() > 0x20000;
         Mapper242 {
             latche: 0,
             dipswitch: 0,
             two_chips,
             chr_writable: true,
-            submapper: cart.submapper,
+            submapper,
         }
     }
 
@@ -67,15 +71,27 @@ impl Mapper242 {
 }
 
 impl Mapper for Mapper242 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        self.dipswitch = 0;
+        self.latche = 0;
+        self.chr_writable = true;
+        self.sync_mirror(cart);
+    }
+
     // Mapper242_Reset: advance DIP and return to menu
     fn reset(&mut self, cart: &mut CartData) {
         self.dipswitch = self.dipswitch.wrapping_add(1);
         self.dipswitch &= 31;
+        self.chr_writable = true;
         self.latche = 0;
         self.sync_mirror(cart);
     }
 
-    fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_cpu(cart, addr, ctx)
+    }
+
+    fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         // M242Read: latch bit8 set with zero low byte ORs the DIP into the address
         let addr = if addr >= 0x8000 && (self.latche & 0x0100) != 0 && (self.latche & 0x00FF) == 0 {
             addr | u16::from(self.dipswitch)
@@ -105,35 +121,6 @@ impl Mapper for Mapper242 {
                 p & 0x3E,
                 if l != 0 { p | 7 } else { p & 0x38 },
             )
-        } else {
-            (p, if l != 0 { p | 7 } else { p & 0x38 })
-        };
-        if addr < 0xC000 {
-            return prg_page(cart, lo_bank, 16384, addr);
-        }
-        prg_page(cart, hi_bank, 16384, addr)
-    }
-
-    fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        let s = i32::from(self.latche & 1);
-        let mut p = i32::from((self.latche >> 2) & 0x1F);
-        let l = i32::from((self.latche >> 9) & 1);
-        if self.two_chips {
-            if (self.latche & 0x600) != 0 {
-                p &= 0x1F;
-            } else {
-                p &= 0x07;
-                p += 0x20;
-            }
-        }
-        if ((self.latche >> 7) & 1) != 0 {
-            if s != 0 {
-                return prg_page(cart, p >> 1, 32768, addr);
-            }
-            return prg_page(cart, p, 16384, addr);
-        }
-        let (lo_bank, hi_bank) = if s != 0 {
-            (p & 0x3E, if l != 0 { p | 7 } else { p & 0x38 })
         } else {
             (p, if l != 0 { p | 7 } else { p & 0x38 })
         };

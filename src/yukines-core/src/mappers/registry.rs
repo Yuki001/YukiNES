@@ -31,7 +31,7 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         return Ok(unif::create(board, cart));
     }
     let mapper: Box<dyn Mapper> = match cart.mapper_number {
-        0 => Box::new(m000_099::mapper000::MapperNrom::new()),
+        0 => Box::new(m000_099::mapper000::MapperNrom::for_cart(cart)),
         1 => Box::new(m000_099::mapper001::MapperMmc1::new(cart)),
         2 => Box::new(m000_099::mapper002::MapperUxrom::new()),
         3 => Box::new(m000_099::mapper003::MapperCnrom::new()),
@@ -67,7 +67,12 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         20 => return Err(EmuError::invalid_rom("FDS images load through Emulator::load_fds.")),
         21 => Box::new(families::vrc24::MapperVrc24::create21(cart)),
         22 => Box::new(families::vrc24::MapperVrc24::create22(cart)),
-        23 => Box::new(families::vrc24::MapperVrc24::create23(cart)),
+        23 => {
+            if cart.submapper == 2 && cart.prg_ram_save_size == 8192 {
+                cart.wram.fill(0xFF);
+            }
+            Box::new(families::vrc24::MapperVrc24::create23(cart))
+        }
         24 => Box::new(families::vrc6::MapperVrc6::create24(cart)),
         25 => Box::new(families::vrc24::MapperVrc24::create25(cart)),
         26 => Box::new(families::vrc6::MapperVrc6::create26(cart)),
@@ -189,7 +194,14 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         150 => Box::new(families::sachen_74ls374n::Mapper74Ls374n::new(true, cart)),
         151 => Box::new(m100_199::mapper151::Mapper151::new(cart)),
         152 => Box::new(families::data_latch::MapperDataLatch::new(families::data_latch::LatchKind::M152, cart)),
-        153 => Box::new(families::bandai::MapperBandai::new(families::bandai::BandaiKind::Fcg, cart)),
+        153 => {
+            // A blank battery must not look like a valid all-zero save.
+            // The loader overlays any existing battery image after creation.
+            if cart.battery || cart.prg_ram_save_size > 0 {
+                cart.wram.fill(0xFF);
+            }
+            Box::new(families::bandai::MapperBandai::new(families::bandai::BandaiKind::Fcg, cart))
+        }
         154 => Box::new(m000_099::mapper088_154::Mapper088::new(true, cart)),
         155 => Box::new(m100_199::mapper155::Mapper155::new(cart)),
         156 => Box::new(m100_199::mapper156::Mapper156::new(cart)),
@@ -328,6 +340,10 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         298 => Box::new(m256_399::mapper298::Mapper298::new(cart)),
         299 => Box::new(families::data_latch_nes2::MapperDataLatch2::new(families::data_latch_nes2::DataLatch2Kind::M299, cart)),
         300 => Box::new(families::addr_latch_nes2::MapperAddrLatch2::new(families::addr_latch_nes2::AddrLatch2Kind::M300, cart)),
+        // Early CK-001/CK-002 images predate the 242.3 assignment.
+        301 if cart.rom_crc32 == 0x4AE9_EE7D => {
+            Box::new(m200_255::mapper242::Mapper242::with_submapper(cart, 3))
+        }
         301 => Box::new(m256_399::mapper301::Mapper301::new(cart)),
         302 => Box::new(m256_399::mapper302::Mapper302::new(cart)),
         303 => Box::new(m256_399::mapper303::Mapper303::new(cart)),
@@ -434,6 +450,10 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         408 => Box::new(families::onebus::MapperOneBus::new(families::onebus::OneBusKind::M408, cart)),
         409 => Box::new(families::addr_latch_nes2::MapperAddrLatch2::new(families::addr_latch_nes2::AddrLatch2Kind::M409, cart)),
         410 => Box::new(m400_499::mapper410::Mapper410::new(cart)),
+        // The JY-212 multicart uses a serial 45 latch under an old 411 header.
+        411 if cart.rom_crc32 == 0xC1A0_E1F2 => {
+            mmc3_board(cart, m000_099::mapper045::M45::new(cart), 0, false)
+        }
         411 => Box::new(m400_499::mapper411::Mapper411::new(cart)),
         412 => Box::new(m400_499::mapper412::Mapper412::new(cart)),
         413 => Box::new(m400_499::mapper413::Mapper413::new(cart)),
@@ -492,6 +512,8 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         451 => Box::new(m400_499::mapper451::Mapper451::new(cart)),
         452 => Box::new(m400_499::mapper452::Mapper452::new(cart)),
         453 => Box::new(m400_499::mapper453::Mapper453::new(cart)),
+        // Early K-3017 dumps carry the 454 header but use the 280 latch.
+        454 if cart.rom_crc32 == 0x45FA_B9D7 => Box::new(m256_399::mapper280::Mapper280::new(cart)),
         454 => Box::new(m400_499::mapper454::Mapper454::new(cart)),
         455 => Box::new(m400_499::mapper455::Mapper455::new(cart)),
         456 => Box::new(m400_499::mapper456::Mapper456::new(cart)),
@@ -683,7 +705,8 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
     Ok(mapper)
 }
 
-/// Number of core iNES mapper IDs (used by P2 smoke tests).
-pub fn registered_count() -> usize {
-    [0u16, 1, 2, 3, 4, 7, 11, 21, 22, 23, 24, 25, 26, 34, 55, 66, 71, 94, 99].len()
+/// Registered numeric mapper IDs, including the FDS driver (20).
+/// The power-cycle suite loads every cartridge ID and verifies this count.
+pub const fn registered_count() -> usize {
+    617
 }

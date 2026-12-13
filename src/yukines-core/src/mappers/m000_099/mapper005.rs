@@ -124,7 +124,7 @@ impl Mapper005 {
     /// Maps one CPU slot; returns `(offset, is_wram)` or `None` when unmapped.
     ///
     /// slot: 0 = `$6000`, 1 = `$8000`, 2 = `$A000`, 3 = `$C000`, 4 = `$E000`.
-    fn map_slot(&self, cart: &CartData, slot: i32, addr: u16) -> Option<(usize, bool)> {
+    fn map_slot(&self, cart: &CartData, slot: i32) -> Option<(usize, bool)> {
         if slot == 0 {
             let p = self.wram_index[(self.wram_page & 7) as usize];
             if p == 255 {
@@ -142,16 +142,15 @@ impl Mapper005 {
 
         match self.psize & 3 {
             0 => {
-                let offset =
-                    (((i32::from(self.prg_banks[1]) & 0x7F) >> 2) * 32768 + i32::from(addr & 0x7FFF))
-                        .rem_euclid(cart.prg.len() as i32);
-                Some((offset as usize, false))
+                // In 32 KiB mode only $5117 drives PRG. The slot selects
+                // the two low bank bits and all four pages are ROM.
+                let bank = i32::from(self.prg_banks[3] & 0x7C) + slot - 1;
+                Some((bank.rem_euclid(prg_banks8) as usize * 8192, false))
             }
             1 => {
                 if slot <= 2 {
                     if (self.prg_banks[1] & 0x80) != 0 {
-                        // setprg16(0x8000, PRGBanks[1] >> 1) (no &0x7F)
-                        let offset = ((i32::from(self.prg_banks[1]) >> 1)
+                        let offset = ((i32::from(self.prg_banks[1] & 0x7F) >> 1)
                             .rem_euclid(prg_banks16))
                             * 16384
                             + (slot - 1) * 8192;
@@ -223,7 +222,7 @@ impl Mapper005 {
 
     fn read_mapped(&mut self, cart: &CartData, addr: u16) -> u8 {
         let slot = ((addr - 0x6000) >> 13) as i32;
-        let Some((offset, is_wram)) = self.map_slot(cart, slot, addr) else {
+        let Some((offset, is_wram)) = self.map_slot(cart, slot) else {
             return 0xFF; // unmapped: open bus
         };
         let value = if is_wram {
@@ -244,7 +243,7 @@ impl Mapper005 {
 
     fn write_mapped(&mut self, cart: &CartData, addr: u16, value: u8) {
         let slot = ((addr - 0x6000) >> 13) as i32;
-        let Some((offset, is_wram)) = self.map_slot(cart, slot, addr) else {
+        let Some((offset, is_wram)) = self.map_slot(cart, slot) else {
             return;
         };
         if addr >= 0x8000 && !is_wram {
@@ -411,6 +410,21 @@ impl Mapper005 {
         }
     }
 
+    fn reset_registers(&mut self, cart: &mut CartData, hard: bool) {
+        // MMC5 detects /RESET. A game may have switched even the vector
+        // page at $E000. Keep VRAM and ExRAM powered on a soft reset.
+        let mut fresh = Self::new(cart);
+        fresh.machine = self.machine;
+        if !hard || cart.keeps_work_ram() {
+            fresh.wram = std::mem::take(&mut self.wram);
+        }
+        if !hard {
+            fresh.ex_ram = std::mem::take(&mut self.ex_ram);
+            fresh.nt_ram = std::mem::take(&mut self.nt_ram);
+        }
+        *self = fresh;
+    }
+
     fn hb_scanline(&mut self, scanline: i32, rendering_enabled: bool) {
         let sl = scanline + 1;
         if !rendering_enabled || sl >= 241 {
@@ -440,6 +454,18 @@ impl Mapper005 {
 }
 
 impl Mapper for Mapper005 {
+    fn peek_low(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> Option<u8> {
+        (addr >= 0x6000).then(|| self.peek_cpu(cart, addr, ctx))
+    }
+
+    fn power_on(&mut self, cart: &mut CartData) {
+        self.reset_registers(cart, true);
+    }
+
+    fn reset(&mut self, cart: &mut CartData) {
+        self.reset_registers(cart, false);
+    }
+
     fn irq_line(&self) -> bool {
         self.irq_asserted
     }
@@ -470,7 +496,7 @@ impl Mapper for Mapper005 {
 
     fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         let slot = ((addr - 0x6000) >> 13) as i32;
-        let Some((offset, is_wram)) = self.map_slot(cart, slot, addr) else {
+        let Some((offset, is_wram)) = self.map_slot(cart, slot) else {
             return 0xFF;
         };
         if is_wram {
@@ -489,7 +515,7 @@ impl Mapper for Mapper005 {
     }
 
     fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        let Some((offset, _)) = self.map_slot(cart, 0, addr) else {
+        let Some((offset, _)) = self.map_slot(cart, 0) else {
             return 0xFF;
         };
         let index = (offset & 0xFFFF) | usize::from(addr & 0x1FFF);

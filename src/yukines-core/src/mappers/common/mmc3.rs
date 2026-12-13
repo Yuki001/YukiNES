@@ -262,8 +262,8 @@ pub trait Mmc3Variant: Send {
         None
     }
 
-    /// Side-effect-free PRG read override (used with `cpu_read_override` so the
-    /// declarative case snapshots see the same mapping).
+    /// Board-specific PRG mapping shared by instruction reads, reset vectors
+    /// and debugger peeks. Return `None` for the standard MMC3 banks.
     fn peek_prg_override(&self, _core: &Mmc3Core, _cart: &CartData, _addr: u16) -> Option<u8> {
         None
     }
@@ -307,16 +307,6 @@ pub trait Mmc3Variant: Send {
         _value: u8,
     ) -> bool {
         false
-    }
-
-    /// Complete PRG read override (returns `None` for the stock behaviour).
-    fn cpu_read_override(
-        &mut self,
-        _core: &Mmc3Core,
-        _cart: &CartData,
-        _addr: u16,
-    ) -> Option<u8> {
-        None
     }
 
     /// Complete CHR read override.
@@ -577,6 +567,11 @@ impl<V: Mmc3Variant> Mapper for Mmc3Board<V> {
         self.core.a000b = u8::from(cart.mirroring == Mirroring::Horizontal);
         self.core.a001b = 0;
         self.core.reset_regs();
+        self.core.exp.fill(0);
+        if let Some(ram) = &mut self.core.chr_ram {
+            let n = ram.len().saturating_sub(cart.chr_ram_save_size);
+            ram[..n].fill(0);
+        }
         self.variant.on_power_on(&mut self.core, cart);
     }
 
@@ -585,14 +580,11 @@ impl<V: Mmc3Variant> Mapper for Mmc3Board<V> {
         self.variant.on_reset(&mut self.core, cart);
     }
 
-    fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if addr < 0x8000 {
             return self.variant.read_wram(&self.core, cart, addr);
         }
-        if let Some(v) = self.variant.cpu_read_override(&self.core, cart, addr) {
-            return v;
-        }
-        self.resolve_prg(cart, addr)
+        self.peek_cpu(cart, addr, ctx)
     }
 
     fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {

@@ -1,8 +1,4 @@
-//! iNES mapper 0: NROM — 16 KiB or 32 KiB PRG-ROM with 8 KiB CHR-ROM or
-//! CHR-RAM, no bank switching.
-//!
-//! Split out of `mappers/basic.rs`; behaviour and save-state layout are
-//! unchanged.
+//! iNES mapper 0: NROM-128, NROM-256 and the extended NROM-368 board.
 
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::rom::CartData;
@@ -34,11 +30,17 @@ fn chr_set(cart: &mut CartData, index: usize, value: u8) {
 }
 
 /// Mapper 0: NROM.
-pub struct MapperNrom;
+pub struct MapperNrom {
+    extended: bool,
+}
 
 impl MapperNrom {
     pub fn new() -> Self {
-        MapperNrom
+        Self { extended: false }
+    }
+
+    pub(crate) fn for_cart(cart: &CartData) -> Self {
+        Self { extended: cart.prg.len() == 48 * 1024 }
     }
 }
 
@@ -49,18 +51,48 @@ impl Default for MapperNrom {
 }
 
 impl Mapper for MapperNrom {
+    fn peek_low(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> Option<u8> {
+        self.extended.then(|| self.peek_cpu(cart, addr, ctx))
+    }
+
     fn observes_ppu_bus(&self) -> bool {
         false
     }
 
-    fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn has_exp_reads(&self) -> bool {
+        self.extended
+    }
+
+    fn wram_enabled(&self) -> bool {
+        !self.extended
+    }
+
+    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_cpu(cart, addr, ctx)
+    }
+
+    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_cpu(cart, addr, ctx)
+    }
+
+    fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_cpu(cart, addr, ctx)
+    }
+
+    fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        // NROM-368 exposes 46 KiB above the I/O region. The first 2 KiB
+        // of a 48 KiB image are padding.
+        if self.extended {
+            return if addr >= 0x4800 {
+                prg_at(cart, usize::from(addr - 0x4000))
+            } else {
+                ctx.open_bus
+            };
+        }
         let mask = if cart.prg.len() >= 32768 { 0x7FFF } else { 0x3FFF };
         prg_at(cart, (addr & mask) as usize)
     }
-    fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        let mask = if cart.prg.len() >= 32768 { 0x7FFF } else { 0x3FFF };
-        prg_at(cart, (addr & mask) as usize)
-    }
+
     fn cpu_write(&mut self, _cart: &mut CartData, _addr: u16, _val: u8, _ctx: &CpuBusCtx) {}
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
         chr_at(cart, (addr & 0x1FFF) as usize)

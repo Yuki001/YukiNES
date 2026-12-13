@@ -154,7 +154,11 @@ impl Mapper268 {
                 prg_offset |= chunks;
             }
         }
-        prg_offset &= !(prg_mask_mmc3 | gnrom_mask);
+        // Remove unwired high lines before folding a partially populated
+        // chip. In particular, the inverted A25 must never move the reset
+        // vector on a short, non-power-of-two image.
+        let address_mask = cart.prg.len().div_ceil(8192).next_power_of_two() as i32 - 1;
+        prg_offset &= address_mask & !(prg_mask_mmc3 | gnrom_mask);
         for &index in slots {
             let bank = (self.core.prg_bank(index as u8) & prg_mask_mmc3)
                 | prg_offset
@@ -306,6 +310,9 @@ impl Mapper268 {
 }
 
 impl Mapper for Mapper268 {
+    crate::mappers::private_ram!(wram);
+    crate::mappers::private_ram!(chr_ram);
+
     fn irq_line(&self) -> bool {
         self.core.irq_asserted
     }

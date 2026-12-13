@@ -1,8 +1,4 @@
 //! Mapper 195 — MMC3 with dynamic CHR RAM bank detection (Waixing games).
-//!
-//! Board captured by
-//! MMC3 variant board expressed as an
-//! [`Mmc3Variant`] over the shared [`Mmc3Core`].
 
 use crate::error::EmuResult;
 use crate::mappers::common::mmc3::{Mmc3Core, Mmc3Variant};
@@ -17,22 +13,53 @@ pub struct M195 {
     mask: u8,
     compare: u8,
     ram_select: bool,
+    fixed_chr_ram: bool,
     wram16: Vec<u8>,
 }
 
 impl M195 {
     /// Creates the board.
-    pub fn new(_cart: &CartData) -> M195 {
+    pub fn new(cart: &CartData) -> M195 {
         M195 {
             mask: 0xFC,
             compare: 0,
             ram_select: false,
+            // Two revisions use CHR pages 0–3 even after selecting $80.
+            // Their $9000 upload and $F965 readback address the same RAM.
+            fixed_chr_ram: matches!(cart.rom_crc32, 0x396A_5F92 | 0x9277_7B79),
             wram16: vec![0u8; 16 * 1024],
         }
     }
 }
 
 impl Mmc3Variant for M195 {
+    fn has_exp_reads(&self) -> bool {
+        true
+    }
+
+    fn read_exp(&mut self, _core: &Mmc3Core, _cart: &CartData, addr: u16) -> u8 {
+        if addr >= 0x5000 {
+            self.wram16[0x2000 + usize::from(addr & 0xFFF)]
+        } else {
+            0xFF
+        }
+    }
+
+    fn write_exp(&mut self, _core: &mut Mmc3Core, _cart: &mut CartData, addr: u16, value: u8) {
+        if addr >= 0x5000 {
+            self.wram16[0x2000 + usize::from(addr & 0xFFF)] = value;
+        }
+    }
+
+    fn on_power_on(&mut self, _core: &mut Mmc3Core, cart: &mut CartData) {
+        if !cart.keeps_work_ram() {
+            self.wram16.fill(0);
+        }
+        self.mask = 0xFC;
+        self.compare = 0;
+        self.ram_select = false;
+    }
+
     fn wram_enabled(&self) -> bool {
         false
     }
@@ -57,6 +84,9 @@ impl Mmc3Variant for M195 {
     // CHR writes update the RAM-detect mask
     // from the bank register of the addressed 1KB slot.
     fn before_ppu_write(&mut self, core: &Mmc3Core, addr: u16) {
+        if self.fixed_chr_ram {
+            return;
+        }
         let mut a = i32::from(addr & 0x1FFF);
         if (core.bank_select & 0x80) != 0 {
             a ^= 0x1000;

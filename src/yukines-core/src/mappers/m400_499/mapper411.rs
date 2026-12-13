@@ -1,10 +1,10 @@
-//! Mapper 411 — A88S-1 (`boards/411.c`).
+//! Mapper 411 — A88S-1.
 //!
-//! Legacy `GenMMC3_*` board with three outer registers: two of them are
+//! MMC3 board with three outer registers: two of them are
 //! written through `$5000-$5FFF` (`EXPREGS[0]`/`[1]`, `A0` selects, `A11` must
 //! be set unless submapper 2 widens the decode) and the third (`EXPREGS[2]`) is
-//! the DIP value read back from the same window. The reset button only bumps
-//! that DIP value; the MMC3 register file and the window map survive.
+//! the DIP value read back from the same window. Reset selects the menu's
+//! 256 KiB PRG window while preserving the inner MMC3 banks.
 
 use crate::error::EmuResult;
 use crate::mappers::common::nes2_mmc3::{ChrSrc, Nes2Mmc3Core, MMC3_TYPE_SHARP};
@@ -142,10 +142,12 @@ impl Mapper for Mapper411 {
         self.power(cart);
     }
 
-    fn reset(&mut self, _cart: &mut CartData) {
-        // `Mapper411_Reset` only bumps the DIP value.
+    fn reset(&mut self, cart: &mut CartData) {
+        self.exp0 = 0;
+        self.exp1 = 3;
         self.mmc3.irq_asserted = false;
         self.exp2 = self.exp2.wrapping_add(1);
+        self.sync(cart);
     }
 
     fn set_dip_switch(&mut self, cart: &mut CartData, value: u8) -> bool {

@@ -268,7 +268,9 @@
         {"op":"cpu_read16","addr":"0x8000","expect":96},
         {"op":"cpu_read16","addr":"0xA000","expect":104},
         {"op":"cpu_read16","addr":"0xC000","expect":240},
-        {"op":"cpu_read16","addr":"0xE000","expect":248}
+        {"op":"cpu_read16","addr":"0xE000","expect":248},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":96}
       ]
     },
     {
@@ -297,7 +299,9 @@
         {"op":"cpu_read16","addr":"0xC000","expect":240},
         {"op":"cpu_read16","addr":"0xE000","expect":248},
         {"op":"chr_write","addr":"0x0111","val":109},
-        {"op":"chr_read","addr":"0x0111","expect":109}
+        {"op":"chr_read","addr":"0x0111","expect":109},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":32}
       ]
     },
     {
@@ -315,7 +319,9 @@
         {"op":"cpu_read16","addr":"0x8000","expect":16},
         {"op":"cpu_read16","addr":"0xA000","expect":24},
         {"op":"cpu_read16","addr":"0xC000","expect":240},
-        {"op":"cpu_read16","addr":"0xE000","expect":248}
+        {"op":"cpu_read16","addr":"0xE000","expect":248},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":16}
       ]
     },
     {
@@ -513,6 +519,8 @@
         {"op":"cpu_read","addr":"0x7010","expect":165},
         {"op":"cpu_write","addr":"0x7210","val":90},
         {"op":"cpu_read","addr":"0x7210","expect":90},
+        {"op":"cpu_read","addr":"0x7410","expect":165},
+        {"op":"cpu_read","addr":"0x7E10","expect":90},
         {"op":"cpu_write","addr":"0x7210","val":165},
         {"op":"cpu_read","addr":"0x7210","expect":165},
         {"op":"cpu_write","addr":"0xA001","val":160},
@@ -560,7 +568,7 @@
     {
       "name": "m005_mmc5_prg_chr_modes_and_multiplier",
       "mapper": 5,
-      "description": "MMC5 PRG modes 32/16/8 KiB, four CHR granularities, multiplier and 64K banked WRAM protection.",
+      "description": "MMC5 PRG modes including 32 KiB selected by $5117, four CHR granularities, multiplier and WRAM protection. The legacy C core takes the 32 KiB page from $5115.",
       "rom": {"mapper":5,"prg_16k":32,"chr_8k":128,"prg_ram_kb":64},
       "steps": [
         {"op":"cpu_read16","addr":"0x8000","expect":504},
@@ -584,10 +592,10 @@
         {"op":"cpu_read16","addr":"0xC000","expect":80},
         {"op":"cpu_read16","addr":"0xE000","expect":104},
         {"op":"cpu_write","addr":"0x5100","val":0},
-        {"op":"cpu_read16","addr":"0x8000","expect":32},
-        {"op":"cpu_read16","addr":"0xA000","expect":40},
-        {"op":"cpu_read16","addr":"0xC000","expect":48},
-        {"op":"cpu_read16","addr":"0xE000","expect":56},
+        {"op":"cpu_read16","addr":"0x8000","expect":96},
+        {"op":"cpu_read16","addr":"0xA000","expect":104},
+        {"op":"cpu_read16","addr":"0xC000","expect":112},
+        {"op":"cpu_read16","addr":"0xE000","expect":120},
         {"op":"cpu_write","addr":"0x5100","val":1},
         {"op":"cpu_read16","addr":"0x8000","expect":48},
         {"op":"cpu_read16","addr":"0xA000","expect":56},
@@ -686,7 +694,12 @@
         {"op":"cpu_write","addr":"0x5102","val":0},
         {"op":"cpu_write","addr":"0x6123","val":1},
         {"op":"cpu_read","addr":"0x6123","expect":165},
-        {"op":"cpu_write","addr":"0x5102","val":2}
+        {"op":"cpu_write","addr":"0x5102","val":2},
+        {"op":"cpu_write","addr":"0x5100","val":3},
+        {"op":"cpu_write","addr":"0x5117","val":135},
+        {"op":"cpu_read16","addr":"0xE000","expect":56},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0xE000","expect":504}
       ]
     },
     {
@@ -819,7 +832,14 @@
         {"op":"cpu_tick","cycles":4},
         {"op":"expect_irq","val":true},
         {"op":"cpu_write","addr":"0x4501","val":0},
-        {"op":"expect_irq","val":false}
+        {"op":"expect_irq","val":false},
+        {"op":"cpu_write","addr":"0x42FD","val":32},
+        {"op":"cpu_write","addr":"0x43FC","val":0},
+        {"op":"cpu_write","addr":"0x4504","val":6},
+        {"op":"cpu_write","addr":"0x8100","val":165},
+        {"op":"cpu_read","addr":"0x8100","expect":165},
+        {"op":"soft_reset"},
+        {"op":"cpu_read","addr":"0x8100","expect":165}
       ]
     },
     {
@@ -1240,13 +1260,13 @@
     {
       "name": "m012_ffe_sub1_registers_ram_irq",
       "mapper": 12,
-      "description": "FFE SMC explicit 8K/1K mode, bootstrap WRAM cache, CIRAM mirroring and CPU IRQ; native bootstrap initialization may differ from fceumm.",
+      "description": "FFE 4M mode starts with the final four 8 KiB banks of the PRG field. Test the register cache, CIRAM and IRQ.",
       "rom": {"mapper":12,"prg_16k":16,"chr_8k":4,"submapper":1},
       "steps": [
-        {"op":"cpu_read16","addr":"0x8000","expect":0},
-        {"op":"cpu_read16","addr":"0xA000","expect":8},
-        {"op":"cpu_read16","addr":"0xC000","expect":112},
-        {"op":"cpu_read16","addr":"0xE000","expect":120},
+        {"op":"cpu_read16","addr":"0x8000","expect":224},
+        {"op":"cpu_read16","addr":"0xA000","expect":232},
+        {"op":"cpu_read16","addr":"0xC000","expect":240},
+        {"op":"cpu_read16","addr":"0xE000","expect":248},
         {"op":"cpu_write","addr":"0x6123","val":90},
         {"op":"cpu_read","addr":"0x6123","expect":90},
         {"op":"cpu_write","addr":"0x6123","val":165},
@@ -1398,6 +1418,8 @@
         {"op":"chr_read16","addr":"0x1000","expect":4},
         {"op":"chr_read16","addr":"0x1400","expect":5},
         {"op":"chr_read16","addr":"0x1800","expect":6},
+        {"op":"cpu_write","addr":"0xF000","val":15},
+        {"op":"cpu_write","addr":"0xFFFF","val":255},
         {"op":"chr_read16","addr":"0x1C00","expect":7},
         {"op":"cpu_write","addr":"0x6123","val":90},
         {"op":"cpu_read","addr":"0x6123","expect":90},
@@ -1843,14 +1865,17 @@
     {
       "name": "m017_ffe_sub0_registers_ram_irq",
       "mapper": 17,
-      "description": "FFE SMC explicit 8K/1K mode, bootstrap WRAM cache, CIRAM mirroring and CPU IRQ; native bootstrap initialization may differ from fceumm.",
+      "description": "SMC NMI enters the scratch handler at $5032. Work RAM survives soft reset. DIFFERENCE: YukiNES starts work RAM at FF for uninitialized game data. Test PRG/CHR windows, CIRAM mirroring and CPU timer.",
       "rom": {"mapper":17,"prg_16k":16,"chr_8k":4,"submapper":0},
       "steps": [
+        {"op":"cpu_read16","addr":"0xFFFA","expect":20530},
         {"op":"cpu_read16","addr":"0x8000","expect":224},
         {"op":"cpu_read16","addr":"0xA000","expect":232},
         {"op":"cpu_read16","addr":"0xC000","expect":240},
         {"op":"cpu_read16","addr":"0xE000","expect":248},
+        {"op":"cpu_read","addr":"0x6123","expect":255},
         {"op":"cpu_write","addr":"0x6123","val":90},
+        {"op":"soft_reset"},
         {"op":"cpu_read","addr":"0x6123","expect":90},
         {"op":"cpu_write","addr":"0x6123","val":165},
         {"op":"cpu_read","addr":"0x6123","expect":165},
@@ -3730,7 +3755,9 @@
         {"op":"cpu_read16","addr":"0xC000","expect":112},
         {"op":"cpu_read16","addr":"0xE000","expect":120},
         {"op":"open_bus","val":214},
-        {"op":"cpu_read","addr":"0x7FFE","expect":214}
+        {"op":"cpu_read","addr":"0x7FFE","expect":214},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":96}
       ]
     },
     {
@@ -3754,7 +3781,9 @@
         {"op":"cpu_read16","addr":"0xC000","expect":48},
         {"op":"cpu_read16","addr":"0xE000","expect":56},
         {"op":"chr_write","addr":"0x0000","val":119},
-        {"op":"chr_read","addr":"0x0000","expect":119}
+        {"op":"chr_read","addr":"0x0000","expect":119},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":32}
       ]
     },
     {
@@ -5327,21 +5356,23 @@
         {"op":"cpu_write","addr":"0xE000","val":3},
         {"op":"cpu_write","addr":"0xF002","val":21},
         {"op":"cpu_read16","addr":"0xC000","expect":168},
-        {"op":"cpu_write","addr":"0xF400","val":21},
+        {"op":"cpu_write","addr":"0xF400","val":18},
+        {"op":"chr_read16","addr":"0x0000","expect":0},
+        {"op":"cpu_write","addr":"0xFC00","val":21},
         {"op":"chr_read16","addr":"0x0000","expect":21},
-        {"op":"cpu_write","addr":"0xF401","val":22},
+        {"op":"cpu_write","addr":"0xFC01","val":22},
         {"op":"chr_read16","addr":"0x0400","expect":22},
-        {"op":"cpu_write","addr":"0xF402","val":23},
+        {"op":"cpu_write","addr":"0xFC02","val":23},
         {"op":"chr_read16","addr":"0x0800","expect":23},
-        {"op":"cpu_write","addr":"0xF403","val":24},
+        {"op":"cpu_write","addr":"0xFC03","val":24},
         {"op":"chr_read16","addr":"0x0C00","expect":24},
-        {"op":"cpu_write","addr":"0xF404","val":25},
+        {"op":"cpu_write","addr":"0xFC04","val":25},
         {"op":"chr_read16","addr":"0x1000","expect":25},
-        {"op":"cpu_write","addr":"0xF405","val":26},
+        {"op":"cpu_write","addr":"0xFC05","val":26},
         {"op":"chr_read16","addr":"0x1400","expect":26},
-        {"op":"cpu_write","addr":"0xF406","val":27},
+        {"op":"cpu_write","addr":"0xFC06","val":27},
         {"op":"chr_read16","addr":"0x1800","expect":27},
-        {"op":"cpu_write","addr":"0xF407","val":28},
+        {"op":"cpu_write","addr":"0xFC07","val":28},
         {"op":"chr_read16","addr":"0x1C00","expect":28},
         {"op":"cpu_write","addr":"0xF800","val":1},
         {"op":"expect_mirror","val":"V"},
@@ -5351,7 +5382,7 @@
         {"op":"cpu_write","addr":"0x9000","val":15},
         {"op":"cpu_write","addr":"0xA000","val":15},
         {"op":"cpu_write","addr":"0xB000","val":15},
-        {"op":"cpu_write","addr":"0xC000","val":1},
+        {"op":"cpu_write","addr":"0xC000","val":2},
         {"op":"cpu_tick","cycles":4},
         {"op":"expect_irq","val":true},
         {"op":"cpu_write","addr":"0xD000","val":0},

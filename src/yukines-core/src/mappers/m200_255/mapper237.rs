@@ -50,25 +50,31 @@ impl Mapper237 {
 }
 
 impl Mapper for Mapper237 {
-    fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        if (self.reg[0] & 2) == 0 && (self.reg[0] & 1) != 0 {
-            return self.dip & 3;
-        }
-        let bank = i32::from(self.reg[1] & 0x07);
-        let b = i32::from(self.reg[1] & 0x18) | (i32::from(self.reg[0] & 0x04) << 3);
-        let mode = i32::from((self.reg[1] & 0xC0) >> 6);
-        if addr < 0xC000 {
-            return prg_page(cart, b | (bank & !(mode & 1)), 16384, addr);
-        }
-        let fixed_bank = if (mode & 0x02) != 0 {
-            bank | (mode & 0x01)
-        } else {
-            0x07
-        };
-        prg_page(cart, b | fixed_bank, 16384, addr)
+    fn power_on(&mut self, cart: &mut CartData) {
+        self.reg.fill(0);
+        self.dip = cart.dip_switch & 3;
+        cart.mirroring = Mirroring::Vertical;
+    }
+
+    fn reset(&mut self, cart: &mut CartData) {
+        self.reg.fill(0);
+        self.dip = self.dip.wrapping_add(1) & 3;
+        cart.mirroring = Mirroring::Vertical;
+    }
+
+    fn set_dip_switch(&mut self, _cart: &mut CartData, value: u8) -> bool {
+        self.dip = value & 3;
+        true
+    }
+
+    fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_cpu(cart, addr, ctx)
     }
 
     fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+        if (self.reg[0] & 2) == 0 && (self.reg[0] & 1) != 0 {
+            return self.dip & 3;
+        }
         let bank = i32::from(self.reg[1] & 0x07);
         let b = i32::from(self.reg[1] & 0x18) | (i32::from(self.reg[0] & 0x04) << 3);
         let mode = i32::from((self.reg[1] & 0xC0) >> 6);
@@ -111,12 +117,17 @@ impl Mapper for Mapper237 {
 
     fn load_state(
         &mut self,
-        _cart: &mut CartData,
+        cart: &mut CartData,
         r: &mut StateReader<'_>,
         _version: i32,
     ) -> EmuResult<()> {
         r.read_into(&mut self.reg)?;
         self.dip = r.read_u8()?;
+        cart.mirroring = if self.reg[1] & 0x20 != 0 {
+            Mirroring::Horizontal
+        } else {
+            Mirroring::Vertical
+        };
         Ok(())
     }
 }

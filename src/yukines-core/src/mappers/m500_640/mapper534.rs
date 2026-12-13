@@ -123,6 +123,13 @@ impl Mapper534 {
             }
             _ => {}
         }
+        // Old dumps with reversed PRG halves have A20 (2 MiB) or
+        // A21 (4 MiB) inverted. Keep the underlying ROM bytes intact.
+        prg_or ^= match (cart.rom_crc32, cart.prg.len()) {
+            (0x871C_FD16, 0x200000) => 0x80,
+            (0xB272_4618 | 0x42A9_219D, 0x400000) => 0x100,
+            _ => 0,
+        };
         let slot_mask = if (exp3 & 0x0D) == 0x0D {
             2u8
         } else if (exp3 & 0x01) != 0 {
@@ -285,6 +292,8 @@ impl Mapper534 {
 }
 
 impl Mapper for Mapper534 {
+    crate::mappers::private_ram!(wram);
+
     fn irq_line(&self) -> bool {
         self.mmc3.irq_asserted
     }

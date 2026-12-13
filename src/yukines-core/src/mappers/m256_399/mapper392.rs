@@ -63,6 +63,8 @@ impl Mapper392 {
 }
 
 impl Mapper for Mapper392 {
+    crate::mappers::private_ram!(chr_ram);
+
     fn irq_line(&self) -> bool {
         self.mmc3.irq_asserted
     }
@@ -72,6 +74,9 @@ impl Mapper for Mapper392 {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
+        if !cart.keeps_work_ram() {
+            self.wram.fill(0);
+        }
         self.mmc3.reset_regs();
         self.mmc3.a000b = 0;
         self.mmc3.a001b = 0;

@@ -7,6 +7,7 @@
 
 use crate::error::EmuResult;
 use crate::mappers::common::flash_overlay::FlashOverlay;
+use crate::mappers::common::page_table::{code_from_mirroring, mirror_from_code};
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
 use crate::savestate::{StateReader, StateWriter};
@@ -83,6 +84,8 @@ pub struct CartData {
     pub chr_is_ram: bool,
     pub chr_rom_size: usize,
     pub chr_ram_size: usize,
+    /// Battery-backed tail of CHR RAM (NES 2.0 byte 11, high nibble).
+    pub chr_ram_save_size: usize,
     /// NES 2.0 byte 10: volatile PRG RAM size (`64 << nibble`), 0 for iNES 1.0.
     pub prg_ram_size: usize,
     /// NES 2.0 byte 10: battery-backed PRG NVRAM size.
@@ -139,6 +142,7 @@ impl Default for CartData {
             chr_is_ram: false,
             chr_rom_size: 0,
             chr_ram_size: 0,
+            chr_ram_save_size: 0,
             prg_ram_size: 0,
             prg_ram_save_size: 0,
             battery: false,
@@ -251,33 +255,53 @@ impl CartData {
         }
     }
 
-    /// Serializes the battery payload (`NSV1` block format, or raw WRAM when the
-    /// mapper has no private blocks).
+    pub(crate) fn keeps_work_ram(&self) -> bool {
+        self.battery || self.prg_ram_save_size != 0
+    }
+
+    fn chr_nvram<'a>(&'a self, mapper: &'a dyn Mapper) -> &'a [u8] {
+        let ram = mapper.private_chr_ram().unwrap_or(if self.chr_is_ram { &self.chr } else { &[] });
+        &ram[ram.len().saturating_sub(self.chr_ram_save_size)..]
+    }
+
+    fn load_chr_nvram(&mut self, mapper: &mut dyn Mapper, data: &[u8]) {
+        let ram = mapper.private_chr_ram_mut().unwrap_or(if self.chr_is_ram { &mut self.chr } else { &mut [] });
+        let start = ram.len().saturating_sub(self.chr_ram_save_size);
+        let size = data.len().min(ram.len() - start);
+        ram[start..start + size].copy_from_slice(&data[..size]);
+    }
+
+    /// NSV1 stores the live work RAM first, followed by board-specific
+    /// blocks. Optional CHR NVRAM follows the counted blocks so older
+    /// readers still locate flash and EEPROM at their original positions.
     pub fn battery_bytes(&self, mapper: &dyn Mapper) -> Vec<u8> {
         let blocks = mapper.get_battery_blocks();
-        let mut w = StateWriter::with_capacity(16 + self.wram.len());
+        let ram = mapper.private_wram().unwrap_or(&self.wram);
+        let mut w = StateWriter::with_capacity(16 + ram.len());
         w.write_u32(SAV_MAGIC);
         w.write_i32(1 + blocks.len() as i32 + i32::from(mapper.persistent_prg()));
-        w.write_sized_bytes(&self.wram);
+        w.write_sized_bytes(ram);
         for block in &blocks {
             w.write_sized_bytes(block);
         }
         if mapper.persistent_prg() {
             w.write_sized_bytes(&self.prg);
         }
+        let chr = self.chr_nvram(mapper);
+        if !chr.is_empty() {
+            w.write_bytes(b"CHRN");
+            w.write_sized_bytes(chr);
+        }
         w.into_bytes()
     }
 
-    /// Restores a battery payload produced by [`CartData::battery_bytes`],
-    /// falling back to a raw WRAM image when the magic is absent.
+    /// Restores an NSV1 payload or a raw RAM image.
     pub fn load_battery_bytes(&mut self, data: &[u8], mapper: &mut dyn Mapper) -> EmuResult<()> {
-        if data.len() >= 8 && u32::from_le_bytes([data[0], data[1], data[2], data[3]]) == SAV_MAGIC {
+        let wram = if data.len() >= 8 && u32::from_le_bytes([data[0], data[1], data[2], data[3]]) == SAV_MAGIC {
             let mut r = StateReader::new(data);
             r.read_u32()?;
             let count = r.read_i32()?;
             let wram = r.read_sized_bytes()?;
-            let n = wram.len().min(self.wram.len());
-            self.wram[..n].copy_from_slice(&wram[..n]);
             let mut blocks = Vec::new();
             for _ in 1..count {
                 blocks.push(r.read_sized_bytes()?.to_vec());
@@ -288,10 +312,19 @@ impl CartData {
                 }
             }
             mapper.set_battery_blocks(&blocks);
+            if r.consume_prefix(b"CHRN") {
+                self.load_chr_nvram(mapper, r.read_sized_bytes()?);
+            }
+            wram
+        } else if self.prg_ram_save_size == 0 && self.chr_ram_save_size > 0 && data.len() == self.chr_ram_save_size {
+            self.load_chr_nvram(mapper, data);
+            return Ok(());
         } else {
-            let n = data.len().min(self.wram.len());
-            self.wram[..n].copy_from_slice(&data[..n]);
-        }
+            data
+        };
+        let ram = mapper.private_wram_mut().unwrap_or(&mut self.wram);
+        let n = wram.len().min(ram.len());
+        ram[..n].copy_from_slice(&wram[..n]);
         Ok(())
     }
 }
@@ -428,6 +461,26 @@ impl Cartridge {
         self.mapper.power_on(&mut self.data);
     }
 
+    /// A power cycle loses volatile work RAM and pattern memory independently.
+    /// Flash and PRG batteries do not keep the pattern RAM powered.
+    pub(crate) fn clear_volatile_ram(&mut self) {
+        if !self.data.keeps_work_ram() {
+            self.data.wram.fill(0);
+            if let Some(ram) = self.mapper.private_wram_mut() {
+                ram.fill(0);
+            }
+        }
+        let keep = self.data.chr_ram_save_size;
+        if self.data.chr_is_ram && self.data.chr_rom_size == 0 {
+            let n = self.data.chr.len().saturating_sub(keep);
+            self.data.chr[..n].fill(0);
+        }
+        if let Some(ram) = self.mapper.private_chr_ram_mut() {
+            let n = ram.len().saturating_sub(keep);
+            ram[..n].fill(0);
+        }
+    }
+
     /// Reset-button hook (cartridge RAM preserved).
     pub fn reset(&mut self) {
         self.mapper.reset(&mut self.data);
@@ -460,6 +513,18 @@ impl Cartridge {
         self.mapper.mix_expansion_audio(&self.data, gains)
     }
 
+    /// Some boards drive CIRAM only on particular writes, or leave the
+    /// header wiring intact until the first write. Their legacy register
+    /// blocks alone cannot tell which wiring was active at the save point.
+    fn needs_mirroring_latch(&self) -> bool {
+        matches!(
+            self.data.mapper_number,
+            14 | 28 | 35 | 40 | 41 | 42 | 51 | 56 | 57 | 90 | 103 | 106 | 116 | 117
+                | 126 | 128 | 172 | 174 | 177 | 178 | 209 | 211 | 213 | 234 | 236 | 239
+                | 252 | 253
+        )
+    }
+
     /// Serializes WRAM (and CHR when it is RAM) followed by the mapper state.
     pub fn save_state(&self, w: &mut StateWriter) {
         w.write_bytes(&self.data.wram);
@@ -467,9 +532,17 @@ impl Cartridge {
             w.write_bytes(&self.data.chr);
         }
         self.mapper.save_state(w);
+        if self.needs_mirroring_latch() {
+            w.write_bytes(b"MIRR");
+            w.write_u8(code_from_mirroring(self.data.mirroring));
+        }
         if let Some(original) = self.mapper.original_prg() {
             w.write_bytes(b"PRGD");
             FlashOverlay::difference(original, &self.data.prg).save_tagged(w, self.data.rom_crc32);
+        }
+        if let Some(original) = self.mapper.original_chr() {
+            w.write_bytes(b"CHRD");
+            FlashOverlay::difference(original, &self.data.chr).save_tagged(w, self.data.rom_crc32);
         }
     }
 
@@ -482,6 +555,9 @@ impl Cartridge {
             r.read_into(&mut self.data.chr[..chr_len])?;
         }
         self.mapper.load_state(&mut self.data, r, version)?;
+        if self.needs_mirroring_latch() && r.consume_prefix(b"MIRR") {
+            self.data.mirroring = mirror_from_code(r.read_u8()?);
+        }
         if let Some(original) = self.mapper.original_prg() {
             if r.consume_prefix(b"PRGD") {
                 let mut changes = FlashOverlay::default();
@@ -490,6 +566,16 @@ impl Cartridge {
                 changes.apply(&mut self.data.prg);
             } else if r.consume_prefix(b"PRGF") {
                 r.read_into(&mut self.data.prg)?;
+            } else if !self.mapper.persistent_prg() {
+                self.data.prg.copy_from_slice(original);
+            }
+        }
+        if let Some(original) = self.mapper.original_chr() {
+            self.data.chr.copy_from_slice(original);
+            if r.consume_prefix(b"CHRD") {
+                let mut changes = FlashOverlay::default();
+                changes.load_tagged(r, original, self.data.rom_crc32)?;
+                changes.apply(&mut self.data.chr);
             }
         }
         Ok(())

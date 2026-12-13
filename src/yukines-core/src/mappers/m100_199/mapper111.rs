@@ -1,13 +1,8 @@
 //! Mapper 111 — Cheapocabra (Memblers homebrew flash cart).
 //!
-//! ROMs without
-//! CHR RAM are treated as the legacy MMC1-style boards (`legacy_mmc1`); battery
-//! carts additionally expose a 512 KiB AMD-style flash chip that honours the
-//! AA/55 unlock sequence, byte program, chip erase and 4 KiB sector erase.
-//!
-//! The non-legacy board owns 32 KiB of CHR/nametable RAM, because bit 5 of the
-//! `$5000`/`$7000` register selects the 8 KiB pattern page and the nametable
-//! window at `$2000`+.
+//! CHR-ROM identifies the older board with parallel MMC1 registers.
+//! GTROM has a 512 KiB SST39SF040 even on dumps without a battery flag.
+//! D4 and D5 select independent 8 KiB pattern and nametable pages.
 
 use crate::error::EmuResult;
 use crate::mappers::common::flash_overlay::FlashImage;
@@ -34,6 +29,7 @@ pub struct Mapper111 {
     mmc1_reg: [u8; 4],
     chr_ram: Vec<u8>,
     flash: bool,
+    save_flash: bool,
     flash_rom: FlashImage,
     flash_mode: u8,
     flash_sequence: u8,
@@ -44,7 +40,7 @@ impl Mapper111 {
     /// Creates the board.
     pub fn new(cart: &mut CartData) -> Mapper111 {
         let legacy_mmc1 = !cart.chr_is_ram;
-        let flash = cart.battery;
+        let flash = !legacy_mmc1 || cart.battery;
         let mut flash_rom = if flash {
             vec![0u8; 512 * 1024]
         } else {
@@ -62,6 +58,7 @@ impl Mapper111 {
             mmc1_reg: [0x0C, 0, 0, 0],
             chr_ram: vec![0u8; 32 * 1024],
             flash,
+            save_flash: cart.battery,
             flash_rom: FlashImage::new(flash_rom, cart.rom_crc32),
             flash_mode: 0,
             flash_sequence: 0,
@@ -84,7 +81,7 @@ impl Mapper111 {
 
     fn nt_index(&self, addr: u16) -> usize {
         let page = if (self.reg & 0x20) != 0 { 8192 } else { 0 };
-        16 * 1024 + page + (usize::from(addr >> 10) & 3) * 1024
+        16 * 1024 + page + usize::from(addr & 0x1FFF)
     }
 
     fn flash_write(&mut self, addr: u16, value: u8) {
@@ -159,8 +156,25 @@ impl Mapper111 {
 }
 
 impl Mapper for Mapper111 {
+    crate::mappers::private_ram!(chr_ram);
+
+    fn power_on(&mut self, cart: &mut CartData) {
+        self.reg = 0xFF;
+        self.mmc1_reg = [0x0C, 0, 0, 0];
+        self.flash_mode = FLASH_MODE_READY;
+        self.flash_sequence = 0;
+        self.flash_id = false;
+        if self.legacy_mmc1 {
+            self.apply_legacy_mirroring(cart);
+        }
+    }
+
     fn handles_nametables(&self) -> bool {
         !self.legacy_mmc1
+    }
+
+    fn nametable_mask(&self) -> u16 {
+        0x1FFF
     }
 
     fn wram_enabled(&self) -> bool {
@@ -171,38 +185,8 @@ impl Mapper for Mapper111 {
         !self.legacy_mmc1
     }
 
-    fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        if self.legacy_mmc1 {
-            let control = i32::from(self.mmc1_reg[0]);
-            let slot = i32::from(u8::from(addr >= 0xC000));
-            let bank = i32::from(self.mmc1_reg[3]);
-            let mapped = if (control & 0x08) != 0 {
-                if (control & 0x04) != 0 {
-                    bank | (slot * 0x0F)
-                } else {
-                    bank & (slot * 0x0F)
-                }
-            } else {
-                (bank & !1) | slot
-            };
-            return prg_page(cart, mapped & 0x0F, 16384, addr);
-        }
-
-        // flash software-ID mode returns the chip ID at the low addresses
-        if self.flash && self.flash_id {
-            return match addr & 0x1FF {
-                0 => 0xBF,
-                1 => 0xB7,
-                _ => 0xFF,
-            };
-        }
-        if self.flash {
-            let banks = i32::max(1, self.flash_rom.len() as i32 / 32768);
-            let index = (i32::from(self.reg & 0x0F).rem_euclid(banks) * 32768) as usize
-                | usize::from(addr & 0x7FFF);
-            return self.flash_rom.read(index);
-        }
-        prg_page(cart, i32::from(self.reg & 0x0F), 32768, addr)
+    fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_cpu(cart, addr, ctx)
     }
 
     fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
@@ -237,7 +221,15 @@ impl Mapper for Mapper111 {
         prg_page(cart, i32::from(self.reg & 0x0F), 32768, addr)
     }
 
-    // M111Write: $5000-$5FFF
+    // The latch is selected on both reads and writes. On reads the CPU
+    // samples the floating bus and the latch captures that same byte.
+    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if addr >= 0x5000 && !self.legacy_mmc1 {
+            self.reg = ctx.open_bus;
+        }
+        ctx.open_bus
+    }
+
     fn cpu_write_exp(&mut self, _cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
         if self.legacy_mmc1 {
             return;
@@ -247,11 +239,13 @@ impl Mapper for Mapper111 {
         }
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        0xFF
+    fn cpu_read_wram(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if addr >= 0x7000 && !self.legacy_mmc1 {
+            self.reg = ctx.open_bus;
+        }
+        ctx.open_bus
     }
 
-    // M111Write: $7000-$7FFF
     fn cpu_write_wram(&mut self, _cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
         if self.legacy_mmc1 {
             return;
@@ -311,7 +305,7 @@ impl Mapper for Mapper111 {
         if self.legacy_mmc1 {
             return 0;
         }
-        let index = self.nt_index(addr) | usize::from(addr & 0x3FF);
+        let index = self.nt_index(addr);
         self.chr_ram[index]
     }
 
@@ -319,7 +313,7 @@ impl Mapper for Mapper111 {
         if self.legacy_mmc1 {
             return 0;
         }
-        let index = self.nt_index(addr) | usize::from(addr & 0x3FF);
+        let index = self.nt_index(addr);
         self.chr_ram[index]
     }
 
@@ -327,12 +321,12 @@ impl Mapper for Mapper111 {
         if self.legacy_mmc1 {
             return;
         }
-        let index = self.nt_index(addr) | usize::from(addr & 0x3FF);
+        let index = self.nt_index(addr);
         self.chr_ram[index] = value;
     }
 
     fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
-        if self.flash {
+        if self.save_flash {
             vec![self.flash_rom.export()]
         } else {
             Vec::new()
@@ -340,7 +334,7 @@ impl Mapper for Mapper111 {
     }
 
     fn set_battery_blocks(&mut self, blocks: &[Vec<u8>]) {
-        if !self.flash {
+        if !self.save_flash {
             return;
         }
         if let Some(block) = blocks.first() {
@@ -375,9 +369,7 @@ impl Mapper for Mapper111 {
     ) -> EmuResult<()> {
         self.reg = r.read_u8()?;
         r.read_into(&mut self.mmc1_reg)?;
-        let mut chr_ram = std::mem::take(&mut self.chr_ram);
-        r.read_into(&mut chr_ram)?;
-        self.chr_ram = chr_ram;
+        r.read_into(&mut self.chr_ram)?;
         let mode = r.read_u8()?;
         self.flash_mode = mode & 0x7f;
         self.flash_sequence = r.read_u8()?;
@@ -385,8 +377,11 @@ impl Mapper for Mapper111 {
         if self.flash {
             if mode & 0x80 != 0 {
                 self.flash_rom.load(r)?;
-            } else {
+            } else if self.save_flash {
                 self.flash_rom.import(r.read_bytes(self.flash_rom.len())?);
+            } else {
+                // Older battery-less states did not contain a Flash section.
+                self.flash_rom.clear_changes();
             }
         }
         if self.legacy_mmc1 {

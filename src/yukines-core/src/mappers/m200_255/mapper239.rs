@@ -46,6 +46,10 @@ impl Mapper239 {
 }
 
 impl Mapper for Mapper239 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if (self.addr & 0x04) != 0 {
             return prg_page(cart, i32::from(self.addr >> 1), 32768, addr);
