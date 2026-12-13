@@ -2919,3 +2919,80 @@ fn copier_interrupted_bulk_upload_invalidates_the_first_chr_tag() {
     e.soft_reset();
     assert_eq!(read(&mut e, 0x7137), 0x70);
 }
+
+#[test]
+fn vs_single_screen_coin_and_service_duration_survive_a_fresh_machine_load() {
+    let mut rom = image(99, 0, 2, 2);
+    rom[7] |= 1;
+    rom[15] = 5;
+    let mut e = load(&rom);
+    e.set_buttons1(4);
+    e.insert_vs_coin(1);
+    e.press_vs_service_button();
+    e.step_frame();
+    let bytes = e.save_state().unwrap();
+    let mut copy = restored(&e, &rom);
+    for c in [&mut e, &mut copy] {
+        for _ in 0..3 {
+            c.set_buttons1(4);
+            assert_eq!(read(c, 0x4016) & 0x64, 0x64);
+            c.step_frame();
+        }
+        assert_eq!(read(c, 0x4016) & 0x64, 0);
+        c.set_buttons1(0);
+        c.set_buttons1(4);
+        assert_eq!(read(c, 0x4016) & 0x64, 0x20);
+    }
+    let end = bytes.windows(4).rposition(|w| w == b"VSIN").unwrap();
+    copy.load_state(&bytes[..end]).unwrap();
+    assert_eq!(read(&mut copy, 0x4016) & 0x64, 0);
+    copy.load_state(&bytes[..end + 7]).unwrap();
+    assert_eq!(read(&mut copy, 0x4016) & 0x64, 0x64);
+}
+
+#[test]
+fn vs_secondary_select_edges_do_not_credit_the_primary_or_a_protection_cpu() {
+    let mut rom = dual_cabinet();
+    let mut e = load(&rom);
+    e.set_extra_buttons(4, 0);
+    e.step_frame();
+    assert_eq!(read(&mut e, 0x4016) & 0x60, 0);
+    assert!(e.vs_peer().unwrap().bus.input.vs_coin2);
+    let mut copy = restored(&e, &rom);
+    for c in [&mut e, &mut copy] {
+        for _ in 0..3 {
+            c.set_extra_buttons(4, 0);
+            assert!(c.bus().input.vs_coin2);
+            c.step_frame();
+        }
+        c.set_extra_buttons(0, 4);
+        assert!(!c.bus().input.vs_coin2);
+        c.set_extra_buttons(0, 0);
+        c.set_extra_buttons(0, 4);
+        assert!(c.bus().input.vs_coin2);
+        assert!(!c.bus().input.vs_coin);
+    }
+    rom[13] = 0x60;
+    let mut protection = load(&rom);
+    assert!(protection.vs_peer().is_some());
+    protection.set_extra_buttons(4, 4);
+    assert!(!protection.bus().input.vs_coin2);
+}
+
+#[test]
+fn vs_host_routes_second_cabinet_coin_to_its_own_4016() {
+    use yukines_bridge::{FrameInput, HostSession};
+    let rom = dual_cabinet();
+    let mut session = HostSession::new();
+    session.load_bytes(&rom, "dual.nes").unwrap();
+    let pad = FrameInput {
+        pad: [0, 0, 4, 0],
+        ..Default::default()
+    };
+    session.apply_input(&pad).unwrap();
+    session.step_frame().unwrap();
+    let mut e = load(&rom);
+    e.load_state(&session.save_state().unwrap()).unwrap();
+    assert_eq!(read(&mut e, 0x4016) & 0x60, 0);
+    assert_eq!(e.vs_peer().unwrap().bus.ram[0x13] & 0x60, 0x40);
+}

@@ -316,10 +316,9 @@ impl HostSession {
         self.require_loaded()?;
         self.emu.set_buttons1(input.pad[0]);
         self.emu.set_buttons2(input.pad[1]);
+        self.emu.set_extra_buttons(input.pad[2], input.pad[3]);
         let bus = self.emu.bus_mut();
         bus.input.set_snes_buttons(input.snes_extra);
-        bus.input.controller3.set_buttons(input.pad[2]);
-        bus.input.controller4.set_buttons(input.pad[3]);
         bus.input.mic_active = input.mic_active;
         bus.input.set_keyboard(input.keyboard);
         bus.input.set_mouse(input.mouse_dx, input.mouse_dy, input.mouse_left, input.mouse_right);

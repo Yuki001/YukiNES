@@ -26,15 +26,6 @@ impl Mapper099 {
         }
     }
 
-    #[inline]
-    fn chr_at(cart: &CartData, index: usize) -> u8 {
-        if cart.chr.is_empty() {
-            0
-        } else {
-            cart.chr[index % cart.chr.len()]
-        }
-    }
-
     fn read_wram(cart: &CartData, addr: u16) -> u8 {
         if cart.wram.is_empty() {
             0
@@ -112,16 +103,11 @@ impl Mapper for Mapper099 {
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
-        let banks8 = (cart.chr.len() / 8192).max(1) as i32;
-        let bank = (((self.latch >> 2) & 1) as i32).rem_euclid(banks8);
-        Self::chr_at(cart, (bank as usize * 8192) | (addr & 0x1FFF) as usize)
+        cart.read_chr_bank(i32::from((self.latch >> 2) & 1), 8192, usize::from(addr))
     }
 
     fn ppu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &PpuBusCtx) {
-        if cart.chr_is_ram && !cart.chr.is_empty() {
-            let len = cart.chr.len();
-            cart.chr[(addr & 0x1FFF) as usize % len] = value;
-        }
+        cart.write_chr_bank(i32::from((self.latch >> 2) & 1), 8192, usize::from(addr), value);
     }
 
     fn save_state(&self, w: &mut StateWriter) {

@@ -1296,11 +1296,15 @@ impl Emulator {
         if !kind.is_vt() {
             core.bus.ppu.save_bus_decay(&mut w);
             core.save_vs_peer(&mut w);
-            if core.vs_peer.is_some() {
+            if self.is_vs_system() || core.bus.cart.data.mapper_number == 124 {
                 w.write_bytes(b"VSIN");
                 w.write_u8(self.vs_coin_frames as u8);
                 w.write_u8(self.vs_coin2_frames as u8);
                 w.write_u8(self.vs_service_frames as u8);
+                // Coin edges use the raw panel buttons, before VS wiring
+                // exchanges Start/Select or forces a protection line.
+                w.write_bytes(b"VBTN");
+                w.write_bytes(&[self.buttons1, self.buttons2]);
             }
         }
         if kind.is_vt() {
@@ -1501,11 +1505,14 @@ impl Emulator {
             core.bus.ppu.load_bus_decay(&mut r)?;
             core.load_vs_peer(&mut r, legacy_version)?;
         }
-        let pulses = if core.vs_peer.is_some() && r.consume_prefix(b"VSIN") {
-            [r.read_u8()?, r.read_u8()?, r.read_u8()?].map(|n| i32::from(n.min(4)))
-        } else {
-            [0; 3]
-        };
+        let mut pulses = [0; 3];
+        let mut cabinet_buttons = None;
+        if !kind.is_vt() && r.consume_prefix(b"VSIN") {
+            pulses = [r.read_u8()?, r.read_u8()?, r.read_u8()?].map(|n| i32::from(n.min(4)));
+            if r.consume_prefix(b"VBTN") {
+                cabinet_buttons = Some([r.read_u8()?, r.read_u8()?]);
+            }
+        }
         let sound_mode = core.bus.vt369_sound_mode();
         let corrected = core.bus.ppu.vt32_remove_blueish_cast();
         if let Some(mode) = sound_mode {
@@ -1513,6 +1520,9 @@ impl Emulator {
         }
         if kind == crate::rom::ConsoleKind::Vt32 {
             self.config.vt32_remove_blueish_cast = corrected;
+        }
+        if let Some(buttons) = cabinet_buttons {
+            [self.buttons1, self.buttons2] = buttons;
         }
         [self.vs_coin_frames, self.vs_coin2_frames, self.vs_service_frames] = pulses;
         {
@@ -1764,6 +1774,19 @@ impl Emulator {
         self.sync_mat_buttons();
     }
 
+    /// The second cabinet has a separate coin line shared by its two
+    /// players. A protection CPU on a single-screen cabinet has no slot.
+    pub fn set_extra_buttons(&mut self, p3: u8, p4: u8) {
+        let dual = self.vs_peer().is_some() && self.cart().data.vs_hardware_type == 5;
+        let input = &mut self.bus_mut().input;
+        let prior = input.controller3.live_state() | input.controller4.live_state();
+        input.controller3.set_buttons(p3);
+        input.controller4.set_buttons(p4);
+        if dual && prior & 4 == 0 && (p3 | p4) & 4 != 0 {
+            self.insert_vs_coin(1);
+        }
+    }
+
     fn sync_mat_buttons(&mut self) {
         let buttons = self.buttons1 as u16 | ((self.buttons2 as u16) << 8);
         self.core_mut().bus.input.set_mat_buttons(buttons);
@@ -1774,7 +1797,7 @@ impl Emulator {
         let mut p2 = self.buttons2;
         let cart = self.cart();
         let vs = cart.data.console_type == 1 || matches!(cart.data.input_device, 4..=6);
-        let has_coin_input = vs || cart.data.mapper_number == 124;
+        let has_coin_input = self.is_vs_system() || cart.data.mapper_number == 124;
         let coin_pulse = self.vs_coin_frames > 0;
         let bus = self.bus_mut();
         bus.input.vs_coin = has_coin_input && coin_pulse;

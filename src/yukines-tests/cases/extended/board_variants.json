@@ -2,6 +2,23 @@
   "batch": "Legacy headers, multicarts and dedicated hardware",
   "cases": [
     {
+      "name": "m099_chr_ram_follows_out2",
+      "mapper": 99,
+      "description": "OUT2 selects the same 8 KiB page for pattern writes and reads.",
+      "rom": {"mapper":99,"prg_16k":2,"chr_8k":0,"chr_ram_kb":16,"prg_ram_kb":8},
+      "steps": [
+        {"op":"cpu_write","addr":"0x4016","val":0},
+        {"op":"chr_write","addr":"0x052A","val":107},
+        {"op":"cpu_write","addr":"0x4016","val":4},
+        {"op":"chr_write","addr":"0x052A","val":173},
+        {"op":"chr_read","addr":"0x052A","expect":173},
+        {"op":"cpu_write","addr":"0x4016","val":0},
+        {"op":"chr_read","addr":"0x052A","expect":107},
+        {"op":"cpu_write","addr":"0x4016","val":4},
+        {"op":"chr_read","addr":"0x052A","expect":173}
+      ]
+    },
+    {
       "name": "m280_pattern_rom_stays_read_only",
       "mapper": 280,
       "description": "Enabling writes to a pattern RAM socket must not modify a fitted ROM.",
