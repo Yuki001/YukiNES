@@ -64,6 +64,22 @@ pub struct Mapper562 {
 
 impl Mapper562 {
     pub fn new(cart: &mut CartData) -> Mapper562 {
+        // Split 2 Mbit + 768 Kbit images store alternate 32 KiB CHR
+        // blocks in the upper half of PRG. Only reconstruct the interleaved
+        // layout when the three corresponding holes are actually empty.
+        const BLOCK: usize = 32 * 1024;
+        if cart.submapper == 1
+            && cart.trainer
+            && cart.prg.len() == 8 * BLOCK
+            && cart.chr.len() == 3 * BLOCK
+            && cart.chr_rom_size == 3 * BLOCK
+            && [&cart.prg[4 * BLOCK..5 * BLOCK], &cart.prg[6 * BLOCK..7 * BLOCK], &cart.chr[BLOCK..2 * BLOCK]]
+                .iter()
+                .all(|block| block.iter().all(|&v| v == 0))
+        {
+            cart.chr[BLOCK..2 * BLOCK].copy_from_slice(&cart.prg[5 * BLOCK..6 * BLOCK]);
+            cart.chr.extend_from_slice(&cart.prg[7 * BLOCK..]);
+        }
         let mut mapper = Mapper562 {
             pages: Self::new_pages(cart),
             initial_mirroring: cart.mirroring,

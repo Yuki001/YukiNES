@@ -5,6 +5,8 @@ use yukines_tests::synthetic_rom::{build, Spec};
 #[test]
 fn board_variants() {
     for name in [
+        "m024_vrc6_chr_pairing_and_cycle_irq",
+        "m026_vrc6_chr_pairing_and_cycle_irq",
         "m004_wram_protect",
         "m004_mmc6_disabled_half",
         "m004_tfrom_mirror",

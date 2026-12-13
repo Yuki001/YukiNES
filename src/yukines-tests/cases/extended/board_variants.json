@@ -2,6 +2,56 @@
   "batch": "Legacy headers, multicarts and dedicated hardware",
   "cases": [
     {
+      "name": "m024_vrc6_chr_pairing_and_cycle_irq",
+      "mapper": 24,
+      "description": "B003 bit 5 drives A10 in paired mode. Cycle IRQ overflows in two CPU clocks, then acknowledges and re-enables.",
+      "rom": {"mapper":24,"prg_16k":16,"chr_8k":32,"prg_ram_kb":8},
+      "steps": [
+        {"op":"cpu_write","addr":"0xD000","val":13},
+        {"op":"cpu_write","addr":"0xB003","val":33},
+        {"op":"chr_read","addr":"0x0000","expect":12},
+        {"op":"chr_read","addr":"0x0400","expect":13},
+        {"op":"cpu_write","addr":"0xB003","val":1},
+        {"op":"chr_read","addr":"0x0000","expect":13},
+        {"op":"chr_read","addr":"0x0400","expect":13},
+        {"op":"cpu_write","addr":"0xF000","val":254},
+        {"op":"cpu_write","addr":"0xF001","val":7},
+        {"op":"cpu_tick","cycles":1},
+        {"op":"expect_irq","val":false},
+        {"op":"cpu_tick","cycles":1},
+        {"op":"expect_irq","val":true},
+        {"op":"cpu_write","addr":"0xF002","val":0},
+        {"op":"expect_irq","val":false},
+        {"op":"cpu_tick","cycles":2},
+        {"op":"expect_irq","val":true}
+      ]
+    },
+    {
+      "name": "m026_vrc6_chr_pairing_and_cycle_irq",
+      "mapper": 26,
+      "description": "B003 bit 5 drives A10 in paired mode. Cycle IRQ overflows in two CPU clocks, then acknowledges and re-enables.",
+      "rom": {"mapper":26,"prg_16k":16,"chr_8k":32,"prg_ram_kb":8},
+      "steps": [
+        {"op":"cpu_write","addr":"0xD000","val":13},
+        {"op":"cpu_write","addr":"0xB003","val":33},
+        {"op":"chr_read","addr":"0x0000","expect":12},
+        {"op":"chr_read","addr":"0x0400","expect":13},
+        {"op":"cpu_write","addr":"0xB003","val":1},
+        {"op":"chr_read","addr":"0x0000","expect":13},
+        {"op":"chr_read","addr":"0x0400","expect":13},
+        {"op":"cpu_write","addr":"0xF000","val":254},
+        {"op":"cpu_write","addr":"0xF002","val":7},
+        {"op":"cpu_tick","cycles":1},
+        {"op":"expect_irq","val":false},
+        {"op":"cpu_tick","cycles":1},
+        {"op":"expect_irq","val":true},
+        {"op":"cpu_write","addr":"0xF001","val":0},
+        {"op":"expect_irq","val":false},
+        {"op":"cpu_tick","cycles":2},
+        {"op":"expect_irq","val":true}
+      ]
+    },
+    {
       "name": "m004_wram_protect",
       "mapper": 4,
       "description": "MMC3 A001 bit 6 prevents writes and bit 7 disconnects the RAM bus.",

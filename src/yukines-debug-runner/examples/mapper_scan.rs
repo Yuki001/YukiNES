@@ -1,4 +1,4 @@
-//! Read-only .nes smoke test. Run with --release --example mapper_scan -- FRAMES JOBS [--reset] [--input] [--list FILE] PATH...
+//! Read-only .nes smoke test. Run with --release --example mapper_scan -- FRAMES JOBS [--reset] [--input|--input-alt] [--list FILE] PATH...
 //! Rows are emitted as each file finishes. Single-colour frames and repeated
 //! PCs are leads for manual inspection, not a verdict on playability.
 use std::fs;
@@ -45,7 +45,9 @@ fn same_peer(a: &Emulator, b: &Emulator) -> bool {
             same_cpus(&x.cpu, &y.cpu)
                 && x.bus.ram == y.bus.ram
                 && x.bus.ppu.framebuffer == y.bus.ppu.framebuffer
+                && x.bus.ppu.oam == y.bus.ppu.oam
                 && x.bus.cart.data.wram == y.bus.cart.data.wram
+                && x.bus.cart.data.mirroring == y.bus.cart.data.mirroring
         }
         _ => false,
     }
@@ -62,6 +64,8 @@ fn replay(emu: &mut Emulator, bytes: &[u8]) -> EmuResult<bool> {
         if !same_cpus(emu.cpu(), restored.cpu())
             || !same_peer(emu, &restored)
             || emu.bus().ram != restored.bus().ram
+            || emu.bus().ppu.oam != restored.bus().ppu.oam
+            || emu.cart().irq_line() != restored.cart().irq_line()
             || emu.cart().data.wram != restored.cart().data.wram
             || (emu.cart().data.chr_is_ram && emu.cart().data.chr != restored.cart().data.chr)
             || emu.cart().data.mirroring != restored.cart().data.mirroring
@@ -76,17 +80,33 @@ fn replay(emu: &mut Emulator, bytes: &[u8]) -> EmuResult<bool> {
 
 // Repeated Start, movement and action-button bursts exercise menu exits,
 // bank switches and controller strobing without relying on game-specific RAM.
-fn drive(emu: &mut Emulator, frame: usize) {
+#[derive(Clone, Copy)]
+enum Input {
+    None,
+    Repeated,
+    Spaced,
+}
+
+fn drive(emu: &mut Emulator, frame: usize, input: Input) {
     if frame == 60 && emu.is_vs_system() {
         emu.insert_vs_coin(0);
         emu.insert_vs_coin(1);
     }
-    let pad = match frame % 240 {
-        90..=95 | 150..=155 => 8,
-        165..=188 => 0x81,
-        195..=218 => 0x42,
-        225..=230 => 1,
-        _ => 0,
+    let pad = match input {
+        Input::None => return,
+        Input::Repeated => match frame % 240 {
+            90..=95 | 150..=155 => 8,
+            165..=188 => 0x81,
+            195..=218 => 0x42,
+            225..=230 => 1,
+            _ => 0,
+        },
+        // Let the menu initialize and release A before pressing Start.
+        Input::Spaced => match frame {
+            180..=188 => 1,
+            359..=370 => 8,
+            _ => 0,
+        },
     };
     emu.set_buttons1(pad);
     if emu.vs_peer().is_some() {
@@ -94,7 +114,7 @@ fn drive(emu: &mut Emulator, frame: usize) {
     }
 }
 
-fn observe(emu: &mut Emulator, frames: usize, input: bool) -> String {
+fn observe(emu: &mut Emulator, frames: usize, input: Input) -> String {
     if emu.playchoice_seconds() == Some(0) {
         emu.insert_vs_coin(0);
     }
@@ -106,8 +126,8 @@ fn observe(emu: &mut Emulator, frames: usize, input: bool) -> String {
     let mut frozen = 0;
     let mut previous_pixels = Vec::new();
     for frame in 0..frames {
-        if input {
-            drive(emu, frame);
+        if !matches!(input, Input::None) {
+            drive(emu, frame, input);
         }
         let previous = emu.cpu().pc;
         emu.step_frame();
@@ -152,7 +172,7 @@ fn observe(emu: &mut Emulator, frames: usize, input: bool) -> String {
     )
 }
 
-fn scan(path: &Path, frames: usize, reset: bool, input: bool) -> EmuResult<String> {
+fn scan(path: &Path, frames: usize, reset: bool, input: Input) -> EmuResult<String> {
     let bytes = fs::read(path)?;
     let mut emu = load(&bytes)?;
     let cart = &emu.cart().data;
@@ -161,19 +181,28 @@ fn scan(path: &Path, frames: usize, reset: bool, input: bool) -> EmuResult<Strin
         cart.mapper_number, cart.submapper, cart.rom_crc32
     );
     row.push_str(&observe(&mut emu, frames, input));
-    let result = match replay(&mut emu, &bytes) {
-        Ok(true) => "ok".to_owned(),
-        Ok(false) => "mismatch".to_owned(),
-        Err(e) => format!("state: {e}"),
+    let mut failures = Vec::new();
+    let mut check = |emu: &mut Emulator, phase: &str| match replay(emu, &bytes) {
+        Ok(true) => {}
+        Ok(false) => failures.push(format!("{phase} mismatch")),
+        Err(e) => failures.push(format!("{phase} state: {e}")),
     };
+    check(&mut emu, "cold");
     if reset {
         emu.soft_reset();
         row.push('\t');
         row.push_str(&observe(&mut emu, frames, input));
+        check(&mut emu, "soft");
         emu.reset();
         row.push('\t');
         row.push_str(&observe(&mut emu, frames, input));
+        check(&mut emu, "hard");
     }
+    let result = if failures.is_empty() {
+        "ok".to_owned()
+    } else {
+        failures.join(", ")
+    };
     Ok(format!("{row}\t{result}"))
 }
 
@@ -183,11 +212,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let jobs = args.next().ok_or("missing job count")?.parse::<usize>()?;
     let mut paths = Vec::new();
     let mut reset = false;
-    let mut input = false;
+    let mut input = Input::None;
     while let Some(root) = args.next() {
         match root.as_str() {
             "--reset" => reset = true,
-            "--input" => input = true,
+            "--input" => input = Input::Repeated,
+            "--input-alt" => input = Input::Spaced,
             "--list" => {
                 let list = args.next().ok_or("missing path after --list")?;
                 let content = fs::read_to_string(list)?;

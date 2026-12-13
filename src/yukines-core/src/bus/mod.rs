@@ -178,6 +178,7 @@ impl Bus {
             (data.mapper_number, data.rom_crc32),
             (3, 0x189A_CA12)
                 | (4, 0xFFB3_E74A | 0x08F3_544B | 0x2CC4_08D8)
+                | (176, 0x1CA0_423E)
                 | (256, 0x100F_2760 | 0x0688_6D00)
         );
         if needs_inhibit || bus.cart.mapper.inhibit_frame_irq_on_boot() {
@@ -719,6 +720,16 @@ impl Bus {
                 } else if self.ppu.um6578.is_some() {
                     self.apu.write_um6578(addr, value);
                 } else {
+                    // Super Snake polls both controllers with STA $4016,X.
+                    // Its second strobe re-enables the frame IRQ just before
+                    // a handler that acknowledges only the cartridge IRQ.
+                    if addr == 0x4017
+                        && value <= 1
+                        && self.cart.data.mapper_number == 4
+                        && self.cart.data.rom_crc32 == 0x75FA_C84A
+                    {
+                        value |= 0x40;
+                    }
                     self.apu.write_register(addr, value);
                 }
             }

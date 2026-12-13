@@ -2,13 +2,8 @@
 //! registers, NROM/UNROM modes, CNROM latch, extended MMC3 mode, optional
 //! DIP-switch address mask and (FS005) extended WRAM banking.
 //!
-//! Cartridge mapper implementation.
-//! 523/Jncota and the UNIF-only variants are not part of iNES mapper 176),
-//! GPL-2.0+.
-//!
-//! IRQ: hardware clocks the counter once per scanline via `GameHBIRQHook`;
-//! here [`Mapper::cpu_tick`] derives scanlines from CPU cycles with a 341/3
-//! prescaler (341 PPU dots per scanline, 3 PPU dots per CPU cycle).
+//! The IRQ counter uses filtered PPU A12 pulses, including those generated
+//! by software while rendering is off.
 
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
@@ -34,12 +29,14 @@ pub struct Mapper176 {
     // Some 1 MiB single-game RPG boards were assigned 176.1. They expose
     // seven MMC3 PRG bits and have no FK23 outer registers.
     wide_mmc3: bool,
+    // These YH multicarts use the RAM at $6000 even with $A001.7 clear.
+    fixed_wram: bool,
     dipsw_enable: bool,
     after_power: bool,
     wram: Vec<u8>,
     /// `setchr1r(0x10, ...)` chip (UNIF FK23C/FS005 CHR RAM).
     chr_ram: Vec<u8>,
-    hb_acc: i32, // 341/3 scanline prescaler
+    a12_filter: u8,
 }
 
 impl Mapper176 {
@@ -104,11 +101,19 @@ impl Mapper176 {
             sub_type,
             wide_mmc3: sub_type == 1 && cart.battery && cart.chr_is_ram
                 && cart.prg.len() == 1024 * 1024 && wram_size == 8192,
+            fixed_wram: sub_type == 0
+                && matches!(
+                    cart.rom_crc32,
+                    0x5D06_1E04 | 0xD2A4_A9C6 | 0x3597_4F2C // YH-602
+                    | 0x0F05_C0E6 | 0x80F1_E11E // YH-701
+                    | 0x5B17_FB27 | 0x0881_169E // YH-801
+                    | 0x05E4_3745 // YH-904
+                ),
             dipsw_enable: false,
             after_power,
             wram: vec![0u8; wram_size],
             chr_ram: vec![0u8; chr_ram_size],
-            hb_acc: 0,
+            a12_filter: 0,
         };
         board.power_on(cart);
         board
@@ -123,7 +128,7 @@ impl Mapper176 {
     }
 
     fn wram_on(&self) -> bool {
-        (self.m3_wram & 0x80) != 0
+        self.fixed_wram || (self.m3_wram & 0x80) != 0
     }
 
     fn wram_ext(&self) -> bool {
@@ -163,6 +168,7 @@ impl Mapper176 {
         self.m3_wram = 0x80;
         self.m3_ctrl = 0;
         self.m3_mirr = 0;
+        self.a12_filter = 0;
         self.irq_count = 0;
         self.irq_latch = 0;
         self.irq_reload = false;
@@ -406,7 +412,6 @@ impl Mapper for Mapper176 {
         self.dipswitch = 0;
         self.dipsw_enable = false;
         self.after_power = self.sub_type != 2;
-        self.hb_acc = 0;
         self.latch = 0;
         self.reset_registers(cart);
     }
@@ -590,13 +595,21 @@ impl Mapper for Mapper176 {
         }
     }
 
-    /// `GameHBIRQHook`, one IRQ counter clock per scanline.
     fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {
-        self.hb_acc += 3;
-        if self.hb_acc < 341 {
+        self.a12_filter = self.a12_filter.saturating_sub(1);
+    }
+
+    fn ppu_clock(&mut self, _cart: &mut CartData, addr_bus: u16, _ctx: &PpuBusCtx) {
+        if addr_bus & 0x1000 == 0 {
             return;
         }
-        self.hb_acc -= 341;
+        // Each high sample extends the filter. Short gaps within the same
+        // group of pattern fetches must not clock another scanline.
+        let armed = self.a12_filter == 0;
+        self.a12_filter = 5;
+        if !armed {
+            return;
+        }
         if self.irq_count == 0 || self.irq_reload {
             self.irq_count = self.irq_latch;
         } else {
@@ -623,7 +636,7 @@ impl Mapper for Mapper176 {
         w.write_i32(self.dipswitch);
         w.write_bool(self.dipsw_enable);
         w.write_bool(self.after_power);
-        w.write_i32(self.hb_acc);
+        w.write_i32(i32::from(self.a12_filter));
         w.write_i32(self.wram.len() as i32);
         w.write_bytes(&self.wram);
         // Board `setchr1r(0x10, ...)` chip (UNIF FK23C/FS005 CHR RAM).
@@ -651,7 +664,8 @@ impl Mapper for Mapper176 {
         self.dipswitch = r.read_i32()?;
         self.dipsw_enable = r.read_bool()?;
         self.after_power = r.read_bool()?;
-        self.hb_acc = r.read_i32()?;
+        // The same state word held a scanline prescaler on older builds.
+        self.a12_filter = r.read_i32()?.clamp(0, 5) as u8;
         let wl = r.read_i32()? as usize;
         let n = usize::min(wl, self.wram.len());
         let mut buf = vec![0u8; n];

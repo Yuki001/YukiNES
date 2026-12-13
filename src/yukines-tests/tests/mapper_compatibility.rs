@@ -745,6 +745,10 @@ fn bootstrap_irq_mask_is_limited_to_the_affected_boards_and_images() {
         (4, 0xffb3_e74a, true),
         (4, 0x08f3_544b, true),
         (4, 0x2cc4_08d8, true),
+        (176, 0x1ca0_423e, true),
+        (176, 0x1ca0_423f, false),
+        (4, 0x75fa_c84a, false),
+        (4, 0x75fa_c84b, false),
         (256, 0x100f_2760, true),
         (256, 0x0688_6d00, true),
         (256, 0x100f_2761, false),
@@ -763,9 +767,12 @@ fn bootstrap_irq_mask_is_limited_to_the_affected_boards_and_images() {
         let mut bus = Bus::new(Cartridge::new(data, mapper), None, Machine::Ntsc);
         bus.apu.frame_irq = true;
         assert_eq!(bus.apu.irq_line(), !inhibit);
-        bus.cpu_write(0x4017, 0, 0);
-        bus.apu.frame_irq = true;
-        assert!(bus.apu.irq_line());
+        for value in [1, 0, 0x80] {
+            bus.cpu_write(0x4017, value, 0);
+            bus.apu.frame_irq = true;
+            let strobe = rom_crc32 == 0x75fa_c84a && value <= 1;
+            assert_eq!(bus.apu.irq_line(), !strobe);
+        }
     }
 }
 
@@ -1871,4 +1878,170 @@ fn expansion_peeks_do_not_advance_namco_audio_or_acknowledge_mmc5_irq() {
     assert_eq!(read(&mut mmc5, 0x5204), 0xc0);
     assert!(!mmc5.cart().irq_line());
     assert_eq!(mmc5.bus().peek(0x5204), 0x40);
+}
+
+#[test]
+fn venus_split_chr_blocks_survive_bank_switches_replay_and_power() {
+    const BLOCK: usize = 32 * 1024;
+    let mut rom = with_trainer(image(562, 1, 16, 12), &[0, 0, 0, 0x60]);
+    let banks = &mut rom[16 + 512..];
+    for (i, v) in [0, 0x32, 0, 0x34, 0x31, 0, 0x33].into_iter().enumerate() {
+        banks[(4 + i) * BLOCK..(5 + i) * BLOCK].fill(v);
+    }
+    let mut e = load(&rom);
+    for _ in 0..2 {
+        write(&mut e, 0x4411, 0xc3);
+        for (n, page) in [0, 0x24, 0x40, 0x78].into_iter().enumerate() {
+            write(&mut e, 0x4400 + n as u16, page);
+        }
+        e = restored(&e, &rom);
+        for n in 0..4 {
+            assert_eq!(chr(&mut e, n * 1024), 0x31 + n as u8);
+        }
+        e.reset();
+    }
+    // A linear 96 KiB image of identical geometry must stay intact.
+    rom[16 + 512 + 9 * BLOCK..16 + 512 + 10 * BLOCK].fill(0x35);
+    let mut linear = load(&rom);
+    write(&mut linear, 0x4411, 0xc3);
+    write(&mut linear, 0x4400, 0x24);
+    assert_eq!(chr(&mut linear, 0), 0x35);
+    assert_eq!(linear.cart().data.chr.len(), 3 * BLOCK);
+}
+
+#[test]
+fn fk23_yh_fixed_ram_remains_live_while_standard_fk23_can_disable_it() {
+    let rom = image(176, 0, 32, 64);
+    for crc in [
+        0x5d06_1e04,
+        0xd2a4_a9c6,
+        0x3597_4f2c,
+        0x0f05_c0e6,
+        0x80f1_e11e,
+        0x5b17_fb27,
+        0x0881_169e,
+        0x05e4_3745,
+        0,
+    ] {
+        let mut e = board_with_crc(&rom, crc);
+        write(&mut e, 0x7955, 0x71);
+        write(&mut e, 0xa001, 0);
+        write(&mut e, 0x7955, 0);
+        let mut other = board_with_crc(&rom, crc);
+        other.load_state(&e.save_state().unwrap()).unwrap();
+        if crc != 0 {
+            assert_eq!(read(&mut other, 0x7955), 0);
+        }
+        write(&mut other, 0xa001, 0x80);
+        assert_eq!(read(&mut other, 0x7955), if crc == 0 { 0x71 } else { 0 });
+    }
+}
+
+#[test]
+fn fk23_irq_requires_ppu_pulses_and_saves_the_filter_phase() {
+    fn ticks(e: &mut Emulator, n: u8) {
+        let c = e.cart_mut();
+        for _ in 0..n {
+            c.mapper.cpu_tick(&mut c.data, &Default::default());
+        }
+    }
+    fn pulse(e: &mut Emulator) {
+        e.cart_mut().ppu_clock(0x1000, &Default::default());
+        e.cart_mut().ppu_clock(0x0000, &Default::default());
+    }
+    let rom = image(176, 1, 32, 64);
+    let mut e = load(&rom);
+    write(&mut e, 0xc000, 1);
+    write(&mut e, 0xc001, 0);
+    write(&mut e, 0xe001, 0);
+    for _ in 0..16 {
+        ticks(&mut e, 255);
+    }
+    assert!(!e.cart().irq_line());
+    pulse(&mut e);
+    ticks(&mut e, 4);
+    let mut e = restored(&e, &rom);
+    pulse(&mut e);
+    assert!(!e.cart().irq_line());
+    ticks(&mut e, 5);
+    pulse(&mut e);
+    assert!(e.cart().irq_line());
+    write(&mut e, 0xe000, 0);
+    assert!(!e.cart().irq_line());
+}
+
+#[test]
+fn vrc6_b003_selects_ram_pattern_pairs_and_individual_nametable_pages() {
+    for mapper in [24, 26] {
+        let rom = image(mapper, 0, 16, 32);
+        let mut e = load(&rom);
+        let (e1, e2) = if mapper == 24 {
+            (0xe001, 0xe002)
+        } else {
+            (0xe002, 0xe001)
+        };
+        write(&mut e, 0xb003, 0xa0);
+        write(&mut e, 0x6123, 0x53);
+        write(&mut e, 0xb003, 0x20);
+        write(&mut e, 0x6123, 0x4a);
+        write(&mut e, 0x00, 0x72);
+        assert_eq!(read(&mut e, 0x6123), 0x72);
+        write(&mut e, 0xb003, 0xa0);
+        assert_eq!(read(&mut e, 0x6123), 0x53);
+
+        // Seed the actual CIRAM so switching to CHR and back cannot erase it.
+        for (addr, val) in [(0x2015, 0x54), (0x2415, 0x21)] {
+            let b = e.bus_mut();
+            b.ppu.poke_nametable(&mut b.cart, None, addr, val);
+        }
+        for (addr, val) in [(0xe000, 9), (e1, 11), (e2, 12), (0xe003, 15)] {
+            write(&mut e, addr, val);
+        }
+        write(&mut e, 0xb003, 0x01);
+        for (i, v) in [0x21, 0x21, 0x54, 0x21].into_iter().enumerate() {
+            assert_eq!(e.bus().peek_nametable(0x2015 + i as u16 * 1024), v);
+        }
+        write(&mut e, 0xb003, 0x11);
+        let mut e = restored(&e, &rom);
+        for (i, v) in [9, 11, 12, 15].into_iter().enumerate() {
+            let addr = 0x2000 + i as u16 * 1024;
+            assert_eq!(e.bus().peek_nametable(addr), v);
+            let b = e.bus_mut();
+            b.ppu.poke_nametable(&mut b.cart, None, addr, 0xff);
+            assert_eq!(b.peek_nametable(addr), v);
+        }
+        write(&mut e, 0xb003, 0x22);
+        for (i, page) in [0, 1, 2, 3, 8, 9, 10, 11].into_iter().enumerate() {
+            assert_eq!(chr(&mut e, i as u16 * 1024), page);
+        }
+        write(&mut e, 0xb003, 0x20);
+        assert_eq!(e.bus().peek_nametable(0x2815), 0x54);
+        assert_eq!(e.bus().peek_nametable(0x2c15), 0x21);
+    }
+}
+
+#[test]
+fn vrc6_banked_ram_and_large_chr_wiring_survive_state_restore() {
+    let rom = image(24, 0, 16, 0);
+    let mut e = load(&rom);
+    write(&mut e, 0xd000, 5);
+    set_chr(&mut e, 0x0004, 0x51);
+    assert_eq!(chr(&mut e, 0x1404), 0x51);
+    write(&mut e, 0xd000, 3);
+    let mut e = restored(&e, &rom);
+    assert_eq!(chr(&mut e, 0x0004), 0);
+    assert_eq!(chr(&mut e, 0x1404), 0x51);
+
+    let mut rom = image(26, 0, 16, 64);
+    for (i, page) in rom[16 + 16 * 16384..].chunks_exact_mut(1024).enumerate() {
+        page[1] = (i >> 8) as u8;
+    }
+    let mut e = load(&rom);
+    write(&mut e, 0xb003, 1);
+    write(&mut e, 0xd000, 0x82);
+    let mut e = restored(&e, &rom);
+    assert_eq!(
+        [chr(&mut e, 0), chr(&mut e, 1), chr(&mut e, 0x400)],
+        [4, 1, 5]
+    );
 }

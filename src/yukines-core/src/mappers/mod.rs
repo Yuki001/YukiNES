@@ -123,10 +123,15 @@ pub trait Mapper: Send {
     fn handles_nametables(&self) -> bool {
         false
     }
-    /// Route a real nametable read. A board can observe /RD even when
-    /// the PPU's internal CIRAM supplies the data. Peeks bypass this hook.
-    fn begin_nt_read(&mut self) -> bool {
-        self.handles_nametables()
+    /// Select a physical CIRAM byte, or use the board's nametable ports.
+    /// Some chips supply A10 from the pattern bank registers for each page.
+    fn ciram_index(&self, cart: &CartData, addr: u16) -> Option<usize> {
+        (!self.handles_nametables()).then(|| cart.mirroring.ciram_index(addr))
+    }
+    /// A board can observe /RD even when CIRAM supplies the data.
+    /// Debug reads and writes bypass this hook.
+    fn begin_nt_read(&mut self, cart: &CartData, addr: u16) -> Option<usize> {
+        self.ciram_index(cart, addr)
     }
     /// Connected address lines at the board's nametable input. Most boards
     /// mirror the lower 4 KiB at $3000, but some wire A12 to additional RAM.

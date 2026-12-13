@@ -1684,16 +1684,18 @@ impl Ppu {
             })
     }
 
-    fn ciram_mirroring(cart: &Cartridge, gg: Option<&GameGenieBios>) -> Option<Mirroring> {
+    fn ciram_index(cart: &Cartridge, gg: Option<&GameGenieBios>, addr: u16) -> Option<usize> {
         Self::outer_mirroring(cart, gg)
-            .or_else(|| (!cart.mapper.handles_nametables()).then_some(cart.data.mirroring))
+            .map(|mode| mode.ciram_index(addr))
+            .or_else(|| cart.mapper.ciram_index(&cart.data, addr))
     }
 
     fn read_nametable(&mut self, cart: &mut Cartridge, gg: Option<&GameGenieBios>, addr: u16) -> u8 {
         let ciram = Self::outer_mirroring(cart, gg)
-            .or_else(|| (!cart.mapper.begin_nt_read()).then_some(cart.data.mirroring));
+            .map(|mode| mode.ciram_index(addr))
+            .or_else(|| cart.mapper.begin_nt_read(&cart.data, addr));
         match ciram {
-            Some(mode) => self.vram[mode.ciram_index(addr)],
+            Some(index) => self.vram[index],
             None => cart.read_nt(addr & cart.mapper.nametable_mask(), &self.bus_ctx()),
         }
     }
@@ -1729,8 +1731,8 @@ impl Ppu {
         if let Some(video) = &self.um6578 {
             return video.read(0x2000 | (addr & 0x0FFF));
         }
-        match Self::ciram_mirroring(cart, gg) {
-            Some(mode) => self.vram[mode.ciram_index(addr)],
+        match Self::ciram_index(cart, gg, addr) {
+            Some(index) => self.vram[index],
             None => cart.peek_nt(addr & cart.mapper.nametable_mask(), &self.bus_ctx()),
         }
     }
@@ -1747,8 +1749,8 @@ impl Ppu {
         if let Some(video) = &mut self.um6578 {
             return video.write(0x2000 | (addr & 0x0FFF), value);
         }
-        match Self::ciram_mirroring(cart, gg) {
-            Some(mode) => self.vram[mode.ciram_index(addr)] = value,
+        match Self::ciram_index(cart, gg, addr) {
+            Some(index) => self.vram[index] = value,
             None => cart.write_nt(addr & cart.mapper.nametable_mask(), value),
         }
     }

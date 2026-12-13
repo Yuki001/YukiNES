@@ -516,12 +516,12 @@ impl Mapper for MapperJyasic {
         }
     }
 
-    fn begin_nt_read(&mut self) -> bool {
-        let mapped = self.handles_nametables();
-        if !mapped && self.irq_control & 3 == 2 {
+    fn begin_nt_read(&mut self, cart: &CartData, addr: u16) -> Option<usize> {
+        let index = self.ciram_index(cart, addr);
+        if index.is_some() && self.irq_control & 3 == 2 {
             self.clock_irq();
         }
-        mapped
+        index
     }
 
     fn read_nt(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {

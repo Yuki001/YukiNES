@@ -18,10 +18,11 @@ pub struct MapperVrc6 {
     is26: bool, // Rev B: swaps A1/A0 of the register address
     prg: [u8; 2],
     chr: [u8; 8],
-    mirr: u8,
+    mode: u8,
+    four_screen: bool,
     irq_latch: u8,
-    irq_a: u8,
-    irq_d: u8,
+    irq_enable: u8,
+    irq_control: u8,
     irq_count: i32,
     cycle_count: i32,
     irq_asserted: bool,
@@ -38,7 +39,7 @@ impl MapperVrc6 {
         MapperVrc6::new(cart, false)
     }
 
-    /// iNES mapper 26 (VRC6 Rev B); only this variant maps WRAM at `$6000-$7FFF`.
+    /// iNES mapper 26 (VRC6 Rev B), A0 and A1 exchanged.
     pub fn create26(cart: &mut CartData) -> MapperVrc6 {
         MapperVrc6::new(cart, true)
     }
@@ -48,10 +49,11 @@ impl MapperVrc6 {
             is26,
             prg: [0; 2],
             chr: [0; 8],
-            mirr: 0,
+            mode: 0x20,
+            four_screen: cart.mirroring.is_four_screen(),
             irq_latch: 0,
-            irq_a: 0,
-            irq_d: 0,
+            irq_enable: 0,
+            irq_control: 0,
             irq_count: 0,
             cycle_count: 0,
             irq_asserted: false,
@@ -78,13 +80,68 @@ impl MapperVrc6 {
         i32::max(1, cart.chr.len() as i32 / 1024)
     }
 
-    fn update_mirroring(&mut self, cart: &mut CartData) {
-        cart.mirroring = match self.mirr & 3 {
-            0 => Mirroring::Vertical,
-            1 => Mirroring::Horizontal,
-            2 => Mirroring::SingleLow,
-            _ => Mirroring::SingleHigh,
+    // In paired CHR modes the two slots either repeat a 1 KiB page or
+    // take A10 from the PPU. The first four slots can stay independent.
+    fn pattern_page(&self, slot: usize) -> u8 {
+        let reg = match self.mode & 3 {
+            0 => return self.chr[slot],
+            1 => slot >> 1,
+            _ if slot < 4 => return self.chr[slot],
+            _ => 4 + ((slot - 4) >> 1),
         };
+        let page = self.chr[reg];
+        if self.mode & 0x20 != 0 {
+            (page & !1) | (slot as u8 & 1)
+        } else {
+            page
+        }
+    }
+
+    // The same four page lines can select CHR or drive CIRAM A10.
+    fn nametable_page(&self, slot: usize) -> u8 {
+        let mode = self.mode & 3;
+        let layout = (self.mode >> 2) & 3;
+        let reg = if mode == 1 {
+            4 + slot
+        } else if (mode >> 1) ^ (layout & 1) != 0 {
+            6 + (slot & 1)
+        } else {
+            6 + (slot >> 1)
+        };
+        let page = self.chr[reg];
+        if self.mode & 0x20 == 0 || !matches!(mode, 0 | 3) {
+            return page;
+        }
+        let low = match layout ^ (mode & 1) {
+            0 => slot as u8 & 1,
+            1 => slot as u8 >> 1,
+            2 => 0,
+            _ => 1,
+        };
+        (page & !1) | low
+    }
+
+    fn update_mirroring(&self, cart: &mut CartData) {
+        // Report conventional layouts to the host. The PPU uses the actual
+        // bank lines, which can also form reversed and asymmetric layouts.
+        let pages = std::array::from_fn(|s| self.nametable_page(s) & 1);
+        cart.mirroring = match pages {
+            _ if self.four_screen => Mirroring::FourScreen,
+            [0, 0, 0, 0] => Mirroring::SingleLow,
+            [1, 1, 1, 1] => Mirroring::SingleHigh,
+            [a, b, c, d] if a == b && c == d => Mirroring::Horizontal,
+            _ => Mirroring::Vertical,
+        };
+    }
+
+    fn chr_index(cart: &CartData, page: u8, addr: u16) -> usize {
+        // On 4 Mbit CHR boards the low address line is wired directly.
+        let page = if cart.chr_rom_size >= 512 * 1024 {
+            (i32::from(page) << 1) | i32::from((addr >> 10) & 1)
+        } else {
+            i32::from(page)
+        };
+        (page.rem_euclid(Self::chr_banks1(cart)) as usize * 1024) | usize::from(addr & 0x3ff)
     }
 
     /// CPU read of `$8000-$FFFF`.
@@ -121,41 +178,36 @@ impl MapperVrc6 {
             a = (a & 0xFFFC) | ((a >> 1) & 1) | ((a << 1) & 2);
         }
 
+        a &= 0xF003;
         if (0x9000..=0xB002).contains(&a) {
             self.write_sound(a, value);
             return;
         }
 
-        match a & 0xF003 {
-            0x8000 => self.prg[0] = value,
+        match a {
+            0x8000..=0x8003 => self.prg[0] = value,
             0xB003 => {
-                self.mirr = (value >> 2) & 3;
+                self.mode = value;
                 self.update_mirroring(cart);
             }
-            0xC000 => self.prg[1] = value,
-            0xD000 => self.chr[0] = value,
-            0xD001 => self.chr[1] = value,
-            0xD002 => self.chr[2] = value,
-            0xD003 => self.chr[3] = value,
-            0xE000 => self.chr[4] = value,
-            0xE001 => self.chr[5] = value,
-            0xE002 => self.chr[6] = value,
-            0xE003 => self.chr[7] = value,
-            0xF000 => {
-                self.irq_latch = value;
-                self.irq_asserted = false;
+            0xC000..=0xC003 => self.prg[1] = value,
+            0xD000..=0xE003 => {
+                let slot = usize::from(a & 3) + if a >= 0xE000 { 4 } else { 0 };
+                self.chr[slot] = value;
+                self.update_mirroring(cart);
             }
+            0xF000 => self.irq_latch = value,
             0xF001 => {
-                self.irq_a = value & 2;
-                self.irq_d = value & 1;
+                self.irq_enable = value & 2;
+                self.irq_control = value & 5;
                 if (value & 2) != 0 {
                     self.irq_count = i32::from(self.irq_latch);
+                    self.cycle_count = 0;
                 }
-                self.cycle_count = 0;
                 self.irq_asserted = false;
             }
             0xF002 => {
-                self.irq_a = self.irq_d;
+                self.irq_enable = self.irq_control & 1;
                 self.irq_asserted = false;
             }
             _ => {}
@@ -184,9 +236,9 @@ impl MapperVrc6 {
     /// PPU read with 1 KiB CHR banking.
     pub fn read_chr(&self, cart: &CartData, addr: u16) -> u8 {
         let addr = addr & 0x1FFF;
-        let bank = i32::from(self.chr[(addr >> 10) as usize]).rem_euclid(Self::chr_banks1(cart));
+        let page = self.pattern_page(usize::from(addr >> 10));
         cart.chr
-            .get((bank * 1024) as usize | (addr & 0x3FF) as usize)
+            .get(Self::chr_index(cart, page, addr))
             .copied()
             .unwrap_or(0)
     }
@@ -194,7 +246,8 @@ impl MapperVrc6 {
     /// PPU write (CHR RAM boards only).
     pub fn write_chr(&self, cart: &mut CartData, addr: u16, value: u8) {
         if cart.chr_is_ram {
-            let index = (addr & 0x1FFF) as usize;
+            let page = self.pattern_page(usize::from((addr >> 10) & 7));
+            let index = Self::chr_index(cart, page, addr);
             if index < cart.chr.len() {
                 cart.chr[index] = value;
             }
@@ -204,17 +257,20 @@ impl MapperVrc6 {
     // VRC6IRQHook: prescaler of 341 PPU dots = ~113.67 CPU cycles per count.
     /// Clocks the IRQ prescaler once per CPU cycle.
     pub fn tick_irq(&mut self) {
-        if self.irq_a == 0 {
+        if self.irq_enable == 0 {
             return;
         }
-        self.cycle_count += 3;
-        while self.cycle_count >= 341 {
-            self.cycle_count -= 341;
-            self.irq_count += 1;
-            if self.irq_count == 0x100 {
-                self.irq_count = i32::from(self.irq_latch);
-                self.irq_asserted = true;
+        if self.irq_control & 4 == 0 {
+            self.cycle_count += 3;
+            if self.cycle_count < 341 {
+                return;
             }
+            self.cycle_count -= 341;
+        }
+        self.irq_count += 1;
+        if self.irq_count == 0x100 {
+            self.irq_count = i32::from(self.irq_latch);
+            self.irq_asserted = true;
         }
     }
 
@@ -222,10 +278,12 @@ impl MapperVrc6 {
     pub fn save_core(&self, w: &mut StateWriter) {
         w.write_bytes(&self.prg);
         w.write_bytes(&self.chr);
-        w.write_u8(self.mirr);
+        // Bit 6 is unused by the board. A set bit distinguishes the
+        // full $B003 register from the old two-bit mirroring field.
+        w.write_u8(self.mode | 0x40);
         w.write_u8(self.irq_latch);
-        w.write_u8(self.irq_a);
-        w.write_u8(self.irq_d);
+        w.write_u8(self.irq_enable);
+        w.write_u8(self.irq_control);
         w.write_i32(self.irq_count);
         w.write_i32(self.cycle_count);
         w.write_bool(self.irq_asserted);
@@ -238,10 +296,15 @@ impl MapperVrc6 {
     pub fn load_core(&mut self, cart: &mut CartData, r: &mut StateReader<'_>) -> EmuResult<()> {
         r.read_into(&mut self.prg)?;
         r.read_into(&mut self.chr)?;
-        self.mirr = r.read_u8()?;
+        let mode = r.read_u8()?;
+        self.mode = if mode & 0x40 != 0 {
+            mode & !0x40
+        } else {
+            0x20 | ((mode & 3) << 2) | if self.is26 { 0x80 } else { 0 }
+        };
         self.irq_latch = r.read_u8()?;
-        self.irq_a = r.read_u8()?;
-        self.irq_d = r.read_u8()?;
+        self.irq_enable = r.read_u8()?;
+        self.irq_control = r.read_u8()?;
         self.irq_count = r.read_i32()?;
         self.cycle_count = r.read_i32()?;
         self.irq_asserted = r.read_bool()?;
@@ -270,42 +333,67 @@ impl Mapper for MapperVrc6 {
         true
     }
 
-    // only mapper 26 maps WRAM at $6000-$7FFF
     fn wram_enabled(&self) -> bool {
-        self.is26
+        self.mode & 0x80 != 0
     }
 
-    fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        if addr < 0x8000 {
-            return cart
-                .wram
-                .get((addr & 0x1FFF) as usize)
-                .copied()
-                .unwrap_or(0);
-        }
-        self.read_prg(cart, addr)
+    fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_cpu(cart, addr, ctx)
     }
 
-    fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if addr < 0x8000 {
-            return cart
-                .wram
-                .get((addr & 0x1FFF) as usize)
-                .copied()
-                .unwrap_or(0);
+            return if self.wram_enabled() && addr >= 0x6000 {
+                cart.wram
+                    .get(usize::from(addr & 0x1fff))
+                    .copied()
+                    .unwrap_or(ctx.open_bus)
+            } else {
+                ctx.open_bus
+            };
         }
         self.read_prg(cart, addr)
     }
 
     fn cpu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
-        if addr < 0x8000 {
-            let index = (addr & 0x1FFF) as usize;
-            if index < cart.wram.len() {
-                cart.wram[index] = value;
+        if addr >= 0x8000 {
+            self.write_prg(cart, addr, value);
+        } else if self.wram_enabled() && addr >= 0x6000 {
+            if let Some(cell) = cart.wram.get_mut(usize::from(addr & 0x1fff)) {
+                *cell = value;
             }
-            return;
         }
-        self.write_prg(cart, addr, value);
+    }
+
+    fn handles_nametables(&self) -> bool {
+        self.mode & 0x10 != 0
+    }
+
+    fn ciram_index(&self, _cart: &CartData, addr: u16) -> Option<usize> {
+        if self.handles_nametables() {
+            return None;
+        }
+        let page = self.nametable_page(usize::from((addr >> 10) & 3));
+        let mask = if self.four_screen { 3 } else { 1 };
+        Some((usize::from(page & mask) << 10) | usize::from(addr & 0x3ff))
+    }
+
+    fn peek_nt(&self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
+        let page = self.nametable_page(usize::from((addr >> 10) & 3));
+        cart.chr
+            .get(Self::chr_index(cart, page, addr))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn write_nt(&mut self, cart: &mut CartData, addr: u16, value: u8) {
+        if cart.chr_is_ram {
+            let page = self.nametable_page(usize::from((addr >> 10) & 3));
+            let index = Self::chr_index(cart, page, addr);
+            if let Some(cell) = cart.chr.get_mut(index) {
+                *cell = value;
+            }
+        }
     }
 
     fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {
