@@ -143,7 +143,9 @@ impl PageTable {
             chr_units: if cart.chr_is_ram {
                 0
             } else {
-                (cart.chr.len() / 8192) as u32
+                // Short NES 2.0 chips (e.g. 2 KiB RT-01) are still ROM.
+                // Zero is reserved for boards with writable pattern RAM.
+                cart.chr.len().div_ceil(8192) as u32
             },
             wram_size: cart.wram.len().max(8192),
             chr_chip_ram: cart.chr_is_ram,

@@ -28,10 +28,11 @@ fn sample(e: &mut Emulator) -> Mapping {
 // switch banks or acknowledge IRQs. Peeks must show the same data each time.
 fn verify_debug_reads(e: &mut Emulator, mapper: u16, pass: u32) {
     for addr in [
-        0x4020, 0x4030, 0x4100, 0x412c, 0x4151, 0x415f, 0x4201, 0x4280, 0x4282, 0x4800, 0x5000,
-        0x5002, 0x5032, 0x5204, 0x5300, 0x5500, 0x5800, 0x5c00, 0x5fff, 0x6000, 0x6003, 0x6800,
-        0x7000, 0x7800, 0x7fff, 0x8000, 0x9000, 0xa001, 0xc003, 0xce97, 0xe000, 0xfffa, 0xfffc,
-        0xffff,
+        0x4020, 0x4030, 0x4035, 0x410e, 0x410f, 0x4119, 0x412d, 0x4140, 0x4142, 0x4143, 0x414b,
+        0x4153, 0x415c, 0x418a, 0x41b9, 0x41e1, 0x4100, 0x412c, 0x4151, 0x415f, 0x4201, 0x4280,
+        0x4282, 0x4800, 0x5000, 0x5002, 0x5032, 0x5204, 0x5300, 0x5500, 0x5800, 0x5c00, 0x5fff,
+        0x6000, 0x6003, 0x6800, 0x7000, 0x7800, 0x7fff, 0x8000, 0x9000, 0xa001, 0xc003, 0xce97,
+        0xe000, 0xfffa, 0xfffc, 0xffff,
     ] {
         let value = e.bus().peek(addr);
         assert_eq!(
@@ -140,6 +141,10 @@ fn check_boards(vertical: bool, ram: bool) {
             other
                 .load_state(&state)
                 .unwrap_or_else(|err| panic!("mapper {id} pass {pass}: {err}"));
+            assert!(
+                other.save_state().unwrap() == state,
+                "mapper {id} pass {pass} serialized state"
+            );
             assert_eq!(sample(&mut other), written, "mapper {id} pass {pass} load");
             // Reset may change the actual mapping without changing the
             // bank-select latch. Saving at that point must preserve both.
@@ -158,6 +163,10 @@ fn check_boards(vertical: bool, ram: bool) {
                 "mapper {id} pass {pass} soft reset"
             );
             other.load_state(&reset_state).unwrap();
+            assert!(
+                other.save_state().unwrap() == reset_state,
+                "mapper {id} pass {pass} serialized reset"
+            );
             assert_eq!(
                 sample(&mut other),
                 reset,

@@ -166,8 +166,8 @@ impl Mapper for MapperW2Jy {
         self.core.write_alu(addr, value);
     }
 
-    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        self.core.read_low(cart, addr)
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.core.read_low(cart, addr, ctx.open_bus)
     }
 
     fn cpu_write_wram(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {

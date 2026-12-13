@@ -2591,7 +2591,9 @@
         {"op": "cpu_read", "addr": "0xCEFF", "expect": 247},
         {"op": "cpu_read", "addr": "0xFEFF", "expect": 243},
         {"op": "cpu_read", "addr": "0xCE80", "expect": 246},
-        {"op": "cpu_read", "addr": "0xCE80", "expect": 250}
+        {"op": "cpu_read", "addr": "0xCE80", "expect": 250},
+        {"op":"chr_write","addr":"0x1800","val":93},
+        {"op":"chr_read","addr":"0x0000","expect":0}
       ]
     },
     {

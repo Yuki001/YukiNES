@@ -351,6 +351,22 @@ pub trait Mapper: Send {
         }
     }
 
+    /// Inspect the VT bus without clocking a GPIO or acknowledging a port.
+    fn peek_cpu_vt(
+        &self,
+        cart: &CartData,
+        addr: u16,
+        ctx: &CpuBusCtx,
+        regs: &VtRegFile,
+    ) -> u8 {
+        match addr {
+            0x2010..=0x20FF => regs.reg2000[usize::from(addr & 0xFF)],
+            0x4020..=0x5FFF if self.has_exp_reads() => self.peek_cpu_exp(cart, addr, ctx),
+            0x8000..=0xFFFF => self.peek_cpu(cart, addr, ctx),
+            _ => ctx.open_bus,
+        }
+    }
+
     /// Observes a VT register or PRG write and may update the shared registers.
     fn cpu_write_vt(
         &mut self,

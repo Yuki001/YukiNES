@@ -2363,3 +2363,133 @@ fn raw_save_images_reach_mmc6_banked_ram_eeprom_and_flash() {
         assert_eq!(read(&mut e, 0x8113), 0x9d, "mapper {mapper}");
     }
 }
+
+#[test]
+fn jy_disabling_low_prg_releases_the_bus_or_exposes_the_wired_ram() {
+    for id in [281, 282, 295, 358, 386, 387, 388, 397, 421] {
+        for ram in [false, true] {
+            let mut rom = image(id, 0, 32, 8);
+            rom[10] = if ram { 7 } else { 0 };
+            let mut e = load(&rom);
+            write(&mut e, 0x6000, 0x52);
+            write(&mut e, 0x8003, 3);
+            write(&mut e, 0xD000, 0x82);
+            write(&mut e, 0, 0x61);
+            assert_eq!(read(&mut e, 0x6000), 3, "mapper {id}");
+            e = restored(&e, &rom);
+            write(&mut e, 0xD000, 2);
+            write(&mut e, 0, 0x61);
+            let expected = if ram { 0x52 } else { 0x61 };
+            for m in [&mut restored(&e, &rom), &mut e] {
+                assert_eq!(m.bus().peek(0x6000), expected, "mapper {id}");
+                assert_eq!(read(m, 0x6000), expected, "mapper {id}");
+                write(m, 0, 0x37);
+                assert_eq!(read(m, 0x7fff), if ram { 0 } else { 0x37 });
+                m.reset();
+                write(m, 0, 0x99);
+                assert_eq!(read(m, 0x6000), if ram { 0 } else { 0x99 });
+            }
+        }
+    }
+}
+
+#[test]
+fn rt01_short_pattern_rom_is_read_only_in_all_four_windows() {
+    let mut rom = image(328, 0, 1, 1);
+    rom[5] = 11 << 2; // NES 2.0 exponent encoding, 2 KiB.
+    rom[9] = 0xF0;
+    rom.truncate(16 + 16384 + 2048);
+    rom[16 + 16384 + 0x7ff] = 0x69;
+    let mut e = load(&rom);
+    for addr in [0x07ff, 0x0fff, 0x17ff, 0x1fff] {
+        assert_eq!(chr(&mut e, addr), 0x69);
+        set_chr(&mut e, addr, 0x13);
+        assert_eq!(chr(&mut e, 0x7ff), 0x69);
+        e = restored(&e, &rom);
+        assert_eq!(chr(&mut e, addr), 0x69);
+    }
+}
+
+#[test]
+fn sachen_command_latch_keeps_only_the_connected_lines() {
+    for id in [137, 138, 139, 141] {
+        let rom = image(id, 0, 8, 8);
+        let mut e = load(&rom);
+        write(&mut e, 0x4100, 0xb9);
+        let mut copy = restored(&e, &rom);
+        assert!(
+            e.save_state().unwrap() == copy.save_state().unwrap(),
+            "mapper {id}"
+        );
+        write(&mut e, 0x4101, 3);
+        write(&mut copy, 0x4101, 3);
+        for a in (0..0x2000).step_by(1024) {
+            assert_eq!(chr(&mut e, a), chr(&mut copy, a), "mapper {id}");
+        }
+    }
+}
+
+#[test]
+fn nwc_reloading_two_different_chr_outputs_keeps_the_running_timer() {
+    let rom = image(105, 0, 16, 0);
+    let mut e = load(&rom);
+    serial(&mut e, 0x8000, 28);
+    serial(&mut e, 0xa000, 16);
+    serial(&mut e, 0xc000, 0);
+    let before = e.save_state().unwrap();
+    for _ in 0..164 {
+        let c = e.cart_mut();
+        c.mapper.cpu_tick(&mut c.data, &Default::default());
+    }
+    let running = e.save_state().unwrap();
+    assert!(before != running);
+    assert!(restored(&e, &rom).save_state().unwrap() == running);
+}
+
+fn check_peeks(e: &mut Emulator, addrs: &[u16]) {
+    let before = e.save_state().unwrap();
+    for &addr in addrs {
+        assert_eq!(e.bus().peek(addr), e.bus().peek(addr));
+    }
+    assert!(before == e.save_state().unwrap());
+    for &addr in addrs {
+        let expect = e.bus().peek(addr);
+        assert_eq!(expect, read(e, addr), "read ${addr:04x}");
+    }
+}
+
+#[test]
+fn vs_protection_peeks_preserve_read_counters_and_toggle_latches() {
+    for hardware in [1, 2, 3] {
+        let mut rom = image(99, 0, 2, 1);
+        rom[7] |= 1;
+        rom[13] = hardware << 4;
+        let mut e = load(&rom);
+        check_peeks(&mut e, &[0x5600, 0x5e00]);
+        for _ in 0..2 {
+            let addrs = [0x5e01, 0x5567, 0x5678, 0x578f, 0x54ff, 0x5601];
+            check_peeks(&mut e, &addrs.repeat(20));
+            e = restored(&e, &rom);
+        }
+    }
+}
+
+#[test]
+fn onebus_peeks_observe_gpio_and_soc_registers_without_latching() {
+    for (kind, id) in [(7, 256), (9, 256), (10, 496)] {
+        let rom = yukines_tests::vt_test_rom(kind, id, 0, &[0x4c, 0, 0xe0]);
+        let mut e = load(&rom);
+        for value in [0, 0x40, 0xc0] {
+            write(&mut e, 0x410d, 0x80);
+            write(&mut e, 0x410e, 0x5a);
+            write(&mut e, 0x411c, value);
+            let addrs = [
+                0x4035, 0x4100, 0x410e, 0x410f, 0x4119, 0x412c, 0x412d, 0x4140, 0x4142, 0x4143,
+                0x414b, 0x4153, 0x415c, 0x418a, 0x41b9, 0x41e1, 0x6000, 0x7fff, 0x8000,
+            ];
+            check_peeks(&mut e, &addrs);
+            e = restored(&e, &rom);
+            check_peeks(&mut e, &addrs);
+        }
+    }
+}

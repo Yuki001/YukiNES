@@ -103,7 +103,7 @@ impl JyKind {
 /// `$6000-$7FFF` mapping of a J.Y. board.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LowWindow {
-    /// The page table keeps its power-on zero page.
+    /// No chip drives the CPU data lines.
     Unmapped,
     /// A PRG-ROM 8 KiB page supplied by the outer register.
     Rom(u32),
@@ -134,8 +134,7 @@ pub struct JyCore {
     pub(crate) last_scanline: i32,
     // windows
     pub(crate) prg8: [u32; 4],
-    /// `$6000-$7FFF` mapping: `None` keeps the previous page-table entry, as
-    /// the reference only calls `setprg8`/`setprg8r` when it applies.
+    /// The low socket is selected by D7 of the mode register.
     pub(crate) low: LowWindow,
     pub(crate) chr1k: [u32; 8],
     pub(crate) chr_writable: bool,
@@ -284,11 +283,14 @@ impl JyCore {
                 Self::rev(self.prg[3])
             }
         };
-        if self.mode[0] & 0x80 != 0 {
-            self.low = LowWindow::Rom(((i32::from(prg6000) & prg_and) | prg_or) as u32);
+        // Clearing D7 disconnects PRG even when there is no WRAM chip.
+        self.low = if self.mode[0] & 0x80 != 0 {
+            LowWindow::Rom(((i32::from(prg6000) & prg_and) | prg_or) as u32)
         } else if self.wram_size > 0 {
-            self.low = LowWindow::Wram;
-        }
+            LowWindow::Wram
+        } else {
+            LowWindow::Unmapped
+        };
 
         // CHR windows.
         if self.mode[3] & 0x80 != 0 && (self.mode[0] & 0x18) == 0x08 {
@@ -550,8 +552,8 @@ impl JyCore {
         open_bus
     }
 
-    /// `$6000-$7FFF` reads: ROM page, WRAM or the (possibly stale) zero page.
-    pub(crate) fn read_low(&self, cart: &CartData, addr: u16) -> u8 {
+    /// Read the low PRG page, WRAM or floating data bus.
+    pub(crate) fn read_low(&self, cart: &CartData, addr: u16, open_bus: u8) -> u8 {
         match self.low {
             // The low window shares the same physical PRG address lines as
             // the four high slots. Outer bits beyond the ROM are not decoded.
@@ -560,7 +562,7 @@ impl JyCore {
                 let index = usize::from(addr & 0x1FFF) % self.wram_size.max(1);
                 cart.wram.get(index).copied().unwrap_or(0)
             }
-            LowWindow::Unmapped => 0,
+            LowWindow::Unmapped => open_bus,
         }
     }
 

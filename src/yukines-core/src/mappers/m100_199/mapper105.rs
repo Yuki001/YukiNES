@@ -228,7 +228,7 @@ impl Mapper for Mapper105 {
         if (self.nwc_rec & 0x10) != 0 {
             return;
         }
-        self.nwc_irq_count += 1;
+        self.nwc_irq_count = self.nwc_irq_count.saturating_add(1);
         if self.nwc_irq_count >= NWC_DIP {
             self.nwc_irq_count = 0;
             self.irq_asserted = true;
@@ -252,9 +252,11 @@ impl Mapper for Mapper105 {
         r.read_into(&mut self.dregs)?;
         self.buffer = r.read_u8()?;
         self.buffer_shift = r.read_u8()?;
+        // Rebuild the two CHR outputs first. Their write strobes can
+        // acknowledge the timer, which must not alter a restored count.
+        self.chr_sync();
         self.nwc_irq_count = r.read_u32()?;
         self.irq_asserted = r.read_bool()?;
-        self.chr_sync();
         self.prg_sync();
         self.update_mirroring(cart);
         Ok(())

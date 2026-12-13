@@ -138,7 +138,7 @@ impl MapperS8259 {
     fn write_reg(&mut self, cart: &mut CartData, addr: u16, value: u8) {
         let a = addr & 0x4101;
         if a == 0x4100 {
-            self.cmd = value;
+            self.cmd = value & 7;
         } else {
             self.latch[usize::from(self.cmd & 7)] = value;
             self.sync(cart);

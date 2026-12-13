@@ -72,9 +72,11 @@
         {"op": "chr_read16", "addr": "0x0000", "expect": 1445},
         {"op": "expect_mirror", "val": "H"},
         {"op": "cpu_write", "addr": "0xD000", "val": 30},
-        {"op": "cpu_read16", "addr": "0x6000", "expect": 1480},
+        {"op": "open_bus", "val": 109},
+        {"op": "cpu_read", "addr": "0x6000", "expect": 109},
         {"op": "cpu_write", "addr": "0x8003", "val": 28},
-        {"op": "cpu_read16", "addr": "0x6000", "expect": 1480},
+        {"op": "open_bus", "val": 173},
+        {"op": "cpu_read", "addr": "0x6000", "expect": 173},
         {"op": "cpu_write", "addr": "0xD000", "val": 158},
         {"op": "cpu_read16", "addr": "0x6000", "expect": 1504}
       ]

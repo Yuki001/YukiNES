@@ -2578,7 +2578,25 @@
         {"op":"cpu_tick","cycles":2},
         {"op":"cpu_read","addr":"0x6123","expect":89},
         {"op":"cpu_write","addr":"0x8000","val":128},
-        {"op":"cpu_read16","addr":"0xC000","expect":240}
+        {"op":"cpu_read16","addr":"0xC000","expect":240},
+        {"op":"cpu_write","addr":"0x8000","val":128},
+        {"op":"cpu_write","addr":"0x8000","val":0},
+        {"op":"cpu_write","addr":"0x8000","val":0},
+        {"op":"cpu_write","addr":"0x8000","val":1},
+        {"op":"cpu_write","addr":"0x8000","val":1},
+        {"op":"cpu_write","addr":"0x8000","val":1},
+        {"op":"cpu_write","addr":"0xA000","val":0},
+        {"op":"cpu_write","addr":"0xA000","val":0},
+        {"op":"cpu_write","addr":"0xA000","val":0},
+        {"op":"cpu_write","addr":"0xA000","val":0},
+        {"op":"cpu_write","addr":"0xA000","val":1},
+        {"op":"cpu_write","addr":"0xC000","val":0},
+        {"op":"cpu_write","addr":"0xC000","val":0},
+        {"op":"cpu_write","addr":"0xC000","val":0},
+        {"op":"cpu_write","addr":"0xC000","val":0},
+        {"op":"cpu_write","addr":"0xC000","val":0},
+        {"op":"cpu_tick","cycles":164},
+        {"op":"expect_irq","val":false}
       ]
     },
     {

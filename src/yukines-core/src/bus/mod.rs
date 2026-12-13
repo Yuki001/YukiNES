@@ -303,31 +303,8 @@ impl Bus {
             }
         }
         if let Some(regs) = self.vt_regs.as_deref() {
-            if let Some(value) = self.read_vt369(addr) {
+            if let Some(value) = self.read_vt369(addr).or_else(|| self.vt_port(addr, regs)) {
                 return value;
-            }
-            if let Some(value) = self.apu.read_vt32_register(addr) {
-                return value;
-            }
-            match addr {
-                0x4035 => {
-                    if let Some(status) = self.apu.read_onebus_status() {
-                        return status;
-                    }
-                }
-                0x410F if regs.reg4100[13] & 0xc0 == 0x80 => {
-                    let value = regs.read_gpio(1);
-                    return self.input.casino_iop3().map_or(value, |lines| (value & 15) | lines);
-                }
-                0x410E | 0x410F => return regs.read_gpio(usize::from(addr & 1)),
-                0x4119 => {
-                    return if self.machine == Machine::Ntsc {
-                        0
-                    } else {
-                        0x18
-                    }
-                }
-                _ => {}
             }
             let Cartridge { data, mapper } = &mut self.cart;
             mapper.cpu_read_vt(data, addr, ctx, regs)
@@ -335,6 +312,22 @@ impl Bus {
             self.cart.cpu_read_exp(addr, ctx)
         } else {
             self.open_bus
+        }
+    }
+
+    fn vt_port(&self, addr: u16, regs: &VtRegFile) -> Option<u8> {
+        if let Some(value) = self.apu.read_vt32_register(addr) {
+            return Some(value);
+        }
+        match addr {
+            0x4035 => self.apu.read_onebus_status(),
+            0x410F if regs.reg4100[13] & 0xc0 == 0x80 => {
+                let value = regs.read_gpio(1);
+                Some(self.input.casino_iop3().map_or(value, |lines| (value & 15) | lines))
+            }
+            0x410E | 0x410F => Some(regs.read_gpio(usize::from(addr & 1))),
+            0x4119 => Some(if self.machine == Machine::Ntsc { 0 } else { 0x18 }),
+            _ => None,
         }
     }
 
@@ -882,12 +875,23 @@ impl Bus {
         if (0x6000..0x8000).contains(&addr) && self.vs.ram_blocked() {
             return self.open_bus;
         }
+        if addr < 0x6000 && self.cart.data.console_type == 1 {
+            if let Some(value) = self.peek_vs_protection(addr) {
+                return value;
+            }
+        }
+        if let Some(regs) = self.vt_regs.as_deref() {
+            if addr < 0x6000 {
+                if let Some(value) = self.vt_port(addr, regs) {
+                    return value;
+                }
+            }
+            if !(0x6000..0x8000).contains(&addr) || self.vt369_rom_window() {
+                return self.cart.mapper.peek_cpu_vt(&self.cart.data, addr, &self.cpu_ctx(0), regs);
+            }
+        }
         if addr < 0x6000 {
-            return if self.vt_regs.is_some() {
-                self.apu
-                    .read_vt32_register(addr)
-                    .unwrap_or_else(|| self.cart.peek_cpu(addr, &self.cpu_ctx(0)))
-            } else if self.mapper_has_exp_reads {
+            return if self.mapper_has_exp_reads {
                 self.cart.mapper.peek_cpu_exp(&self.cart.data, addr, &self.cpu_ctx(0))
             } else {
                 self.open_bus
@@ -1070,6 +1074,19 @@ impl Bus {
     /// mirror for RBI Baseball, `$5E00`/`$5E01` for TKO Boxing, and `$54FF`/`$5567`/
     /// `$5678`/`$578F` latch protocol for Super Xevious).
     fn read_vs_protection(&mut self, addr: u16) -> Option<u8> {
+        let value = self.peek_vs_protection(addr)?;
+        match addr {
+            0x5600 | 0x5E00 => self.vs_protection_counter = 0,
+            0x5601 | 0x5E01 => {
+                self.vs_protection_counter = self.vs_protection_counter.wrapping_add(1);
+            }
+            0x5567 => self.vs_xev_select = !self.vs_xev_select,
+            _ => {}
+        }
+        Some(value)
+    }
+
+    fn peek_vs_protection(&self, addr: u16) -> Option<u8> {
         const VS_PROT_TKO: [u8; 32] = [
             0xFF, 0xBF, 0xB7, 0x97, 0x97, 0x17, 0x57, 0x4F,
             0x6F, 0x6B, 0xEB, 0xA9, 0xB1, 0x90, 0x94, 0x14,
@@ -1085,25 +1102,17 @@ impl Bus {
 
         match self.cart.data.vs_hardware_type {
             1 => match addr {
-                0x5600 | 0x5E00 => {
-                    self.vs_protection_counter = 0;
-                    Some(0)
-                }
+                0x5600 | 0x5E00 => Some(0),
                 0x5601 | 0x5E01 => {
                     let idx = (self.vs_protection_counter & 0x1F) as usize;
-                    self.vs_protection_counter = self.vs_protection_counter.wrapping_add(1);
                     Some(VS_PROT_RBI[idx])
                 }
                 _ => None,
             },
             2 => match addr {
-                0x5E00 => {
-                    self.vs_protection_counter = 0;
-                    Some(0)
-                }
+                0x5E00 => Some(0),
                 0x5E01 => {
                     let idx = (self.vs_protection_counter & 0x1F) as usize;
-                    self.vs_protection_counter = self.vs_protection_counter.wrapping_add(1);
                     Some(VS_PROT_TKO[idx])
                 }
                 _ => None,
@@ -1112,10 +1121,7 @@ impl Bus {
                 0x54FF => Some(0x05),
                 0x5678 => Some(if self.vs_xev_select { 0x00 } else { 0x01 }),
                 0x578F => Some(if self.vs_xev_select { 0xD1 } else { 0x89 }),
-                0x5567 => {
-                    self.vs_xev_select = !self.vs_xev_select;
-                    Some(if self.vs_xev_select { 0x37 } else { 0x3E })
-                }
+                0x5567 => Some(if self.vs_xev_select { 0x3E } else { 0x37 }),
                 _ => None,
             },
             _ => None,

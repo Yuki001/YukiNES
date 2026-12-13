@@ -1295,14 +1295,23 @@ impl Mapper for MapperOneBus {
     }
 
     fn cpu_read_vt(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx, regs: &VtRegFile) -> u8 {
+        if (0x4140..=0x415F).contains(&addr) && addr != 0x415C {
+            if let Some(gpio) = self.gpio.as_deref_mut() {
+                return gpio.read(addr, cart);
+            }
+        }
+        self.peek_cpu_vt(cart, addr, ctx, regs)
+    }
+
+    fn peek_cpu_vt(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx, regs: &VtRegFile) -> u8 {
         match addr {
             0x412D if self.kind == OneBusKind::M296 => self.dipswitch,
             0x412C if self.kind == OneBusKind::M270 => self.dipswitch,
             0x415C => 0x10,
             0x4140..=0x415F => self
                 .gpio
-                .as_deref_mut()
-                .map_or(0xFF, |gpio| gpio.read(addr, cart)),
+                .as_deref()
+                .map_or(0xFF, |gpio| gpio.peek(addr, cart)),
             0x6000..=0x7FFF if self.gpio.is_some() && regs.reg4100[0x1C] & 0x40 != 0 => {
                 crate::vt::vt369_rom_byte(
                     &cart.prg,
@@ -1312,7 +1321,7 @@ impl Mapper for MapperOneBus {
             0x418A | 0x41B7 => 4,
             0x41B9 => 0x80,
             0x4100..=0x410D | 0x4160..=0x41FF => regs.reg4100[usize::from(addr & 0xFF)],
-            0x8000..=0xFFFF => self.cpu_read(cart, addr, ctx),
+            0x8000..=0xFFFF => self.peek_cpu(cart, addr, ctx),
             _ => ctx.open_bus,
         }
     }

@@ -350,9 +350,9 @@ impl Mapper for MapperW2Hsk007 {
         }
     }
 
-    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if self.jy_mode {
-            return self.jy.read_low(cart, addr);
+            return self.jy.read_low(cart, addr, ctx.open_bus);
         }
         0
     }

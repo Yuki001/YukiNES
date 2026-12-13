@@ -62,7 +62,7 @@ impl Mapper328 {
     /// `PPUCHR` write; the chip drops writes past its own unpadded tail.
     fn store_chr(&mut self, cart: &mut CartData, addr: u16, value: u8) {
         let page = self.pages.chr[usize::from((addr >> 10) & 7)];
-        if page.base + usize::from(addr & 0x3FF) >= cart.chr.len() {
+        if !cart.chr_is_ram || page.base + usize::from(addr & 0x3FF) >= cart.chr.len() {
             return;
         }
         self.pages.write_chr(cart, addr, value);

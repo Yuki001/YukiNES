@@ -276,8 +276,17 @@ impl Gpio {
     }
 
     pub fn read(&mut self, addr: u16, cart: &CartData) -> u8 {
+        let value = self.peek(addr, cart);
         let index = usize::from((addr >> 3) & 3);
-        let port = &mut self.ports[index];
+        if addr & 7 == 3 && !(index == 1 && self.parallel.is_some()) {
+            self.ports[index].pins = value;
+        }
+        value
+    }
+
+    pub fn peek(&self, addr: u16, cart: &CartData) -> u8 {
+        let index = usize::from((addr >> 3) & 3);
+        let port = & self.ports[index];
         match addr & 7 {
             0 => port.mask,
             2 => port.latch,
@@ -287,23 +296,23 @@ impl Gpio {
                         return (device.input() & !port.mask) | (port.latch & port.mask);
                     }
                 }
-                port.pins = !port.mask;
+                let mut pins = !port.mask;
                 if index == 2
                     && cart.mapper_number == 426
                     && cart.serial_rom_256().is_some()
                     && !self.serial.output
                 {
-                    port.pins &= !(1 << 5);
+                    pins &= !(1 << 5);
                 }
                 if let Some((_, data)) = Self::inverter_pins(cart, index) {
                     if !self.inverter.output {
-                        port.pins &= !(1 << data);
+                        pins &= !(1 << data);
                     }
                 }
                 if Self::has_eeprom(cart, index) && self.eeprom.low {
-                    port.pins &= !(1 << 3);
+                    pins &= !(1 << 3);
                 }
-                port.pins
+                pins
             }
             _ => 0xFF,
         }

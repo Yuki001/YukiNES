@@ -264,7 +264,8 @@
         {"op":"nt_write","addr":"0x2400","val":114},
         {"op":"nt_read","addr":"0x2800","expect":114},
         {"op":"nt_read","addr":"0x2C00","expect":114},
-        {"op":"nt_read","addr":"0x2000","expect":49}
+        {"op":"nt_read","addr":"0x2000","expect":49},
+        {"op":"cpu_write","addr":"0x4100","val":185}
       ]
     },
     {
@@ -351,7 +352,8 @@
         {"op":"nt_write","addr":"0x2400","val":114},
         {"op":"nt_read","addr":"0x2800","expect":114},
         {"op":"nt_read","addr":"0x2C00","expect":114},
-        {"op":"nt_read","addr":"0x2000","expect":49}
+        {"op":"nt_read","addr":"0x2000","expect":49},
+        {"op":"cpu_write","addr":"0x4100","val":185}
       ]
     },
     {
@@ -438,7 +440,8 @@
         {"op":"nt_write","addr":"0x2400","val":114},
         {"op":"nt_read","addr":"0x2800","expect":114},
         {"op":"nt_read","addr":"0x2C00","expect":114},
-        {"op":"nt_read","addr":"0x2000","expect":49}
+        {"op":"nt_read","addr":"0x2000","expect":49},
+        {"op":"cpu_write","addr":"0x4100","val":185}
       ]
     },
     {
@@ -557,7 +560,8 @@
         {"op":"nt_write","addr":"0x2400","val":114},
         {"op":"nt_read","addr":"0x2800","expect":114},
         {"op":"nt_read","addr":"0x2C00","expect":114},
-        {"op":"nt_read","addr":"0x2000","expect":49}
+        {"op":"nt_read","addr":"0x2000","expect":49},
+        {"op":"cpu_write","addr":"0x4100","val":185}
       ]
     },
     {
