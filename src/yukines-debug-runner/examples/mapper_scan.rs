@@ -1,7 +1,10 @@
 //! Read-only .nes smoke test. Run with --release --example mapper_scan -- FRAMES [JOBS] [--reset|--reset-at N] [--input|--input-alt] [--list FILE] PATH...
-//! One worker by default. Use --limit N to bound the sample and --dry-run
-//! to list it. Instead of paths, --from-tsv FILE accepts a previous report
+//! Four workers by default, capped at the number of selected files.
+//! Use --limit N to bound the sample and --dry-run to list it.
+//! Instead of paths, --from-tsv FILE accepts a previous report
 //! with optional --mapper ID[.SUB] and/or --crc HEX filters (repeatable).
+//! --flagged limits a previous report to replay or load errors, blank
+//! phases, changed power-on vectors and possible CPU jams.
 //! --reset runs FRAMES followed by a three-frame replay before each reset.
 //! --reset-at triggers the first reset exactly N frames after boot, testing
 //! restoration across that edge without advancing the original machine.
@@ -11,6 +14,7 @@ use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use yukines_core::cpu::ops::MNEMONICS;
 use yukines_core::emulator::Emulator;
 use yukines_core::error::EmuResult;
 
@@ -229,12 +233,44 @@ fn scan(
     Ok(format!("{row}\t{result}"))
 }
 
+/// Recheck the same warning signs as the compatibility report. Also accept
+/// older/no-reset reports, which may omit optional columns or entire phases.
+fn flagged(header: &[&str], row: &[&str]) -> bool {
+    let field = |name: &str| header.iter().position(|s| *s == name).map(|i| row[i]);
+    if field("replay").is_some_and(|s| s != "ok")
+        || field("entry")
+            .zip(field("hard_entry"))
+            .is_some_and(|(a, b)| a != b)
+    {
+        return true;
+    }
+    for prefix in ["", "soft_", "hard_"] {
+        let count = |key: &str| field(&format!("{prefix}{key}"))?.parse::<usize>().ok();
+        // --reset-at 0 skips the cold phase by design.
+        if count("frames") == Some(0) {
+            continue;
+        }
+        if count("visible") == Some(0) {
+            return true;
+        }
+        if count("repeated").is_some_and(|n| n > 10)
+            && field(&format!("{prefix}op"))
+                .and_then(|s| u8::from_str_radix(s, 16).ok())
+                .is_some_and(|op| MNEMONICS[op as usize] == "*JAM")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Select from a prior scan without walking the ROM tree, loading a
 /// cartridge or assuming the directory name matches the decoded mapper.
 #[derive(Default)]
 struct Selection {
     mappers: Vec<(u16, Option<u8>)>,
     crcs: Vec<u32>,
+    flagged_only: bool,
 }
 
 impl Selection {
@@ -288,7 +324,9 @@ impl Selection {
             {
                 continue;
             }
-            paths.push(PathBuf::from(row[path]));
+            if !self.flagged_only || flagged(&header, &row) {
+                paths.push(PathBuf::from(row[path]));
+            }
         }
         Ok(())
     }
@@ -303,7 +341,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         args.next().unwrap().parse::<usize>()?
     } else {
-        1
+        4
     };
     let mut selection = Selection::default();
     let mut report = None;
@@ -317,6 +355,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match root.as_str() {
             "--limit" => limit = args.next().ok_or("missing sample size")?.parse()?,
             "--dry-run" => dry_run = true,
+            "--flagged" => selection.flagged_only = true,
             "--from-tsv" => report = Some(args.next().ok_or("missing report path")?),
             "--mapper" => {
                 let arg = args.next().ok_or("missing mapper ID")?;
@@ -361,8 +400,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("use either --from-tsv or explicit paths".into());
         }
         selection.collect(Path::new(&report), &mut paths)?;
-    } else if !selection.mappers.is_empty() || !selection.crcs.is_empty() {
-        return Err("--mapper and --crc filter a prior --from-tsv report".into());
+    } else if selection.flagged_only || !selection.mappers.is_empty() || !selection.crcs.is_empty()
+    {
+        return Err("--flagged, --mapper and --crc filter a prior --from-tsv report".into());
     }
     if frames == 0 || jobs == 0 || limit == 0 {
         return Err("frame, worker and sample counts must be positive".into());
