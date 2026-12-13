@@ -3392,7 +3392,7 @@
     {
       "name": "m030_unrom512_submapper1_banked_ram",
       "mapper": 30,
-      "description": "UNROM512 submapper 1 avoids conflicts; split high latch selects PRG and four retained CHR-RAM banks.",
+      "description": "UNROM-512 submapper 1 selects PRG, four CHR RAM banks and H/V mirroring via D7.",
       "rom": {"mapper":30,"prg_16k":32,"chr_8k":0,"submapper":1,"chr_ram_kb":32},
       "steps": [
         {"op":"cpu_read16","addr":"0x8000","expect":0},
@@ -3432,19 +3432,22 @@
         {"op":"cpu_write","addr":"0xFFFF","val":96},
         {"op":"chr_read","addr":"0x0123","expect":84},
         {"op":"cpu_write","addr":"0x8000","val":23},
-        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":368},
         {"op":"cpu_write","addr":"0xC000","val":7},
         {"op":"cpu_read16","addr":"0x8000","expect":112},
         {"op":"cpu_read16","addr":"0xA000","expect":120},
         {"op":"cpu_read16","addr":"0xC000","expect":496},
-        {"op":"cpu_read16","addr":"0xE000","expect":504}
+        {"op":"cpu_read16","addr":"0xE000","expect":504},
+        {"op":"cpu_write","addr":"0xC000","val":133},
+        {"op":"cpu_read16","addr":"0x8000","expect":80},
+        {"op":"expect_mirror","val":"V"}
       ]
     },
     {
       "name": "m030_submapper2_conflict_and_single_screen",
       "mapper": 30,
-      "description": "UNROM512 submapper 2 requires matching ROM/data and uses header four-screen as single-screen switching.",
-      "rom": {"mapper":30,"prg_16k":32,"chr_8k":0,"submapper":2,"chr_ram_kb":32,"mirroring":"4","patches":[{"region":"prg","offset":256,"bytes":[165]}]},
+      "description": "UNROM-512 submapper 2 ANDs ROM and CPU data before latching the PRG bank and one-screen page.",
+      "rom": {"mapper":30,"prg_16k":32,"chr_8k":0,"submapper":2,"chr_ram_kb":32,"mirroring":"4","patches":[{"region":"prg","offset":256,"bytes":[165,0,39]}]},
       "steps": [
         {"op":"cpu_read16","addr":"0x8000","expect":0},
         {"op":"cpu_read16","addr":"0xA000","expect":8},
@@ -3462,6 +3465,9 @@
         {"op":"cpu_read16","addr":"0xA000","expect":8},
         {"op":"cpu_read16","addr":"0xC000","expect":496},
         {"op":"cpu_read16","addr":"0xE000","expect":504},
+        {"op":"expect_mirror","val":"0"},
+        {"op":"cpu_write","addr":"0x8102","val":133},
+        {"op":"cpu_read16","addr":"0x8000","expect":80},
         {"op":"expect_mirror","val":"0"}
       ]
     },

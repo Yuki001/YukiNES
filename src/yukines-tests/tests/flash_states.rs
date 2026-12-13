@@ -133,7 +133,9 @@ fn flat_legacy_images_import_as_deltas_and_rollback_to_clean_rom() {
         let start = c.data.wram.len() + c.data.chr.len();
         match id {
             30 => {
-                legacy[start + 5] &= 0x7f;
+                legacy[start + 5] = 0;
+                legacy.truncate(start + 7);
+                legacy.resize(start + 7 + image.len() / 4096 * 4, 0);
                 legacy[start + 7] = 1;
                 legacy.extend_from_slice(&image);
             }
@@ -209,13 +211,90 @@ fn unrom_and_cheapocabra_program_only_one_sector() {
             );
         }
         let changed = snapshot(&c);
-        assert_eq!(
-            changed.len() - clean.len(),
-            if id == 30 { 4096 } else { 4100 }
-        );
+        assert_eq!(changed.len() - clean.len(), 4100);
         restore(&mut c, &clean);
         assert_eq!(c.cpu_read(0x8020, &Default::default()), 0xff);
         restore(&mut c, &changed);
         assert_eq!(c.cpu_read(0x8020, &Default::default()), 0x5a);
     }
+}
+
+fn unrom_unlock(c: &mut Cartridge) {
+    // Upper bank bits are don't-care during the two unlock cycles.
+    write(
+        c,
+        &[
+            (0xc000, 7),
+            (0x9555, 0xaa),
+            (0xc000, 6),
+            (0xaaaa, 0x55),
+            (0xc000, 3),
+        ],
+    );
+}
+
+#[test]
+fn unrom512_flash_keeps_changes_across_power_and_battery_reload() {
+    let mut c = cart(30, true);
+    unrom_unlock(&mut c);
+    let pending = snapshot(&c);
+    write(&mut c, &[(0x9555, 0x90)]);
+    assert_eq!(c.peek_cpu(0x8000, &Default::default()), 0xbf);
+    assert_eq!(c.cpu_read(0x8001, &Default::default()), 0xb7);
+    assert_eq!(c.cpu_read(0xc000, &Default::default()), 0xff);
+    c.power_on();
+    assert_eq!(c.cpu_read(0x8000, &Default::default()), 0xff);
+    for (addr, value) in [(0x8020, 0x5a), (0x8020, 0xf0), (0x9020, 0x35)] {
+        unrom_unlock(&mut c);
+        if addr == 0x8020 && value == 0x5a {
+            restore(&mut c, &pending);
+        }
+        write(&mut c, &[(0x9555, 0xa0), (0xc000, 0), (addr, value)]);
+    }
+    let saved = c.battery_bytes();
+    let mut fresh = cart(30, true);
+    fresh.load_battery_bytes(&saved).unwrap();
+    fresh.power_on();
+    assert_eq!(fresh.cpu_read(0x8020, &Default::default()), 0x50);
+    assert_eq!(fresh.cpu_read(0x9020, &Default::default()), 0x35);
+    assert_eq!(fresh.data.prg[0x20], 0xff);
+    unrom_unlock(&mut fresh);
+    write(&mut fresh, &[(0x9555, 0x80)]);
+    unrom_unlock(&mut fresh);
+    let erase = snapshot(&fresh);
+    restore(&mut fresh, &erase);
+    assert_eq!(snapshot(&fresh), erase);
+    write(&mut fresh, &[(0xc000, 0), (0x8123, 0x30)]);
+    assert_eq!(fresh.cpu_read(0x8020, &Default::default()), 0xff);
+    assert_eq!(fresh.cpu_read(0x9020, &Default::default()), 0x35);
+    restore(&mut fresh, &erase);
+    write(&mut fresh, &[(0x9554, 0x10), (0xc000, 0)]);
+    assert_eq!(fresh.cpu_read(0x9020, &Default::default()), 0x35);
+    restore(&mut fresh, &erase);
+    write(&mut fresh, &[(0x9555, 0x10), (0xc000, 0)]);
+    assert_eq!(fresh.cpu_read(0x9020, &Default::default()), 0xff);
+    let mut wrong = cart(30, true);
+    let mut bad = erase.clone();
+    let tag = bad.windows(4).position(|v| v == b"FPD\xff").unwrap();
+    bad[tag + 4] ^= 1;
+    assert!(wrong.load_state(&mut StateReader::new(&bad), 13).is_err());
+}
+
+#[test]
+fn unrom512_imports_sparse_sector_counts_at_the_saved_bank() {
+    let mut c = cart(30, true);
+    let start = c.data.wram.len() + c.data.chr.len();
+    let mut legacy = snapshot(&c);
+    legacy.truncate(start + 7);
+    legacy[start + 5] = 0x80;
+    legacy[start + 6] = 3;
+    legacy.resize(start + 7 + c.data.prg.len() / 4096 * 4, 0);
+    legacy[start + 7 + 4 * 14] = 2;
+    legacy.extend([0x75; 4096]);
+    restore(&mut c, &legacy);
+    assert_eq!(c.cpu_read(0xa030, &Default::default()), 0x75);
+    assert_eq!(c.cpu_read(0x9030, &Default::default()), 0xff);
+    let mut fresh = cart(30, true);
+    restore(&mut fresh, &snapshot(&c));
+    assert_eq!(fresh.cpu_read(0xa030, &Default::default()), 0x75);
 }

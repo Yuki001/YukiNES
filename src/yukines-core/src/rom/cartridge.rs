@@ -525,13 +525,27 @@ impl Cartridge {
         )
     }
 
+    // Older iNES UNROM-512 saves only contained the first pattern page.
+    // Keep the register block at the same offset, with extra RAM at the end.
+    fn state_chr_len(&self) -> usize {
+        if self.data.mapper_number == 30 && !self.data.nes2 && !self.data.from_unif {
+            self.data.chr.len().min(8192)
+        } else {
+            self.data.chr.len()
+        }
+    }
+
     /// Serializes WRAM (and CHR when it is RAM) followed by the mapper state.
     pub fn save_state(&self, w: &mut StateWriter) {
         w.write_bytes(&self.data.wram);
         if self.data.chr_is_ram {
-            w.write_bytes(&self.data.chr);
+            w.write_bytes(&self.data.chr[..self.state_chr_len()]);
         }
         self.mapper.save_state(w);
+        if self.data.chr_is_ram && self.state_chr_len() < self.data.chr.len() {
+            w.write_bytes(b"CHRX");
+            w.write_bytes(&self.data.chr[self.state_chr_len()..]);
+        }
         if self.needs_mirroring_latch() {
             w.write_bytes(b"MIRR");
             w.write_u8(code_from_mirroring(self.data.mirroring));
@@ -551,10 +565,19 @@ impl Cartridge {
         let wram_len = self.data.wram.len();
         r.read_into(&mut self.data.wram[..wram_len])?;
         if self.data.chr_is_ram {
-            let chr_len = self.data.chr.len();
+            let chr_len = self.state_chr_len();
             r.read_into(&mut self.data.chr[..chr_len])?;
         }
         self.mapper.load_state(&mut self.data, r, version)?;
+        let chr_len = self.state_chr_len();
+        if self.data.chr_is_ram && chr_len < self.data.chr.len() {
+            let extra = &mut self.data.chr[chr_len..];
+            if r.consume_prefix(b"CHRX") {
+                r.read_into(extra)?;
+            } else {
+                extra.fill(0);
+            }
+        }
         if self.needs_mirroring_latch() && r.consume_prefix(b"MIRR") {
             self.data.mirroring = mirror_from_code(r.read_u8()?);
         }

@@ -30,6 +30,7 @@ pub struct Mapper178 {
     acc: i32,
     dec_step: i32,
     submapper: u8,
+    s18: bool,
 }
 
 impl Mapper178 {
@@ -50,6 +51,7 @@ impl Mapper178 {
             acc: 0,
             dec_step: 0,
             submapper,
+            s18: submapper == 0 && cart.rom_crc32 == 0x0EBB_AE77,
         }
     }
 
@@ -95,6 +97,17 @@ impl Mapper for Mapper178 {
         *self = fresh;
     }
 
+    fn power_on_ram_pokes(&mut self) -> &[(u16, u8)] {
+        // S18 jumps from the menu directly to $C30B, skipping the
+        // initialization at $C15A. Its NMI checks $07FE.7 before setting
+        // the frame-ready flag. Only seed the byte at power-up.
+        if self.s18 {
+            &[(0x07FE, 0xFF)]
+        } else {
+            &[]
+        }
+    }
+
     fn wram_enabled(&self) -> bool {
         false // custom banking / pad latch
     }
@@ -115,10 +128,10 @@ impl Mapper for Mapper178 {
         self.update_mirroring(cart);
     }
 
-    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         // submapper 3: no read handler at $6000-$7FFF hardware (open bus)
         if self.is_sub3() {
-            return 0xFF;
+            return ctx.open_bus;
         }
         let index = (i32::from(self.reg[3] & 3) * 8192) as usize | usize::from(addr & 0x1FFF);
         self.wram.get(index).copied().unwrap_or(0)
@@ -137,42 +150,8 @@ impl Mapper for Mapper178 {
         }
     }
 
-    fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        // interceptPRGRead_submapper3
-        let mut addr = addr;
-        if self.is_sub3() && (self.pad[0] & 1) != 0 {
-            addr = (addr & !3) | u16::from(self.pad[1] & 3);
-        }
-
-        let sbank = i32::from(self.reg[1] & 0x7);
-        let bbank = i32::from(self.reg[2]);
-        let (bank_lo, bank_hi);
-        if (self.reg[0] & 2) != 0 {
-            // UNROM mode
-            bank_lo = (bbank << 3) | sbank;
-            bank_hi = if (self.reg[0] & 4) != 0 {
-                (bbank << 3) | 6 | (i32::from(self.reg[1]) & 1)
-            } else {
-                (bbank << 3) | 7
-            };
-        } else {
-            // NROM mode
-            let bank = (bbank << 3) | sbank;
-            if (self.reg[0] & 4) != 0 {
-                bank_lo = bank;
-                bank_hi = bank;
-            } else {
-                // setprg32(0x8000, bank >> 1)
-                bank_lo = (bank >> 1) * 2;
-                bank_hi = (bank >> 1) * 2 + 1;
-            }
-        }
-        let banks16 = i32::max(1, cart.prg.len() as i32 / 16384);
-        let b = (if addr < 0xC000 { bank_lo } else { bank_hi }).rem_euclid(banks16);
-        cart.prg
-            .get((b * 16384) as usize | usize::from(addr & 0x3FFF))
-            .copied()
-            .unwrap_or(0)
+    fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_cpu(cart, addr, ctx)
     }
 
     fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
@@ -225,12 +204,12 @@ impl Mapper for Mapper178 {
         }
     }
 
-    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        // M178ReadSnd: (X.DB & 0xBF) | ((pcm_enable ^ 1) << 6); X.DB ~= 0xFF
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        // The decoder only drives D6, high when ready.
         if addr == 0x5800 {
-            0xBF | (u8::from(!self.pcm_enable) << 6)
+            (ctx.open_bus & 0xBF) | (u8::from(!self.pcm_enable) << 6)
         } else {
-            0xFF
+            ctx.open_bus
         }
     }
 

@@ -172,6 +172,12 @@ fn parse_ines_parts(header: &[u8; 16], payload: &[u8], path: &str) -> EmuResult<
         };
     }
 
+    // UNROM-512 uses both mirroring bits. 8 selects a one-screen
+    // latch, 9 wires the nametable bus to the last 8 KiB of CHR RAM.
+    if mapper == 30 && four_screen && !vertical {
+        mirroring = Mirroring::SingleLow;
+    }
+
     let prg_size = if nes2 {
         decode_rom_size(header[4], (header[9] & 0x0F) as usize, 16384)?
     } else {
@@ -207,6 +213,8 @@ fn parse_ines_parts(header: &[u8; 16], payload: &[u8], path: &str) -> EmuResult<
     // declare both CHR-ROM and CHR-RAM in NES 2.0; NROM has no CHR banking so the
     // board's CHR-RAM takes precedence.
     let chr_ram_size = match mapper {
+        // Legacy UNROM-512 images have no CHR RAM size field.
+        30 if !nes2 && chr_size == 0 => 32 * 1024,
         // Subor LOGO needs six independent 4 KiB pages even without a RAM size hint.
         497 if chr_size == 0 && chr_ram_size == 0 => 32 * 1024,
         602 => chr_ram_size.max(512 * 1024),

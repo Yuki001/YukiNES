@@ -178,6 +178,8 @@ impl Bus {
             (data.mapper_number, data.rom_crc32),
             (3, 0x189A_CA12)
                 | (4, 0xFFB3_E74A | 0x08F3_544B | 0x2CC4_08D8)
+                | (45, 0x1C8E_23CE)
+                | (134, 0x12E6_C142)
                 | (176, 0x1CA0_423E)
                 | (256, 0x100F_2760 | 0x0688_6D00)
         );

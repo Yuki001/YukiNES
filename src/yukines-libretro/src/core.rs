@@ -238,7 +238,7 @@ impl LibretroCore {
         let (growth, battery_growth) = self.session.cart_info().map_or((0, 0), |cart| {
             let pages = |size: usize| size.div_ceil(4096) * (4096 + 4);
             let state = match cart.mapper_number {
-                30 if cart.battery => cart.prg_len.max(16384),
+                30 if cart.battery => pages(cart.prg_len.max(16384)),
                 111 if cart.chr_is_ram || cart.battery => pages(512 * 1024),
                 342 => yukines_core::mappers::m256_399::mapper342::MAX_FLASH_PAYLOAD,
                 6 | 8 | 17 | 406 | 451 | 595 => pages(cart.prg_len),

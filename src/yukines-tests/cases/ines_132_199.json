@@ -3250,9 +3250,13 @@
         {"op":"open_bus","val":60},
         {"op":"cpu_read","addr":"0x6123","expect":49},
         {"op":"cpu_write","addr":"0x5800","val":21},
-        {"op":"cpu_read","addr":"0x5800","expect":0,"mask":64},
+        {"op":"open_bus","val":95},
+        {"op":"cpu_read","addr":"0x5800","expect":31},
         {"op":"cpu_tick","cycles":1024},
-        {"op":"cpu_read","addr":"0x5800","expect":64,"mask":64},
+        {"op":"open_bus","val":31},
+        {"op":"cpu_read","addr":"0x5800","expect":95},
+        {"op":"open_bus","val":31},
+        {"op":"cpu_read","addr":"0x5801","expect":31},
         {"op":"soft_reset"},
         {"op":"cpu_read16","addr":"0x8000","expect":0},
         {"op":"cpu_read16","addr":"0xA000","expect":8},
@@ -3283,7 +3287,9 @@
         {"op":"cpu_read","addr":"0x8003","expect":165},
         {"op":"cpu_write","addr":"0x6000","val":0},
         {"op":"cpu_read","addr":"0x8000","expect":0},
-        {"op":"cpu_read","addr":"0x8002","expect":165}
+        {"op":"cpu_read","addr":"0x8002","expect":165},
+        {"op":"open_bus","val":103},
+        {"op":"cpu_read","addr":"0x6000","expect":103}
       ]
     },
     {
