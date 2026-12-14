@@ -635,36 +635,39 @@ impl Config {
     }
 
     pub fn effective(&self, rom: Option<&Path>, skin: Option<(&str, Option<i32>)>) -> Self {
+        let video = rom.and_then(|path| self.legacy_game_video(path));
+        self.effective_with_video(rom, skin, video.as_ref())
+    }
+
+    pub(crate) fn legacy_game_video(&self, rom: &Path) -> Option<GameVideo> {
+        let stem = rom.file_stem()?.to_str()?;
+        GameVideo::parse(self.value("PerGameSettings")[stem].as_str()?)
+    }
+
+    pub(crate) fn effective_with_video(
+        &self,
+        rom: Option<&Path>,
+        skin: Option<(&str, Option<i32>)>,
+        video: Option<&GameVideo>,
+    ) -> Self {
         let mut result = self.clone();
-        if let Some(stem) = rom.and_then(Path::file_stem).and_then(|s| s.to_str()) {
-            if let Some(fields) = self.value("PerGameSettings")[stem]
-                .as_str()
-                .and_then(GameVideo::parse)
-            {
-                result.set("OverclockScanlines", fields.overclock);
-                result.set("OverscanCrop", fields.crop);
-                for (name, value) in [
-                    "OverscanTop",
-                    "OverscanBottom",
-                    "OverscanLeft",
-                    "OverscanRight",
-                ]
-                .into_iter()
-                .zip(fields.edges)
-                {
-                    result.set(name, value);
-                }
-                if let Some(palette) = fields.palette {
-                    result.set("PaletteName", palette);
-                }
+        if let Some(fields) = video {
+            result.set("OverclockScanlines", fields.overclock);
+            result.set("OverscanCrop", fields.crop);
+            for (name, value) in GameVideo::EDGES.into_iter().zip(fields.edges) {
+                result.set(name, value);
             }
-            if let Some(rom_path) = rom {
-                let dip_map = self.value("PerGameDipSwitches");
-                let key = dip_game_key(rom_path);
-                let dip = dip_map[&key].as_u64().or_else(|| dip_map[stem].as_u64());
-                if let Some(dip) = dip {
-                    result.set("DipSwitch", (dip.min(255)) as i32);
-                }
+            if let Some(palette) = &fields.palette {
+                result.set("PaletteName", palette);
+            }
+        }
+        if let Some(path) = rom {
+            let dip_map = self.value("PerGameDipSwitches");
+            let dip = dip_map[dip_game_key(path)].as_u64().or_else(|| {
+                dip_map[path.file_stem()?.to_str()?].as_u64()
+            });
+            if let Some(dip) = dip {
+                result.set("DipSwitch", (dip.min(255)) as i32);
             }
         }
         if let Some((id, fixed_aspect)) = skin {
@@ -692,15 +695,28 @@ impl Config {
     }
 }
 
-struct GameVideo<'a> {
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct GameVideo {
     overclock: i32,
     crop: bool,
     edges: [i32; 4],
-    palette: Option<&'a str>,
+    palette: Option<String>,
 }
 
-impl<'a> GameVideo<'a> {
-    fn parse(text: &'a str) -> Option<Self> {
+impl GameVideo {
+    const EDGES: [&'static str; 4] = ["OverscanTop", "OverscanBottom", "OverscanLeft", "OverscanRight"];
+
+    pub(crate) fn capture(config: &Config) -> Self {
+        Self {
+            overclock: config.int("OverclockScanlines", 0),
+            crop: config.flag("OverscanCrop", false),
+            edges: Self::EDGES.map(|key| config.int(key, 8)),
+            palette: Some(config.text("PaletteName", "Default").to_owned()),
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
         let fields: Vec<_> = text.split(',').map(str::trim).collect();
         let ([top, bottom, left, right], palette) = match fields.as_slice() {
             [_, _, l, r] | [_, _, l, r, ""] => (["8", "8", *l, *r], None),
@@ -718,7 +734,7 @@ impl<'a> GameVideo<'a> {
                 left.parse().ok()?,
                 right.parse().ok()?,
             ],
-            palette,
+            palette: palette.map(str::to_owned),
         })
     }
 }

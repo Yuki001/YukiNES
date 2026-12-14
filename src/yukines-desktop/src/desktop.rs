@@ -866,10 +866,11 @@ impl Desktop {
             }
             return Ok(());
         }
-        let stem = self
-            .media()
+        let media = self.media();
+        let stem = media
             .path
             .as_deref()
+            .filter(|_| media.has_game_video())
             .and_then(Path::file_stem)
             .and_then(|stem| stem.to_str())
             .map(str::to_owned);
@@ -2350,27 +2351,8 @@ impl Desktop {
                     self.log(t("status.tape_stopped"));
                 }
             }
-            ids::PER_GAME_SAVE => self.save_per_game()?,
-            ids::PER_GAME_CLEAR => {
-                let Some(stem) = self
-                    .media()
-                    .path
-                    .as_deref()
-                    .and_then(Path::file_stem)
-                    .and_then(|s| s.to_str())
-                    .map(str::to_owned)
-                else {
-                    return Err(t("status.err_open_rom"));
-                };
-                let mut map = self.store.values.value("PerGameSettings").clone();
-                if let Some(object) = map.as_object_mut() {
-                    object.remove(&stem);
-                }
-                self.store.values.set("PerGameSettings", map);
-                self.save_preferences();
-                self.apply_video();
-                self.log(tf("status.per_game_cleared", &[("stem", &stem)]));
-            }
+            ids::PER_GAME_SAVE => self.update_per_game(true)?,
+            ids::PER_GAME_CLEAR => self.update_per_game(false)?,
             ids::SCALE_ITEM..=ids::SCALE_ITEM_END => {
                 let scale = i32::from(id - ids::SCALE_ITEM) + 1;
                 self.store.values.set("Scale", scale);
@@ -2686,17 +2668,16 @@ impl Desktop {
         self.clear_input();
         let path = std::path::absolute(path).map_err(|e| e.to_string())?;
         let media = path.clone();
-        let config = self.effective(Some(&path));
-        let mut boot = config.boot(&self.bios_dir);
+        let config = self.store.values.clone();
+        let mut boot = config.effective(Some(&path), None).boot(&self.bios_dir);
         if let Some(bios) = &self.study_bios_override {
             boot.bios.study_box_bios_path = bios.to_string_lossy().into_owned();
         }
-        let palette = palette(&config)?;
-        self.worker.call(move |engine| {
-            let mut live = config.live();
-            engine
+        let warning = self.worker.call(move |engine| {
+            let warning = engine
                 .app
-                .open(path, &boot, live.clone(), palette, study_bios)?;
+                .open_configured(path, &boot, &config, study_bios)?;
+            let mut live = engine.app.host.live_config().clone();
             engine.configure_audio(
                 &mut live,
                 config.flag("EnableAudio", true),
@@ -2704,8 +2685,12 @@ impl Desktop {
             );
             engine.history.configure(&config, engine.app.host.target_fps());
             engine.fast_speed = config.int("FastForwardSpeed", 0).clamp(0, 16) as u32;
-            engine.after_media_change()
+            engine.after_media_change()?;
+            Ok(warning)
         })?;
+        if let Some(message) = warning {
+            self.log(message);
+        }
         self.router.set_keyboard_connected(false);
         self.worker.pause.clear_bits(pause_bits::USER);
         self.nsf_frames = 0;
@@ -2754,14 +2739,13 @@ impl Desktop {
         })
     }
 
-    fn effective(&self, rom: Option<&Path>) -> Config {
+    fn effective(&self, media: &MediaStatus) -> Config {
         let Some(skin) = &self.skin else {
-            return self.store.values.effective(rom, None);
+            return media.effective(&self.store.values, None);
         };
         let def = &skin.definition;
-        let mut result = manager::resolve(
+        let mut result = media.effective(
             &self.store.values,
-            rom,
             Some((&def.id, def.aspect_ratio)),
         );
         let source = self.store.values.effective_shader(Some((
@@ -2772,7 +2756,7 @@ impl Desktop {
     }
 
     fn apply_video(&mut self) {
-        let config = self.effective(self.media().path.as_deref());
+        let config = self.effective(&self.media());
         let stretch = self
             .skin
             .as_ref()
@@ -2787,7 +2771,7 @@ impl Desktop {
     }
 
     fn apply_live(&self) -> Result<(), String> {
-        let cfg = self.effective(self.media().path.as_deref());
+        let cfg = self.effective(&self.media());
         let devices = cfg.boot(&self.bios_dir);
         self.worker.call(move |engine| {
             let mut boot = engine.app.host.boot_config().clone();
@@ -2877,8 +2861,8 @@ impl Desktop {
     fn show_skin(&mut self, saved: &Path) -> Result<(), String> {
         let path = manager::resolve_path(&self.dir, saved);
         let skin = LoadedSkin::load(&path)?;
-        let cfg = self.store.values.effective(
-            self.media().path.as_deref(),
+        let cfg = self.media().effective(
+            &self.store.values,
             Some((&skin.definition.id, skin.definition.aspect_ratio)),
         );
         let pos = self
@@ -2945,8 +2929,8 @@ impl Desktop {
         let Some(skin) = self.skin.clone() else {
             return Ok(());
         };
-        let cfg = self.store.values.effective(
-            self.media().path.as_deref(),
+        let cfg = self.media().effective(
+            &self.store.values,
             Some((&skin.definition.id, skin.definition.aspect_ratio)),
         );
         let scale = cfg
@@ -3000,8 +2984,8 @@ impl Desktop {
         self.clear_input();
         let vsync = self.store.values.flag("VideoVSync", false);
         if self.skin.is_some() {
-            let skin_cfg = self.store.values.effective(
-                self.media().path.as_deref(),
+            let skin_cfg = self.media().effective(
+                &self.store.values,
                 self.skin
                     .as_ref()
                     .map(|skin| (skin.definition.id.as_str(), skin.definition.aspect_ratio)),
@@ -3166,7 +3150,7 @@ impl Desktop {
         Ok(())
     }
 
-    fn save_per_game(&mut self) -> Result<(), String> {
+    fn update_per_game(&mut self, save: bool) -> Result<(), String> {
         let Some(stem) = self
             .media()
             .path
@@ -3177,29 +3161,15 @@ impl Desktop {
         else {
             return Err(t("status.err_open_rom"));
         };
-        let cfg = self.effective(self.media().path.as_deref());
-        let edges = ["OverscanTop", "OverscanBottom", "OverscanLeft", "OverscanRight"]
-            .map(|key| cfg.int(key, 8).to_string());
-        let value = format!(
-            "{},{},{},{},{},{},{}",
-            cfg.int("OverclockScanlines", 0),
-            u8::from(cfg.flag("OverscanCrop", false)),
-            edges[0],
-            edges[1],
-            edges[2],
-            edges[3],
-            cfg.text("PaletteName", "Default"),
-        );
-        let mut map = self.store.values.value("PerGameSettings").clone();
-        if !map.is_object() {
-            map = serde_json::json!({});
+        let config = self.store.values.clone();
+        self.worker.call(move |engine| engine.app.media.update_game_video(&config, save))?;
+        if !save {
+            self.apply_live()?;
+            self.apply_video();
         }
-        if let Some(object) = map.as_object_mut() {
-            object.insert(stem.clone(), serde_json::Value::String(value));
-        }
-        self.store.values.set("PerGameSettings", map);
-        self.save_preferences();
-        self.log(tf("status.per_game_saved", &[("stem", &stem)]));
+        self.menu_dirty = true;
+        let message = if save { "status.per_game_saved" } else { "status.per_game_cleared" };
+        self.log(tf(message, &[("stem", &stem)]));
         Ok(())
     }
 
@@ -3303,7 +3273,7 @@ impl Desktop {
 
     fn update_overlay(&mut self) -> Result<(), String> {
         let media = self.media();
-        let cfg = self.effective(media.path.as_deref());
+        let cfg = self.effective(&media);
         let (spectrum, revision) = {
             let frame = self.worker
                 .published
@@ -3435,7 +3405,7 @@ impl Desktop {
     }
 
     fn start_avi(&mut self, path: PathBuf) -> Result<(), String> {
-        let cfg = self.effective(self.media().path.as_deref());
+        let cfg = self.effective(&self.media());
         self.recorder = Some(recording::start(
             &self.worker, path, filter(&cfg),
             cfg.int("RecordResolution", 1).clamp(1, 2) as u32,

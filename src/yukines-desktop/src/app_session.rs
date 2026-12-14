@@ -1,4 +1,4 @@
-use crate::config::{atomic_write, Config};
+use crate::config::{atomic_write, Config, GameVideo};
 use sevenz_rust2::{Archive, BlockDecoder, Password};
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
@@ -38,8 +38,9 @@ pub fn battery_filename(path: &Path, raw: &[u8]) -> OsString {
 #[derive(Clone, Default)]
 pub struct MediaStatus {
     pub path: Option<PathBuf>,
-    /// Shared base for the battery file and quick slots, computed once per image.
+    /// Shared base for battery, quick slots and video settings, computed once per image.
     save_path: Option<PathBuf>,
+    game_video: Option<GameVideo>,
     pub archived: bool,
     pub patched: bool,
     pub movie_recording: bool,
@@ -71,6 +72,55 @@ pub struct MediaStatus {
 }
 
 impl MediaStatus {
+    pub fn has_game_video(&self) -> bool {
+        self.game_video.is_some()
+    }
+
+    pub fn effective(&self, config: &Config, skin: Option<(&str, Option<i32>)>) -> Config {
+        config.effective_with_video(self.path.as_deref(), skin, self.game_video.as_ref())
+    }
+
+    fn video_path(&self) -> Result<PathBuf, String> {
+        self.save_path
+            .as_deref()
+            .map(|path| path.with_extension("settings.json"))
+            .ok_or_else(|| crate::i18n::t("status.err_open_rom"))
+    }
+
+    fn load_video(&mut self, config: &Config) -> Result<(), String> {
+        let path = self.video_path()?;
+        self.game_video = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| format!("{}: {e}", path.display()))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.path.as_deref().and_then(|rom| config.legacy_game_video(rom))
+            }
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        Ok(())
+    }
+
+    pub fn update_game_video(&mut self, config: &Config, save: bool) -> Result<(), String> {
+        let path = self.video_path()?;
+        let video = save.then(|| GameVideo::capture(&self.effective(config, None)));
+        // An explicit null masks a shared legacy entry for just this image.
+        let result = if save || self.path.as_deref().and_then(|rom| config.legacy_game_video(rom)).is_some() {
+            let bytes = serde_json::to_vec_pretty(&video).map_err(|e| e.to_string())?;
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            }
+            atomic_write(&path, &bytes)
+        } else {
+            match fs::remove_file(&path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                result => result,
+            }
+        };
+        result.map_err(|e| format!("{}: {e}", path.display()))?;
+        self.game_video = video;
+        Ok(())
+    }
+
     fn slot_path(&self, slot: u8, save: bool) -> Option<PathBuf> {
         let extension = format!("slot{slot}.state");
         let path = self.save_path.as_ref()?.with_extension(&extension);
@@ -134,6 +184,34 @@ impl AppSession {
         palette: Palette,
         require_study_bios: bool,
     ) -> Result<(), String> {
+        self.open_with(path, boot, require_study_bios, |_| Ok((live, palette)))
+    }
+
+    /// Resolve the image-specific settings before starting the machine. A broken
+    /// preferences file is reported to the caller without preventing playback.
+    pub fn open_configured(
+        &mut self,
+        path: PathBuf,
+        boot: &BootConfig,
+        config: &Config,
+        require_study_bios: bool,
+    ) -> Result<Option<String>, String> {
+        let mut warning = None;
+        self.open_with(path, boot, require_study_bios, |media| {
+            warning = media.load_video(config).err();
+            let effective = media.effective(config, None);
+            Ok((effective.live(), palette(&effective)?))
+        })?;
+        Ok(warning)
+    }
+
+    fn open_with(
+        &mut self,
+        path: PathBuf,
+        boot: &BootConfig,
+        require_study_bios: bool,
+        configure: impl FnOnce(&mut MediaStatus) -> Result<(LiveConfig, Palette), String>,
+    ) -> Result<(), String> {
         let (raw, archived) = read_media(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         if require_study_bios
             && tools::InesHeader::parse(&raw)
@@ -153,17 +231,24 @@ impl AppSession {
                 .map_err(|e| e.to_string())?
                 .with_file_name("Save"),
         };
+        let save_path = save_dir.join(battery_filename(&path, &raw));
+        let mut media = MediaStatus {
+            path: Some(path.clone()),
+            save_path: Some(save_path.clone()),
+            archived,
+            patched: patched.as_ref().is_some_and(|data| *data != raw),
+            ..MediaStatus::default()
+        };
+        let (live, palette) = configure(&mut media)?;
         self.install(
             patched.as_deref().unwrap_or(&raw),
             &path,
-            save_dir.join(battery_filename(&path, &raw)),
+            save_path,
             boot,
             live,
             palette,
         )?;
-        self.media.patched = patched.as_ref().is_some_and(|data| *data != raw);
-        self.media.path = Some(path);
-        self.media.archived = archived;
+        self.media = media;
         self.raw = raw;
         self.refresh();
         Ok(())
@@ -218,7 +303,7 @@ impl AppSession {
         next.set_boot_config(boot.clone());
         next.set_live_config(live).map_err(|e| e.to_string())?;
         next.set_palette(palette);
-        next.load_bytes_with_save_path(data, &path.to_string_lossy(), Some(save_path.clone()))
+        next.load_bytes_with_save_path(data, &path.to_string_lossy(), Some(save_path))
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let mut cheat_path = path.as_os_str().to_os_string();
         cheat_path.push(".cht");
@@ -230,7 +315,6 @@ impl AppSession {
         }
         self.stop_tape(None)?;
         self.host = next;
-        self.media.save_path = Some(save_path);
         Ok(())
     }
 

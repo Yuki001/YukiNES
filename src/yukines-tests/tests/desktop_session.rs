@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use yukines_bridge::tools::Palette;
 use yukines_bridge::{BootConfig, LiveConfig};
-use yukines_desktop::app_session::{battery_filename, AppSession};
+use yukines_desktop::app_session::{battery_filename, palette, AppSession};
+use yukines_desktop::config::Config;
 use yukines_desktop::ui::header_dialog::HeaderState;
 use yukines_desktop::wav_writer::{AudioFormat, WavWriter};
 
@@ -160,6 +161,104 @@ fn quick_slots_prefer_portable_saves_and_preserve_legacy_and_manual_files() {
 }
 
 #[test]
+fn per_game_video_follows_quick_slots_without_a_battery() {
+    let dir = TempDir::new();
+    let saves = dir.0.join("app/Save");
+    let path = dir.0.join("game.v1.nes");
+    let mut image = nes_image();
+    image[6] = 0;
+    fs::write(&path, &image).unwrap();
+    let file = saves.join(battery_filename(&path, &image)).with_extension("settings.json");
+    let mut app = AppSession::with_save_dir(saves.clone());
+    let boot = BootConfig::default();
+    let mut cfg = Config::default();
+    cfg.set("OverclockScanlines", 20);
+    cfg.set("OverscanCrop", true);
+    cfg.set("OverscanTop", 5);
+    cfg.set("PaletteName", "Green");
+    assert_eq!(app.open_configured(path.clone(), &boot, &cfg, false).unwrap(), None);
+    assert!(!saves.exists());
+    app.media.update_game_video(&cfg, true).unwrap();
+    assert!(file.is_file());
+    assert!(!dir.0.join(file.file_name().unwrap()).exists());
+    assert!(cfg.value("PerGameSettings").is_null());
+    app.state(None, 3, true).unwrap();
+    app.unload().unwrap();
+
+    let mut app = AppSession::with_save_dir(saves);
+    let defaults = Config::default();
+    assert_eq!(app.open_configured(path.clone(), &boot, &defaults, false).unwrap(), None);
+    assert_eq!(app.host.live_config().overclock_extra_lines, 20);
+    assert_eq!(app.host.palette(), &palette(&cfg).unwrap());
+    let active = app.media.effective(&defaults, Some(("skin", Some(2))));
+    assert!(active.flag("OverscanCrop", false));
+    assert_eq!(active.int("OverscanTop", 0), 5);
+    assert_eq!(active.int("AspectRatio", 0), 2);
+
+    image[5000] = 1;
+    fs::write(&path, &image).unwrap();
+    app.open_configured(path.clone(), &boot, &defaults, false).unwrap();
+    assert!(!app.media.has_game_video());
+    assert_eq!(app.host.live_config().overclock_extra_lines, 0);
+    assert!(!app.media.slots_used()[3]);
+    image[5000] = 0;
+    fs::write(&path, image).unwrap();
+    app.open_configured(path, &boot, &defaults, false).unwrap();
+    app.media.update_game_video(&defaults, false).unwrap();
+    assert!(!file.exists());
+    assert!(!app.media.has_game_video());
+    assert!(app.media.slots_used()[3]);
+}
+
+#[test]
+fn per_game_clear_masks_only_the_current_image_in_legacy_config() {
+    let dir = TempDir::new();
+    let path = dir.0.join("demo.nes");
+    let mut image = nes_image();
+    fs::write(&path, &image).unwrap();
+    let mut app = AppSession::with_save_dir(dir.0.join("Save"));
+    let mut cfg = Config::default();
+    cfg.set("PerGameSettings", std::collections::BTreeMap::from([("demo", "10,1,3,4,Green")]));
+    let boot = BootConfig::default();
+    app.open_configured(path.clone(), &boot, &cfg, false).unwrap();
+    assert_eq!(app.host.live_config().overclock_extra_lines, 10);
+    app.media.update_game_video(&cfg, true).unwrap();
+    app.open_configured(path.clone(), &boot, &Config::default(), false).unwrap();
+    assert_eq!(app.host.live_config().overclock_extra_lines, 10);
+    app.media.update_game_video(&cfg, false).unwrap();
+    app.open_configured(path.clone(), &boot, &cfg, false).unwrap();
+    assert_eq!(app.host.live_config().overclock_extra_lines, 0);
+    image[5000] = 1;
+    fs::write(&path, image).unwrap();
+    app.open_configured(path, &boot, &cfg, false).unwrap();
+    assert_eq!(app.host.live_config().overclock_extra_lines, 10);
+}
+
+#[test]
+fn per_game_io_errors_do_not_replace_active_settings_or_block_playback() {
+    let dir = TempDir::new();
+    let saves = dir.0.join("Save");
+    let file = saves.join("game-fcb984ed490c38e2.settings.json");
+    let path = dir.0.join("game.nes");
+    fs::write(&path, nes_image()).unwrap();
+    let mut app = AppSession::with_save_dir(saves.clone());
+    let cfg = Config::default();
+    let boot = BootConfig::default();
+    app.open_configured(path.clone(), &boot, &cfg, false).unwrap();
+    fs::write(&saves, b"blocked").unwrap();
+    assert!(app.media.update_game_video(&cfg, true).is_err());
+    assert!(!app.media.has_game_video());
+    fs::remove_file(&saves).unwrap();
+    fs::create_dir(&saves).unwrap();
+    fs::write(&file, b"broken").unwrap();
+    let warning = app.open_configured(path, &boot, &cfg, false).unwrap();
+    assert!(warning.unwrap().contains("settings.json"));
+    assert!(app.host.is_loaded());
+    assert!(!app.media.has_game_video());
+    assert_eq!(fs::read(file).unwrap(), b"broken");
+}
+
+#[test]
 fn quick_slots_without_battery_are_isolated_by_original_rom() {
     let dir = TempDir::new();
     let saves = dir.0.join("app/Save");
@@ -233,6 +332,8 @@ fn patch_uses_cached_zip_payload_and_preserves_sidecar_identity() {
     fs::remove_file(&path).unwrap();
     session.patch(&first).unwrap();
     assert!(session.media.slots_used()[3]);
+    session.media.update_game_video(&Config::default(), true).unwrap();
+    assert!(saves.join("original-fcb984ed490c38e2.settings.json").is_file());
     let first_crc = session.host.cart_info().unwrap().rom_crc32;
     assert_ne!(first_crc, original);
     assert!(session.media.patched);
@@ -243,6 +344,8 @@ fn patch_uses_cached_zip_payload_and_preserves_sidecar_identity() {
     assert_eq!(session.host.cart_info().unwrap().rom_crc32, first_crc);
 
     session.patch(&second).unwrap();
+    assert!(session.media.has_game_video());
+    session.media.update_game_video(&Config::default(), false).unwrap();
     let second_crc = session.host.cart_info().unwrap().rom_crc32;
     assert_ne!(second_crc, first_crc);
     assert_ne!(second_crc, original);
