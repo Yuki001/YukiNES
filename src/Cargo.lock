@@ -2271,6 +2271,7 @@ name = "yukines-desktop"
 version = "0.3.1"
 dependencies = [
  "find-msvc-tools",
+ "flate2",
  "librashader",
  "png 0.17.16",
  "serde",
@@ -2305,6 +2306,7 @@ dependencies = [
 name = "yukines-tests"
 version = "0.3.1"
 dependencies = [
+ "flate2",
  "librashader",
  "sevenz-rust2",
  "yukines-bridge",

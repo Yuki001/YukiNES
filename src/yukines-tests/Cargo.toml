@@ -13,6 +13,7 @@ yukines-bridge = { path = "../yukines-bridge" }
 yukines-libretro = { path = "../yukines-libretro" }
 
 [dev-dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 librashader = { version = "=0.12.1", default-features = false, features = ["runtime-wgpu", "presets"] }
 zip = { workspace = true }
 yukines-desktop = { path = "../yukines-desktop" }

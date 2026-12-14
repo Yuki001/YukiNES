@@ -4,6 +4,7 @@
 //! [`DialogModel`]: `Apply` commits, `Cancel` returns to the last applied state.
 
 use crate::app_session::palette;
+use crate::avi_recorder::AviCodec;
 use crate::config::{Config, ShaderSource};
 use crate::i18n::{self, t, tf, LanguageInfo};
 use crate::ui::dialogs::{footer, index_of, nearest_index, SessionAction};
@@ -131,6 +132,7 @@ pub mod ids {
     pub const UNLIMITED_SPRITES: u16 = 1124;
     pub const OVERCLOCK: u16 = 1125;
     pub const RECORD_RESOLUTION: u16 = 1126;
+    pub const RECORD_CODEC: u16 = 1129;
     pub const HIDE_BACKGROUND: u16 = 1127;
     pub const HIDE_SPRITES: u16 = 1128;
     pub const SCALE: u16 = 1130;
@@ -595,6 +597,10 @@ impl SettingsState {
         model.define_index(
             ids::RECORD_RESOLUTION,
             nearest_index(&[1, 2], int("RecordResolution", 1)),
+        );
+        model.define_index(
+            ids::RECORD_CODEC,
+            usize::from(AviCodec::from_config(config) == AviCodec::Rgb24),
         );
         model.define_bool(ids::HIDE_BACKGROUND, flag("HideBackground", false));
         model.define_bool(ids::HIDE_SPRITES, flag("HideSprites", false));
@@ -1518,6 +1524,16 @@ impl SettingsState {
                                 170,
                             ),
                         ),
+                        labels.row_w(
+                            LABEL_COLUMN_SM_DIP,
+                            &t("settings.video.avi_codec"),
+                            DialogControlSpec::combo(
+                                ids::RECORD_CODEC,
+                                vec![t("settings.video.avi_zmbv"), t("settings.video.avi_rgb24")],
+                                m.index_at(ids::RECORD_CODEC, 0),
+                                170,
+                            ),
+                        ),
                     ],
                 ),
             ),
@@ -2346,6 +2362,10 @@ impl SettingsState {
         config.set(
             "RecordResolution",
             [1, 2][m.index_at(ids::RECORD_RESOLUTION, 0).min(1)],
+        );
+        config.set(
+            "RecordCodec",
+            ["ZMBV", "RGB24"][m.index_at(ids::RECORD_CODEC, 0).min(1)],
         );
         config.set("HideBackground", m.bool_at(ids::HIDE_BACKGROUND, false));
         config.set("HideSprites", m.bool_at(ids::HIDE_SPRITES, false));

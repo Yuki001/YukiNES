@@ -1,6 +1,6 @@
 use crate::emu_thread::generate_deterministic_frame;
 use crate::output::avi_recorder::{
-    strict_verify_avi_riff, CompanionWavContinuity, DEFAULT_MAX_VOLUME_BYTES,
+    strict_verify_avi_riff, AviCodec, CompanionWavContinuity, DEFAULT_MAX_VOLUME_BYTES,
 };
 use crate::probe::save_rgba_png;
 use crate::video::readback::{
@@ -13,11 +13,25 @@ use yukines_desktop::video_frame::NES_SIZE;
 use yukines_desktop::video_layout::FrameCrop;
 use yukines_native_ui::PauseWakeHandle;
 
-fn verify_with_ffprobe_and_ffmpeg(path: &Path, expected_w: u32, expected_h: u32, expected_frames: u32) -> Result<String, String> {
-    let ffprobe_out = Command::new("ffprobe")
+fn probe_command(tool: &str) -> Command {
+    let mut command = Command::new(tool);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command.args(["-v", "error", "-threads", "1"]);
+    command
+}
+
+fn verify_with_ffprobe_and_ffmpeg(
+    path: &Path,
+    expected_w: u32,
+    expected_h: u32,
+    expected_frames: u32,
+) -> Result<(String, Vec<u8>), String> {
+    let ffprobe_out = probe_command("ffprobe")
         .args([
-            "-v",
-            "error",
             "-show_entries",
             "stream=codec_name,width,height,nb_read_frames,r_frame_rate",
             "-count_frames",
@@ -27,9 +41,10 @@ fn verify_with_ffprobe_and_ffmpeg(path: &Path, expected_w: u32, expected_h: u32,
         .arg(path)
         .output()
         .map_err(|e| format!("spawn ffprobe on {path:?}: {e}"))?;
-    if !ffprobe_out.status.success() {
+    if !ffprobe_out.status.success() || !ffprobe_out.stderr.is_empty() {
         return Err(format!(
-            "ffprobe failed on {path:?}: {}",
+            "ffprobe failed on {path:?} ({}): {}",
+            ffprobe_out.status,
             String::from_utf8_lossy(&ffprobe_out.stderr)
         ));
     }
@@ -43,19 +58,22 @@ fn verify_with_ffprobe_and_ffmpeg(path: &Path, expected_w: u32, expected_h: u32,
         ));
     }
 
-    let ffmpeg_out = Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
+    let ffmpeg_out = probe_command("ffmpeg")
+        .args(["-filter_threads", "1", "-i"])
         .arg(path)
-        .args(["-f", "null", "-"])
+        .args(["-threads", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
         .output()
         .map_err(|e| format!("spawn ffmpeg on {path:?}: {e}"))?;
-    if !ffmpeg_out.status.success() || !ffmpeg_out.stderr.is_empty() {
+    if !ffmpeg_out.status.success() || !ffmpeg_out.stderr.is_empty()
+        || ffmpeg_out.stdout.len() != (expected_w * expected_h * expected_frames * 3) as usize
+    {
         return Err(format!(
-            "ffmpeg decode error on {path:?}: {}",
+            "ffmpeg decode error on {path:?} ({}): {}",
+            ffmpeg_out.status,
             String::from_utf8_lossy(&ffmpeg_out.stderr)
         ));
     }
-    Ok(meta.replace('\r', "").replace('\n', ", "))
+    Ok((meta.replace('\r', "").replace('\n', ", "), ffmpeg_out.stdout))
 }
 
 fn record_n_frames(
@@ -64,11 +82,11 @@ fn record_n_frames(
     factor: u32,
     frame_count: u64,
     max_volume_bytes: u64,
-    sim_disk_fail: Option<u64>,
-    sim_dev_lost: Option<u64>,
+    codec: AviCodec,
 ) -> Result<crate::video::readback::WrittenSummary, String> {
     let pw = PauseWakeHandle::new();
     let cfg = AviStreamConfig {
+        codec,
         source_size: NES_SIZE,
         base_path: base_path.to_path_buf(),
         filter,
@@ -82,9 +100,9 @@ fn record_n_frames(
             fps: 60,
         },
         pause_wake: pw.clone(),
-        simulated_disk_fail_at_seq: sim_disk_fail,
+        simulated_disk_fail_at_seq: None,
     };
-    let mut rec = OffscreenRecorder::new_avi(cfg, sim_dev_lost)?;
+    let mut rec = OffscreenRecorder::new_avi(cfg, None)?;
     for seq in 1..=frame_count {
         let frame = generate_deterministic_frame(seq);
         loop {
@@ -147,10 +165,12 @@ fn probe_native_resolution(
         &scaled,
     )?;
 
-    for factor in [1, 2] {
+    for (factor, codec) in [(1, AviCodec::Rgb24), (2, AviCodec::Rgb24), (1, AviCodec::Zmbv), (2, AviCodec::Zmbv)] {
+        let prefix = if codec == AviCodec::Zmbv { "zmbv_" } else { "" };
         let mut recorder = OffscreenRecorder::new_session_avi(
             AviStreamConfig {
-                base_path: dir.join(format!("dynamic_{factor}x.avi")),
+                codec,
+                base_path: dir.join(format!("{prefix}dynamic_{factor}x.avi")),
                 filter: FilterMode::Xbrz,
                 factor,
                 source_size: NES_SIZE,
@@ -196,7 +216,7 @@ fn probe_native_resolution(
         {
             let (w, h) = (size.0 * factor, size.1 * factor);
             let audit = strict_verify_avi_riff(&volume.path)?;
-            if (audit.width, audit.height) != (w, h)
+            if audit.codec != codec || (audit.width, audit.height) != (w, h)
                 || (volume.first_seq, volume.last_seq) != (first, last)
                 || audit.decoded_chunk_count != (last - first + 1) as u32
             {
@@ -205,7 +225,7 @@ fn probe_native_resolution(
             verify_with_ffprobe_and_ffmpeg(&volume.path, w, h, audit.decoded_chunk_count)?;
         }
         report.push_str(&format!(
-            "[PASS] Dynamic AVI {factor}x: 256x240 -> 512x480 -> 256x240, 4 contiguous frames in 3 volumes\n"
+            "[PASS] Dynamic AVI {codec:?} {factor}x: 256x240 -> 512x480 -> 256x240, 4 contiguous frames in 3 volumes\n"
         ));
     }
     Ok(())
@@ -232,7 +252,7 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
     let mut scale2x_bytes = Vec::new();
     for (tag, filter, factor, ew, eh) in filter_cases {
         let p = avi_dir.join(format!("{tag}.avi"));
-        let summary = record_n_frames(&p, filter, factor, 20, DEFAULT_MAX_VOLUME_BYTES, None, None)?;
+        let summary = record_n_frames(&p, filter, factor, 20, DEFAULT_MAX_VOLUME_BYTES, AviCodec::Rgb24)?;
         if summary.volumes.len() != 1 || summary.total_frames != 20 {
             return Err(format!("{tag}: unexpected summary {summary:?}"));
         }
@@ -252,7 +272,20 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
         {
             return Err(format!("{tag}: RIFF header audit mismatch: {audit:?}"));
         }
-        let ff_meta = verify_with_ffprobe_and_ffmpeg(&vol.path, ew, eh, 20)?;
+        let (ff_meta, raw_rgb) = verify_with_ffprobe_and_ffmpeg(&vol.path, ew, eh, 20)?;
+        let compressed = avi_dir.join(format!("zmbv_{tag}.avi"));
+        let z = record_n_frames(&compressed, filter, factor, 20, DEFAULT_MAX_VOLUME_BYTES, AviCodec::Zmbv)?;
+        let za = strict_verify_avi_riff(&compressed)?;
+        let (meta, compressed_rgb) = verify_with_ffprobe_and_ffmpeg(&compressed, ew, eh, 20)?;
+        if z.volumes.len() != 1 || za.codec != AviCodec::Zmbv || !meta.contains("codec_name=zmbv")
+            || za.file_size >= vol.file_bytes || compressed_rgb != raw_rgb
+        {
+            return Err(format!("{tag}: ZMBV size, codec or decoded RGB mismatch: {za:?}"));
+        }
+        report.push_str(&format!(
+            "[PASS] {tag} ZMBV matches RGB24 pixel-for-pixel ({} vs {} bytes)\n",
+            za.file_size, vol.file_bytes
+        ));
         if tag == "none_2x" {
             none2x_bytes = fs::read(&vol.path).map_err(|e| e.to_string())?;
         } else if tag == "scale2x_2x" {
@@ -283,7 +316,7 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
     fs::write(&pre_existing_part2, sentinel).map_err(|e| e.to_string())?;
 
     // Each 512x480 frame = 737,280 + 8 = 737,288 bytes; cap at 2,000,000 bytes -> 2 frames/vol, so 6 frames -> 3 exact volumes!
-    let split_summary = record_n_frames(&split_base, FilterMode::Xbrz, 2, 6, 2_000_000, None, None)?;
+    let split_summary = record_n_frames(&split_base, FilterMode::Xbrz, 2, 6, 2_000_000, AviCodec::Rgb24)?;
     if split_summary.volumes.len() < 3 {
         return Err(format!("Expected >= 3 split volumes, got {}", split_summary.volumes.len()));
     }
@@ -309,7 +342,7 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
     }
     for v in &split_summary.volumes {
         let audit = strict_verify_avi_riff(&v.path)?;
-        let ff_meta = verify_with_ffprobe_and_ffmpeg(&v.path, v.width, v.height, v.frame_count)?;
+        let (ff_meta, _) = verify_with_ffprobe_and_ffmpeg(&v.path, v.width, v.height, v.frame_count)?;
         if v.file_bytes > 2_000_000 {
             return Err(format!("Split volume {:?} exceeded cap 2_000_000: {}", v.path, v.file_bytes));
         }
@@ -328,6 +361,7 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
     let fail_disk_base = avi_dir.join("fail_disk.avi");
     let pw = PauseWakeHandle::new();
     let cfg_fail = AviStreamConfig {
+        codec: AviCodec::Zmbv,
         source_size: NES_SIZE,
         base_path: fail_disk_base.clone(),
         filter: FilterMode::Scale2x,
@@ -373,6 +407,7 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
     let devlost_base = avi_dir.join("fail_devlost.avi");
     let pw2 = PauseWakeHandle::new();
     let cfg_dl = AviStreamConfig {
+        codec: AviCodec::Rgb24,
         source_size: NES_SIZE,
         base_path: devlost_base,
         filter: FilterMode::Xbrz,

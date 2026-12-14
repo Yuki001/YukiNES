@@ -283,6 +283,7 @@ impl Harness<'_> {
                 path,
                 FilterMode::None,
                 1,
+                yukines_desktop::avi_recorder::AviCodec::default(),
                 delay,
             )?)
         } else {

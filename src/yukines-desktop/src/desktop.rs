@@ -3393,7 +3393,9 @@ impl Desktop {
         let cfg = self.effective(self.media().path.as_deref());
         self.recorder = Some(recording::start(
             &self.worker, path, filter(&cfg),
-            cfg.int("RecordResolution", 1).clamp(1, 2) as u32, Duration::ZERO,
+            cfg.int("RecordResolution", 1).clamp(1, 2) as u32,
+            yukines_desktop::avi_recorder::AviCodec::from_config(&cfg),
+            Duration::ZERO,
         )?);
         Ok(())
     }

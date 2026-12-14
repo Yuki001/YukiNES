@@ -1,5 +1,5 @@
 use crate::emu_thread::session_worker::SessionWorker;
-use crate::output::avi_recorder::{CompanionWavContinuity, DEFAULT_MAX_VOLUME_BYTES};
+use crate::output::avi_recorder::{AviCodec, CompanionWavContinuity, DEFAULT_MAX_VOLUME_BYTES};
 use crate::video::readback::{AviStreamConfig, FilterMode, OffscreenRecorder, WrittenSummary};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -9,6 +9,7 @@ pub fn start(
     path: PathBuf,
     filter: FilterMode,
     factor: u32,
+    codec: AviCodec,
     slow_disk: Duration,
 ) -> Result<OffscreenRecorder, String> {
     let (fps, source_size) = {
@@ -20,6 +21,7 @@ pub fn start(
     }
     let recorder = OffscreenRecorder::new_session_avi(
         AviStreamConfig {
+            codec,
             base_path: path,
             filter,
             factor,

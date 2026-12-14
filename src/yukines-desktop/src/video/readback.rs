@@ -1,5 +1,5 @@
 use crate::output::avi_recorder::{
-    AviVolumeMeta, CompanionWavContinuity, SplitAviRecorder,
+    AviCodec, AviVolumeMeta, CompanionWavContinuity, SplitAviRecorder,
 };
 use crate::video::shader_lib::{
     compile_wgsl_validated, load_display_shader_with_fallback, locate_shaders_dir, read_shader,
@@ -105,6 +105,7 @@ enum DiskMsg {
 
 #[derive(Clone)]
 pub struct AviStreamConfig {
+    pub codec: AviCodec,
     pub base_path: PathBuf,
     pub filter: FilterMode,
     pub factor: u32,
@@ -1325,13 +1326,14 @@ fn run_disk_writer(
         .map(|c| {
             let factor = c.factor.clamp(1, 2);
             let (w, h) = (c.source_size.0 * factor, c.source_size.1 * factor);
-            SplitAviRecorder::new(
+            SplitAviRecorder::with_codec(
                 &c.base_path,
                 w,
                 h,
                 c.fps,
                 c.max_volume_bytes,
                 c.wav_continuity,
+                c.codec,
             )
         })
         .transpose();

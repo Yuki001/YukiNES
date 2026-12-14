@@ -1,0 +1,172 @@
+use flate2::{Decompress, FlushDecompress};
+use std::fs;
+use std::path::Path;
+use yukines_desktop::avi_recorder::{
+    strict_verify_avi_riff, AviCodec, CompanionWavContinuity, SplitAviRecorder, StandardAviWriter,
+};
+use yukines_desktop::config::ConfigStore;
+use yukines_desktop::native_ui::DialogValue;
+use yukines_desktop::ui::settings::{ids, SettingsState};
+use yukines_tests::TempDirGuard;
+
+fn recorder(path: &Path, cap: u64) -> SplitAviRecorder {
+    SplitAviRecorder::new(
+        path,
+        35,
+        33,
+        2,
+        cap,
+        CompanionWavContinuity {
+            wav_path: None,
+            start_frame_seq: 1,
+            sample_rate: 48000,
+            fps: 2,
+        },
+    )
+    .unwrap()
+}
+
+fn packets(bytes: &[u8]) -> Vec<&[u8]> {
+    let mut pos = 224;
+    let mut frames = Vec::new();
+    while &bytes[pos..pos + 4] == b"00dc" {
+        let len = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        frames.push(&bytes[pos + 8..pos + 8 + len]);
+        pos += 8 + len.next_multiple_of(2);
+    }
+    assert_eq!(&bytes[pos..pos + 4], b"idx1");
+    frames
+}
+
+fn inflate(stream: &mut Decompress, packet: &[u8]) -> Vec<u8> {
+    let mut raw = Vec::with_capacity(8192);
+    let start = stream.total_in();
+    stream
+        .decompress_vec(packet, &mut raw, FlushDecompress::Sync)
+        .unwrap();
+    assert_eq!(stream.total_in() - start, packet.len() as u64);
+    raw
+}
+
+#[test]
+fn zmbv_keyframes_motion_and_partial_xor_blocks() {
+    let dir = TempDirGuard::new("zmbv");
+    let path = dir.join("blocks.avi");
+    let mut rec = recorder(&path, u64::MAX);
+    let mut rgba: Vec<u8> = (0..33)
+        .flat_map(|y| (0..35).flat_map(move |x| [x, y, 42, 255]))
+        .collect();
+    let mut bgrx: Vec<u8> = rgba
+        .chunks_exact(4)
+        .flat_map(|p| [p[2], p[1], p[0], 0])
+        .collect();
+    rec.write_frame(1, (35, 33), &rgba).unwrap();
+    rec.write_frame(2, (35, 33), &rgba).unwrap();
+    // The bottom-right block is only 3 x 1 pixels.
+    let last = rgba.len() - 4;
+    rgba[last] ^= 77;
+    bgrx[last + 2] ^= 77;
+    rec.write_frame(3, (35, 33), &rgba).unwrap();
+    for row in rgba.chunks_exact_mut(35 * 4) {
+        row.rotate_right(4);
+    }
+    rec.write_frame(4, (35, 33), &rgba).unwrap();
+    for row in rgba.chunks_exact_mut(35 * 4) {
+        row.rotate_left(4);
+    }
+    rec.write_frame(5, (35, 33), &rgba).unwrap();
+    rec.finish().unwrap();
+    let audit = strict_verify_avi_riff(&path).unwrap();
+    assert_eq!(audit.codec, AviCodec::Zmbv);
+    let bytes = fs::read(&path).unwrap();
+    let p = packets(&bytes);
+    assert_eq!(p.len(), 5);
+    assert_eq!(&p[0][..7], &[1, 0, 1, 1, 8, 16, 16]);
+    let mut stream = Decompress::new(true);
+    let mut first = bgrx.clone();
+    first[last + 2] ^= 77;
+    assert_eq!(inflate(&mut stream, &p[0][7..]), first);
+    assert_eq!(inflate(&mut stream, &p[1][1..]), [0; 20]);
+    let mut delta = [0; 32];
+    delta[16] = 1;
+    delta[30] = 77;
+    assert_eq!(inflate(&mut stream, &p[2][1..]), delta);
+    let scroll = inflate(&mut stream, &p[3][1..]);
+    assert_eq!(&scroll[2..4], &[0xfe, 0]); // dx = -1
+    assert_eq!(&p[4][..7], &p[0][..7]);
+    assert_eq!(inflate(&mut Decompress::new(true), &p[4][7..]), bgrx);
+}
+
+#[test]
+fn compressed_split_uses_actual_padded_lengths_and_restarts_the_stream() {
+    let dir = TempDirGuard::new("zmbv_split");
+    let rgba = vec![55; 35 * 33 * 4];
+    let mut baseline = recorder(&dir.join("base.avi"), u64::MAX);
+    for i in 1..=3 {
+        baseline.write_frame(i, (35, 33), &rgba).unwrap();
+    }
+    let cap = baseline.finish().unwrap()[0].file_bytes;
+    assert!(cap < 35 * 33 * 3);
+    let mut rec = recorder(&dir.join("split.avi"), cap);
+    for i in 1..=6 {
+        rec.write_frame(i, (35, 33), &rgba).unwrap();
+    }
+    rec.write_frame(7, (8, 8), &[1; 8 * 8 * 4]).unwrap();
+    let volumes = rec.finish().unwrap();
+    assert_eq!(volumes.len(), 3);
+    for (volume, range) in volumes.iter().zip([(1, 3), (4, 6), (7, 7)]) {
+        assert_eq!((volume.first_seq, volume.last_seq), range);
+        let audit = strict_verify_avi_riff(&volume.path).unwrap();
+        assert_eq!(audit.codec, AviCodec::Zmbv);
+        let bytes = fs::read(&volume.path).unwrap();
+        let p = packets(&bytes);
+        let key = inflate(&mut Decompress::new(true), &p[0][7..]);
+        if volume.width == 35 {
+            assert_eq!(volume.file_bytes, cap);
+            assert_eq!(key, [55, 55, 55, 0].repeat(35 * 33));
+        } else {
+            assert_eq!(key, [1, 1, 1, 0].repeat(8 * 8));
+        }
+    }
+}
+
+#[test]
+fn avi_codec_settings_default_to_zmbv_and_preserve_explicit_rgb24() {
+    let dir = TempDirGuard::new("avi_codec");
+    let mut store = ConfigStore::open(dir.path().into());
+    assert_eq!(AviCodec::from_config(&store.values), AviCodec::Zmbv);
+    store.values.set("RecordCodec", "unknown");
+    assert_eq!(AviCodec::from_config(&store.values), AviCodec::Zmbv);
+    for (index, codec) in [(1, AviCodec::Rgb24), (0, AviCodec::Zmbv)] {
+        let mut settings =
+            SettingsState::new_with_devices(&store.values, false, None, dir.path(), vec![]);
+        assert_eq!(settings.model.index_at(ids::RECORD_CODEC, 99), 1 - index);
+        settings.apply_value(ids::RECORD_CODEC, DialogValue::Index(index));
+        settings.apply().unwrap();
+        store.values = settings.config;
+        store.save().unwrap();
+        store.retry();
+        assert_eq!(
+            store.values.text("RecordCodec", ""),
+            ["ZMBV", "RGB24"][index]
+        );
+        assert_eq!(AviCodec::from_config(&store.values), codec);
+    }
+}
+
+#[test]
+fn explicit_rgb24_preserves_dib_padding_and_exact_size_prediction() {
+    let dir = TempDirGuard::new("avi_rgb24");
+    let path = dir.join("raw.avi");
+    let mut writer = StandardAviWriter::with_codec(&path, 1, 2, 60, AviCodec::Rgb24).unwrap();
+    let pixels = [255, 0, 0, 255, 0, 0, 255, 255];
+    writer.write_rgba_top_down(&pixels).unwrap();
+    let predicted = writer.predicted_total_bytes_after_next_frame();
+    writer.write_rgba_top_down(&pixels).unwrap();
+    assert_eq!(writer.finish().unwrap(), predicted);
+    assert!(writer.write_rgba_top_down(&pixels).is_err());
+    let audit = strict_verify_avi_riff(&path).unwrap();
+    assert_eq!(audit.codec, AviCodec::Rgb24);
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(packets(&bytes)[0], &[255, 0, 0, 0, 0, 0, 255, 0]);
+}
