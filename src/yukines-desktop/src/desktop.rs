@@ -2,6 +2,8 @@ use crate::app_session::{palette, MediaStatus, MEDIA_FILTER};
 
 #[path = "probe/slang.rs"]
 pub(crate) mod slang_probe;
+#[path = "history_window.rs"]
+mod history_window;
 use crate::desktop_view::{filter, DesktopView};
 use crate::emu_thread::session_worker::{Engine, SessionWorker};
 use crate::recording;
@@ -140,6 +142,7 @@ enum BusinessWindow {
     Header(HeaderState),
     Barcode(BarcodeState),
     DipSwitches(DipState),
+    History(yukines_desktop::ui::history_dialog::Viewer),
     PeripheralGuide(PeripheralGuideState),
     Log(LogState),
     Nsf(NsfState),
@@ -157,6 +160,7 @@ impl BusinessWindow {
             Self::Stereo(state) => state.spec(),
             Self::Header(state) => state.spec(),
             Self::Barcode(state) => state.spec(),
+            Self::History(state) => state.spec(),
             Self::DipSwitches(state) => state.spec(),
             Self::PeripheralGuide(state) => state.spec(),
             Self::Log(state) => state.spec(),
@@ -175,6 +179,7 @@ impl BusinessWindow {
             Self::Stereo(state) => &state.model,
             Self::Header(state) => &state.model,
             Self::Barcode(state) => &state.model,
+            Self::History(state) => &state.model,
             Self::DipSwitches(state) => &state.model,
             Self::PeripheralGuide(state) => &state.model,
             Self::Log(state) => &state.model,
@@ -203,6 +208,11 @@ impl BusinessWindow {
                 state.model.set(id, value);
                 Vec::new()
             }
+            Self::History(state) => {
+                state.playing = false;
+                state.seek(value.as_int().max(1) as usize);
+                Vec::new()
+            }
             Self::DipSwitches(state) => {
                 state.model.set(id, value);
                 Vec::new()
@@ -226,6 +236,7 @@ impl BusinessWindow {
             Self::Log(_)
             | Self::Barcode(_)
             | Self::DipSwitches(_)
+            | Self::History(_)
             | Self::PeripheralGuide(_) => Ok(Vec::new()),
             Self::Nsf(state) => state.select(),
             Self::ShaderParameters(_) => Ok(Vec::new()),
@@ -244,6 +255,7 @@ impl BusinessWindow {
             Self::Log(_)
             | Self::Barcode(_)
             | Self::DipSwitches(_)
+            | Self::History(_)
             | Self::PeripheralGuide(_) => Vec::new(),
             Self::Nsf(state) => state.cancel(),
             Self::ShaderParameters(_) => Vec::new(),
@@ -273,6 +285,7 @@ impl BusinessWindow {
             Self::Stereo(_) => "StereoSetup",
             Self::Header(_) => "HeaderEditor",
             Self::Barcode(_) => "BarcodeReader",
+            Self::History(_) => "History",
             Self::DipSwitches(_) => "DipSwitches",
             Self::PeripheralGuide(_) => "PeripheralGuide",
             Self::Log(_) => "Log",
@@ -416,6 +429,9 @@ pub fn run(start: Startup) -> Result<(), String> {
                 let _ = app.stop_avi();
                 app.status = error;
             }
+        }
+        if let Err(error) = app.tick_history() {
+            app.status = error;
         }
         if let Err(error) = app.update_overlay() {
             app.status = error;
@@ -924,6 +940,7 @@ impl Desktop {
             _ => Vec::new(),
         };
         self.worker.call(move |engine| {
+            engine.interrupt_timeline()?;
             engine.app.host.set_cheats(cheats);
             Ok(())
         })?;
@@ -1073,6 +1090,9 @@ impl Desktop {
             return Ok(());
         }
         let actions = self.dialogs[index].window.apply_value(control, value);
+        if matches!(self.dialogs[index].window, BusinessWindow::History(_)) {
+            return self.show_history_frame(dialog_id);
+        }
         let dirty = self.dialogs[index].window.is_dirty();
         // Dialogs whose edits derive other control values (palette swatch ->
         // RGB sliders, stereo preset -> per-channel tracks) re-push the model.
@@ -1168,6 +1188,7 @@ impl Desktop {
             return Ok(());
         }
         match (name, control) {
+            ("History", _) => self.history_button(dialog_id, control)?,
             ("BarcodeReader", barcode_dialog::GENERATE) => {
                 if let Some(BusinessWindow::Barcode(state)) =
                     self.window_mut(dialog_id).map(|window| &mut window.window)
@@ -1614,6 +1635,7 @@ impl Desktop {
             _ => return Ok(()),
         };
         self.worker.call(move |engine| {
+            engine.interrupt_timeline()?;
             engine.app.host.set_cheats(cheats);
             Ok(())
         })
@@ -1672,10 +1694,18 @@ impl Desktop {
         }
         if accepted {
             let window = &self.dialogs[index];
-            if let BusinessWindow::Barcode(state) = &window.window {
+            if let BusinessWindow::History(state) = &window.window {
+                let position = state.position();
+                self.worker.call(move |engine| engine.takeover(position, false))?;
+                self.worker.pause.clear_bits(pause_bits::USER);
+                self.status.clear();
+            } else if let BusinessWindow::Barcode(state) = &window.window {
                 let error = if let Some(code) = state.code() {
                     let code = code.to_string();
-                    if self.worker.call(move |engine| Ok(engine.app.host.set_barcode(&code)))? {
+                    if self.worker.call(move |engine| {
+                        engine.interrupt_timeline()?;
+                        Ok(engine.app.host.set_barcode(&code))
+                    })? {
                         self.status = t("barcode.sent");
                         None
                     } else {
@@ -1774,6 +1804,7 @@ impl Desktop {
                 }
                 SessionAction::SetCheats(cheats) => {
                     self.worker.call(move |engine| {
+                        engine.interrupt_timeline()?;
                         engine.app.host.set_cheats(cheats);
                         Ok(())
                     })?;
@@ -2009,15 +2040,8 @@ impl Desktop {
                 })?;
             }
             ids::FAST_FORWARD => self.router.fast_toggle = !self.router.fast_toggle,
-            ids::SOFT_RESET | ids::HARD_RESET => self.worker.call(move |engine| {
-                let result = if id == ids::SOFT_RESET {
-                    engine.app.host.soft_reset()
-                } else {
-                    engine.app.host.reset()
-                };
-                result.map_err(|e| e.to_string())?;
-                engine.after_reset()
-            })?,
+            ids::SOFT_RESET | ids::HARD_RESET => self.worker
+                .call(move |engine| engine.reset_from_menu(id == ids::SOFT_RESET))?,
             ids::TURN_OFF => {
                 if !self.can_discard_floppy()? || !self.stop_data_recorder()? {
                     return Ok(());
@@ -2070,6 +2094,7 @@ impl Desktop {
                     }
                     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
                     self.worker.call(move |engine| {
+                        engine.interrupt_timeline()?;
                         engine
                             .app
                             .host
@@ -2081,6 +2106,7 @@ impl Desktop {
                 }
             }
             ids::SB_TOGGLE => self.worker.call(|engine| {
+                engine.interrupt_timeline()?;
                 let inserted = engine.app.host.floppy().is_some_and(|d| d.inserted());
                 engine
                     .app
@@ -2096,6 +2122,7 @@ impl Desktop {
                     if engine.app.host.fds_status().is_none() {
                         return Err(err_msg);
                     }
+                    engine.interrupt_timeline()?;
                     engine.app.host.fds_eject_disk().map_err(|e| e.to_string())
                 })?;
             }
@@ -2105,6 +2132,7 @@ impl Desktop {
                     if engine.app.host.fds_status().is_none() {
                         return Err(err_msg);
                     }
+                    engine.interrupt_timeline()?;
                     engine
                         .app
                         .host
@@ -2118,6 +2146,7 @@ impl Desktop {
             }
             ids::VS_COIN1 => {
                 self.worker.call(|engine| {
+                    engine.interrupt_timeline()?;
                     engine.app.host.insert_vs_coin(0);
                     Ok(())
                 })?;
@@ -2125,6 +2154,7 @@ impl Desktop {
             }
             ids::VS_COIN2 => {
                 self.worker.call(|engine| {
+                    engine.interrupt_timeline()?;
                     engine.app.host.insert_vs_coin(1);
                     Ok(())
                 })?;
@@ -2132,6 +2162,7 @@ impl Desktop {
             }
             ids::VS_SERVICE => {
                 self.worker.call(|engine| {
+                    engine.interrupt_timeline()?;
                     engine.app.host.press_vs_service_button();
                     Ok(())
                 })?;
@@ -2156,6 +2187,7 @@ impl Desktop {
                     if engine.app.host.fds_status().is_none() {
                         return Err(err_msg);
                     }
+                    engine.interrupt_timeline()?;
                     engine
                         .app
                         .host
@@ -2278,6 +2310,8 @@ impl Desktop {
                     }
                 }
             }
+            ids::HISTORY => self.open_history()?,
+            ids::MOVIE_RECORD | ids::MOVIE_FM2 | ids::MOVIE_PLAY | ids::MOVIE_STOP => self.movie_command(id)?,
             ids::CHEATS => self.open_cheats()?,
             ids::NSF_LIST => self.open_nsf_list()?,
             ids::HEADER_EDITOR => self.open_header()?,
@@ -2299,6 +2333,7 @@ impl Desktop {
                     if let Some((path, format)) = tape {
                         if self.stop_data_recorder()? {
                             self.worker.call(move |engine| {
+                                engine.interrupt_timeline()?;
                                 if record {
                                     engine.app.record_tape(path, format)
                                 } else {
@@ -2667,6 +2702,7 @@ impl Desktop {
                 config.flag("EnableAudio", true),
                 config.text("OutputDeviceName", ""),
             );
+            engine.history.configure(&config, engine.app.host.target_fps());
             engine.fast_speed = config.int("FastForwardSpeed", 0).clamp(0, 16) as u32;
             engine.after_media_change()
         })?;
@@ -2691,6 +2727,9 @@ impl Desktop {
     fn state(&mut self, path: Option<PathBuf>, save: bool) -> Result<(), String> {
         let slot = self.slot();
         self.worker.call(move |engine| {
+            if !save {
+                engine.stop_movie()?;
+            }
             engine.app.state(path, slot, save)?;
             if save {
                 Ok(())
@@ -2754,6 +2793,10 @@ impl Desktop {
             let mut boot = engine.app.host.boot_config().clone();
             let reconnect = boot.expansion_device != devices.expansion_device
                 || boot.port1_device != devices.port1_device || boot.port2_device != devices.port2_device;
+            engine.history.configure(&cfg, engine.app.host.target_fps());
+            if reconnect || cfg.live().controller_mode != engine.app.host.live_config().controller_mode {
+                engine.interrupt_timeline()?;
+            }
             if reconnect || boot.bios.epsm_adpcm_rom_path != devices.bios.epsm_adpcm_rom_path {
                 if boot.expansion_device != devices.expansion_device {
                     engine.app.stop_tape(None)?;
@@ -2819,6 +2862,7 @@ impl Desktop {
             self.save_preferences();
         }
         self.worker.call(move |engine| {
+            engine.interrupt_timeline()?;
             engine.app.host.set_dip_switch(value);
             if hard_reset {
                 engine.app.host.reset().map_err(|e| e.to_string())?;
@@ -3184,6 +3228,7 @@ impl Desktop {
         snapshot.can_reload_preset = self.view.display().reload_path().is_some();
         snapshot.can_edit_shader_parameters = self.view.display().has_shader_parameters();
         snapshot.recent = cfg.recent();
+        snapshot.movie_active = media.movie_playing || media.movie_recording;
         snapshot.has_media = media.path.is_some();
         snapshot.patched = media.patched;
         snapshot.is_fds = media.fds.is_some();
@@ -3414,6 +3459,7 @@ impl Desktop {
     }
 
     fn stop_recordings(&mut self) -> Result<(), String> {
+        self.worker.call(Engine::stop_movie)?;
         let avi = self.stop_avi();
         let wav = if self.wav {
             self.wav = false;
@@ -3480,6 +3526,13 @@ impl Desktop {
             Some(0) => t("status.pc10_coin"),
             Some(time) => format!("PC10 {:02}:{:02} | {info}", time / 60, time % 60),
             None => info,
+        };
+        let info = if media.movie_recording {
+            format!("{} | {info}", t("movie.recording"))
+        } else if media.movie_playing {
+            format!("{} | {info}", t("movie.playing"))
+        } else {
+            info
         };
         let info = match media.tape_status {
             TapeStatus::Stopped => info,

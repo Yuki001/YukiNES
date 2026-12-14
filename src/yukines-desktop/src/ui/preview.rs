@@ -71,6 +71,7 @@ pub fn all_specs(dir: &Path) -> Vec<(&'static str, DialogSpec)> {
             "InputConfig",
             InputState::new(&config, "sample.nes").spec(),
         ),
+        ("History", crate::ui::history_dialog::Viewer::new(108178, 60.0988, 3 << 20).spec()),
         ("Cheats", cheats.spec()),
         ("CheatEdit", cheat_edit.spec()),
         ("PaletteEditor", PaletteState::new(palette).spec()),

@@ -463,6 +463,37 @@ impl HostSession {
         Ok(())
     }
 
+    pub fn save_replay_into(&self, dst: &mut Vec<u8>) -> EmuResult<()> {
+        self.require_loaded()?;
+        self.emu.save_replay_into(dst)
+    }
+
+    pub fn save_replay(&self) -> EmuResult<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.save_replay_into(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    pub fn load_replay(&mut self, data: &[u8]) -> EmuResult<()> {
+        self.require_loaded()?;
+        self.run_ahead_valid = false;
+        self.emu.load_replay(data)?;
+        self.apply_live_state();
+        Ok(())
+    }
+
+    /// Preview never publishes its pixels, filters or speculative frame to the live session.
+    pub fn inspect_replay<T>(&mut self, inspect: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
+        let live = self.save_replay().map_err(|e| e.to_string())?;
+        let output = self.emu.live_output();
+        let speculative = self.run_ahead_valid;
+        let result = inspect(self);
+        self.load_replay(&live).map_err(|e| e.to_string())?;
+        self.emu.restore_output(output);
+        self.run_ahead_valid = speculative;
+        result
+    }
+
     pub fn rewind_update(&mut self) -> EmuResult<()> {
         self.require_loaded()?;
         self.emu.update_rewind();

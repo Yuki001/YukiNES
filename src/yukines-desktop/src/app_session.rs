@@ -42,6 +42,8 @@ pub struct MediaStatus {
     save_path: Option<PathBuf>,
     pub archived: bool,
     pub patched: bool,
+    pub movie_recording: bool,
+    pub movie_playing: bool,
     pub target_fps: f64,
     pub region: String,
     pub fds: Option<FdsStatus>,

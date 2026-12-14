@@ -65,6 +65,11 @@ pub mod ids {
     pub const SCREENSHOT_1X: u16 = 1214;
     pub const RECORD_AVI: u16 = 1215;
     pub const RECORD_WAV: u16 = 1216;
+    pub const MOVIE_RECORD: u16 = 1273;
+    pub const MOVIE_FM2: u16 = 1274;
+    pub const MOVIE_PLAY: u16 = 1275;
+    pub const MOVIE_STOP: u16 = 1276;
+    pub const HISTORY: u16 = 1277;
     pub const CHEATS: u16 = 1217;
     pub const NSF_LIST: u16 = 1218;
     pub const HEADER_EDITOR: u16 = 1219;
@@ -200,6 +205,7 @@ pub struct MenuSnapshot {
     pub fast: bool,
     pub recording_avi: bool,
     pub recording_wav: bool,
+    pub movie_active: bool,
     pub scale: i32,
     pub fullscreen: bool,
     pub filter: i32,
@@ -740,6 +746,8 @@ fn view_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
 }
 
 fn tools_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
+    let history = snapshot.has_media && !snapshot.is_nsf && snapshot.tape_status == TapeStatus::Stopped;
+    let movie = history && !snapshot.movie_active;
     vec![
         action(ids::SCREENSHOT, t("menu.emu.screenshot"), snapshot.has_media),
         action(
@@ -765,6 +773,12 @@ fn tools_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
             },
             snapshot.has_media,
         ),
+        SEPARATOR,
+        action(ids::HISTORY, t("history.title"), history),
+        action(ids::MOVIE_RECORD, t("movie.record"), movie),
+        action(ids::MOVIE_FM2, t("movie.fm2"), movie && !snapshot.is_fds && !snapshot.is_studybox),
+        action(ids::MOVIE_PLAY, t("movie.play"), movie),
+        action(ids::MOVIE_STOP, t("movie.stop"), snapshot.movie_active),
         SEPARATOR,
         action(ids::CHEATS, t("menu.emu.cheats"), snapshot.has_media),
         action(ids::NSF_LIST, t("menu.emu.nsf_list"), snapshot.is_nsf),

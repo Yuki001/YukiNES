@@ -166,6 +166,7 @@ pub struct MenuSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)]
 pub enum DialogControlKind {
+    FramePreview,
     Label,
     Hint,
     CheckBox {

@@ -3,6 +3,7 @@ pub mod cheats_dialog;
 pub mod dialogs;
 pub mod dip_dialog;
 pub mod header_dialog;
+pub mod history_dialog;
 pub mod input_dialog;
 pub mod layout_check;
 pub mod log_dialog;

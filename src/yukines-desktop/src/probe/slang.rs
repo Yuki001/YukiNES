@@ -53,6 +53,8 @@ fn run_cases(dir: &Path, report: &mut Vec<String>) -> Result<(), String> {
     config.values.set("EnableAudio", false);
     config.values.set("FilterMode", 1);
     config.values.set("RecordResolution", 2);
+    // check_avi compares uncompressed BGR rows at fixed RIFF offsets.
+    config.values.set("RecordCodec", "RGB24");
     config.save().map_err(|error| error.to_string())?;
 
     let sdl = SdlApp::init()?;
@@ -76,6 +78,7 @@ fn run_cases(dir: &Path, report: &mut Vec<String>) -> Result<(), String> {
     probe.skin(report)?;
     probe.scissor(report)?;
     probe.timeline(report)?;
+    probe.movie_history(report)?;
     probe.geometry_and_nsf(nsf, report)?;
     probe.app.command(ids::TURN_OFF)?;
     probe.tick()?;
@@ -422,6 +425,50 @@ impl Probe<'_> {
         Ok(())
     }
 
+    fn movie_history(&mut self, report: &mut Vec<String>) -> Result<(), String> {
+        use yukines_desktop::ui::history_dialog as viewer;
+        let path = self.dir.join("recorded.ymv");
+        let record = path.clone();
+        self.app.worker.call(move |engine| engine.start_movie(record, true, false))?;
+        let mut frames = Vec::new();
+        for index in 0..8 {
+            if index == 2 {
+                self.app.command(ids::SOFT_RESET)?;
+            }
+            frames.push(self.step()?);
+        }
+        self.app.command(ids::MOVIE_STOP)?;
+        self.app.worker.call(move |engine| engine.start_movie(path, false, false))?;
+        for original in &frames {
+            require(self.step()?.pixels == original.pixels, "movie playback differed from recording")?;
+        }
+        require(!self.app.media().movie_playing && self.app.worker.pause.is_paused(),
+            "playback did not stop at the last frame")?;
+        let live = self.video();
+        for commit in [false, true] {
+            self.app.command(ids::HISTORY)?;
+            let id = self.app.window_of_kind("History").ok_or("history did not open")?;
+            let native = self.app.window_of(id).and_then(|w| w.native.as_ref()).ok_or("history window")?;
+            require(native.move_trackbar(viewer::POSITION, 3), "history slider missing")?;
+            self.tick()?;
+            self.app.on_dialog_button(id, viewer::NEXT)?;
+            require(matches!(self.app.window_of(id).map(|w| &w.window),
+                Some(super::BusinessWindow::History(state)) if state.position() == 4),
+                "slider + next did not land on frame four")?;
+            require(self.video() == live, "preview changed the live timeline")?;
+            self.app.close_dialog(id, commit)?;
+            if !commit {
+                require(self.video() == live && self.app.worker.frame().pixels == frames[7].pixels,
+                    "history cancel did not restore the live frame")?;
+            }
+        }
+        self.app.worker.pause.set_bits(pause_bits::USER);
+        self.app.worker.call(|_| Ok(()))?;
+        require(self.video().1 > live.1, "takeover did not invalidate temporal feedback")?;
+        report.push("Movie recording, replay, slider seek, single frame, cancel and takeover passed.".into());
+        Ok(())
+    }
+
     fn timeline(&mut self, report: &mut Vec<String>) -> Result<(), String> {
         self.activate(fixtures::TEMPORAL)?;
         let paused = self.app.view.capture()?;
@@ -605,7 +652,8 @@ fn check_avi(path: &Path, frames: &[RgbaFrame]) -> Result<(), String> {
     for (index, frame) in frames.iter().enumerate() {
         let (expected, _) = gpu.apply_filter_once(&frame.pixels, FilterMode::Scale2x)?;
         let frame_start = 224 + index * (8 + frame_bytes) + 8;
-        let payload = &bytes[frame_start..frame_start + frame_bytes];
+        let payload = bytes.get(frame_start..frame_start + frame_bytes)
+            .ok_or("Expected uncompressed RGB24 frame data")?;
         let actual = expected.chunks_exact(row_bytes).rev().flat_map(|row| {
             row.chunks_exact(4).flat_map(|pixel| [pixel[2], pixel[1], pixel[0]])
         });

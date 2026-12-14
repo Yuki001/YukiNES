@@ -75,7 +75,8 @@ const CB_GETCURSEL: u32 = 0x0147;
 const BM_SETCHECK: u32 = 0x00F1;
 const BM_GETCHECK: u32 = 0x00F0;
 const BST_CHECKED: usize = 1;
-const TBM_SETRANGE: u32 = 0x0406;
+const TBM_SETRANGEMIN: u32 = 0x0407;
+const TBM_SETRANGEMAX: u32 = 0x0408;
 const TBM_SETPOS: u32 = 0x0405;
 const TBM_GETPOS: u32 = 0x0400;
 const TBM_SETPAGESIZE: u32 = 0x0415;
@@ -196,6 +197,7 @@ enum ControlTag {
     List,
     Table,
     MultiLine,
+    FramePreview,
     Grid,
     KeyCapture,
     Group,
@@ -205,7 +207,7 @@ impl ControlTag {
     fn is_value(self) -> bool {
         !matches!(
             self,
-            ControlTag::Label | ControlTag::Hint | ControlTag::Group | ControlTag::Button
+            ControlTag::FramePreview | ControlTag::Label | ControlTag::Hint | ControlTag::Group | ControlTag::Button
         )
     }
 }
@@ -839,6 +841,12 @@ impl PseudoModalDialog {
             .map(|entry| entry.id)
     }
 
+    pub fn set_frame_preview(&self, id: u16, size: (u32, u32), rgba: &[u8]) {
+        if let Some(entry) = self.entry(id).filter(|c| c.tag == ControlTag::FramePreview) {
+            super::controls::set_frame_preview(entry.hwnd, size, rgba);
+        }
+    }
+
     pub fn grid_colors(&self, id: u16) -> Option<[u32; 64]> {
         self.entry(id).map(|c| grid_colors(c.hwnd))
     }
@@ -1006,6 +1014,7 @@ impl PseudoModalDialog {
             ControlTag::TrackBar => "trackbar",
             ControlTag::List | ControlTag::Table => "list",
             ControlTag::MultiLine => "multiline",
+            ControlTag::FramePreview => "preview",
             ControlTag::Grid => "grid",
             ControlTag::KeyCapture => "keycapture",
             ControlTag::Group => "group",
@@ -1882,7 +1891,9 @@ fn create_control(
             );
             if !bar.is_null() {
                 unsafe {
-                    SendMessageW(bar, TBM_SETRANGE, 1, pack_range(*min, *max));
+                    // Long movie timelines exceed the packed 16-bit range.
+                    SendMessageW(bar, TBM_SETRANGEMIN, 0, *min as isize);
+                    SendMessageW(bar, TBM_SETRANGEMAX, 1, *max as isize);
                     SendMessageW(bar, TBM_SETPOS, 1, *value as isize);
                     SendMessageW(
                         bar,
@@ -2027,6 +2038,11 @@ fn create_control(
             }
             (hwnd, null_mut(), ControlTag::MultiLine)
         }
+        DialogControlKind::FramePreview => {
+            let hwnd = create_stock(super::controls::PREVIEW_CLASS, ctrl, "", WS_CHILD | WS_VISIBLE,
+                rect, parent, hinst, font);
+            (hwnd, null_mut(), ControlTag::FramePreview)
+        }
         DialogControlKind::ColorGrid64 { selected, colors } => {
             let hwnd = create_color_grid(
                 parent,
@@ -2162,12 +2178,6 @@ unsafe fn select_table_row(hwnd: HWND, row: usize) {
         iGroup: 0,
     };
     SendMessageW(hwnd, LVM_SETITEMSTATE, row, (&set as *const LVITEMW) as LPARAM);
-}
-
-fn pack_range(min: i64, max: i64) -> isize {
-    let lo = (min.clamp(0, 0xFFFF) as u16) as isize;
-    let hi = (max.clamp(0, 0xFFFF) as u16) as isize;
-    (hi << 16) | lo
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2378,6 +2388,7 @@ fn control_kind_tag(kind: &DialogControlKind) -> &'static str {
         DialogControlKind::TrackBar { .. } => "trackbar",
         DialogControlKind::ListView { .. } | DialogControlKind::Table { .. } => "list",
         DialogControlKind::MultiLineEdit { .. } => "multiline",
+        DialogControlKind::FramePreview => "preview",
         DialogControlKind::ColorGrid64 { .. } => "grid",
         DialogControlKind::KeyCapture { .. } => "keycapture",
     }

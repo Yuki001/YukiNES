@@ -1,12 +1,18 @@
 use super::{QueuedRecordFrame, RecordQueueShared};
 use crate::app_session::{AppSession, MediaStatus};
 use crate::audio::{Audio, AudioStats};
-use yukines_desktop::input::InputState;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use yukines_bridge::TapeStatus;
 use yukines_bridge::{LiveConfig, PointerInput};
+use yukines_desktop::input::InputState;
+use yukines_desktop::{
+    history::{History, STRIDE},
+    i18n::t,
+    movie::{Movie, Sample},
+};
 use yukines_desktop::{video_frame::RgbaFrame, wav_writer::AudioFormat};
 use yukines_native_ui::win32::frame_deadline::{FrameDeadlineWaiter, WaitBackend};
 use yukines_native_ui::win32::platform::prevent_sleep;
@@ -154,7 +160,15 @@ impl Drop for SessionWorker {
     }
 }
 
+enum MovieMode {
+    Record(PathBuf, Movie),
+    Play(Movie, usize),
+}
+
 pub struct Engine {
+    pub history: History,
+    movie: Option<MovieMode>,
+    pending_reset: u8,
     pub app: AppSession,
     audio: Audio,
     pub fast_speed: u32,
@@ -184,6 +198,9 @@ impl Engine {
         measure: bool,
     ) -> Self {
         Self {
+            history: History::default(),
+            movie: None,
+            pending_reset: 0,
             app: AppSession::new(),
             audio: Audio::new(),
             fast_speed: 0,
@@ -240,9 +257,107 @@ impl Engine {
         self.audio.stop_wav()
     }
 
+    pub fn stop_movie(&mut self) -> Result<(), String> {
+        if let Some(MovieMode::Record(path, movie)) = &self.movie {
+            if !movie.frames.is_empty() {
+                movie.save(path)?;
+            }
+        }
+        self.movie = None;
+        self.pending_reset = 0;
+        self.app.media.movie_recording = false;
+        self.app.media.movie_playing = false;
+        Ok(())
+    }
+
+    pub fn interrupt_timeline(&mut self) -> Result<(), String> {
+        self.stop_movie()?;
+        self.history.clear();
+        Ok(())
+    }
+
+    pub fn start_movie(&mut self, path: PathBuf, record: bool, fm2: bool) -> Result<(), String> {
+        if self.movie.is_some()
+            || self.app.host.tape_status() != TapeStatus::Stopped
+            || self.app.media.song.is_some()
+        {
+            return Err(t("movie.unsupported"));
+        }
+        let movie = if record {
+            Movie::new(&self.app.host, fm2)?
+        } else {
+            Movie::read(&self.app.host, &path)?
+        };
+        if !record || fm2 {
+            movie.start(&mut self.app.host)?;
+            self.reset_runtime_state(VideoUpdate::Discontinuity)?;
+        }
+        self.movie = Some(if record {
+            MovieMode::Record(path, movie)
+        } else {
+            MovieMode::Play(movie, 0)
+        });
+        self.app.media.movie_recording = record;
+        self.app.media.movie_playing = !record;
+        Ok(())
+    }
+
+    pub fn takeover(&mut self, position: usize, held: bool) -> Result<(), String> {
+        let distance = self
+            .history
+            .len()
+            .checked_sub(position)
+            .ok_or_else(|| t("history.empty"))?;
+        if matches!(&self.movie, Some(MovieMode::Record(_, m)) if m.frames.len() < distance) {
+            self.stop_movie()?;
+        }
+        let input = self.history.takeover(&mut self.app.host, position)?;
+        self.input_epoch = self.input_epoch.saturating_sub(distance as u64);
+        if self.app.host.has_dual_pointers() {
+            self.secondary_aim = (input.pointer2.x, input.pointer2.y);
+        }
+        if let Some(MovieMode::Record(_, m)) = &mut self.movie {
+            m.frames.truncate(m.frames.len() - distance);
+        } else {
+            self.stop_movie()?;
+        }
+        self.app.refresh();
+        if !held {
+            self.clear_audio()?;
+        }
+        self.publish_current(if held {
+            VideoUpdate::Advance(-1)
+        } else {
+            VideoUpdate::Discontinuity
+        });
+        Ok(())
+    }
+
     pub fn after_media_change(&mut self) -> Result<(), String> {
         self.secondary_aim = (128, 120);
         self.reset_runtime_state(VideoUpdate::Discontinuity)
+    }
+
+    pub fn reset_from_menu(&mut self, soft: bool) -> Result<(), String> {
+        if matches!(self.movie, Some(MovieMode::Play(..))) || self.pending_reset != 0 {
+            self.stop_movie()?;
+        }
+        if soft {
+            self.app.host.soft_reset()
+        } else {
+            self.app.host.reset()
+        }
+        .map_err(|e| e.to_string())?;
+        // The next input row owns the reset command. Do not join two
+        // histories across a reset, even while recording a single movie.
+        let recording = self.movie.take();
+        self.after_reset()?;
+        if let Some(mode) = recording {
+            self.movie = Some(mode);
+            self.app.media.movie_recording = true;
+            self.pending_reset = if soft { 1 } else { 2 };
+        }
+        Ok(())
     }
 
     pub fn after_reset(&mut self) -> Result<(), String> {
@@ -259,6 +374,7 @@ impl Engine {
         self.frame_advance = false;
         self.advance_limit = None;
         self.input_epoch = 0;
+        self.interrupt_timeline()?;
         self.app.host.rewind_clear();
         self.battery_deadline = Instant::now() + Duration::from_secs(30);
         self.publish_current(update);
@@ -354,14 +470,14 @@ impl Engine {
         start: Instant,
         wake_lateness: Option<Duration>,
     ) -> Result<(), String> {
-        let host = &mut self.app.host;
         if input.rewind {
-            if host.rewind_step().map_err(|e| e.to_string())? {
-                self.app.refresh();
-                self.publish_current(VideoUpdate::Advance(-1));
+            let count = self.history.len();
+            if count > 1 {
+                self.takeover(count.saturating_sub(STRIDE).max(1), true)?;
             }
             return Ok(());
         }
+        let host = &mut self.app.host;
         let mut frame_input = input.frame(self.input_epoch);
         if host.has_dual_pointers() {
             let pad = frame_input.pad[1];
@@ -375,6 +491,20 @@ impl Engine {
                 y: *y,
                 trigger: pad & 1 != 0,
             };
+        }
+        let playing = matches!(self.movie, Some(MovieMode::Play(..)));
+        if let Some(MovieMode::Play(movie, index)) = &self.movie {
+            let sample = movie.frames.at(*index).ok_or_else(|| t("movie.invalid"))?;
+            if sample.command != 0 {
+                sample.prepare(host)?;
+                self.history.clear();
+            }
+            frame_input = sample.input;
+        }
+        if self.app.media.song.is_none() && host.tape_status() == TapeStatus::Stopped {
+            self.history.before_frame(host)?;
+        } else {
+            self.history.clear();
         }
         host.apply_input(&frame_input).map_err(|e| e.to_string())?;
         let before = host.frame_count();
@@ -408,7 +538,37 @@ impl Engine {
         ) {
             self.report_error(error);
         }
-        self.app.host.rewind_update().map_err(|e| e.to_string())?;
+        if self.app.host.frame_count() == before + 1 {
+            self.history
+                .after_frame(frame_input, self.app.host.target_fps());
+        } else {
+            self.history.clear();
+        }
+        match &mut self.movie {
+            Some(MovieMode::Record(_, movie)) => {
+                let input = if movie.is_fm2() {
+                    yukines_bridge::FrameInput {
+                        pad: frame_input.pad,
+                        ..Default::default()
+                    }
+                } else {
+                    frame_input
+                };
+                movie.frames.push(Sample {
+                    input,
+                    command: std::mem::take(&mut self.pending_reset),
+                });
+            }
+            Some(MovieMode::Play(movie, index)) => {
+                *index += 1;
+                if *index == movie.frames.len() {
+                    self.stop_movie()?;
+                    self.pause.set_bits(pause_bits::USER);
+                    self.report_error(t("movie.finished"));
+                }
+            }
+            None => {}
+        }
         let is_recording = self
             .queue
             .inner
@@ -417,7 +577,7 @@ impl Engine {
             .recording;
         self.app
             .host
-            .compute_run_ahead(playback && !self.frame_advance && !is_recording)
+            .compute_run_ahead(!playing && playback && !self.frame_advance && !is_recording)
             .map_err(|e| e.to_string())?;
         self.app.media.tape_status = self.app.host.tape_status();
         self.app.media.playchoice_seconds = self.app.host.playchoice_seconds();
@@ -550,6 +710,9 @@ impl Engine {
             if let (true, Some(complete)) = (self.measure, self.stats.last_completion) {
                 self.stats.last_post_frame = complete.elapsed();
             }
+        }
+        if let Err(error) = self.stop_movie() {
+            self.report_error(error);
         }
         if let Err(error) = self.stop_wav() {
             self.report_error(error);

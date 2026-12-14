@@ -989,6 +989,22 @@ fn window_checks(report: &mut Report, out_dir: &Path, work: &Path) {
             clipped.is_ok(),
             clipped.err().unwrap_or_default(),
         );
+        if *name == "History" {
+            use yukines_desktop::ui::history_dialog::{POSITION, PREVIEW};
+            let pixels: Vec<_> = (0..256*240).flat_map(|n| {
+                let x = n % 256;
+                let y = n / 256;
+                if (x/16+y/16)%2 == 0 { [38, 98, 168, 255] } else { [48, 147, 193, 255] }
+            }).collect();
+            dialog.set_frame_preview(PREVIEW, (256,240), &pixels);
+            let long_range = dialog.read_values().iter().any(|(id,v)| *id==POSITION && v.as_int()==108178);
+            report.check("history.32_bit_timeline", long_range, "30 minute trackbar");
+            let controls = dialog.control_rects();
+            let width = |id| controls.iter().find(|c| c.0 == id).map_or(0, |c| c.1.w);
+            report.check("history.full_width", width(POSITION) > 0 && width(POSITION) == width(PREVIEW),
+                "the timeline should fill the width of the preview");
+            pump_messages(Some(dialog.hwnd()));
+        }
         let shot = out_dir.join(format!("ui_{}.png", name.to_ascii_lowercase()));
         capture_and_check(report, dialog.hwnd(), &shot, &format!("window.{name}"));
 

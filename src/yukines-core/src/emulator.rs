@@ -1,5 +1,8 @@
 //! Top-level emulator machine.
 
+mod replay;
+pub use replay::LiveOutput;
+
 use crate::bus::Bus;
 use crate::error::{EmuError, EmuResult};
 use crate::input::{ExpansionDevice, TapeImage, TapeStatus};

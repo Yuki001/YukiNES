@@ -200,6 +200,38 @@ impl RewindBuffer {
         Some(target_state)
     }
 
+    /// Reconstructs the last checkpoint strictly before a frame without
+    /// consuming history. A rendered preview must simulate at least one frame.
+    pub fn snapshot_before(&self, end: i64) -> Option<(i64, Vec<u8>)> {
+        let (mut at, mut bytes) = self.latest.clone()?;
+        for delta in self.deltas.iter().rev() {
+            if at < end {
+                break;
+            }
+            if !delta.payload.apply_in_place(&mut bytes) {
+                return None;
+            }
+            at = delta.frame;
+        }
+        (at < end).then_some((at, bytes))
+    }
+
+    /// Removes only checkpoints on the abandoned branch.
+    pub fn truncate_after(&mut self, end: i64) {
+        while self.latest.as_ref().is_some_and(|(at, _)| *at > end) {
+            self.discard_latest();
+        }
+    }
+
+    /// Finished segments no longer need encoder or serialization work space.
+    pub fn seal(&mut self) {
+        self.scratch = Vec::new();
+        self.delta_scratch = Vec::new();
+        if let Some((_, bytes)) = &mut self.latest {
+            bytes.shrink_to_fit();
+        }
+    }
+
     fn discard_latest(&mut self) {
         let Some((_, mut state)) = self.latest.take() else {
             return;

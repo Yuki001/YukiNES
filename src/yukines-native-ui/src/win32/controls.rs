@@ -48,6 +48,73 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_CLIPCHILDREN, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
+pub(super) const PREVIEW_CLASS: &str = "YukiNES_FramePreview";
+
+#[derive(Default)]
+struct Preview {
+    width: i32,
+    height: i32,
+    pixels: Vec<u32>,
+}
+
+pub(super) fn set_frame_preview(hwnd: HWND, (w, h): (u32, u32), rgba: &[u8]) {
+    if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) || rgba.len() != (4*w*h) as usize {
+        return;
+    }
+    // The dialog checks the control tag. This class owns the allocation from
+    // WM_CREATE until WM_NCDESTROY, on the UI thread only.
+    unsafe {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Preview;
+        if let Some(frame) = ptr.as_mut() {
+            frame.width = w as i32;
+            frame.height = h as i32;
+            frame.pixels.clear();
+            frame.pixels.extend(rgba.chunks_exact(4).map(|c| u32::from_le_bytes([c[2],c[1],c[0],0])));
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+        }
+    }
+}
+
+unsafe extern "system" fn preview_wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    use windows_sys::Win32::Graphics::Gdi::{
+        PatBlt, StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BLACKNESS, DIB_RGB_COLORS, SRCCOPY,
+    };
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Preview;
+    match msg {
+        WM_CREATE => {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(Box::<Preview>::default()) as isize);
+            0
+        }
+        WM_PAINT | WM_PRINTCLIENT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let dc = if msg == WM_PAINT { BeginPaint(hwnd, &mut ps) } else { w as HDC };
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            PatBlt(dc, 0, 0, rc.right, rc.bottom, BLACKNESS);
+            if let Some(f) = ptr.as_ref().filter(|f| !f.pixels.is_empty()) {
+                let mut info: BITMAPINFO = std::mem::zeroed();
+                info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+                info.bmiHeader.biWidth = f.width;
+                info.bmiHeader.biHeight = -f.height;
+                info.bmiHeader.biPlanes = 1;
+                info.bmiHeader.biBitCount = 32;
+                let width = rc.right.min(rc.bottom * f.width / f.height);
+                let height = rc.bottom.min(rc.right * f.height / f.width);
+                StretchDIBits(dc, (rc.right-width)/2, (rc.bottom-height)/2, width, height,
+                    0, 0, f.width, f.height, f.pixels.as_ptr().cast(), &info, DIB_RGB_COLORS, SRCCOPY);
+            }
+            if msg == WM_PAINT { EndPaint(hwnd, &ps); }
+            0
+        }
+        WM_NCDESTROY if !ptr.is_null() => {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            drop(Box::from_raw(ptr));
+            DefWindowProcW(hwnd, msg, w, l)
+        }
+        _ => DefWindowProcW(hwnd, msg, w, l),
+    }
+}
+
 pub const COLOR_GRID_CLASS: &str = "YukiNES_ColorGrid64";
 pub const KEY_CAPTURE_CLASS: &str = "YukiNES_KeyCapture";
 pub const SCROLL_PANE_CLASS: &str = "YukiNES_ScrollPane";
@@ -114,6 +181,7 @@ pub fn ensure_custom_controls() {
             };
             InitCommonControlsEx(&icc);
         }
+        register_class(PREVIEW_CLASS, preview_wndproc);
         register_class(COLOR_GRID_CLASS, grid_wndproc);
         register_class(KEY_CAPTURE_CLASS, key_capture_wndproc);
         register_class(SCROLL_PANE_CLASS, scroll_pane_wndproc);

@@ -103,6 +103,8 @@ pub mod ids {
     pub const RUN_AHEAD: u16 = 1028;
     pub const FDS_AUTO_INSERT: u16 = 1029;
     pub const FDS_FAST_FORWARD: u16 = 1030;
+    pub const HISTORY_SECONDS: u16 = 1031;
+    pub const HISTORY_LIMIT: u16 = 1032;
 
     pub const FILTER: u16 = 1101;
     pub const COMPOSITE_VIDEO: u16 = 1135;
@@ -515,6 +517,8 @@ impl SettingsState {
             ids::RUN_AHEAD,
             nearest_index(&[0, 1, 2, 3, 4], int("RunAheadFrames", 0)),
         );
+        model.define_index(ids::HISTORY_SECONDS, nearest_index(&crate::history::DURATIONS, int("HistorySeconds", 300)));
+        model.define_index(ids::HISTORY_LIMIT, nearest_index(&crate::history::LIMITS, int("HistoryMemoryMiB", 16)));
         model.define_text(ids::CONFIG_PATH, "");
         model.define_index(
             ids::VT03_PALETTE,
@@ -973,6 +977,16 @@ impl SettingsState {
                                 170,
                             ),
                         ),
+                        labels.row(&t("history.duration"), DialogControlSpec::combo(
+                            ids::HISTORY_SECONDS,
+                            crate::history::DURATIONS.iter().map(|&s| match s {
+                                0 => t("option.run_ahead.off"),
+                                30 => t("history.seconds"),
+                                _ => crate::i18n::tf("history.minutes", &[("n", &(s/60).to_string())]),
+                            }).collect(), m.index_at(ids::HISTORY_SECONDS, 4), 170)),
+                        labels.row(&t("history.limit"), DialogControlSpec::combo(
+                            ids::HISTORY_LIMIT, crate::history::LIMITS.iter().map(|v|format!("{v} MiB")).collect(),
+                            m.index_at(ids::HISTORY_LIMIT, 2), 170)),
                     ],
                 ),
             ),
@@ -2286,6 +2300,14 @@ impl SettingsState {
         config.set(
             "FdsFastForwardOnLoad",
             m.bool_at(ids::FDS_FAST_FORWARD, false),
+        );
+        config.set(
+            "HistorySeconds",
+            crate::history::DURATIONS.get(m.index_at(ids::HISTORY_SECONDS, 4)).copied().unwrap_or(300),
+        );
+        config.set(
+            "HistoryMemoryMiB",
+            crate::history::LIMITS.get(m.index_at(ids::HISTORY_LIMIT, 2)).copied().unwrap_or(16),
         );
         config.set("RunAheadFrames", m.index_at(ids::RUN_AHEAD, 0).min(4) as i32);
 

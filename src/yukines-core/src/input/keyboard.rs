@@ -124,6 +124,15 @@ pub enum Key {
 pub struct KeyboardState(u128);
 
 impl KeyboardState {
+    /// Raw physical keys, before device-specific aliases are resolved.
+    pub fn bits(self) -> u128 {
+        self.0
+    }
+
+    pub fn from_bits(bits: u128) -> Self {
+        Self(bits)
+    }
+
     pub fn set(&mut self, key: Key, pressed: bool) {
         let mask = 1u128 << key as u8;
         if pressed {

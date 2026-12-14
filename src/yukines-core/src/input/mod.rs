@@ -760,6 +760,29 @@ impl InputPorts {
         flags
     }
 
+    pub(crate) fn save_replay(&self, w: &mut crate::savestate::StateWriter) {
+        let (a, b) = self.four_score_indices();
+        w.write_u8(a as u8);
+        w.write_u8(b as u8);
+        let state = self.snapshot_expansion_transient();
+        let (x, y, data) = state.oeka.unwrap_or_default();
+        w.write_bool(x);
+        w.write_bool(y);
+        w.write_u32(data);
+        let (shift, strobe) = state.hyper.unwrap_or_default();
+        w.write_u8(shift);
+        w.write_bool(strobe);
+    }
+
+    pub(crate) fn load_replay(&mut self, r: &mut crate::savestate::StateReader<'_>) -> crate::error::EmuResult<()> {
+        self.set_four_score_indices((usize::from(r.read_u8()?), usize::from(r.read_u8()?)));
+        self.restore_expansion_transient(ExpansionTransientSnapshot {
+            oeka: Some((r.read_bool()?, r.read_bool()?, r.read_u32()?)),
+            hyper: Some((r.read_u8()?, r.read_bool()?)),
+        });
+        Ok(())
+    }
+
     pub(crate) fn four_score_indices(&self) -> (usize, usize) {
         (self.fs_index1, self.fs_index2)
     }
