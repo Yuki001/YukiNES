@@ -387,7 +387,8 @@ fn database_preserves_extended_device_ids_and_desktop_drive_actions() {
             sb_disk: loaded,
             ..Default::default()
         };
-        let entries = collect_items(&build_menu(&snapshot, false));
+        let menu = build_menu(&snapshot, false);
+        let entries = collect_items(&menu);
         for (id, enabled) in [
             (ids::SB_OPEN, true),
             (ids::SB_SAVE, loaded),
@@ -395,7 +396,8 @@ fn database_preserves_extended_device_ids_and_desktop_drive_actions() {
         ] {
             assert!(entries.iter().any(|item| item.0 == id && item.3 == enabled));
         }
-        assert!(!entries.iter().any(|item| item.0 == ids::FDS_EJECT));
+        // FDS remains a separate fixed submenu that stays disabled when running SB-2000.
+        assert!(entries.iter().any(|item| item.0 == ids::FDS_EJECT && !item.3));
     }
 }
 

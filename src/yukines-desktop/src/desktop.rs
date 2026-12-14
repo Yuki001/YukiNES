@@ -2459,6 +2459,7 @@ impl Desktop {
             ids::SETTINGS_INPUT => self.open_settings(settings::TAB_INPUT)?,
             ids::SETTINGS_SHORTCUTS => self.open_settings(settings::TAB_SHORTCUTS)?,
             ids::SHOW_LOG => self.open_log()?,
+            ids::PERIPHERAL_GUIDE => self.open_peripheral_guide(None)?,
             ids::ABOUT => self.open_settings(settings::TAB_ABOUT)?,
             ids::SKIN_NONE | ids::SKIN_RETURN_NORMAL => {
                 self.show_normal()?;
@@ -2638,7 +2639,8 @@ impl Desktop {
         let dirty = self
             .worker
             .call(|engine| Ok(engine.app.host.floppy().is_some_and(|d| d.dirty())))?;
-        Ok(!dirty || self.ask(&t("menu.emu.fds"), &t("dialog.sb_replace")))
+        let title = strip_menu_mnemonic(&t("menu.emu.sb_drive"));
+        Ok(!dirty || self.ask(&title, &t("dialog.sb_replace")))
     }
 
     fn open(&mut self, path: PathBuf, study_bios: bool) -> Result<(), String> {
@@ -3611,4 +3613,18 @@ fn render_layout_sized(
         })
         .collect();
     render_layer(width, height, &fill_rects, &strokes, &runs)
+}
+
+fn strip_menu_mnemonic(label: &str) -> String {
+    let trimmed = label
+        .rsplit_once("(&")
+        .and_then(|(prefix, suffix)| {
+            let mut chars = suffix.chars();
+            let key = chars.next()?;
+            let close = chars.next()?;
+            (key.is_ascii_alphanumeric() && close == ')' && chars.next().is_none())
+                .then_some(prefix.trim_end())
+        })
+        .unwrap_or(label);
+    trimmed.replace('&', "")
 }

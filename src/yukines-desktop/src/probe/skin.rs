@@ -695,7 +695,7 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         ),
     );
     report.check(
-        menus::menu_depth(&spec) >= 3 && spec.items.len() == 5,
+        menus::menu_depth(&spec) >= 3 && spec.items.len() == 7,
         format!(
             "menu hierarchy has {} roots and depth {}",
             spec.items.len(),
@@ -706,7 +706,9 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         ids::OPEN,
         ids::RECENT_ITEM,
         ids::APPLY_PATCH,
+        ids::FDS_NEXT_SIDE,
         ids::FDS_EJECT,
+        ids::SB_OPEN,
         ids::TAPE_INSERT,
         ids::SAVE_STATE_AS,
         ids::SCREENSHOT_1X,
@@ -720,6 +722,7 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         ids::SHOW_INPUT,
         ids::SETTINGS_GENERAL,
         ids::SKIN_NONE,
+        ids::PERIPHERAL_GUIDE,
         ids::ABOUT,
     ] {
         let present = collected.iter().any(|(id, ..)| *id == required);
@@ -730,17 +733,23 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
     let submenu_ids = [
         ids::FILE_ROOT,
         ids::EMU_ROOT,
-        ids::OPTIONS_ROOT,
+        ids::VIEW_ROOT,
+        ids::TOOLS_ROOT,
+        ids::SETTINGS_ROOT,
         ids::SKIN_ROOT,
         ids::HELP_ROOT,
         ids::RECENT,
         ids::FDS,
+        ids::SB_DRIVE,
         ids::STUDYBOX,
+        ids::VS_SYSTEM,
+        ids::DATA_RECORDER,
         ids::SCALE,
         ids::FILTER,
         ids::ASPECT,
         ids::PALETTE,
         ids::SHADER,
+        ids::LANGUAGE,
     ];
     let submenu_count = submenu_ids
         .iter()

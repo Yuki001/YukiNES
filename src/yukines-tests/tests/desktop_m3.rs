@@ -36,19 +36,88 @@ fn find_submenu(spec: &MenuSpecRef, id: u16) -> Option<&Vec<MenuItemSpec>> {
 type MenuSpecRef = Vec<MenuItemSpec>;
 
 #[test]
-fn menu_has_five_roots_and_all_required_commands() {
+fn menu_has_seven_roots_and_all_required_commands() {
     let snapshot = MenuSnapshot::default();
     let spec = menus::build_menu(&snapshot, false);
-    let roots: Vec<_> = spec
+    let root_ids: Vec<u16> = spec
         .items
         .iter()
-        .filter(|item| matches!(item, MenuItemSpec::Submenu { .. }))
+        .filter_map(|item| match item {
+            MenuItemSpec::Submenu { id, .. } => Some(*id),
+            _ => None,
+        })
         .collect();
-    assert_eq!(roots.len(), 5, "expected File/Emulation/Options/Skin/Help");
+    assert_eq!(
+        root_ids,
+        vec![
+            ids::FILE_ROOT,
+            ids::EMU_ROOT,
+            ids::VIEW_ROOT,
+            ids::TOOLS_ROOT,
+            ids::SETTINGS_ROOT,
+            ids::SKIN_ROOT,
+            ids::HELP_ROOT,
+        ],
+        "expected File/Emulation/View/Tools/Settings/Skin/Help"
+    );
     assert!(
         menus::menu_depth(&spec) >= 3,
         "menu hierarchy must reach sub-submenu depth"
     );
+
+    // Language is the first item under Settings.
+    let settings = find_submenu(&spec.items, ids::SETTINGS_ROOT).expect("settings submenu");
+    assert!(matches!(
+        settings.first(),
+        Some(MenuItemSpec::Submenu {
+            id: ids::LANGUAGE,
+            ..
+        })
+    ));
+
+    // Hardware & peripheral submenus stay fixed in Emulation and disable instead of hiding.
+    let emu = find_submenu(&spec.items, ids::EMU_ROOT).expect("emulation submenu");
+    for hardware_submenu in [
+        ids::FDS,
+        ids::SB_DRIVE,
+        ids::STUDYBOX,
+        ids::VS_SYSTEM,
+        ids::DATA_RECORDER,
+    ] {
+        assert!(
+            emu.iter().any(|item| matches!(
+                item,
+                MenuItemSpec::Submenu {
+                    id,
+                    enabled: false,
+                    ..
+                } if *id == hardware_submenu
+            )),
+            "submenu {hardware_submenu} must stay present and disabled when inactive"
+        );
+    }
+
+    // Skin popup filters scale entries to the active skin's [min, max] range.
+    let skin_snap = MenuSnapshot {
+        active_skin: Some("test-skin".into()),
+        active_skin_scale: 1.0,
+        skin_scale_min: 0.65,
+        skin_scale_max: 1.25,
+        ..MenuSnapshot::default()
+    };
+    let popup = menus::build_menu(&skin_snap, true);
+    let sizes = find_submenu(&popup.items, ids::SKIN_SIZE).expect("skin size submenu");
+    let labels: Vec<&str> = sizes
+        .iter()
+        .filter_map(|item| match item {
+            MenuItemSpec::Radio { text, enabled, .. } => {
+                assert!(*enabled);
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(labels, vec!["65%", "80%", "100%", "125%"]);
 
     let collected = menus::collect_items(&spec);
     for required in [
@@ -62,8 +131,13 @@ fn menu_has_five_roots_and_all_required_commands() {
         ids::SOFT_RESET,
         ids::HARD_RESET,
         ids::TURN_OFF,
+        ids::FDS_NEXT_SIDE,
         ids::FDS_EJECT,
+        ids::SB_OPEN,
+        ids::SB_TOGGLE,
+        ids::SB_SAVE,
         ids::TAPE_INSERT,
+        ids::TAPE_EJECT,
         ids::SAVE_STATE,
         ids::LOAD_STATE,
         ids::SLOT_ITEM,
@@ -94,6 +168,7 @@ fn menu_has_five_roots_and_all_required_commands() {
         ids::SHOW_LOG,
         ids::SKIN_NONE,
         ids::SKIN_CUSTOM,
+        ids::PERIPHERAL_GUIDE,
         ids::ABOUT,
     ] {
         assert!(

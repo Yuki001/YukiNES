@@ -260,6 +260,47 @@ fn menu_and_settings_switch_between_en_zh_ja() {
         };
         assert_eq!(root_file, expected_file_menu);
 
+        // No duplicate mnemonics (&X) within any top-level menu or direct submenu level.
+        fn extract_mnemonic(text: &str) -> Option<char> {
+            let main = text.split('\t').next().unwrap_or(text);
+            let mut chars = main.chars().peekable();
+            while let Some(ch) = chars.next() {
+                if ch == '&' {
+                    match chars.peek().copied() {
+                        Some('&') => {
+                            chars.next();
+                        }
+                        Some(next) if next.is_ascii_alphanumeric() => {
+                            return Some(next.to_ascii_uppercase());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            None
+        }
+        fn check_unique_mnemonics(scope: &str, items: &[MenuItemSpec], code: &str) {
+            let mut seen = std::collections::HashMap::<char, String>::new();
+            for item in items {
+                let text = match item {
+                    MenuItemSpec::Action { text, .. }
+                    | MenuItemSpec::Check { text, .. }
+                    | MenuItemSpec::Radio { text, .. }
+                    | MenuItemSpec::Submenu { text, .. } => text,
+                    MenuItemSpec::Separator => continue,
+                };
+                if let Some(key) = extract_mnemonic(text) {
+                    if let Some(prev) = seen.insert(key, text.clone()) {
+                        panic!("[{code}] duplicate mnemonic '&{key}' in {scope}: '{prev}' vs '{text}'");
+                    }
+                }
+                if let MenuItemSpec::Submenu { text, items, .. } = item {
+                    check_unique_mnemonics(text, items, code);
+                }
+            }
+        }
+        check_unique_mnemonics("menu bar", &spec.items, code);
+
         // Shortcut strings remain intact across all translations.
         let items = menus::collect_items(&spec);
         let shortcut = |id: u16| {
