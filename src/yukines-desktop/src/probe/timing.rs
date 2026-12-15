@@ -186,15 +186,21 @@ impl Harness<'_> {
                 stereo: true,
                 ..LiveConfig::default()
             };
-            engine.configure_audio(&mut live, false, "");
+            let mut cfg = Config::default();
+            cfg.set("EnableAudio", false);
+            cfg.set("FastForwardSpeed", 2);
+            cfg.set("FastForwardVolume", 25);
+            cfg.set("VideoVSync", case.vsync);
+            cfg.set("DynamicRateControl", true);
+            engine.configure_audio(&mut live, &cfg);
             if case.audio {
-                engine.configure_audio(&mut live, true, "");
+                cfg.set("EnableAudio", true);
+                engine.configure_audio(&mut live, &cfg);
             }
             let boot = BootConfig {
                 region_mode: case.region,
                 ..BootConfig::default()
             };
-            engine.fast_speed = 2;
             engine
                 .app
                 .open(rom, &boot, live, Palette::default(), false)?;
@@ -426,8 +432,11 @@ impl Harness<'_> {
                 ));
             }
         }
+        if case.audio && case.mode == Mode::Normal && case.vsync != (audio.rate_adjustments > 0) {
+            return Err("Dynamic audio rate did not follow VSync".into());
+        }
         if case.audio
-            && case.mode == Mode::Normal
+            && matches!(case.mode, Mode::Normal | Mode::FastForward)
             && (audio.min_bytes.is_none() || audio.max_bytes == 0)
         {
             return Err("No samples reached the SDL playback stream".into());

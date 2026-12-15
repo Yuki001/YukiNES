@@ -125,6 +125,10 @@ impl MachineCore {
         apu.stereo_delay_ms = main.apu.stereo_delay_ms;
         apu.swap_duty_cycles = main.apu.swap_duty_cycles;
         apu.reverse_dmc_bits = main.apu.reverse_dmc_bits;
+        apu.reduce_dmc_popping = main.apu.reduce_dmc_popping;
+        apu.silence_triangle_high_freq = main.apu.silence_triangle_high_freq;
+        apu.expansion_gain = main.apu.expansion_gain;
+        self.bus.cart.data.multiplex_n163 = main.cart.data.multiplex_n163;
         apu.enable_pulse1 = main.apu.enable_pulse1;
         apu.enable_pulse2 = main.apu.enable_pulse2;
         apu.enable_triangle = main.apu.enable_triangle;

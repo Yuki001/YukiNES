@@ -112,6 +112,14 @@ impl AudioStream {
             .map_err(|_| error())
     }
 
+    pub fn set_frequency_ratio(&self, ratio: f32) -> Result<(), String> {
+        checked(unsafe { SDL_SetAudioStreamFrequencyRatio(self.stream.as_ptr(), ratio) })
+    }
+
+    pub fn set_gain(&self, gain: f32) -> Result<(), String> {
+        checked(unsafe { SDL_SetAudioStreamGain(self.stream.as_ptr(), gain) })
+    }
+
     pub fn resume(&self) -> Result<(), String> {
         checked(unsafe { SDL_ResumeAudioStreamDevice(self.stream.as_ptr()) })
     }

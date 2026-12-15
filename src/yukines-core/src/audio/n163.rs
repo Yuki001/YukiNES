@@ -99,6 +99,20 @@ impl N163Audio {
         -(sum as f32) / channel_count // hardware polarity is inverted
     }
 
+    /// The serial DAC holds the last serviced channel until the next slot.
+    /// The polling cursor points to the next channel, wrapping at the lowest.
+    pub fn mix_output(&self, multiplex: bool) -> f32 {
+        if !multiplex {
+            return self.raw_output();
+        }
+        let last = if self.current_channel == 7 {
+            ((!self.iram[0x7F] >> 4) & 7) as usize
+        } else {
+            self.current_channel as usize + 1
+        };
+        -self.outputs[last] as f32
+    }
+
     /// Default board-level mix (about 6x one APU pulse).
     pub fn output(&self) -> f32 {
         self.raw_output() * N163_DEFAULT_STEP

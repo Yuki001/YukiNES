@@ -1,12 +1,13 @@
 use super::{QueuedRecordFrame, RecordQueueShared};
 use crate::app_session::{AppSession, MediaStatus};
-use crate::audio::{Audio, AudioStats};
+use crate::audio::{Audio, AudioStats, Playback};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use yukines_bridge::TapeStatus;
 use yukines_bridge::{LiveConfig, PointerInput};
+use yukines_desktop::config::Config;
 use yukines_desktop::input::InputState;
 use yukines_desktop::{
     history::{History, STRIDE},
@@ -171,7 +172,7 @@ pub struct Engine {
     pending_reset: u8,
     pub app: AppSession,
     audio: Audio,
-    pub fast_speed: u32,
+    fast_speed: u32,
     pub frame_advance: bool,
     pub advance_limit: Option<u64>,
     playback: bool,
@@ -222,7 +223,10 @@ impl Engine {
         }
     }
 
-    pub fn configure_audio(&mut self, live: &mut LiveConfig, playback: bool, device: &str) {
+    pub fn configure_audio(&mut self, live: &mut LiveConfig, cfg: &Config) {
+        let playback = cfg.flag("EnableAudio", true);
+        let device = cfg.text("OutputDeviceName", "");
+        self.fast_speed = cfg.int("FastForwardSpeed", 0).clamp(0, 16) as u32;
         if let Some(wav) = &self.audio.wav {
             live.sample_rate = wav.format.rate as i32;
             live.stereo = wav.format.channels == 2;
@@ -230,7 +234,7 @@ impl Engine {
         let format = AudioFormat::new(live.sample_rate, live.stereo);
         let reopen =
             self.audio.format != format || self.playback != playback || self.device_name != device;
-        self.audio.format = format;
+        self.audio.configure(format, cfg);
         self.playback = playback;
         self.device_name = device.into();
         if reopen {
@@ -466,7 +470,7 @@ impl Engine {
     fn step(
         &mut self,
         input: InputState,
-        playback: bool,
+        playback: Playback,
         start: Instant,
         wake_lateness: Option<Duration>,
     ) -> Result<(), String> {
@@ -532,8 +536,9 @@ impl Engine {
             .read_audio_i16(&mut self.audio_scratch)
             .map_err(|e| e.to_string())?;
         if let Err(error) = self.audio.fan_out(
-            &self.audio_scratch[..count],
+            &mut self.audio_scratch[..count],
             playback,
+            input.background,
             self.app.media.song.is_some(),
         ) {
             self.report_error(error);
@@ -577,7 +582,7 @@ impl Engine {
             .recording;
         self.app
             .host
-            .compute_run_ahead(!playing && playback && !self.frame_advance && !is_recording)
+            .compute_run_ahead(!playing && matches!(playback, Playback::Normal) && !is_recording)
             .map_err(|e| e.to_string())?;
         self.app.media.tape_status = self.app.host.tape_status();
         self.app.media.playchoice_seconds = self.app.host.playchoice_seconds();
@@ -675,7 +680,13 @@ impl Engine {
             };
             let start = Instant::now();
             let lateness = start.saturating_duration_since(self.deadline);
-            let playback = !effective_fast && !input.rewind && !self.frame_advance;
+            let playback = if input.rewind || self.frame_advance {
+                Playback::Silent
+            } else if effective_fast {
+                Playback::Fast(if unlimited { 0 } else { self.fast_speed })
+            } else {
+                Playback::Normal
+            };
             let input = {
                 let mut latest = self.input.lock().expect("input poisoned");
                 let input = *latest;

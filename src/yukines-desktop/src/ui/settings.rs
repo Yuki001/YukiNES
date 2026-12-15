@@ -4,6 +4,7 @@
 //! [`DialogModel`]: `Apply` commits, `Cancel` returns to the last applied state.
 
 use crate::app_session::palette;
+use crate::audio_effects::PROFILES;
 use crate::avi_recorder::AviCodec;
 use crate::config::{Config, ShaderSource};
 use crate::i18n::{self, t, tf, LanguageInfo};
@@ -22,12 +23,31 @@ pub const FF_SPEEDS: [i64; 9] = [0, 2, 3, 4, 5, 6, 8, 10, 16];
 pub const OVERCLOCK_LINES: [i64; 7] = [0, 8, 16, 24, 32, 48, 64];
 pub const SAMPLE_RATES: [i64; 6] = [11025, 22050, 44100, 48000, 96000, 192000];
 pub const BUFFER_LABELS: [&str; 4] = [
-    "Low (85 ms)",
-    "Normal (170 ms)",
-    "High (340 ms)",
-    "Very High (680 ms)",
+    "Low (25 ms)",
+    "Normal (50 ms)",
+    "High (100 ms)",
+    "Very High (200 ms)",
 ];
 pub const BUFFER_VALUES: [f64; 4] = [0.5, 1.0, 2.0, 4.0];
+
+const AUDIO_FLAGS: [(u16, &str, bool); 6] = [
+    (ids::REDUCE_DMC, "ReduceDmcPopping", false),
+    (ids::SILENCE_TRIANGLE, "SilenceTriangleHighFreq", true),
+    (ids::CLEAN_N163, "CleanN163", true),
+    (ids::CROSSFEED, "AudioCrossfeed", false),
+    (ids::REVERB, "AudioReverb", false),
+    (ids::DYNAMIC_RATE, "DynamicRateControl", false),
+];
+const EQ_BANDS: [(u16, &str, &str); 3] = [
+    (ids::EQ_BASS, "EqBassDb", "settings.audio.bass"),
+    (ids::EQ_MID, "EqMidDb", "settings.audio.mid"),
+    (ids::EQ_TREBLE, "EqTrebleDb", "settings.audio.treble"),
+];
+const PLAYBACK_VOLUMES: [(u16, &str, &str, i64); 2] = [
+    (ids::BACKGROUND_VOLUME, "BackgroundVolume", "settings.audio.background", 100),
+    (ids::FAST_VOLUME, "FastForwardVolume", "settings.audio.fast", 0),
+];
+const VOLUME_STEPS: [i64; 5] = [0, 25, 50, 75, 100];
 
 /// Audio channels exposed by the `Channels` mixer (matches `SettingsForm.cs`).
 pub const AUDIO_CHANNEL_NAMES: [&str; 12] = [
@@ -159,6 +179,18 @@ pub mod ids {
     pub const SWAP_DUTY: u16 = 1213;
     pub const REVERSE_DMC: u16 = 1214;
     pub const ENABLE_MIC: u16 = 1215;
+    pub const REDUCE_DMC: u16 = 1216;
+    pub const SILENCE_TRIANGLE: u16 = 1217;
+    pub const CLEAN_N163: u16 = 1218;
+    pub const AUDIO_PROFILE: u16 = 1219;
+    pub const CROSSFEED: u16 = 1220;
+    pub const REVERB: u16 = 1221;
+    pub const EQ_BASS: u16 = 1222;
+    pub const EQ_MID: u16 = 1223;
+    pub const EQ_TREBLE: u16 = 1224;
+    pub const BACKGROUND_VOLUME: u16 = 1225;
+    pub const FAST_VOLUME: u16 = 1226;
+    pub const DYNAMIC_RATE: u16 = 1227;
 
     pub const CONTROLLER_MODE: u16 = 1301;
     pub const PORT1: u16 = 1302;
@@ -669,6 +701,17 @@ impl SettingsState {
         model.define_bool(ids::STEREO, flag("AudioStereo", false));
         model.define_bool(ids::SWAP_DUTY, flag("SwapDutyCycles", false));
         model.define_bool(ids::REVERSE_DMC, flag("ReverseDmcBits", false));
+        for (id, key, default) in AUDIO_FLAGS {
+            model.define_bool(id, flag(key, default));
+        }
+        let profile = int("AudioProfile", 0) as usize;
+        model.define_index(ids::AUDIO_PROFILE, if profile < PROFILES.len() { profile } else { 0 });
+        for (id, key, _) in EQ_BANDS {
+            model.define_index(id, (int(key, 0).clamp(-12, 12) + 12) as usize);
+        }
+        for (id, key, _, default) in PLAYBACK_VOLUMES {
+            model.define_index(id, nearest_index(&VOLUME_STEPS, int(key, default as i32)));
+        }
         model.define_bool(ids::ENABLE_MIC, flag("EnableMic", false));
 
         // --- Input -------------------------------------------------------
@@ -1618,68 +1661,49 @@ impl SettingsState {
     fn audio_page(&self) -> DialogLayoutSpec {
         let mut labels = label_builder();
         let m = &self.model;
-        let device_items = self.device_names();
+        let check = |id, key| {
+            DialogLayoutSpec::Control(DialogControlSpec::check(id, t(key), m.bool_at(id, false)))
+        };
+        let combo = |id, items| DialogControlSpec::combo(id, items, m.index_at(id, 0), 100);
+        let volumes = PLAYBACK_VOLUMES.iter().map(|&(id, _, label, _)| {
+            DialogLayoutSpec::row(
+                DialogControlSpec::label(labels.alloc(), t(label)),
+                combo(id, VOLUME_STEPS.iter().map(|v| format!("{v}%")).collect()),
+            )
+        }).collect();
+        let bands = EQ_BANDS.iter().map(|&(id, _, label)| {
+            DialogLayoutSpec::row(
+                DialogControlSpec::label(labels.alloc(), t(label)),
+                combo(id, (-12..=12).map(|db| format!("{db} dB")).collect()),
+            )
+        }).collect();
+        let mut row = |id, key, items| {
+            labels.row_w(LABEL_COLUMN_SM_DIP, &t(key), combo(id, items))
+        };
         let output = DialogLayoutSpec::group(
             GROUP_BASE + 20,
             t("settings.audio.group_output"),
             DialogLayoutSpec::vstack(
-                6,
-                vec![
-                    DialogLayoutSpec::Control(DialogControlSpec::check(
-                        ids::ENABLE_AUDIO,
-                        t("settings.audio.enable_audio"),
-                        m.bool_at(ids::ENABLE_AUDIO, true),
-                    )),
-                    labels.row_w(
-                        LABEL_COLUMN_SM_DIP,
-                        &t("settings.audio.output_device"),
-                        DialogControlSpec::combo(
-                            ids::OUTPUT_DEVICE,
-                            device_items,
-                            m.index_at(ids::OUTPUT_DEVICE, 0),
-                            190,
-                        ),
-                    ),
-                    labels.row_w(
-                        LABEL_COLUMN_SM_DIP,
-                        &t("settings.audio.buffer_latency"),
-                        DialogControlSpec::combo(
-                            ids::BUFFER_FACTOR,
-                            buffer_labels(),
-                            m.index_at(ids::BUFFER_FACTOR, 1),
-                            175,
-                        ),
-                    ),
-                    labels.row_w(
-                        LABEL_COLUMN_SM_DIP,
-                        &t("settings.audio.sample_rate"),
-                        DialogControlSpec::combo(
-                            ids::SAMPLE_RATE,
-                            SAMPLE_RATES
-                                .iter()
-                                .map(|rate| format!("{rate} Hz"))
-                                .collect(),
-                            m.index_at(ids::SAMPLE_RATE, 3),
-                            175,
-                        ),
-                    ),
-                ],
-            ),
-        );
-        let stereo = DialogLayoutSpec::group(
-            GROUP_BASE + 21,
-            t("settings.audio.group_stereo"),
-            DialogLayoutSpec::vstack(
-                6,
+                3,
                 vec![
                     DialogLayoutSpec::hstack(
                         8,
                         vec![
-                            DialogLayoutSpec::Control(DialogControlSpec::check(
-                                ids::STEREO,
-                                t("settings.audio.enable_stereo"),
-                                m.bool_at(ids::STEREO, false),
-                            )),
+                            check(ids::ENABLE_AUDIO, "settings.audio.enable_audio"),
+                            check(ids::DYNAMIC_RATE, "settings.audio.dynamic_rate"),
+                        ],
+                    ),
+                    row(ids::OUTPUT_DEVICE, "settings.audio.output_device", self.device_names()),
+                    row(ids::BUFFER_FACTOR, "settings.audio.buffer_latency", buffer_labels()),
+                    row(
+                        ids::SAMPLE_RATE,
+                        "settings.audio.sample_rate",
+                        SAMPLE_RATES.iter().map(|rate| format!("{rate} Hz")).collect(),
+                    ),
+                    DialogLayoutSpec::hstack(
+                        8,
+                        vec![
+                            check(ids::STEREO, "settings.audio.enable_stereo"),
                             DialogLayoutSpec::Control(DialogControlSpec::button(
                                 ids::STEREO_SETUP,
                                 t("settings.audio.stereo_setup"),
@@ -1687,33 +1711,37 @@ impl SettingsState {
                             )),
                         ],
                     ),
-                    DialogLayoutSpec::Control(DialogControlSpec::hint(
-                        labels.alloc(),
-                        t("settings.audio.stereo_hint"),
-                    )),
+                    DialogLayoutSpec::hstack(
+                        8,
+                        vec![
+                            check(ids::CROSSFEED, "settings.audio.crossfeed"),
+                            check(ids::REVERB, "settings.audio.reverb"),
+                        ],
+                    ),
+                    DialogLayoutSpec::hstack(10, volumes),
                 ],
             ),
         );
-        let fun = DialogLayoutSpec::group(
+        let profiles = PROFILES.iter()
+            .map(|p| t(&format!("settings.audio.profile.{}", p.label)))
+            .collect();
+        let hardware = DialogLayoutSpec::group(
             GROUP_BASE + 22,
             t("settings.audio.group_quirks"),
             DialogLayoutSpec::vstack(
-                6,
+                3,
                 vec![
-                    DialogLayoutSpec::Control(DialogControlSpec::check(
-                        ids::SWAP_DUTY,
-                        t("settings.audio.swap_duty"),
-                        m.bool_at(ids::SWAP_DUTY, false),
-                    )),
-                    DialogLayoutSpec::Control(DialogControlSpec::check(
-                        ids::REVERSE_DMC,
-                        t("settings.audio.reverse_dmc"),
-                        m.bool_at(ids::REVERSE_DMC, false),
-                    )),
+                    row(ids::AUDIO_PROFILE, "settings.audio.profile", profiles),
+                    check(ids::SWAP_DUTY, "settings.audio.swap_duty"),
+                    check(ids::REVERSE_DMC, "settings.audio.reverse_dmc"),
+                    check(ids::REDUCE_DMC, "settings.audio.reduce_dmc"),
+                    check(ids::SILENCE_TRIANGLE, "settings.audio.triangle"),
+                    check(ids::CLEAN_N163, "settings.audio.clean_n163"),
+                    DialogLayoutSpec::hstack(8, bands),
                 ],
             ),
         );
-        let top = DialogLayoutSpec::two_column(14, 8, vec![output], vec![stereo, fun]);
+        let top = DialogLayoutSpec::two_column(14, 8, vec![output], vec![hardware]);
 
         let channel_row = |channel: usize| {
             let enable = ids::CH_ENABLE_BASE + channel as u16;
@@ -1743,8 +1771,8 @@ impl SettingsState {
                 ],
             )
         };
-        let builtin = DialogLayoutSpec::vstack(3, (0..5).map(channel_row).collect::<Vec<_>>());
-        let expansion = DialogLayoutSpec::vstack(3, (5..12).map(channel_row).collect::<Vec<_>>());
+        let builtin = DialogLayoutSpec::vstack(2, (0..5).map(channel_row).collect::<Vec<_>>());
+        let expansion = DialogLayoutSpec::vstack(2, (5..12).map(channel_row).collect::<Vec<_>>());
         let mixer = DialogLayoutSpec::vstack(
             4,
             vec![
@@ -2418,6 +2446,16 @@ impl SettingsState {
             },
         );
         config.set("AudioStereo", m.bool_at(ids::STEREO, false));
+        for (id, key, default) in AUDIO_FLAGS {
+            config.set(key, m.bool_at(id, default));
+        }
+        config.set("AudioProfile", m.index_at(ids::AUDIO_PROFILE, 0).min(PROFILES.len() - 1));
+        for (id, key, _) in EQ_BANDS {
+            config.set(key, m.index_at(id, 12).min(24) as i32 - 12);
+        }
+        for (id, key, _, _) in PLAYBACK_VOLUMES {
+            config.set(key, VOLUME_STEPS[m.index_at(id, 0).min(VOLUME_STEPS.len() - 1)]);
+        }
 
         // 12-channel mixer -> ChannelEnabled/ChannelVolumes plus the legacy
         // per-APU flags, exactly like `SettingsForm.ApplyAudioPage`.

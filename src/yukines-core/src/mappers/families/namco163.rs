@@ -222,8 +222,8 @@ impl Mapper for MapperNamco163 {
         self.audio.clock();
     }
 
-    fn expansion_audio_level(&self, _cart: &CartData) -> f32 {
-        self.audio.raw_output() * self.board_audio_step()
+    fn expansion_audio_level(&self, cart: &CartData) -> f32 {
+        self.audio.mix_output(cart.multiplex_n163) * self.board_audio_step()
     }
 
     fn expansion_audio_channel(&self) -> AudioChannel {

@@ -88,6 +88,7 @@ struct Pulse {
 /// Transient audio output filter / delay-line state preserved across run-ahead rollbacks.
 #[derive(Clone, Debug)]
 pub(crate) struct ApuFilterSnapshot {
+    dmc_offset: f64,
     acc_p0: f32,
     acc_p1: f32,
     acc_t: f32,
@@ -135,6 +136,10 @@ pub struct Apu {
     pub swap_duty_cycles: bool,
     /// Reverse the bit order of each DMC sample byte.
     pub reverse_dmc_bits: bool,
+    pub silence_triangle_high_freq: bool,
+    pub reduce_dmc_popping: bool,
+    dmc_offset: f64,
+    pub expansion_gain: f64,
 
     /// Emit interleaved L/R samples instead of mono.
     pub stereo: bool,
@@ -286,6 +291,10 @@ impl Apu {
             machine: Machine::Ntsc,
             swap_duty_cycles: false,
             reverse_dmc_bits: false,
+            silence_triangle_high_freq: true,
+            reduce_dmc_popping: false,
+            dmc_offset: 0.0,
+            expansion_gain: 1.0,
             stereo: false,
             channel_volumes: [100; AudioChannel::COUNT],
             channel_enabled: [true; AudioChannel::COUNT],
@@ -1024,7 +1033,12 @@ impl Apu {
             0
         };
         let tv = if self.enable_triangle && self.channel_enabled[2] {
-            self.tri_output
+            // Keep the sequencer and serialized latch independent of the mixer.
+            if !self.silence_triangle_high_freq && self.tri_period < 2 {
+                TRI_SEQUENCE[self.tri_pos as usize]
+            } else {
+                self.tri_output
+            }
         } else {
             0
         };
@@ -1044,11 +1058,16 @@ impl Apu {
         } else {
             0
         };
+        let dv = if self.reduce_dmc_popping && !VT && self.enable_dmc && self.channel_enabled[4] {
+            (f64::from(dv) + self.dmc_offset).clamp(0.0, 127.0)
+        } else {
+            f64::from(dv)
+        };
         let p = p0v as f64 * self.channel_volumes[0] as f64 / 100.0
             + p1v as f64 * self.channel_volumes[1] as f64 / 100.0;
         let t = tv as f64 * self.channel_volumes[2] as f64 / 100.0;
         let n = nv as f64 * self.channel_volumes[3] as f64 / 100.0;
-        let d = dv as f64 * self.channel_volumes[4] as f64 / 100.0;
+        let d = dv * self.channel_volumes[4] as f64 / 100.0;
 
         let pulse_out = if p == 0.0 { 0.0 } else { 95.52 / (8128.0 / p + 100.0) };
         let tnd_in = 3.0 * t + 2.0 * n + d;
@@ -1060,7 +1079,7 @@ impl Apu {
         let mut level = (pulse_out + tnd_out) * 2.0 - 1.0;
         if (self.exp_audio_clock || self.exp_audio_frame_clock) && self.enable_expansion {
             self.set_expansion_gains(None);
-            level += cart.mix_expansion_audio(&self.expansion_gains) as f64;
+            level += cart.mix_expansion_audio(&self.expansion_gains) as f64 * self.expansion_gain;
         }
 
         let suppress = self.suppress_audio_output;
@@ -1150,7 +1169,7 @@ impl Apu {
         let mut level = (pulse_out + tnd_out) * 2.0 - 1.0;
         if (self.exp_audio_clock || self.exp_audio_frame_clock) && self.enable_expansion {
             self.set_expansion_gains(Some(left));
-            level += cart.mix_expansion_audio(&self.expansion_gains) as f64;
+            level += cart.mix_expansion_audio(&self.expansion_gains) as f64 * self.expansion_gain;
         }
         level
     }
@@ -1163,7 +1182,7 @@ impl Apu {
         if self.enable_expansion {
             // Average the held chip output over each host sample window.
             // Half-scale at 100% leaves headroom for the 2A03 and mapper.
-            let gain = f64::from(self.epsm_volume.max(0)) / (100.0 * 65536.0);
+            let gain = f64::from(self.epsm_volume.max(0)) / (100.0 * 65536.0) * self.expansion_gain;
             for (sum, value) in accum.iter_mut().zip(sample) {
                 *sum += f64::from(value) * gain;
             }
@@ -1174,6 +1193,11 @@ impl Apu {
         &mut self,
         cart: &mut Cartridge,
     ) {
+        if self.dmc_offset != 0.0 {
+            // Slew a full-scale direct DAC jump over 5 ms, preserving DPCM steps.
+            let step = 127.0 / (0.005 * f64::from(self.sample_rate));
+            self.dmc_offset -= self.dmc_offset.clamp(-step, step);
+        }
         let epsm = self.epsm_accum.as_mut().map(std::mem::take);
         if !self.stereo {
             let c = self.accum_count as f64;
@@ -1387,7 +1411,12 @@ impl Apu {
                 }
             }
             0x4011 => {
+                let previous = self.dmc_counter;
                 self.dmc_counter = ((value >> 1) & 0x7F) as i32;
+                let delta = previous - self.dmc_counter;
+                if self.reduce_dmc_popping && self.onebus().is_none() && delta.abs() > 50 {
+                    self.dmc_offset = (self.dmc_offset + f64::from(delta)).clamp(-127.0, 127.0);
+                }
             }
             0x4012 => {
                 self.write_vt32_register(addr, value);
@@ -1500,6 +1529,7 @@ impl Apu {
     pub(crate) fn snapshot_filter_state(&self) -> ApuFilterSnapshot {
         ApuFilterSnapshot {
             acc_p0: self.acc_p0,
+            dmc_offset: self.dmc_offset,
             acc_p1: self.acc_p1,
             acc_t: self.acc_t,
             acc_n: self.acc_n,
@@ -1517,6 +1547,7 @@ impl Apu {
 
     pub(crate) fn restore_filter_state(&mut self, snap: ApuFilterSnapshot) {
         self.acc_p0 = snap.acc_p0;
+        self.dmc_offset = snap.dmc_offset;
         self.acc_p1 = snap.acc_p1;
         self.acc_t = snap.acc_t;
         self.acc_n = snap.acc_n;
@@ -1532,6 +1563,7 @@ impl Apu {
     }
 
     pub fn clear_samples(&mut self) {
+        self.dmc_offset = 0.0;
         self.write_pos = 0;
         self.available = 0;
         self.accum = 0.0;
@@ -1563,6 +1595,9 @@ impl Apu {
         fresh.machine = self.machine;
         fresh.swap_duty_cycles = self.swap_duty_cycles;
         fresh.reverse_dmc_bits = self.reverse_dmc_bits;
+        fresh.reduce_dmc_popping = self.reduce_dmc_popping;
+        fresh.silence_triangle_high_freq = self.silence_triangle_high_freq;
+        fresh.expansion_gain = self.expansion_gain;
         fresh.stereo = self.stereo;
         fresh.channel_volumes = self.channel_volumes;
         fresh.channel_enabled = self.channel_enabled;

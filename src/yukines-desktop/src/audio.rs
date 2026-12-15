@@ -1,4 +1,7 @@
 use std::path::Path;
+use std::time::Instant;
+use yukines_desktop::audio_effects::{Effects, Processor, RateControl};
+use yukines_desktop::config::Config;
 use yukines_desktop::nsf_screen::{NsfSpectrumAnalyzer, SPECTRUM_BAR_COUNT};
 use yukines_desktop::wav_writer::{AudioFormat, WavWriter};
 use yukines_native_ui::sdl_audio::{AudioStream, AudioSubsystem};
@@ -11,7 +14,15 @@ pub struct AudioStats {
     pub low_hits: u64,
     pub high_hits: u64,
     pub underruns: u64,
+    pub rate_adjustments: u64,
     pub opens: u64,
+}
+
+#[derive(Clone, Copy)]
+pub enum Playback {
+    Silent,
+    Normal,
+    Fast(u32),
 }
 
 pub struct Audio {
@@ -22,7 +33,14 @@ pub struct Audio {
     analyzer: NsfSpectrumAnalyzer,
     stream: Option<AudioStream>,
     subsystem: Option<AudioSubsystem>,
-    pending: Vec<i16>,
+    processor: Processor,
+    rate_control: RateControl,
+    dynamic_rate: bool,
+    target_ms: f32,
+    background_gain: f32,
+    fast_gain: f32,
+    last_fast: Option<Instant>,
+    fast_ratio: f32,
     resumed: bool,
     underrun_active: bool,
 }
@@ -37,10 +55,30 @@ impl Audio {
             analyzer: NsfSpectrumAnalyzer::new(),
             stream: None,
             subsystem: None,
-            pending: Vec::new(),
+            processor: Processor::new(Effects::new(
+                &Config::default(),
+                AudioFormat::new(48_000, false),
+            )),
+            rate_control: RateControl::default(),
+            dynamic_rate: false,
+            target_ms: 50.0,
+            background_gain: 1.0,
+            fast_gain: 0.0,
+            last_fast: None,
+            fast_ratio: 1.0,
             resumed: false,
             underrun_active: false,
         }
+    }
+
+    pub fn configure(&mut self, format: AudioFormat, cfg: &Config) {
+        self.format = format;
+        self.processor.configure(Effects::new(cfg, format));
+        self.dynamic_rate = cfg.flag("VideoVSync", false) && cfg.flag("DynamicRateControl", false);
+        self.target_ms = 50.0 * cfg.number("BufferFactor", 1.0).clamp(0.5, 4.0) as f32;
+        self.background_gain = cfg.int("BackgroundVolume", 100).clamp(0, 100) as f32 / 100.0;
+        self.fast_gain = cfg.int("FastForwardVolume", 0).clamp(0, 100) as f32 / 100.0;
+        self.rate_control = RateControl::default();
     }
 
     pub fn restart(&mut self, enabled: bool, name: &str) -> Result<(), String> {
@@ -63,7 +101,10 @@ impl Audio {
 
     pub fn reset(&mut self) -> Result<(), String> {
         self.stats.generation += 1;
-        self.pending.clear();
+        self.processor.reset();
+        self.rate_control = RateControl::default();
+        self.last_fast = None;
+        self.fast_ratio = 1.0;
         self.analyzer.reset();
         self.spectrum.fill(0.0);
         self.resumed = false;
@@ -85,7 +126,14 @@ impl Audio {
         self.wav.take().map_or(Ok(()), WavWriter::finish)
     }
 
-    pub fn fan_out(&mut self, samples: &[i16], playback: bool, nsf: bool) -> Result<(), String> {
+    pub fn fan_out(
+        &mut self,
+        samples: &mut [i16],
+        playback: Playback,
+        background: bool,
+        nsf: bool,
+    ) -> Result<(), String> {
+        self.processor.process(samples);
         if let Some(wav) = &self.wav {
             if let Err(error) = wav.append(samples) {
                 self.stop_wav()?;
@@ -95,29 +143,65 @@ impl Audio {
         if nsf {
             self.analyze(samples);
         }
-        if !playback {
-            return Ok(());
-        }
         let Some(stream) = &self.stream else {
             return Ok(());
         };
 
+        let mut gain = if background {
+            self.background_gain
+        } else {
+            1.0
+        };
+        let speed = match playback {
+            Playback::Silent => return Ok(()),
+            Playback::Normal => 1.0,
+            Playback::Fast(speed) => {
+                if self.fast_gain == 0.0 {
+                    return Ok(());
+                }
+                gain = gain.min(self.fast_gain);
+                if speed != 0 {
+                    speed as f32
+                } else {
+                    // Uncapped fast-forward and disk loads have no fixed multiplier.
+                    let now = Instant::now();
+                    if let Some(last) = self.last_fast.replace(now) {
+                        let duration = samples.len() as f32
+                            / f32::from(self.format.channels)
+                            / self.format.rate as f32;
+                        let elapsed = (now - last).as_secs_f32().max(f32::EPSILON);
+                        let measured = (duration / elapsed).clamp(1.0, 100.0);
+                        self.fast_ratio += 0.15 * (measured - self.fast_ratio);
+                    }
+                    self.fast_ratio
+                }
+            }
+        };
         let queued = stream.queued_bytes()?;
         self.stats.min_bytes = Some(self.stats.min_bytes.map_or(queued, |min| min.min(queued)));
         self.stats.max_bytes = self.stats.max_bytes.max(queued);
-        let low = self
-            .format
-            .frames_to_bytes(self.format.rate as usize * 25 / 1000);
-        let high = self
-            .format
-            .frames_to_bytes(self.format.rate as usize * 95 / 1000);
-        if queued < low {
+        // SDL reports queued input bytes, before gain and resampling.
+        let bytes_per_ms =
+            self.format.frames_to_bytes(self.format.rate as usize) as f32 * speed / 1000.0;
+        let queued_ms = queued as f32 / bytes_per_ms;
+        let ratio = if self.dynamic_rate && self.resumed && matches!(playback, Playback::Normal) {
+            self.rate_control.ratio(queued_ms, self.target_ms)
+        } else {
+            speed
+        };
+        stream.set_frequency_ratio(ratio)?;
+        if matches!(playback, Playback::Normal) && ratio != 1.0 {
+            self.stats.rate_adjustments += 1;
+        }
+        stream.set_gain(gain)?;
+        if queued_ms < self.target_ms * 0.5 {
             self.stats.low_hits += 1;
         }
-        if queued >= high {
+        // A speed change can put the paused prefill above the new limit.
+        // Always let it start draining before dropping incoming frames.
+        if self.resumed && queued_ms >= self.target_ms * 1.9 {
             self.stats.high_hits += 1;
             // Bound playback latency. WAV and the analyzer have already received the frame.
-            self.pending.clear();
             return Ok(());
         }
         let underrun = self.resumed && queued == 0;
@@ -126,14 +210,8 @@ impl Audio {
         }
         self.underrun_active = underrun;
 
-        self.pending.extend_from_slice(samples);
-        let block = 256 * usize::from(self.format.channels);
-        let complete = self.pending.len() / block * block;
-        for data in self.pending[..complete].chunks_exact(block) {
-            stream.put(data)?;
-        }
-        self.pending.drain(..complete);
-        if !self.resumed && stream.queued_bytes()? >= low * 2 {
+        stream.put(samples)?;
+        if !self.resumed && stream.queued_bytes()? as f32 >= self.target_ms * bytes_per_ms {
             stream.resume()?;
             self.resumed = true;
         }

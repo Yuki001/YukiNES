@@ -145,6 +145,10 @@ impl HostSession {
         bus.apu.stereo_delay_ms = cfg.stereo_delay_ms;
         bus.apu.swap_duty_cycles = cfg.swap_duty_cycles;
         bus.apu.reverse_dmc_bits = cfg.reverse_dmc_bits;
+        bus.apu.reduce_dmc_popping = cfg.reduce_dmc_popping;
+        bus.apu.silence_triangle_high_freq = cfg.silence_triangle_high_freq;
+        bus.cart.data.multiplex_n163 = !cfg.clean_n163;
+        bus.apu.expansion_gain = f64::from(cfg.expansion_percent.min(200)) / 100.0;
         bus.apu.enable_pulse1 = cfg.enable_pulse1;
         bus.apu.enable_pulse2 = cfg.enable_pulse2;
         bus.apu.enable_triangle = cfg.enable_triangle;

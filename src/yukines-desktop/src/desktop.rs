@@ -417,6 +417,7 @@ pub fn run(start: Startup) -> Result<(), String> {
                 input.mouse_dx = 0;
                 input.mouse_dy = 0;
             }
+            input.background = !focused;
             *shared = input;
         }
         for action in actions {
@@ -2460,6 +2461,7 @@ impl Desktop {
                 self.store.values.set("VideoVSync", vsync);
                 let (w, h) = (self.view.layout.target_w, self.view.layout.target_h);
                 self.view.resize(w, h, vsync)?;
+                self.apply_live()?;
                 self.apply_video();
                 self.save_preferences();
             }
@@ -2678,13 +2680,8 @@ impl Desktop {
                 .app
                 .open_configured(path, &boot, &config, study_bios)?;
             let mut live = engine.app.host.live_config().clone();
-            engine.configure_audio(
-                &mut live,
-                config.flag("EnableAudio", true),
-                config.text("OutputDeviceName", ""),
-            );
+            engine.configure_audio(&mut live, &config);
             engine.history.configure(&config, engine.app.host.target_fps());
-            engine.fast_speed = config.int("FastForwardSpeed", 0).clamp(0, 16) as u32;
             engine.after_media_change()?;
             Ok(warning)
         })?;
@@ -2796,11 +2793,7 @@ impl Desktop {
                 engine.app.host.reconnect_devices();
             }
             let mut live = cfg.live();
-            engine.configure_audio(
-                &mut live,
-                cfg.flag("EnableAudio", true),
-                cfg.text("OutputDeviceName", ""),
-            );
+            engine.configure_audio(&mut live, &cfg);
             engine.app.host.set_palette(palette(&cfg)?);
             engine
                 .app

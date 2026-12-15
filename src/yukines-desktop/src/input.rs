@@ -52,6 +52,7 @@ pub struct InputState {
     pub mouse_left: bool,
     pub mouse_right: bool,
     pub mic: bool,
+    pub background: bool,
     pub fast: bool,
     pub rewind: bool,
     pub turbo_period: u64,

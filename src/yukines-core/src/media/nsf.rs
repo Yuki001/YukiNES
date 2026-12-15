@@ -588,7 +588,7 @@ impl Mapper for MapperNsf {
         }
     }
 
-    fn expansion_audio_level(&self, _cart: &CartData) -> f32 {
+    fn expansion_audio_level(&self, cart: &CartData) -> f32 {
         let mut sum = 0.0;
         if let Some(fds) = &self.fds {
             sum += fds.output();
@@ -600,7 +600,7 @@ impl Mapper for MapperNsf {
             sum += self.opll_out as f32 * calibration::VRC7_STEP;
         }
         if let Some(n163) = &self.n163 {
-            sum += n163.output();
+            sum += n163.mix_output(cart.multiplex_n163) * calibration::N163_DEFAULT_STEP;
         }
         if let Some(s5b) = &self.s5b {
             sum += s5b.output();
@@ -623,7 +623,7 @@ impl Mapper for MapperNsf {
             sum += self.opll_out as f32 * calibration::VRC7_STEP * gains[AudioChannel::Vrc7.index()];
         }
         if let Some(n163) = &self.n163 {
-            sum += n163.output() * gains[AudioChannel::Namco163.index()];
+            sum += n163.mix_output(cart.multiplex_n163) * calibration::N163_DEFAULT_STEP * gains[AudioChannel::Namco163.index()];
         }
         if let Some(s5b) = &self.s5b {
             sum += s5b.output() * gains[AudioChannel::Sunsoft5B.index()];
@@ -631,7 +631,6 @@ impl Mapper for MapperNsf {
         if let Some(mmc5) = &self.mmc5 {
             sum += mmc5.output() * gains[AudioChannel::Mmc5.index()];
         }
-        let _ = cart;
         sum
     }
 

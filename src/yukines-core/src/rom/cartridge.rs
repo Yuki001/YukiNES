@@ -115,6 +115,8 @@ pub struct CartData {
     /// for it: the front end or a test harness sets it before the board powers
     /// up, and boards that ignore DIPs simply never read it.
     pub dip_switch: u8,
+    /// Host audio preference, independent of the board and its save state.
+    pub multiplex_n163: bool,
     pub rom_path: String,
     /// Optional host-selected .sav location, independent of the original media path.
     pub save_path: Option<PathBuf>,
@@ -160,6 +162,7 @@ impl Default for CartData {
             nes2: false,
             tv_system: 0,
             dip_switch: 0,
+            multiplex_n163: false,
             rom_path: String::new(),
             save_path: None,
             cheats: Vec::new(),

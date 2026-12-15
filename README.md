@@ -52,6 +52,7 @@ Passing AccuracyCoin (147/147), `nestest`, and the full blargg CPU/PPU/APU suite
 
 ### Audio & Expansion Sound
 - **SDL3 Audio Pipeline & 12-Channel Mixer**: Selectable output playback device, configurable sample rate (11.025–192 kHz) and buffer latency, independent volume, mute toggles, and stereo panning for all 12 internal and expansion channels, plus duty-cycle swap and reverse DMC options.
+- In **Settings → Audio**, choose a Famicom sound profile, reduce DMC pops, suppress high triangle tones or switch between clean and multiplexed Namco 163 audio. Headphone crossfeed, room reverb and three-band EQ are optional. Background and fast-forward volume controls and dynamic rate correction with VSync affect playback only.
 - **Full Expansion Audio**: Supports **VRC6**, **VRC7 (YM2413)**, **Namco 163**, **Sunsoft 5B**, **MMC5**, **FDS**, **Study Box** PCM voice playback, and **EPSM (Yamaha YMF288 / OPN3L)** (6-channel 4-op FM, 3-channel SSG, 6-channel ADPCM-A rhythm, and timer IRQs for NES 2.0 extended console type `$04`).
 - **NSF / NSFe Music Player**: Built-in GPU-rendered player with real-time spectrum analyzer, clickable transport controls, tracklist window, and quick track switching.
 
