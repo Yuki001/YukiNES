@@ -1,4 +1,5 @@
 use crate::config::{atomic_write, Config, GameVideo};
+use crate::ui::cheat_finder::CheatFinder;
 use sevenz_rust2::{Archive, BlockDecoder, Password};
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
@@ -146,6 +147,7 @@ impl MediaStatus {
 
 pub struct AppSession {
     pub host: HostSession,
+    pub finder: CheatFinder,
     pub media: MediaStatus,
     raw: Vec<u8>,
     save_dir: Option<PathBuf>,
@@ -162,6 +164,7 @@ impl AppSession {
     pub fn new() -> Self {
         Self {
             host: HostSession::new(),
+            finder: CheatFinder::default(),
             media: MediaStatus::default(),
             raw: Vec::new(),
             save_dir: None,
@@ -309,12 +312,13 @@ impl AppSession {
         cheat_path.push(".cht");
         let cheat_path = PathBuf::from(cheat_path);
         match fs::read_to_string(&cheat_path) {
-            Ok(text) => next.set_cheats(text.lines().filter_map(CheatFile::parse_line).collect()),
+            Ok(text) => next.set_cheats(CheatFile::parse(&text).cheats),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("{}: {error}", cheat_path.display())),
         }
         self.stop_tape(None)?;
         self.host = next;
+        self.finder = CheatFinder::default();
         Ok(())
     }
 
@@ -396,6 +400,7 @@ impl AppSession {
     pub fn unload(&mut self) -> Result<(), String> {
         self.stop_tape(None)?;
         self.host.try_unload().map_err(|e| e.to_string())?;
+        self.finder = CheatFinder::default();
         self.raw.clear();
         self.media = MediaStatus::default();
         Ok(())

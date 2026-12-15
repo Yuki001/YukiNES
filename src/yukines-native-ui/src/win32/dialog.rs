@@ -145,7 +145,8 @@ pub fn dialog_client_size(spec: &DialogSpec, dpi: u32) -> (i32, i32) {
         return (client_w, scale_dip(spec.height_dip, dpi).max(240));
     }
     let show_tabs = spec.tabs.len() > 1 || spec.tabs.first().is_some_and(|tab| !tab.title.is_empty());
-    let tab_extra = if show_tabs { scale_dip(32, dpi) } else { 0 };
+    // The tab control also leaves a gap above the footer (see open_with_options).
+    let tab_extra = if show_tabs { scale_dip(32, dpi) + margin } else { 0 };
     let page_w = if show_tabs {
         (client_w - margin * 2 - 12).max(160)
     } else {
@@ -1089,7 +1090,52 @@ impl PseudoModalDialog {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Lists already scroll internally. In a short viewport, give up some visible
+/// rows before making the whole page scroll. Only vertical stacks and group
+/// frames pass a height reduction directly to their parent.
+fn arrange_page(
+    mut node: LayoutNode,
+    controls: &HashMap<u16, DialogControlSpec>,
+    dpi: u32,
+    pad: i32,
+    width: i32,
+    height: i32,
+) -> crate::layout::LayoutResult {
+    fn shrink_lists(
+        node: &mut LayoutNode,
+        controls: &HashMap<u16, DialogControlSpec>,
+        dpi: u32,
+        excess: &mut i32,
+    ) {
+        match node {
+            LayoutNode::Control { id, pref_h, .. } => {
+                let Some(control) = controls.get(id) else { return };
+                if let DialogControlKind::ListView { min_height_dip: Some(min), .. }
+                    | DialogControlKind::Table { min_height_dip: Some(min), .. } = control.kind
+                {
+                    let reduction = (*pref_h - scale_dip(min, dpi)).clamp(0, *excess);
+                    *pref_h -= reduction;
+                    *excess -= reduction;
+                }
+            }
+            LayoutNode::VStack { children, .. } => {
+                for child in children {
+                    if *excess == 0 { break; }
+                    shrink_lists(child, controls, dpi, excess);
+                }
+            }
+            LayoutNode::GroupBox { child, .. } => shrink_lists(child, controls, dpi, excess),
+            _ => {}
+        }
+    }
+
+    let mut excess = node.measure(width).h + 2 * pad - height;
+    if excess > 0 {
+        shrink_lists(&mut node, controls, dpi, &mut excess);
+    }
+    compute_layout(&node, pad, pad, width)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_page(
     page: HWND,
@@ -1113,7 +1159,7 @@ fn build_page(
     let full_w = (page_w - pad * 2).max(120);
     // The vertical scrollbar gutter is always reserved: whether Windows decides
     // to show the bar or not, no control can ever hide behind it.
-    let result = compute_layout(&node, pad, pad, (full_w - gutter).max(120));
+    let result = arrange_page(node, &meta, dpi, pad, (full_w - gutter).max(120), page_h);
     let content_w = (page_w - pad - gutter).max(120);
     let content_h = (result.content_size.h + pad * 2).max(page_h);
 
@@ -1923,7 +1969,7 @@ fn create_control(
             );
             (bar, readout, ControlTag::TrackBar)
         }
-        DialogControlKind::ListView { items, selected } => {
+        DialogControlKind::ListView { items, selected, .. } => {
             let hwnd = create_stock(
                 "LISTBOX",
                 ctrl,
@@ -1955,6 +2001,7 @@ fn create_control(
             columns,
             items,
             selected,
+            ..
         } => {
             let hwnd = create_stock(
                 "SysListView32",
@@ -2424,7 +2471,7 @@ pub fn measure_spec_in_client(spec: &DialogSpec, dpi: u32, client: (i32, i32)) -
         .map(|tab| {
             let mut meta: HashMap<u16, DialogControlSpec> = HashMap::new();
             let node = convert_layout(&tab.layout, dpi, &mut meta);
-            let result = compute_layout(&node, pad, pad, (full_w - gutter).max(120));
+            let result = arrange_page(node, &meta, dpi, pad, (full_w - gutter).max(120), page_h);
             let content_w = (page_w - pad - gutter).max(120);
             let content_h = (result.content_size.h + pad * 2).max(page_h);
             let mut controls = Vec::new();

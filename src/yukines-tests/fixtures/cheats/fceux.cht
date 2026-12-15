@@ -1,0 +1,6 @@
+# RAM and conditional substitutions
+0042:09:Extra lives
+:6001:03:Reserve
+SC:8123:FF:0A:Bonus: conditional
+SC012:00:Level
+C8124:20:02:Value

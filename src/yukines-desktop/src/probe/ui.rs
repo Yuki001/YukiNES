@@ -1007,6 +1007,43 @@ fn window_checks(report: &mut Report, out_dir: &Path, work: &Path) {
         }
         let shot = out_dir.join(format!("ui_{}.png", name.to_ascii_lowercase()));
         capture_and_check(report, dialog.hwnd(), &shot, &format!("window.{name}"));
+        if *name == "Cheats" {
+            use yukines_desktop::ui::cheat_finder::{CheatFinder, Filter, RESULTS, STATUS, WRAM};
+            let mut finder = CheatFinder::default();
+            finder.scan(|a| if a == 0x42 || a == 0x6123 { 3 } else { 0 }, true, Filter::Equal(3));
+            finder.scan(|a| if a == 0x42 { 2 } else { 1 }, true, Filter::Decreased);
+            let show_results = |window: &PseudoModalDialog| {
+                window.select_tab(1);
+                window.set_list_items(RESULTS, &finder.items(), 1);
+                window.set_control_text(STATUS, &finder.status());
+                window.click_control(WRAM);
+                pump_messages(Some(window.hwnd()));
+            };
+            show_results(&dialog);
+            report.check("cheats.finder_selection", dialog.current_tab() == 1 &&
+                dialog.read_values().contains(&(RESULTS, DialogValue::Index(1))), "second result");
+            capture_and_check(report, dialog.hwnd(), &out_dir.join("ui_cheat_finder.png"), "window.cheat_finder");
+            let (tx, _rx) = mpsc::channel();
+            match PseudoModalDialog::open_with_options(
+                32, dialog.hwnd(), &[], spec, None,
+                DialogOptions { forced_dpi: Some(192), ..DialogOptions::default() }, tx,
+            ) {
+                Ok(large) => {
+                    show_results(&large);
+                    let height = large.control_rects().into_iter()
+                        .find(|c| c.0 == RESULTS).map_or(0, |c| c.1.h);
+                    let minimum = 2 * cheats_dialog::MIN_LIST_HEIGHT_DIP;
+                    report.check("cheats.finder_fit@192",
+                        large.fits_monitor_work_area() && large.verify_no_clipping().is_ok()
+                            && height >= minimum && (!large.page_has_scrollbar(1) || height == minimum),
+                        format!("list height {height}, viewport {:?}", large.page_viewport(1)));
+                    capture_and_check(report, large.hwnd(), &out_dir.join("ui_cheat_finder_192.png"),
+                        "window.cheat_finder@192");
+                }
+                Err(error) => report.check("cheats.finder_fit@192", false, error),
+            }
+            dialog.select_tab(0);
+        }
 
         // Custom controls keep their state in GWLP_USERDATA: a missing
         // WM_CREATE handler would leave them empty without failing anything

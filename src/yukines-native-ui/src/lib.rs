@@ -199,11 +199,13 @@ pub enum DialogControlKind {
     ListView {
         items: Vec<String>,
         selected: usize,
+        min_height_dip: Option<i32>,
     },
     Table {
         columns: Vec<(String, i32)>,
         items: Vec<String>,
         selected: usize,
+        min_height_dip: Option<i32>,
     },
     MultiLineEdit {
         text: String,
@@ -359,7 +361,7 @@ impl DialogControlSpec {
         Self {
             id,
             text: String::new(),
-            kind: DialogControlKind::ListView { items, selected },
+            kind: DialogControlKind::ListView { items, selected, min_height_dip: None },
             pref_w_dip: 340,
             pref_h_dip: ROW_H_DIP * 4,
             expand_x: true,
@@ -379,6 +381,7 @@ impl DialogControlSpec {
                 columns,
                 items,
                 selected,
+                min_height_dip: None,
             },
             pref_w_dip: 480,
             pref_h_dip: ROW_H_DIP * 10,
@@ -601,6 +604,16 @@ impl DialogControlSpec {
     /// Overrides the preferred height (DIP) for list/log bodies.
     pub fn with_height(mut self, pref_h_dip: i32) -> Self {
         self.pref_h_dip = pref_h_dip;
+        self
+    }
+
+    /// Allow a scrolling list to shrink when the page is shorter than measured.
+    pub fn with_min_list_height(mut self, minimum: i32) -> Self {
+        match &mut self.kind {
+            DialogControlKind::ListView { min_height_dip, .. }
+            | DialogControlKind::Table { min_height_dip, .. } => *min_height_dip = Some(minimum.max(1)),
+            _ => {}
+        }
         self
     }
 }

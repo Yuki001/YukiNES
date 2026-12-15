@@ -593,9 +593,7 @@ impl Bus {
             v = self.mapper_apu_read(addr, v);
         }
 
-        // cheat patching: RAM cheats use the
-        // 2KB-mirrored address, WRAM cheats the 8KB offset, ROM/Game Genie
-        // cheats the full $8000-$FFFF address.
+        // Mirror internal RAM only. WRAM and ROM use full CPU addresses.
         if self.game_genie.as_ref().map(|g| g.booting()) != Some(true) {
             if addr >= 0x8000 {
                 if let Some(gg) = self.game_genie.as_ref() {

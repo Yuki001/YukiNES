@@ -362,7 +362,113 @@ fn cheats_add_edit_toggle_delete_and_cht_roundtrip() {
 }
 
 #[test]
+fn finder_three_scans_freeze_only_the_selected_cpu_byte() {
+    use yukines_desktop::app_session::AppSession;
+    use yukines_desktop::ui::cheat_finder::{self, Filter};
+    let dir = temp_dir("finder");
+    let rom = dir.join("finder.nes");
+    let mut bytes = synthetic_ines();
+    // Continuously copy CPU $42 and WRAM $6042 to $20 and $21 respectively.
+    let code = [
+        0xa9, 9, 0x8d, 0x42, 0x60, 0xa5, 0x42, 0x85, 0x20, 0xad, 0x42, 0x60, 0x85, 0x21,
+        0x4c, 0x05, 0x80,
+    ];
+    bytes[16..16 + code.len()].copy_from_slice(&code);
+    bytes[16 + 0x3ffc..16 + 0x3ffe].copy_from_slice(&[0, 0x80]);
+    std::fs::write(&rom, bytes).unwrap();
+    let mut app = AppSession::with_save_dir(dir.clone());
+    let open = |app: &mut AppSession| {
+        app.open(rom.clone(), &Default::default(), Default::default(),
+            palette_preset(0).unwrap(), false).unwrap();
+    };
+    open(&mut app);
+    app.host.step_frame().unwrap();
+    app.host.system_ram_mut().unwrap().fill(0);
+    app.host.system_ram_mut().unwrap()[0x42..=0x44].fill(5);
+    app.finder.scan(app.host.cheat_memory().unwrap(), false, Filter::Equal(5));
+    assert_eq!(app.finder.results.len(), 3);
+    app.host.system_ram_mut().unwrap()[0x42..=0x43].fill(4);
+    app.finder.scan(app.host.cheat_memory().unwrap(), false, Filter::Decreased);
+    assert_eq!(app.finder.results.len(), 2);
+    app.host.system_ram_mut().unwrap()[0x43] = 3;
+    app.finder.scan(app.host.cheat_memory().unwrap(), false, Filter::Unchanged);
+    assert_eq!(app.finder.results.len(), 1);
+    let mut dialog = CheatsState::new(Some(&rom));
+    dialog.set_finder(app.finder.clone());
+    assert!(dialog.apply().unwrap().is_empty());
+    assert!(!dialog.path.as_ref().unwrap().exists());
+    assert!(dialog.add_result(true));
+    assert_eq!(dialog.cheats, [Cheat::new(0x42, 4)]);
+    dialog.apply().unwrap();
+    open(&mut app);
+    assert_eq!(app.finder.scans, 0);
+    app.host.system_ram_mut().unwrap()[0x42] = 1;
+    app.host.step_frame().unwrap();
+    assert_eq!(&app.host.system_ram().unwrap()[0x20..=0x21], &[4, 9]);
+    assert_eq!(app.host.cheat_memory().unwrap()(0x42), 1);
+
+    app.finder.scan(app.host.cheat_memory().unwrap(), true, Filter::Reset);
+    assert_eq!(app.finder.results.len(), 0x2800);
+    assert_eq!(app.finder.results[0x800].address, 0x6000);
+    assert_eq!(app.finder.results.last().unwrap().address, 0x7fff);
+    dialog.set_finder(app.finder.clone());
+    dialog.model.set_index(cheat_finder::RESULTS, 0x842);
+    assert!(dialog.add_result(false));
+    assert!(!dialog.cheats[1].enabled);
+    assert_eq!((dialog.cheats[1].address, dialog.cheats[1].value), (0x6042, 9));
+    app.host.set_cheats(vec![Cheat::new(0x6042, 7)]);
+    app.host.step_frame().unwrap();
+    assert_eq!(&app.host.system_ram().unwrap()[0x20..=0x21], &[1, 7]);
+    assert_eq!(app.host.cheat_memory().unwrap()(0x6042), 9);
+}
+
+#[test]
+fn finder_filters_validate_input_and_preserve_empty_results() {
+    use yukines_desktop::ui::cheat_finder::*;
+    let mut state = CheatsState::new(None);
+    assert!(state.filter(INCREASED).is_err());
+    for invalid in ["", "-1", "256", "$100"] {
+        state.model.set_text(VALUE, invalid.to_string());
+        assert!(state.filter(EQUAL).is_err());
+    }
+    state.model.set_text(VALUE, "$ff".to_string());
+    state.finder.scan(|a| if a == 2 { 1 } else { 255 }, false, state.filter(NOT_EQUAL).unwrap());
+    assert_eq!(state.finder.items()[0].split('\t').nth(2), Some("—"));
+    state.finder.scan(|_| 2, false, Filter::Increased);
+    assert_eq!(state.finder.results.len(), 1);
+    assert_eq!(state.finder.results[0].previous, 1);
+    assert_eq!(state.finder.items()[0].split('\t').nth(2), Some("1  ($01)"));
+    state.finder.scan(|_| 0, false, Filter::Unchanged);
+    state.finder.scan(|_| 1, false, Filter::Equal(1));
+    assert!(!state.add_result(true));
+    state.finder.scan(|_| 0, false, Filter::Reset);
+    assert_eq!(state.finder.results.len(), 2048);
+}
+
+#[test]
+fn community_import_appends_and_invalid_files_leave_list_intact() {
+    let dir = temp_dir("community");
+    let rom = write_rom(&dir);
+    let mut state = CheatsState::new(Some(&rom));
+    state.add(ram_cheat(0x42, 1));
+    let path = dir.join("import.cht");
+    std::fs::write(&path, include_str!("../fixtures/cheats/retroarch.cht")).unwrap();
+    state.import(&path).unwrap();
+    assert_eq!(state.cheats.len(), 5);
+    assert_eq!(state.selected(), Some(1));
+    state.save().unwrap();
+    assert_eq!(CheatsState::new(Some(&rom)).cheats, state.cheats);
+    std::fs::write(&path, "cheat0_code = not-a-code").unwrap();
+    assert!(state.import(&path).is_err());
+    assert_eq!(state.cheats.len(), 5);
+    assert!(!state.dirty);
+}
+
+#[test]
 fn cheats_spec_is_consistent_across_dpis() {
+    use yukines_desktop::native_ui::win32::dialog::{measure_spec_in_client, MeasuredTab};
+    use yukines_desktop::ui::cheat_finder::RESULTS;
+
     let dir = temp_dir("cheats-spec");
     let rom = write_rom(&dir);
     let mut state = CheatsState::new(Some(&rom));
@@ -372,6 +478,20 @@ fn cheats_spec_is_consistent_across_dpis() {
         for tab in validate_spec(&spec, dpi) {
             assert!(tab.ok(), "cheats at {dpi}: {:?}", tab.problems);
         }
+        // A short work area should shrink both lists before scrolling the page.
+        let scale = |dip: i32| dip * dpi as i32 / 96;
+        let measure = |height| measure_spec_in_client(&spec, dpi, (scale(spec.width_dip), scale(height)));
+        let compact = measure(500);
+        for tab in &compact {
+            assert_eq!(tab.content_h, tab.page_h, "{} needs page scrolling at {dpi}", tab.title);
+        }
+        let list_height = |tab: &MeasuredTab| {
+            tab.controls.iter().find(|c| c.id == RESULTS).unwrap().rect.h
+        };
+        assert!(list_height(&compact[1]) < list_height(&measure(650)[1]));
+        let tiny = measure(350);
+        assert!(tiny[1].content_h > tiny[1].page_h);
+        assert_eq!(list_height(&tiny[1]), scale(cheats_dialog::MIN_LIST_HEIGHT_DIP));
     }
 }
 

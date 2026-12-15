@@ -1,0 +1,11 @@
+cheats = 3
+
+cheat2_code = "8010?18:EA"
+cheat2_enable = true
+cheat0_desc = "Lives; bonus"
+cheat0_code = "SXIOPO+GZUXNGEI"
+cheat0_enable = false
+
+cheat1_enable = "true"
+cheat1_desc = "Energy"
+cheat1_code = "0042:09"

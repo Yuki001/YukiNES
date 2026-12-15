@@ -5,6 +5,7 @@
 //! the `.cht` file round-trip.
 
 use crate::i18n::{t, tf};
+use crate::ui::cheat_finder::{self, CheatFinder};
 use crate::ui::dialogs::{page_with_footer, single_page, SessionAction};
 use std::path::{Path, PathBuf};
 use yukines_bridge::tools::{Cheat, CheatFile, GameGenie, ProActionRocky};
@@ -14,6 +15,7 @@ use yukines_native_ui::{
 
 /// Fixed label column for the nested cheat editor.
 pub const CHEAT_LABEL_DIP: i32 = 135;
+pub const MIN_LIST_HEIGHT_DIP: i32 = 4 * yukines_native_ui::ROW_H_DIP;
 
 pub mod ids {
     pub const LIST: u16 = 3001;
@@ -97,20 +99,14 @@ impl CheatFormat {
     }
 }
 
-/// Loads a `.cht` file (one cheat per line).
+/// Loads native or community cheat files.
 pub fn load_cheat_file(path: &Path) -> Result<Vec<Cheat>, String> {
     let text = std::fs::read_to_string(path).map_err(|error| format!("{path:?}: {error}"))?;
-    let mut cheats = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some(cheat) = CheatFile::parse_line(line) {
-            cheats.push(cheat);
-        }
+    let parsed = CheatFile::parse(&text);
+    if parsed.cheats.is_empty() && parsed.skipped > 0 {
+        return Err(t("cheats.invalid_file"));
     }
-    Ok(cheats)
+    Ok(parsed.cheats)
 }
 
 /// Saves a `.cht` file atomically.
@@ -133,6 +129,7 @@ pub fn cheat_path_for(rom: Option<&Path>) -> Option<PathBuf> {
 
 pub struct CheatsState {
     pub model: DialogModel,
+    pub finder: CheatFinder,
     pub cheats: Vec<Cheat>,
     pub path: Option<PathBuf>,
     pub dirty: bool,
@@ -155,8 +152,12 @@ impl CheatsState {
         };
         let mut model = DialogModel::new();
         model.define_index(ids::LIST, 0);
+        model.define_bool(cheat_finder::WRAM, false);
+        model.define_index(cheat_finder::RESULTS, 0);
+        model.define_text(cheat_finder::VALUE, String::new());
         Self {
             model,
+            finder: CheatFinder::default(),
             cheats,
             path,
             dirty: false,
@@ -172,7 +173,8 @@ impl CheatsState {
             vec![
                 DialogLayoutSpec::Control(
                     DialogControlSpec::listview(ids::LIST, items, selected)
-                        .with_height(280),
+                        .with_height(388)
+                        .with_min_list_height(MIN_LIST_HEIGHT_DIP),
                 ),
                 DialogLayoutSpec::hstack(
                     8,
@@ -194,7 +196,7 @@ impl CheatsState {
                 DialogLayoutSpec::Control(DialogControlSpec::label(ids::HINT, self.status_line())),
             ],
         );
-        page_with_footer(
+        let mut spec = page_with_footer(
             &t("cheats.title"),
             720,
             0,
@@ -203,7 +205,12 @@ impl CheatsState {
                 DialogControlSpec::button(yukines_native_ui::dialog_ids::OK, t("common.ok"), true),
                 DialogControlSpec::button(yukines_native_ui::dialog_ids::CANCEL, t("common.cancel"), false),
             ],
-        )
+        );
+        spec.tabs[0].title = t("cheats.title");
+        if self.path.is_some() {
+            spec.tabs.push(self.finder_tab());
+        }
+        spec
     }
 
     /// Status line shown under the list ("2 cheat(s) - No saved .cht file yet").
@@ -299,12 +306,16 @@ impl CheatsState {
     }
 
     pub fn import(&mut self, path: &Path) -> Result<(), String> {
-        let mut cheats = load_cheat_file(path)?;
-        self.cheats.append(&mut cheats);
+        let text = std::fs::read_to_string(path).map_err(|error| format!("{path:?}: {error}"))?;
+        let parsed = CheatFile::parse(&text);
+        if parsed.cheats.is_empty() {
+            return Err(t("cheats.invalid_file"));
+        }
+        let count = parsed.cheats.len().to_string();
+        self.select(self.cheats.len());
+        self.cheats.extend(parsed.cheats);
         self.dirty = true;
-        let count = self.cheats.len().to_string();
-        let display = path.display().to_string();
-        self.status = tf("cheats.status_imported", &[("count", &count), ("path", &display)]);
+        self.status = tf("cheats.status_imported", &[("count", &count), ("skipped", &parsed.skipped.to_string())]);
         Ok(())
     }
 
@@ -322,6 +333,9 @@ impl CheatsState {
     }
 
     pub fn apply(&mut self) -> Result<Vec<SessionAction>, String> {
+        if !self.dirty {
+            return Ok(Vec::new());
+        }
         self.model.mark_applied();
         match self.save() {
             Ok(mut actions) => {

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<cheats MesenCheatFile="true" version="1.0">
+  <cheat enabled="1">
+    <address>0x6042</address>
+    <value>0x09</value>
+    <compare>0x01</compare>
+    <description>Life &amp; energy</description>
+  </cheat>
+  <cheat enabled="0"><genie>SXIOPO</genie><description>Bonus</description></cheat>
+  <cheat enabled="1"><rocky>01234567</rocky></cheat>
+</cheats>

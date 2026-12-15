@@ -3,12 +3,15 @@
 //! Game Genie, Pro Action Replay, and RAM cheat codecs. Application model:
 //! cheats are patched at CPU-read time.
 
+mod import;
+pub use import::CheatImport;
+
 /// One cheat entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cheat {
     pub enabled: bool,
     pub description: String,
-    /// CPU address (RAM cheats: `0x000-0x7FF`, ROM cheats: `$8000-$FFFF`).
+    /// CPU address (RAM $0000-$07FF, WRAM $6000-$7FFF, ROM $8000-$FFFF).
     pub address: u16,
     /// Replacement byte.
     pub value: u8,
@@ -49,18 +52,20 @@ pub struct CheatPatcher;
 impl CheatPatcher {
     /// Returns the (possibly patched) value for `address`.
     pub fn apply(cheats: &[Cheat], address: u16, value: u8) -> u8 {
+        let target = match address {
+            0..=0x1fff => address & 0x7ff,
+            0x2000..=0x5fff => return value,
+            _ => address,
+        };
+        // Legacy WRAM offsets below $0800 are indistinguishable from RAM
+        // cheats. They must only patch internal RAM, never both windows.
+        let legacy_wram = (0x6800..0x8000).contains(&address);
         let mut value = value;
         for code in cheats {
             if !code.enabled {
                 continue;
             }
-            let matched = if address < 0x2000 {
-                code.address == (address & 0x7FF)
-            } else if address >= 0x8000 {
-                code.address == address
-            } else {
-                address >= 0x6000 && code.address == (address & 0x1FFF)
-            };
+            let matched = code.address == target || (legacy_wram && code.address == address - 0x6000);
             if matched && (!code.has_compare || code.compare == value) {
                 value = code.value;
             }
@@ -188,7 +193,7 @@ impl ProActionRocky {
     /// Decodes an 8-hex-digit Pro Action Rocky code. Returns `None` on error.
     pub fn decode(code: &str) -> Option<Cheat> {
         let trimmed = code.trim().to_ascii_uppercase();
-        if trimmed.len() != 8 {
+        if trimmed.len() != 8 || !trimmed.is_ascii() {
             return None;
         }
         let chars: Vec<char> = trimmed.chars().collect();
@@ -276,10 +281,9 @@ impl CheatFile {
         )
     }
 
-    /// Parses one `.cht` line.
-    pub fn parse_line(line: &str) -> Option<Cheat> {
-        let parts: Vec<&str> = line.split(';').collect();
-        if parts.len() < 4 {
+    fn parse_native(line: &str) -> Option<Cheat> {
+        let parts: Vec<&str> = line.splitn(5, ';').collect();
+        if parts.len() < 4 || !matches!(parts[0], "0" | "1") {
             return None;
         }
         let address = u16::from_str_radix(parts[1], 16).ok()?;

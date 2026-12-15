@@ -1,4 +1,5 @@
 pub mod barcode_dialog;
+pub mod cheat_finder;
 pub mod cheats_dialog;
 pub mod dialogs;
 pub mod dip_dialog;

@@ -745,6 +745,13 @@ impl HostSession {
         self.emu.set_cheats(cheats);
     }
 
+    /// Inspect unpatched CPU memory without triggering mapper read side effects.
+    pub fn cheat_memory(&self) -> EmuResult<impl Fn(u16) -> u8 + '_> {
+        self.require_loaded()?;
+        let bus = self.emu.bus();
+        Ok(move |address| bus.peek(address))
+    }
+
     pub fn save_battery_disk(&self) -> EmuResult<()> {
         self.require_loaded()?;
         self.emu.save_battery_disk()

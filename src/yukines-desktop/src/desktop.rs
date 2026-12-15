@@ -22,7 +22,8 @@ use yukines_desktop::osd::{self, OsdState};
 use yukines_desktop::skin::definition::LoadedSkin;
 use yukines_desktop::skin::manager;
 use yukines_desktop::ui::barcode_dialog::{self, BarcodeState};
-use yukines_desktop::ui::cheats_dialog::{CheatEditState, CheatsState};
+use yukines_desktop::ui::cheat_finder as finder;
+use yukines_desktop::ui::cheats_dialog::{ids as cheat_ids, CheatEditState, CheatsState};
 use yukines_desktop::ui::dialogs::SessionAction;
 use yukines_desktop::ui::dip_dialog::{self, DipState};
 use yukines_desktop::ui::header_dialog::HeaderState;
@@ -935,17 +936,60 @@ impl Desktop {
 
     fn open_cheats(&mut self) -> Result<(), String> {
         let path = self.media().path.clone();
-        let state = CheatsState::new(path.as_deref());
+        let mut state = CheatsState::new(path.as_deref());
+        state.set_finder(self.worker.call(|engine| Ok(engine.app.finder.clone()))?);
+        let resume = state.finder.scans > 0;
+        let has_matches = !state.finder.results.is_empty();
         let id = self.open_window(BusinessWindow::Cheats(state), None, false)?;
-        let cheats = match self.window_of(id).map(|window| &window.window) {
-            Some(BusinessWindow::Cheats(state)) => state.cheats.clone(),
-            _ => Vec::new(),
+        if let Some(native) = self.window_of(id).and_then(|w| w.native.as_ref()) {
+            Self::enable_finder_actions(native, has_matches);
+            if resume {
+                native.select_tab(1);
+                native.focus_control(finder::VALUE);
+            }
+        }
+        Ok(())
+    }
+
+    fn enable_finder_actions(native: &PseudoModalDialog, has_matches: bool) {
+        for control in [finder::INCREASED, finder::DECREASED, finder::UNCHANGED, finder::FREEZE, finder::ADD] {
+            native.set_control_enabled(control, has_matches);
+        }
+    }
+
+    fn finder_action(&mut self, id: u32, control: u16) -> Result<(), String> {
+        let Some(index) = self.window_index(id) else { return Ok(()) };
+        let window = &mut self.dialogs[index];
+        let BusinessWindow::Cheats(state) = &mut window.window else { return Ok(()) };
+        let Some(native) = &window.native else { return Ok(()) };
+        if matches!(control, finder::ADD | finder::FREEZE | finder::RESULTS) {
+            if state.add_result(control == finder::FREEZE) {
+                state.status = t("finder.added");
+                native.select_tab(0);
+                native.focus_control(cheat_ids::LIST);
+                return self.sync_native(id);
+            }
+            native.set_control_text(finder::STATUS, &state.finder.status());
+            return Ok(());
+        }
+        let filter = match state.filter(control) {
+            Ok(filter) => filter,
+            Err(error) => {
+                native.set_control_text(finder::STATUS, &error);
+                return Ok(());
+            }
         };
-        self.worker.call(move |engine| {
-            engine.interrupt_timeline()?;
-            engine.app.host.set_cheats(cheats);
-            Ok(())
+        let wram = state.model.bool_at(finder::WRAM, false);
+        let snapshot = self.worker.call(move |engine| {
+            let app = &mut engine.app;
+            let read = app.host.cheat_memory().map_err(|e| e.to_string())?;
+            app.finder.scan(read, wram, filter);
+            Ok(app.finder.clone())
         })?;
+        state.set_finder(snapshot);
+        Self::enable_finder_actions(native, !state.finder.results.is_empty());
+        native.set_list_items(finder::RESULTS, &state.finder.items(), 0);
+        native.set_control_text(finder::STATUS, &state.finder.status());
         Ok(())
     }
 
@@ -1092,6 +1136,9 @@ impl Desktop {
             return Ok(());
         }
         let actions = self.dialogs[index].window.apply_value(control, value);
+        if control == finder::WRAM && matches!(self.dialogs[index].window, BusinessWindow::Cheats(_)) {
+            return self.finder_action(dialog_id, finder::RESET);
+        }
         if matches!(self.dialogs[index].window, BusinessWindow::History(_)) {
             return self.show_history_frame(dialog_id);
         }
@@ -1128,7 +1175,6 @@ impl Desktop {
     }
 
     fn on_dialog_button(&mut self, dialog_id: u32, control: u16) -> Result<(), String> {
-        use yukines_desktop::ui::cheats_dialog::ids as cheat_ids;
         use yukines_desktop::ui::header_dialog::ids as header_ids;
         use yukines_desktop::ui::log_dialog::{log_ids, nsf_ids};
         use yukines_desktop::ui::palette_dialog::ids as palette_ids;
@@ -1418,6 +1464,7 @@ impl Desktop {
                     );
                 }
             }
+            ("Cheats", finder::RESET..=finder::ADD) => self.finder_action(dialog_id, control)?,
             ("Cheats", cheat_ids::ADD) => self.open_cheat_edit(dialog_id, None)?,
             ("Cheats", cheat_ids::EDIT) => {
                 let index = match self.window_of(dialog_id).map(|window| &window.window) {
@@ -1445,7 +1492,6 @@ impl Desktop {
                     }
                 }
                 self.sync_native(dialog_id)?;
-                self.sync_cheats(dialog_id)?;
             }
             ("Cheats", cheat_ids::TOGGLE) => {
                 if let Some(BusinessWindow::Cheats(state)) =
@@ -1456,7 +1502,6 @@ impl Desktop {
                     }
                 }
                 self.sync_native(dialog_id)?;
-                self.sync_cheats(dialog_id)?;
             }
             ("Cheats", cheat_ids::CLEAR_ALL) => {
                 if let Some(BusinessWindow::Cheats(state)) =
@@ -1465,19 +1510,20 @@ impl Desktop {
                     state.clear_all();
                 }
                 self.sync_native(dialog_id)?;
-                self.sync_cheats(dialog_id)?;
             }
             ("Cheats", cheat_ids::IMPORT) => {
                 if let Some(path) = self.pick(
                     &t("dialog.file.cheats_import_title"),
                     &t("dialog.file.cheats_label"),
-                    "*.cht",
+                    "*.cht;*.xml;*.json",
                     false,
                 )? {
                     if let Some(BusinessWindow::Cheats(state)) =
                         self.window_mut(dialog_id).map(|window| &mut window.window)
                     {
-                        state.import(&path)?;
+                        if let Err(error) = state.import(&path) {
+                            state.status = error;
+                        }
                     }
                     self.sync_native(dialog_id)?;
                 }
@@ -1630,19 +1676,6 @@ impl Desktop {
     }
 
     /// Pushes the model back into the native controls (after programmatic edits).
-    /// Pushes the current cheat list into the running session (live sync).
-    fn sync_cheats(&mut self, dialog_id: u32) -> Result<(), String> {
-        let cheats = match self.window_of(dialog_id).map(|window| &window.window) {
-            Some(BusinessWindow::Cheats(state)) => state.cheats.clone(),
-            _ => return Ok(()),
-        };
-        self.worker.call(move |engine| {
-            engine.interrupt_timeline()?;
-            engine.app.host.set_cheats(cheats);
-            Ok(())
-        })
-    }
-
     fn sync_native(&mut self, dialog_id: u32) -> Result<(), String> {
         let Some(index) = self.window_index(dialog_id) else {
             return Ok(());
@@ -1658,10 +1691,10 @@ impl Desktop {
                 ),
                 // Cheats/header show a live status line instead of the raw
                 // file-system error the first time a `.cht` does not exist.
-                BusinessWindow::Cheats(state) => native.set_control_text(
-                    yukines_desktop::ui::cheats_dialog::ids::HINT,
-                    &state.status_line(),
-                ),
+                BusinessWindow::Cheats(state) => {
+                    native.set_list_items(cheat_ids::LIST, &state.list_items(), state.selected().unwrap_or(0));
+                    native.set_control_text(cheat_ids::HINT, &state.status_line());
+                }
                 BusinessWindow::Header(state) => native.set_control_text(
                     yukines_desktop::ui::header_dialog::ids::VALIDATION,
                     &state.status,
@@ -2610,6 +2643,7 @@ impl Desktop {
         save: bool,
     ) -> Result<Option<PathBuf>, String> {
         self.clear_input();
+        let already_modal = self.worker.pause.load() & pause_bits::MODAL != 0;
         self.worker.pause.set_bits(pause_bits::MODAL);
         let path = choose_file_with_all_label(
             self.owner(),
@@ -2619,7 +2653,9 @@ impl Desktop {
             &t("common.all_files"),
             save,
         );
-        self.worker.pause.clear_bits(pause_bits::MODAL);
+        if !already_modal {
+            self.worker.pause.clear_bits(pause_bits::MODAL);
+        }
         path
     }
 
