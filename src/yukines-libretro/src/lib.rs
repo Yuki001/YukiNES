@@ -304,7 +304,7 @@ pub extern "C" fn retro_load_game(info: *const retro_game_info) -> bool {
         let info = unsafe { &*info };
         let loaded = with_core(false, |core| {
             core.loaded = false;
-            core.floppy_path = None;
+            core.floppies.clear();
             core.serialize_size = 0;
             core.serialize_scratch = Vec::new();
             core.video_scratch = Vec::new();
@@ -365,31 +365,33 @@ pub extern "C" fn retro_load_game(info: *const retro_game_info) -> bool {
                 if dir.is_empty() {
                     return false;
                 }
-                let firmware = std::path::Path::new(dir).join("SB2000.BIN");
-                let Ok(bios) = std::fs::read(firmware) else {
+                let dir = std::path::Path::new(dir);
+                let yuxing = match core.options.floppy_boot.as_str() {
+                    "yuxing" => true,
+                    "sb2000" => false,
+                    _ => !dir.join("SB2000.BIN").is_file(),
+                };
+                let name = if yuxing { "YUXING.BIN" } else { "SB2000.BIN" };
+                let Ok(bios) = std::fs::read(dir.join(name)) else {
                     return false;
                 };
-                if bios.len() != 512 * 1024 {
+                if !yuxing && bios.len() != 512 * 1024 {
                     return false;
                 }
-                let owned;
-                let image = if !info.data.is_null() && info.size > 0 {
-                    unsafe { std::slice::from_raw_parts(info.data.cast::<u8>(), info.size) }
-                } else {
-                    let Ok(bytes) = std::fs::read(&path) else {
-                        return false;
-                    };
-                    owned = bytes;
-                    &owned
+                let Some(slot) = (unsafe { disk::FloppySlot::read(info, Some(path)) }) else {
+                    return false;
                 };
-                if core.session.load_bytes(&bios, "SB2000.BIN").is_err() {
+                if core.session.load_bytes(&bios, name).is_err() {
                     return false;
                 }
-                if core.session.mount_floppy(image, true).is_err() {
+                let expected = if yuxing { 169 } else { 602 };
+                if core.session.cart_info().is_none_or(|c| c.mapper_number != expected)
+                    || core.session.mount_floppy(&slot.image, disk::write_protected(core)).is_err()
+                {
                     core.session.unload();
                     return false;
                 }
-                core.floppy_path = Some(path.clone());
+                core.floppies.push(slot);
                 Ok(())
             } else if !info.data.is_null() && info.size > 0 {
                 let data = unsafe { std::slice::from_raw_parts(info.data.cast::<u8>(), info.size) };
@@ -404,10 +406,7 @@ pub extern "C" fn retro_load_game(info: *const retro_game_info) -> bool {
             }
             core.loaded = true;
             core.initialize_after_load();
-            let (env, media, console, stereo, comp_merge) = core.display_snapshot();
-            // Publish context while still holding CORE; the outer `with_core`
-            // unlock performs a single display sync (honoring any deferred read).
-            options::update_display_context(env, media, console, stereo, comp_merge, true);
+            core.publish_display_context(true);
             set_input_descriptors(core.callbacks.environment);
             true
         });
@@ -471,7 +470,7 @@ pub extern "C" fn retro_unload_game() {
     retro_guard!((), {
         with_core((), |core| {
             core.session.unload();
-            core.floppy_path = None;
+            core.floppies.clear();
             core.loaded = false;
             core.serialize_size = 0;
             core.serialize_scratch = Vec::new();
@@ -479,9 +478,7 @@ pub extern "C" fn retro_unload_game() {
             core.applied_expansion = None;
             core.sram_shadow.clear();
             core.sram_hash = 0;
-            let (env, media, console, stereo, comp_merge) = core.display_snapshot();
-            // Publish under CORE; the outer `with_core` unlock drains once.
-            options::update_display_context(env, media, console, stereo, comp_merge, true);
+            core.publish_display_context(true);
         });
     });
 }
@@ -517,8 +514,7 @@ pub extern "C" fn retro_run() {
             if options_updated || dirty_from_display {
                 core.options = options::CoreOptions::read(core.callbacks.environment);
                 core.apply_options();
-                let (env, media, console, stereo, comp_merge) = core.display_snapshot();
-                options::update_display_context(env, media, console, stereo, comp_merge, false);
+                core.publish_display_context(false);
             }
 
             core.sync_sram_from_frontend();
@@ -671,6 +667,7 @@ pub extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
                 return false;
             }
             let state = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) };
+            disk::cache_floppy(core);
             let ok = core.session.load_state(state).is_ok();
             if ok {
                 // A frontend may persist SAVE_RAM immediately after a state

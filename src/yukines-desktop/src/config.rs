@@ -36,6 +36,7 @@ pub(crate) const EXPANSION_DEVICES: &[(&str, ExpansionDevice, &str)] = &[
     ("CityPatrolmanLightgun", ExpansionDevice::CityPatrolmanLightgun, "option.expansion.city_patrolman"),
     ("Um6578Keyboard", ExpansionDevice::Um6578Keyboard, "option.expansion.um6578"),
     ("Um6578Mouse", ExpansionDevice::Um6578Mouse, "option.expansion.um6578_mouse"),
+    ("YuxingKeyboard", ExpansionDevice::YuxingKeyboard, "option.expansion.yuxing"),
 ];
 
 const JOYSTICK_DEFAULT: [i32; 10] = [0, 1, 4, 5, -4, -5, -2, -3, 2, 3];
@@ -535,6 +536,7 @@ impl Config {
             "SuborMouse" => PortDevice::SuborMouse,
             "SuborMouse24" => PortDevice::SuborMouse24,
             "SnesMouse" => PortDevice::SnesMouse,
+            "YuxingMouse" => PortDevice::YuxingMouse,
             "VirtualBoyController" => PortDevice::VirtualBoyController,
             "SnesController" => PortDevice::SnesController,
             "NesController" => PortDevice::NesController,

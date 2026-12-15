@@ -1763,8 +1763,7 @@ impl Ppu {
         }
     }
 
-    /// Nametable write used by white-box probes. Clocks no mapper state beyond
-    /// the board's own `write_nt` hook.
+    /// Nametable write, including the board's address latch even for CIRAM.
     pub fn poke_nametable(
         &mut self,
         cart: &mut Cartridge,
@@ -1775,7 +1774,10 @@ impl Ppu {
         if let Some(video) = &mut self.um6578 {
             return video.write(0x2000 | (addr & 0x0FFF), value);
         }
-        match Self::ciram_index(cart, gg, addr) {
+        let ciram = Self::outer_mirroring(cart, gg)
+            .map(|mode| mode.ciram_index(addr))
+            .or_else(|| cart.mapper.begin_nt_write(&cart.data, addr));
+        match ciram {
             Some(index) => self.vram[index] = value,
             None => cart.write_nt(addr & cart.mapper.nametable_mask(), value),
         }

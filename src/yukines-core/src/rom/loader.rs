@@ -215,12 +215,15 @@ fn parse_ines_parts(header: &[u8; 16], payload: &[u8], path: &str) -> EmuResult<
     let chr_ram_size = match mapper {
         // Legacy UNROM-512 images have no CHR RAM size field.
         30 if !nes2 && chr_size == 0 => 32 * 1024,
+        // A legacy Yuxing dump has no size fields. Allow the full address
+        // range of the computer's RAM latches unless the board specifies less.
+        169 if !nes2 || chr_ram_size == 0 => 256 * 1024,
         // Subor LOGO needs six independent 4 KiB pages even without a RAM size hint.
         497 if chr_size == 0 && chr_ram_size == 0 => 32 * 1024,
         602 => chr_ram_size.max(512 * 1024),
         _ => chr_ram_size,
     };
-    let use_chr_ram = mapper == 602 || chr_size == 0 || (mapper == 0 && chr_ram_size > 0);
+    let use_chr_ram = matches!(mapper, 169 | 602) || chr_size == 0 || (mapper == 0 && chr_ram_size > 0);
 
     let console_type = flags7 & 0x03;
     let console_kind = match console_type {
@@ -275,6 +278,11 @@ fn parse_ines_parts(header: &[u8; 16], payload: &[u8], path: &str) -> EmuResult<
         if wram_total > cart.wram.len() {
             cart.resize_wram_from_header(wram_total);
         }
+    }
+
+    if mapper == 169 && (!nes2 || cart.prg_ram_size + cart.prg_ram_save_size == 0) {
+        cart.prg_ram_size = 1024 * 1024;
+        cart.resize_wram_from_header(cart.prg_ram_size);
     }
 
     let prg_copy = prg_size.min(payload.len().saturating_sub(offset));

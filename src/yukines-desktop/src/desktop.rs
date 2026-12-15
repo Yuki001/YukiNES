@@ -2052,6 +2052,9 @@ impl Desktop {
                     "*.ips;*.ups;*.bps",
                     false,
                 )? {
+                    if !self.can_discard_floppy()? {
+                        return Ok(());
+                    }
                     self.stop_recordings()?;
                     self.worker.call(move |engine| {
                         engine.app.patch(&path)?;
@@ -2124,7 +2127,8 @@ impl Desktop {
                         return Ok(());
                     }
                     let invalid = t("dialog.sb_invalid");
-                    if std::fs::metadata(&path).map_err(|e| e.to_string())?.len() > 2880 * 1024 {
+                    let metadata = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+                    if metadata.len() > 2880 * 1024 {
                         return Err(invalid);
                     }
                     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -2133,13 +2137,24 @@ impl Desktop {
                         engine
                             .app
                             .host
-                            .mount_floppy(&bytes, false)
+                            .mount_floppy(&bytes, metadata.permissions().readonly())
                             .map_err(|_| invalid)?;
                         engine.app.refresh();
                         Ok(())
                     })?;
                 }
             }
+            ids::SB_PROTECT => self.worker.call(|engine| {
+                engine.interrupt_timeline()?;
+                let protected = engine.app.host.floppy().is_some_and(|d| d.write_protected());
+                engine
+                    .app
+                    .host
+                    .set_floppy_write_protected(!protected)
+                    .map_err(|e| e.to_string())?;
+                engine.app.refresh();
+                Ok(())
+            })?,
             ids::SB_TOGGLE => self.worker.call(|engine| {
                 engine.interrupt_timeline()?;
                 let inserted = engine.app.host.floppy().is_some_and(|d| d.inserted());
@@ -2743,6 +2758,9 @@ impl Desktop {
     }
 
     fn state(&mut self, path: Option<PathBuf>, save: bool) -> Result<(), String> {
+        if !save && !self.can_discard_floppy()? {
+            return Ok(());
+        }
         let slot = self.slot();
         self.worker.call(move |engine| {
             if !save {
@@ -3232,6 +3250,7 @@ impl Desktop {
         snapshot.patched = media.patched;
         snapshot.is_fds = media.fds.is_some();
         snapshot.sb_drive = media.sb_drive;
+        snapshot.sb_protected = media.sb_protected;
         snapshot.sb_disk = media.sb_disk;
         snapshot.is_vs_system = media.is_vs_system;
         snapshot.is_playchoice = media.playchoice_seconds.is_some();

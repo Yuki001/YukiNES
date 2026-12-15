@@ -4,9 +4,8 @@ use crate::rom::CartData;
 use crate::savestate::{StateReader, StateWriter};
 
 mod coefficients;
-mod floppy;
 mod speech;
-pub use floppy::{FloppyDrive, MAX_IMAGE};
+pub use crate::mappers::common::floppy::{FloppyDrive, MAX_IMAGE};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Wiring {

@@ -1,0 +1,83 @@
+{
+  "batch": "Yuxing",
+  "cases": [
+    {
+      "name": "m169_computer",
+      "mapper": 169,
+      "description": "Computer ROM pages, banked RAM, fixed top page, mirroring and 32 KiB mode.",
+      "rom": {"mapper":169,"prg_16k":64,"chr_8k":0,"prg_ram_kb":1024,"chr_ram_kb":256},
+      "steps": [
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_read","addr":"0x5002","expect":2},
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"cpu_write","addr":"0x4800","val":31},
+        {"op":"cpu_read16","addr":"0x8000","expect":992},
+        {"op":"cpu_read16","addr":"0xC000","expect":1008},
+        {"op":"cpu_write","addr":"0x5500","val":12},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"cpu_write","addr":"0x8000","val":42},
+        {"op":"cpu_write","addr":"0xC000","val":52},
+        {"op":"cpu_write","addr":"0x4800","val":32},
+        {"op":"cpu_write","addr":"0xFFFF","val":1},
+        {"op":"cpu_write","addr":"0x4800","val":0},
+        {"op":"cpu_write","addr":"0x8000","val":61},
+        {"op":"cpu_read","addr":"0xC000","expect":52},
+        {"op":"cpu_write","addr":"0x5500","val":68},
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_read","addr":"0x8000","expect":42},
+        {"op":"cpu_read","addr":"0xC000","expect":61}
+      ]
+    },
+    {
+      "name": "m169_game",
+      "mapper": 169,
+      "description": "Game mode reuses the lower 512 KiB of DRAM and the same CHR RAM through MMC3.",
+      "rom": {"mapper":169,"prg_16k":2,"chr_8k":0,"prg_ram_kb":1024,"chr_ram_kb":256},
+      "steps": [
+        {"op":"cpu_write","addr":"0x6000","val":171},
+        {"op":"cpu_write","addr":"0x5500","val":1},
+        {"op":"cpu_write","addr":"0x6000","val":85},
+        {"op":"cpu_write","addr":"0x5501","val":1},
+        {"op":"chr_write","addr":"0x0042","val":119},
+        {"op":"cpu_write","addr":"0x5501","val":128},
+        {"op":"cpu_write","addr":"0x8000","val":6},
+        {"op":"cpu_write","addr":"0x8001","val":252},
+        {"op":"cpu_read","addr":"0x8000","expect":171},
+        {"op":"cpu_write","addr":"0x8000","val":70},
+        {"op":"cpu_read","addr":"0xC000","expect":171},
+        {"op":"cpu_write","addr":"0x8000","val":2},
+        {"op":"cpu_write","addr":"0x8001","val":32},
+        {"op":"chr_read","addr":"0x1042","expect":119},
+        {"op":"cpu_write","addr":"0xA000","val":1},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"cpu_write","addr":"0xA001","val":64},
+        {"op":"cpu_read","addr":"0x6000","expect":85},
+        {"op":"cpu_write","addr":"0x5501","val":0},
+        {"op":"expect_mirror","val":"V"}
+      ]
+    },
+    {
+      "name": "m169_drive_a",
+      "mapper": 169,
+      "description": "Drive A aliases share a polled FIFO. READ ID with no disk returns a seven-byte result.",
+      "rom": {"mapper":169,"prg_16k":2,"chr_8k":0},
+      "steps": [
+        {"op":"cpu_write","addr":"0x4201","val":20},
+        {"op":"cpu_read","addr":"0x4304","expect":128},
+        {"op":"cpu_write","addr":"0x4205","val":74},
+        {"op":"cpu_read","addr":"0x4304","expect":144},
+        {"op":"cpu_write","addr":"0x4305","val":0},
+        {"op":"cpu_read","addr":"0x4204","expect":208},
+        {"op":"cpu_read","addr":"0x4305","expect":64},
+        {"op":"cpu_read","addr":"0x4205","expect":1},
+        {"op":"cpu_read","addr":"0x4205","expect":0},
+        {"op":"cpu_read","addr":"0x4205","expect":0},
+        {"op":"cpu_read","addr":"0x4205","expect":0},
+        {"op":"cpu_read","addr":"0x4205","expect":1},
+        {"op":"cpu_read","addr":"0x4205","expect":2},
+        {"op":"cpu_read","addr":"0x4204","expect":128},
+        {"op":"expect_irq","val":false}
+      ]
+    }
+  ]
+}

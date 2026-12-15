@@ -74,6 +74,29 @@ impl Mmc3Core {
         i32::max(1, cart.chr.len() as i32 / 1024)
     }
 
+    /// Bank before outer address lines are applied. The fixed windows
+    /// follow the capacity of the connected PRG chip, which can be RAM.
+    pub(crate) fn prg_bank(&self, addr: u16, banks: i32) -> i32 {
+        let slot = addr >> 13 & 3;
+        let swap = (self.bank_select & 0x40) != 0;
+        match slot {
+            0 if !swap => i32::from(self.regs[6]),
+            2 if swap => i32::from(self.regs[6]),
+            1 => i32::from(self.regs[7]),
+            3 => banks - 1,
+            _ => banks - 2,
+        }
+    }
+
+    pub(crate) fn chr_bank(&self, addr: u16) -> i32 {
+        let slot = usize::from((addr >> 10) & 7) ^ ((self.bank_select as usize & 0x80) >> 5);
+        if slot < 4 {
+            i32::from(self.regs[slot / 2] & !1) | (slot as i32 & 1)
+        } else {
+            i32::from(self.regs[slot - 2])
+        }
+    }
+
     /// IRQ line state.
     pub fn irq_line(&self) -> bool {
         self.irq_asserted && self.irq_enabled
@@ -152,16 +175,19 @@ impl Mmc3Core {
 
     /// Clocks the scanline IRQ counter once (one clock per PPU line).
     pub fn clock_counter(&mut self) {
+        self.clock_counter_with_zero_reload(self.is_rev_b || self.irq_reload);
+    }
+
+    pub(crate) fn clock_counter_with_zero_reload(&mut self, irq_on_zero_reload: bool) {
         let old_counter = self.irq_counter;
-        let explicit_reload = self.irq_reload;
-        if old_counter == 0 || explicit_reload {
+        if old_counter == 0 || self.irq_reload {
             self.irq_counter = self.irq_latch;
             self.irq_reload = false;
         } else {
             self.irq_counter = self.irq_counter.wrapping_sub(1);
         }
 
-        if (old_counter != 0 || explicit_reload || self.is_rev_b)
+        if (old_counter != 0 || irq_on_zero_reload)
             && self.irq_counter == 0
             && self.irq_enabled
         {
@@ -206,11 +232,9 @@ impl Mmc3Core {
         self.irq_asserted = r.read_bool()?;
         self.ppu_cycle = r.read_i64()?;
         self.last_a12_high_cycle = r.read_i64()?;
-        let chr_ram_len = r.read_i32()?;
-        if chr_ram_len > 0 {
-            let mut ram = vec![0u8; chr_ram_len as usize];
-            r.read_into(&mut ram)?;
-            self.chr_ram = Some(ram);
+        let chr_ram = r.read_sized_bytes()?;
+        if !chr_ram.is_empty() {
+            self.chr_ram = Some(chr_ram.to_vec());
         }
         Ok(())
     }
@@ -438,25 +462,7 @@ impl<V: Mmc3Variant> Mmc3Board<V> {
 
     fn resolve_prg(&self, cart: &CartData, addr: u16) -> u8 {
         let banks = self.core.prg_banks8(cart);
-        let p_wrap = |v: i32| self.variant.p_wrap(&self.core, v);
-        let bank = match addr {
-            0x8000..=0x9FFF => {
-                if (self.core.bank_select & 0x40) == 0 {
-                    p_wrap(i32::from(self.core.regs[6]))
-                } else {
-                    p_wrap(banks - 2)
-                }
-            }
-            0xA000..=0xBFFF => p_wrap(i32::from(self.core.regs[7])),
-            0xC000..=0xDFFF => {
-                if (self.core.bank_select & 0x40) == 0 {
-                    p_wrap(banks - 2)
-                } else {
-                    p_wrap(i32::from(self.core.regs[6]))
-                }
-            }
-            _ => p_wrap(banks - 1),
-        };
+        let bank = self.variant.p_wrap(&self.core, self.core.prg_bank(addr, banks));
         let bank = positive_modulo(bank, banks);
         prg_at(cart, (bank * 8192) as usize | usize::from(addr & 0x1FFF))
     }
@@ -466,15 +472,7 @@ impl<V: Mmc3Variant> Mmc3Board<V> {
             return v;
         }
         let slot = i32::from(addr >> 10);
-        let cbase = (self.core.bank_select & 0x80) << 5;
-        let physical_slot = cbase ^ (slot * 0x400);
-        let bank = if physical_slot < 0x1000 {
-            let reg = ((physical_slot >> 11) & 1) as usize;
-            (i32::from(self.core.regs[reg]) & !1) + ((physical_slot >> 10) & 1)
-        } else {
-            let reg = 2 + ((physical_slot - 0x1000) >> 10);
-            i32::from(self.core.regs[reg as usize])
-        };
+        let bank = self.core.chr_bank(addr);
         // The wrappers receive the destination PPU slot, matching the address
         // `slot * 0x400` is the logical PPU address; `physical_slot` is
         // only the register-selection side of the A12 swap.

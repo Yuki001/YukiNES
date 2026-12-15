@@ -118,6 +118,11 @@ pub enum Key {
     Graph,
     Kana,
     Pause,
+    LeftMeta,
+    RightMeta,
+    Menu,
+    PrintScreen,
+    ScrollLock,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -153,7 +158,7 @@ impl KeyboardState {
             Key::Caret => down(key) || down(Key::Equal),
             Key::Colon => down(key) || down(Key::Apostrophe),
             Key::Yen => down(key) || down(Key::Backslash),
-            Key::Graph => down(key) || down(Key::RightAlt),
+            Key::Graph => down(key) || down(Key::RightAlt) || down(Key::Menu),
             Key::Stop => down(key) || down(Key::Pause),
             _ => down(key),
         }
@@ -253,6 +258,25 @@ const GOLDEN: [[Key; 8]; 11] = [
     [F9, F10, F11, F12, NumpadDivide, NumpadMultiply, NumpadMinus, NumpadPlus],
 ];
 
+// A high row-select bit connects all eight columns, active high on $4207.
+#[rustfmt::skip]
+const YUXING: [[Key; 8]; 14] = [
+    [Esc, F9, Num7, R, A, Unmapped, Unmapped, Shift],
+    [Unmapped, NumpadEnter, Unmapped, NumpadMultiply, NumpadDivide, Up, Backspace, F12],
+    [Unmapped, Unmapped, Unmapped, NumpadPlus, NumLock, Left, Down, Right],
+    [Unmapped, Numpad7, Numpad8, NumpadMinus, Numpad9, F11, End, PageDown],
+    [F8, Num6, E, RightBracket, L, Z, N, Space],
+    [F7, Num5, W, LeftBracket, K, Delete, B, Slash],
+    [F6, Num4, Q, P, J, Backslash, V, Dot],
+    [F5, Num3, Equal, O, H, Apostrophe, C, Comma],
+    [F4, Num2, Minus, I, G, Semicolon, X, M],
+    [F3, Num1, Num0, U, F, CapsLock, LeftMeta, Unmapped],
+    [F2, Grave, Num9, Y, D, Ctrl, Alt, ScrollLock],
+    [F1, Enter, Num8, T, S, Unmapped, RightMeta, Menu],
+    [NumpadDot, F10, Numpad4, Numpad6, Numpad5, Insert, Home, PageUp],
+    [Unmapped, Numpad0, Numpad1, Numpad3, Numpad2, PrintScreen, Tab, Pause],
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(super) enum KeyboardKind {
@@ -261,7 +285,8 @@ pub(super) enum KeyboardKind {
     Bit79 = 0x25,
     Subor = 0x26,
     Golden = 0x35,
-    // Internal state tags only. PC-95 keyboards are selected by the board.
+    // Internal state tags for keyboards connected directly to the board.
+    Yuxing = 0xfd,
     Asder = 0xfe,
     LittleCom = 0xff,
 }
@@ -272,7 +297,7 @@ impl KeyboardKind {
             0x23 => Some(Self::FamilyBasic),
             0x24 => Some(Self::Pec586),
             0x25 => Some(Self::Bit79),
-            0x26..=0x28 | 0x36 => Some(Self::Subor),
+            0x26..=0x28 | 0x36 | 0x44 => Some(Self::Subor),
             0x35 => Some(Self::Golden),
             _ => None,
         }
@@ -286,6 +311,7 @@ impl KeyboardKind {
             Self::Pec586 => &PEC_586,
             Self::Bit79 => &BIT_79,
             Self::Golden => &GOLDEN,
+            Self::Yuxing => &YUXING,
         }
     }
 
@@ -300,7 +326,8 @@ pub(super) struct Keyboard {
     row: u8,
     column: u8,
     lines: u8,
-    pressed: [u8; 13],
+    pressed: [u8; 14],
+    row_mask: u16,
 }
 
 impl Keyboard {
@@ -310,7 +337,8 @@ impl Keyboard {
             row: 0,
             column: 0,
             lines: 0,
-            pressed: [0; 13],
+            pressed: [0; 14],
+            row_mask: 0,
         }
     }
 
@@ -338,6 +366,31 @@ impl Keyboard {
         matches!(self.kind, KeyboardKind::Asder | KeyboardKind::LittleCom)
     }
 
+    pub(super) fn select_yuxing_rows(&mut self, high: bool, value: u8) {
+        if self.kind == KeyboardKind::Yuxing {
+            let mut mask = self.row_mask.to_le_bytes();
+            mask[usize::from(high)] = value;
+            self.row_mask = u16::from_le_bytes(mask) & 0x3fff;
+        }
+    }
+
+    pub(super) fn yuxing_data(&self, extended: bool) -> u8 {
+        let mut mask = self.row_mask;
+        let mut data = 0;
+        while mask != 0 {
+            let row = mask.trailing_zeros() as usize;
+            // The earlier 101-key layout lacks the two logo keys and Menu.
+            let columns = match row {
+                9 if !extended => 0xbf,
+                11 if !extended => 0x3f,
+                _ => 0xff,
+            };
+            data |= self.pressed[row] & columns;
+            mask &= mask - 1;
+        }
+        data
+    }
+
     pub(super) fn select_pc95_row(&mut self, value: u8) {
         if self.pc95() {
             self.row = value;
@@ -353,7 +406,7 @@ impl Keyboard {
     }
 
     pub(super) fn write(&mut self, value: u8) {
-        if self.pc95() {
+        if self.pc95() || self.kind == KeyboardKind::Yuxing {
             return;
         }
         let falling = self.lines & !value;
@@ -390,7 +443,7 @@ impl Keyboard {
     }
 
     pub(super) fn read(&mut self, port: usize) -> u8 {
-        if self.pc95() {
+        if self.pc95() || self.kind == KeyboardKind::Yuxing {
             return 0;
         }
         let bits = self.pressed[self.row as usize];
@@ -414,11 +467,17 @@ impl Keyboard {
         w.write_u8(self.row);
         w.write_u8(self.column);
         w.write_u8(self.lines);
-        w.write_bytes(&self.pressed);
+        // Earlier devices always stored exactly thirteen rows.
+        w.write_bytes(&self.pressed[..13]);
+        if self.kind == KeyboardKind::Yuxing {
+            w.write_u8(self.pressed[13]);
+            w.write_u16(self.row_mask);
+        }
     }
 
     pub(super) fn load(r: &mut StateReader<'_>) -> EmuResult<Self> {
         let kind = match r.read_u8()? {
+            0xfd => KeyboardKind::Yuxing,
             0xfe => KeyboardKind::Asder,
             0xff => KeyboardKind::LittleCom,
             id => KeyboardKind::from_id(id)
@@ -428,8 +487,13 @@ impl Keyboard {
         keyboard.row = r.read_u8()?;
         keyboard.column = r.read_u8()?;
         keyboard.lines = r.read_u8()?;
-        r.read_into(&mut keyboard.pressed)?;
+        r.read_into(&mut keyboard.pressed[..13])?;
+        if kind == KeyboardKind::Yuxing {
+            keyboard.pressed[13] = r.read_u8()?;
+            keyboard.row_mask = r.read_u16()?;
+        }
         if (!keyboard.pc95() && usize::from(keyboard.row) >= kind.matrix().len())
+            || keyboard.row_mask > 0x3fff
             || keyboard.column >= if kind.parallel() { 2 } else { 8 }
             || keyboard.lines > 7
         {

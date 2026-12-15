@@ -134,7 +134,7 @@ pub const CATEGORIES: &[CategorySpec] = &[
 ];
 
 pub const OPTIONS: &[OptionSpec] = &[
-    // --- System (6) ---
+    // --- System (9) ---
     OptionSpec {
         key: c"yukines_region",
         category_key: c"system",
@@ -230,6 +230,38 @@ pub const OPTIONS: &[OptionSpec] = &[
         default_value: c"disabled",
     },
     OptionSpec {
+        key: c"yukines_floppy_boot",
+        category_key: c"system",
+        desc: text(c"Floppy Boot Firmware (Restart)", c"软盘启动固件（需重启）", c"フロッピー起動用ファームウェア（再起動）"),
+        info: text(
+            c"For IMG, IMA and DSK files, Auto looks for SB2000.BIN first, then YUXING.BIN in the system directory.",
+            c"直接打开 IMG、IMA 或 DSK 时，自动模式依次查找系统目录中的 SB2000.BIN 和 YUXING.BIN。",
+            c"IMG・IMA・DSK を開く場合、自動ではシステムディレクトリの SB2000.BIN、YUXING.BIN の順に探します。",
+        ),
+        values: &[
+            val(c"auto", c"Auto", c"自动", c"自動"),
+            val(c"sb2000", c"Subor SB-2000", c"小霸王 SB-2000", c"Subor SB-2000"),
+            val(c"yuxing", c"Yuxing", c"裕兴", c"裕興"),
+        ],
+        default_value: c"auto",
+    },
+    OptionSpec {
+        key: c"yukines_floppy_write_protect",
+        category_key: c"system",
+        desc: text(c"Floppy Write Protect", c"软盘写保护", c"フロッピー書き込み禁止"),
+        info: text(
+            c"Auto protects SB-2000 disks and allows Yuxing writes. Save states keep changes. The original file is never overwritten.",
+            c"自动模式下小霸王 SB-2000 开启写保护，裕兴允许写入。即时存档保留修改，原始镜像文件保持不变。",
+            c"自動では SB-2000 のみ書き込み禁止です。変更はステートに保存され、元のイメージは上書きされません。",
+        ),
+        values: &[
+            val(c"auto", c"Auto", c"自动", c"自動"),
+            val(c"enabled", c"Enabled", c"开启", c"有効"),
+            val(c"disabled", c"Disabled", c"关闭", c"無効"),
+        ],
+        default_value: c"auto",
+    },
+    OptionSpec {
         key: c"yukines_initial_ram",
         category_key: c"system",
         desc: text(
@@ -268,7 +300,7 @@ pub const OPTIONS: &[OptionSpec] = &[
         ],
         default_value: c"default",
     },
-    // --- Video (7) ---
+    // --- Video (9) ---
     OptionSpec {
         key: c"yukines_palette",
         category_key: c"video",
@@ -603,6 +635,7 @@ pub const OPTIONS: &[OptionSpec] = &[
             ),
             val(c"um6578_keyboard", c"UM6578 Keyboard + Serial Mouse", c"UM6578 键盘与串口鼠标", c"UM6578 キーボードとシリアルマウス"),
             val(c"um6578_mouse", c"UM6578 PS/2 Mouse", c"UM6578 PS/2 鼠标", c"UM6578 PS/2 マウス"),
+            val(c"yuxing_keyboard", c"Yuxing Keyboard", c"裕兴键盘", c"裕興キーボード"),
         ],
         default_value: c"auto",
     },

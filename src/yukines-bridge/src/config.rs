@@ -17,6 +17,7 @@ pub enum PortDevice {
     SnesController,
     NesController,
     VirtualBoyController,
+    YuxingMouse,
 }
 
 impl PortDevice {
@@ -31,6 +32,7 @@ impl PortDevice {
             PortDevice::SnesController => "SnesController",
             PortDevice::VirtualBoyController => "VirtualBoyController",
             PortDevice::NesController => "NesController",
+            PortDevice::YuxingMouse => "YuxingMouse",
         }
     }
 }

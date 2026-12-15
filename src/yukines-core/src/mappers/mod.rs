@@ -133,6 +133,10 @@ pub trait Mapper: Send {
     fn begin_nt_read(&mut self, cart: &CartData, addr: u16) -> Option<usize> {
         self.ciram_index(cart, addr)
     }
+    /// A nametable write can also clock address latches before CIRAM accepts data.
+    fn begin_nt_write(&mut self, cart: &CartData, addr: u16) -> Option<usize> {
+        self.ciram_index(cart, addr)
+    }
     /// Connected address lines at the board's nametable input. Most boards
     /// mirror the lower 4 KiB at $3000, but some wire A12 to additional RAM.
     fn nametable_mask(&self) -> u16 {
@@ -201,11 +205,11 @@ pub trait Mapper: Send {
     }
     /// Selects the alternate MMC6/MMC3-rev-A IRQ revision (MMC3 boards only).
     fn set_mmc6_mode(&mut self, _on: bool) {}
-    /// Optional SB-2000 disk drive.
-    fn floppy(&self) -> Option<&families::um6578::FloppyDrive> {
+    /// Optional 3.5-inch disk drive.
+    fn floppy(&self) -> Option<&common::floppy::FloppyDrive> {
         None
     }
-    fn floppy_mut(&mut self) -> Option<&mut families::um6578::FloppyDrive> {
+    fn floppy_mut(&mut self) -> Option<&mut common::floppy::FloppyDrive> {
         None
     }
 

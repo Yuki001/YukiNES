@@ -42,6 +42,7 @@ pub mod ids {
     pub const SB_OPEN: u16 = 1260;
     pub const SB_TOGGLE: u16 = 1261;
     pub const SB_SAVE: u16 = 1262;
+    pub const SB_PROTECT: u16 = 1263;
     pub const FDS_EJECT: u16 = 1250;
     pub const FDS_NEXT_SIDE: u16 = 1251;
     pub const FDS_SIDE: u16 = 1252;
@@ -188,6 +189,7 @@ pub struct MenuSnapshot {
     pub patched: bool,
     pub is_fds: bool,
     pub sb_drive: Option<bool>,
+    pub sb_protected: bool,
     pub sb_disk: bool,
     pub fds_sides: i32,
     pub fds_current: i32,
@@ -386,6 +388,12 @@ fn sb_drive_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
             } else {
                 "menu.emu.sb_insert"
             }),
+            has_drive && snapshot.sb_disk,
+        ),
+        check(
+            ids::SB_PROTECT,
+            t("menu.emu.sb_protect"),
+            snapshot.sb_protected,
             has_drive && snapshot.sb_disk,
         ),
         action(

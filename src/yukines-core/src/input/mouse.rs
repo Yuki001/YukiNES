@@ -7,6 +7,7 @@ pub(super) enum MouseKind {
     Subor = 1,
     Subor24 = 2,
     Snes = 3,
+    Yuxing = 4,
 }
 
 impl MouseKind {
@@ -15,6 +16,7 @@ impl MouseKind {
             "SuborMouse" => Some(Self::Subor),
             "SuborMouse24" => Some(Self::Subor24),
             "SnesMouse" => Some(Self::Snes),
+            "YuxingMouse" => Some(Self::Yuxing),
             _ => None,
         }
     }
@@ -73,6 +75,23 @@ impl Mouse {
         let falling = was_high && value & 1 == 0;
         let buttons = (u8::from(self.left) << 7) | (u8::from(self.right) << 6);
         match self.kind {
+            MouseKind::Yuxing if !was_high && value & 5 == 1 => {
+                // Clock bits on OUT0 rising edges, never on CPU reads.
+                // OUT2 selects the independent activity line.
+                if self.remaining == 0 {
+                    let (dx, dy) = self.take_motion(127);
+                    let x = dx as u8;
+                    let y = dy as u8;
+                    let header = 0x40 | (buttons >> 2) | ((x >> 4) & 12) | (y >> 6);
+                    // Inverted start, seven data bits (MSB first), inverted stop.
+                    let frame = |data: u8| 0x100 | (u32::from(!data & 0x7f) << 1);
+                    // One idle clock separates reports. A new reader may start
+                    // mid-byte after the computer switches to game mode.
+                    self.packet = (frame(header) << 19) | (frame(y & 63) << 10) | (frame(x & 63) << 1);
+                    self.remaining = 28;
+                }
+                self.remaining -= 1;
+            }
             MouseKind::Subor if falling => {
                 self.packet = u32::from(self.subor_byte(buttons));
                 self.remaining = 8;
@@ -143,7 +162,13 @@ impl Mouse {
         amount | (u8::from(negative) << 7)
     }
 
-    pub(super) fn read(&mut self, strobe: bool) -> u8 {
+    pub(super) fn read(&mut self, strobe: bool, lines: u8) -> u8 {
+        if self.kind == MouseKind::Yuxing {
+            if lines & 4 != 0 {
+                return u8::from(self.dx != 0 || self.dy != 0 || self.left || self.right);
+            }
+            return u8::from(strobe) & (self.packet >> self.remaining) as u8;
+        }
         if strobe && self.kind == MouseKind::Snes {
             self.sensitivity = (self.sensitivity + 1) % 3;
             return 0;
@@ -175,6 +200,7 @@ impl Mouse {
             1 => MouseKind::Subor,
             2 => MouseKind::Subor24,
             3 => MouseKind::Snes,
+            4 => MouseKind::Yuxing,
             _ => return Err(EmuError::corrupt_state("Unknown mouse.")),
         };
         let mut mouse = Self::new(kind);
@@ -193,6 +219,7 @@ impl Mouse {
             MouseKind::Subor => 8,
             MouseKind::Subor24 => 24,
             MouseKind::Snes => 32,
+            MouseKind::Yuxing => 27,
         };
         if mouse.remaining > max_bits || mouse.subor_next > 2 || mouse.sensitivity > 2 {
             return Err(EmuError::corrupt_state("Invalid mouse report state."));

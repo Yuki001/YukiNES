@@ -729,6 +729,10 @@ impl Bus {
         } else if addr < 0x6000 {
             if addr == 0x4904 && matches!(self.cart.data.mapper_number, 365 | 531) {
                 self.input.select_pc95_row(value);
+            } else if self.cart.data.mapper_number == 169
+                && matches!(addr, 0x4202..=0x4203 | 0x4302..=0x4303 | 0x5004..=0x5005)
+            {
+                self.input.select_yuxing_rows(addr & 1 != 0, value);
             } else if addr == 0x4034 && self.vt_dma_control.is_some() {
                 self.vt_dma_control = Some(value);
             } else if !self.apu.write_extended_register(addr, value)
@@ -844,6 +848,9 @@ impl Bus {
         }
         if addr == 0x4906 && matches!(data.mapper_number, 365 | 531) {
             return Some(self.input.pc95_data());
+        }
+        if addr == 0x4207 && data.mapper_number == 169 {
+            return Some(self.input.yuxing_data(!matches!(data.input_device, 1 | 0x4e)));
         }
         // LittleCom speech interface: report idle until a speech unit is attached.
         if addr == 0x4c03 && data.mapper_number == 531 {

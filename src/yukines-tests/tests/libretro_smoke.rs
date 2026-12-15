@@ -389,7 +389,7 @@ fn mock_frontend_drives_complete_lifecycle() {
     );
     assert_eq!(4, CONTROLLER_PORTS.load(Ordering::Relaxed));
     assert_eq!(5, OPTIONS_V2_CATEGORIES.load(Ordering::Relaxed));
-    assert_eq!(29, OPTIONS_V2_DEFINITIONS.load(Ordering::Relaxed));
+    assert_eq!(31, OPTIONS_V2_DEFINITIONS.load(Ordering::Relaxed));
     assert!(ACHIEVEMENTS_SEEN.load(Ordering::Relaxed));
     assert!(DISK_EXT_SEEN.load(Ordering::Relaxed));
 
@@ -596,11 +596,11 @@ fn core_options_version_negotiation_matches_libretro_spec() {
 
     // Version 1 frontend: registers via SET_CORE_OPTIONS only.
     retro_set_environment(Some(env_v1_only));
-    assert_eq!(29, FALLBACK_V1_COUNT.load(Ordering::Relaxed));
+    assert_eq!(31, FALLBACK_V1_COUNT.load(Ordering::Relaxed));
 
     // Version 0 / unsupported version query: registers via SET_VARIABLES only.
     retro_set_environment(Some(env_legacy_only));
-    assert_eq!(29, FALLBACK_LEGACY_COUNT.load(Ordering::Relaxed));
+    assert_eq!(31, FALLBACK_LEGACY_COUNT.load(Ordering::Relaxed));
     assert_eq!(0, CALLBACK_ERRORS.load(Ordering::Relaxed));
 }
 
@@ -946,7 +946,7 @@ unsafe extern "C" fn env_intl_frontend(command: u32, data: *mut c_void) -> bool 
                 }
                 defs += 1;
             }
-            record_error(defs == 29);
+            record_error(defs == 31);
             INTL_V2_CALLS.fetch_add(1, Ordering::Relaxed);
             true
         }
@@ -972,7 +972,7 @@ unsafe extern "C" fn env_intl_frontend(command: u32, data: *mut c_void) -> bool 
                 record_error(!d_loc.desc.is_null() && !d_loc.info.is_null());
                 defs += 1;
             }
-            record_error(defs == 29);
+            record_error(defs == 31);
             INTL_V1_CALLS.fetch_add(1, Ordering::Relaxed);
             true
         }
@@ -1091,6 +1091,8 @@ fn core_options_dynamic_display_tracks_media_console_and_stereo_state() {
         let states = DISPLAY_STATES.lock().unwrap();
         assert_eq!(states.get("yukines_game_genie"), Some(&true));
         assert_eq!(states.get("yukines_fds_write_protect"), Some(&false));
+        assert_eq!(states.get("yukines_floppy_boot"), Some(&false));
+        assert_eq!(states.get("yukines_floppy_write_protect"), Some(&false));
         assert_eq!(states.get("yukines_stereo_delay_ms"), Some(&false));
         assert_eq!(states.get("yukines_epsm_volume"), Some(&false));
         assert_eq!(states.get("yukines_vt03_palette_style"), Some(&false));
@@ -2791,4 +2793,200 @@ fn vs_dual_overscan_crops_each_monitor_before_composing_video() {
     assert!(std::sync::Arc::ptr_eq(&full.pixels, &rgba.pixels));
     assert_eq!(CALLBACK_ERRORS.load(Ordering::Relaxed), 0);
     retro_unload_game();
+}
+
+unsafe extern "C" fn yuxing_input(port: u32, device: u32, index: u32, id: u32) -> i16 {
+    match (port, device, index, id) {
+        (0, RETRO_DEVICE_MOUSE, 0, 0) => 23,
+        (0, RETRO_DEVICE_MOUSE, 0, 2) | (0, RETRO_DEVICE_KEYBOARD, 0, 97) => 1,
+        _ => 0,
+    }
+}
+
+fn yuxing_firmware() -> Vec<u8> {
+    let mut rom = build(Spec {
+        mapper: 169,
+        prg_banks16k: 2,
+        chr_banks8k: 0,
+        ..Default::default()
+    });
+    rom[15] = 0x43;
+    let mut code = vec![
+        // Select keyboard row 0 and the mouse activity line on OUT2.
+        0xa9, 1, 0x8d, 2, 0x42, 0xad, 7, 0x42, 0x85, 0x40,
+        0xa9, 4, 0x8d, 0x16, 0x40, 0xad, 0x16, 0x40, 0x29, 1, 0x85, 0x41,
+    ];
+    // Sense drive status, read the first byte, write a marker. Reset the
+    // controller between requests to end each short transfer.
+    for (dest, bytes) in [
+        (0x42, &[4, 0][..]),
+        (0x43, &[0x46, 0, 0, 0, 1, 2, 1, 27, 0xff]),
+        (0, &[0x45, 0, 0, 0, 1, 2, 1, 27, 0xff, 0xa6]),
+    ] {
+        code.extend([0xa9, 0, 0x8d, 1, 0x43, 0xa9, 0x14, 0x8d, 1, 0x43]);
+        for &byte in bytes {
+            code.extend([0xa9, byte, 0x8d, 5, 0x42]);
+        }
+        if dest != 0 {
+            code.extend([0xad, 5, 0x43, 0x85, dest]);
+        }
+    }
+    code.extend([0x4c, code.len() as u8, 0x80]);
+    rom[16..16 + code.len()].copy_from_slice(&code);
+    rom[16 + 32764..16 + 32766].copy_from_slice(&[0, 0x80]);
+    rom
+}
+
+#[test]
+fn yuxing_keyboard_mouse_empty_drive_append_swap_and_state_size() {
+    let _guard = TestSessionGuard::acquire();
+    retro_set_environment(Some(env_auto_insert_fds));
+    retro_set_input_state(Some(yuxing_input));
+    retro_init();
+    let rom = yuxing_firmware();
+    let mut info = retro_game_info {
+        path: c"yx.nes".as_ptr(),
+        data: rom.as_ptr().cast(),
+        size: rom.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&info));
+    let disk = FDS_DISK_INTERFACE.load(Ordering::Relaxed);
+    assert!(!disk.is_null());
+    let disk = unsafe { &*disk };
+    let eject = disk.set_eject_state.unwrap();
+    let append = disk.add_image_index.unwrap();
+    let select = disk.set_image_index.unwrap();
+    let replace = disk.replace_image_index.unwrap();
+    let count = disk.get_num_images.unwrap();
+    let label = disk.get_image_label.unwrap();
+    {
+        let states = DISPLAY_STATES.lock().unwrap();
+        assert_eq!(states.get("yukines_floppy_boot"), Some(&true));
+        assert_eq!(states.get("yukines_floppy_write_protect"), Some(&true));
+    }
+    assert_eq!(unsafe { count() }, 0);
+    assert!(unsafe { disk.get_eject_state.unwrap()() });
+    assert!(unsafe { eject(false) });
+    assert!(!unsafe { disk.get_eject_state.unwrap()() });
+    assert!(!unsafe { append() });
+    assert!(unsafe { eject(true) });
+    let mut state = vec![0; retro_serialize_size()];
+    let mut buf = [0i8; 64];
+    let boot = |value| {
+        retro_reset();
+        retro_run();
+        let ram = retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM).cast::<u8>();
+        assert!(!ram.is_null());
+        let observed = unsafe { std::slice::from_raw_parts(ram.add(0x40), 4) };
+        assert_eq!(observed, &[0x10, 1, 0x38, value]);
+    };
+    for (index, size, first) in [(0, 1440, 0x5a), (1, 2880, 0x39)] {
+        let image = vec![first; size * 1024];
+        info.path = c"disks/work.img".as_ptr();
+        info.data = image.as_ptr().cast();
+        info.size = image.len();
+        assert!(unsafe { append() });
+        assert_eq!(unsafe { count() }, index + 1);
+        assert!(unsafe { replace(index, &info) });
+        assert!(unsafe { select(index) });
+        assert!(unsafe { label(index, buf.as_mut_ptr(), buf.len()) });
+        let labels = [c"Yuxing A: [1] work.img", c"Yuxing A: [2] work.img"];
+        assert_eq!(unsafe { CStr::from_ptr(buf.as_ptr()) }, labels[index as usize]);
+        assert!(unsafe { disk.get_image_path.unwrap()(index, buf.as_mut_ptr(), buf.len()) });
+        assert_eq!(unsafe { CStr::from_ptr(buf.as_ptr()) }, c"disks/work.img");
+        assert!(unsafe { eject(false) });
+        assert!(!unsafe { replace(index, &info) });
+        assert!(!unsafe { select(index) });
+        boot(first);
+        assert_eq!(image[0], first);
+        assert_eq!(retro_serialize_size(), state.len());
+        assert!(retro_serialize(state.as_mut_ptr().cast(), state.len()));
+        assert!(unsafe { eject(true) });
+    }
+    assert!(unsafe { select(0) });
+    assert!(unsafe { eject(false) });
+    boot(0xa6);
+    assert!(retro_unserialize(state.as_ptr().cast(), state.len()));
+    assert!(!unsafe { disk.get_eject_state.unwrap()() });
+    assert_eq!(unsafe { disk.get_image_index.unwrap()() }, 1);
+    assert!(unsafe { eject(true) });
+    assert!(unsafe { replace(0, std::ptr::null()) });
+    assert_eq!(unsafe { count() }, 1);
+    assert_eq!(unsafe { disk.get_image_index.unwrap()() }, 0);
+    assert!(unsafe { replace(0, std::ptr::null()) });
+    assert_eq!(unsafe { count() }, 0);
+    // Loading the removed disk from a state must leave the new disk and
+    // its in-memory edits accessible, even without an intervening eject.
+    let dir = yukines_tests::TempDirGuard::new("yuxing-swap");
+    let file = dir.join("new.img");
+    let path = CString::new(file.to_string_lossy().as_ref()).unwrap();
+    info.path = path.as_ptr();
+    info.data = std::ptr::null();
+    info.size = 0;
+    std::fs::write(&file, vec![0u8; 2880 * 1024 + 1]).unwrap();
+    assert!(!unsafe { replace(0, &info) });
+    assert_eq!(unsafe { count() }, 0);
+    std::fs::write(&file, vec![0x27; 720 * 1024]).unwrap();
+    assert!(unsafe { replace(0, &info) });
+    assert!(unsafe { eject(false) });
+    boot(0x27);
+    for _ in 0..2 {
+        assert!(retro_unserialize(state.as_ptr().cast(), state.len()));
+        assert_eq!(unsafe { count() }, 2);
+        assert_eq!(unsafe { disk.get_image_index.unwrap()() }, 1);
+        assert!(!unsafe { disk.get_image_path.unwrap()(1, buf.as_mut_ptr(), buf.len()) });
+        assert!(unsafe { label(1, buf.as_mut_ptr(), buf.len()) });
+        assert_eq!(unsafe { CStr::from_ptr(buf.as_ptr()) }, c"Yuxing A: [2] (state)");
+    }
+    assert!(unsafe { eject(true) });
+    assert!(unsafe { select(0) });
+    assert!(unsafe { eject(false) });
+    boot(0xa6);
+    assert_eq!(std::fs::read(file).unwrap()[0], 0x27);
+    retro_unload_game();
+    FDS_DISK_INTERFACE.store(std::ptr::null_mut(), Ordering::Relaxed);
+}
+
+unsafe extern "C" fn env_yuxing_disk(command: u32, data: *mut c_void) -> bool {
+    if command == RETRO_ENVIRONMENT_GET_VARIABLE && !data.is_null() {
+        let var = unsafe { &mut *data.cast::<retro_variable>() };
+        if !var.key.is_null() && unsafe { CStr::from_ptr(var.key) } == c"yukines_floppy_boot" {
+            var.value = c"yuxing".as_ptr();
+            return true;
+        }
+    }
+    unsafe { env_fds_with_option(command, data, c"yukines_floppy_write_protect") }
+}
+
+#[test]
+fn yuxing_direct_floppy_boot_prefers_selected_firmware_and_honors_protection() {
+    let _guard = TestSessionGuard::acquire();
+    let dir = yukines_tests::TempDirGuard::new("yuxing");
+    let dir_c = CString::new(dir.path().to_string_lossy().as_ref()).unwrap();
+    FDS_SYS_DIR.store(dir_c.as_ptr().cast_mut(), Ordering::Relaxed);
+    std::fs::write(dir.join("SB2000.BIN"), [0; 32]).unwrap();
+    std::fs::write(dir.join("YUXING.BIN"), yuxing_firmware()).unwrap();
+    retro_set_environment(Some(env_yuxing_disk));
+    retro_set_input_state(Some(yuxing_input));
+    retro_init();
+    let image = vec![0x76u8; 1440 * 1024];
+    let info = retro_game_info {
+        path: c"lesson.ima".as_ptr(),
+        data: image.as_ptr().cast(),
+        size: image.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&info));
+    for _ in 0..2 {
+        retro_run();
+        let ram = retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM).cast::<u8>();
+        assert!(!ram.is_null());
+        assert_eq!(unsafe { *ram.add(0x42) }, 0x78);
+        assert_eq!(unsafe { *ram.add(0x43) }, 0x76);
+        retro_reset();
+    }
+    retro_unload_game();
+    FDS_SYS_DIR.store(std::ptr::null_mut(), Ordering::Relaxed);
+    FDS_DISK_INTERFACE.store(std::ptr::null_mut(), Ordering::Relaxed);
 }

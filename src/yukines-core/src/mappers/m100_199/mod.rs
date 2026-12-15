@@ -33,6 +33,7 @@ pub mod mapper164;
 pub mod mapper165;
 pub mod mapper166_167;
 pub mod mapper168;
+pub mod mapper169;
 pub mod mapper170;
 pub mod mapper171;
 pub mod mapper174;

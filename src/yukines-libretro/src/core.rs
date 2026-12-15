@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use yukines_bridge::config::PortDevice;
 use yukines_bridge::{
-    tools, ConsoleKind, ExpansionDevice, HostSession, MediaKind, Vt03PaletteStyle, Vt369SoundMode,
+    tools, ExpansionDevice, HostSession, MediaKind, Vt03PaletteStyle, Vt369SoundMode,
 };
 use yukines_core::input::ControllerMode;
 use yukines_core::ppu::Palette;
@@ -44,7 +44,7 @@ pub struct LibretroCore {
     pub selected_disk: Option<u32>,
     pub initial_disk: Option<(u32, Option<String>)>,
     pub disk_ejected: bool,
-    pub floppy_path: Option<String>,
+    pub floppies: Vec<crate::disk::FloppySlot>,
     pub frame_counter: u32,
     pub fds_shortcuts: u8,
     pub reported_geometry: retro_game_geometry,
@@ -73,7 +73,7 @@ impl Default for LibretroCore {
             selected_disk: Some(0),
             initial_disk: None,
             disk_ejected: false,
-            floppy_path: None,
+            floppies: Vec::new(),
             frame_counter: 0,
             fds_shortcuts: 0,
             reported_geometry: retro_game_geometry::default(),
@@ -107,6 +107,12 @@ impl LibretroCore {
         let expansion_changed = self.applied_expansion != Some(desired_expansion);
         boot.expansion_device = desired_expansion;
         self.session.set_boot_config(boot);
+        if let Some(drive) = self.session.floppy() {
+            let protect = crate::disk::write_protected(self);
+            if !drive.image().is_empty() && drive.write_protected() != protect {
+                let _ = self.session.set_floppy_write_protected(protect);
+            }
+        }
 
         let mut live = self.session.live_config().clone();
         live.sample_rate = DEFAULT_SAMPLE_RATE;
@@ -179,20 +185,22 @@ impl LibretroCore {
         self.session.set_palette(palette);
     }
 
-    pub fn display_snapshot(
-        &self,
-    ) -> (retro_environment_t, MediaKind, Option<ConsoleKind>, bool, bool) {
+    // Queue display updates while CORE is held. The outer with_core unlock
+    // sends them to the frontend and handles any deferred variable reads.
+    pub fn publish_display_context(&self, reset_cache: bool) {
         let composite_merge = matches!(
             self.options.composite_video.as_str(),
             "auto" | "ntsc_composite" | "pal_composite"
         );
-        (
+        crate::options::update_display_context(
             self.callbacks.environment,
             self.session.media_kind(),
             self.session.cart_info().map(|info| info.console_kind),
+            self.session.floppy().is_some(),
             self.options.stereo,
             composite_merge,
-        )
+            reset_cache,
+        );
     }
 
     /// Returns `(left, right, top, bottom)` overscan pixels scaled to the given frame size.
@@ -243,7 +251,7 @@ impl LibretroCore {
                 342 => yukines_core::mappers::m256_399::mapper342::MAX_FLASH_PAYLOAD,
                 6 | 8 | 17 | 406 | 451 | 595 => pages(cart.prg_len),
                 12 if cart.submapper == 1 => pages(cart.prg_len),
-                602 => yukines_core::mappers::families::um6578::MAX_IMAGE
+                169 | 602 => yukines_core::mappers::common::floppy::MAX_IMAGE
                     .saturating_sub(self.session.floppy().map_or(0, |d| d.image().len())),
                 446 | 561 | 562 | 682 => {
                     pages(cart.prg_len) + if cart.chr_is_ram { 0 } else { pages(cart.chr_len) }
@@ -374,6 +382,7 @@ fn expansion_device(name: &str) -> ExpansionDevice {
         "city_patrolman" => ExpansionDevice::CityPatrolmanLightgun,
         "um6578_keyboard" => ExpansionDevice::Um6578Keyboard,
         "um6578_mouse" => ExpansionDevice::Um6578Mouse,
+        "yuxing_keyboard" => ExpansionDevice::YuxingKeyboard,
         _ => ExpansionDevice::Auto,
     }
 }

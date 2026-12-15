@@ -11,10 +11,12 @@ const LEGACY_OVERSCAN_H_KEY: &CStr = c"yukines_overscan_h";
 const LEGACY_OVERSCAN_V_KEY: &CStr = c"yukines_overscan_v";
 const LEGACY_FOURSCORE_KEY: &CStr = c"yukines_fourscore";
 
-const DYNAMIC_KEYS: [&CStr; 9] = [
+const DYNAMIC_KEYS: [&CStr; 11] = [
     c"yukines_game_genie",
     c"yukines_fds_write_protect",
     c"yukines_fds_auto_insert",
+    c"yukines_floppy_boot",
+    c"yukines_floppy_write_protect",
     c"yukines_composite_merge_fields",
     c"yukines_stereo_delay_ms",
     c"yukines_epsm_volume",
@@ -33,9 +35,10 @@ struct DisplaySyncState {
     environment: retro_environment_t,
     media: MediaKind,
     console: Option<ConsoleKind>,
+    floppy: bool,
     stereo_fallback: bool,
     composite_merge_fallback: bool,
-    last: Option<[bool; 9]>,
+    last: Option<[bool; DYNAMIC_KEYS.len()]>,
     generation: u64,
     pending_sync: bool,
     pending_force_all: bool,
@@ -50,6 +53,7 @@ impl DisplaySyncState {
             environment: None,
             media: MediaKind::None,
             console: None,
+            floppy: false,
             stereo_fallback: false,
             composite_merge_fallback: false,
             last: None,
@@ -100,6 +104,7 @@ pub fn update_display_context(
     environment: retro_environment_t,
     media: MediaKind,
     console: Option<ConsoleKind>,
+    floppy: bool,
     stereo_fallback: bool,
     composite_merge_fallback: bool,
     reset_cache: bool,
@@ -110,6 +115,7 @@ pub fn update_display_context(
     state.environment = environment;
     state.media = media;
     state.console = console;
+    state.floppy = floppy;
     state.stereo_fallback = stereo_fallback;
     state.composite_merge_fallback = composite_merge_fallback;
     state.generation = state.generation.wrapping_add(1);
@@ -200,6 +206,7 @@ pub fn sync_option_display(
             environment,
             media,
             console,
+            floppy,
             stereo_fallback,
             composite_merge_fallback,
             effective_force,
@@ -219,6 +226,7 @@ pub fn sync_option_display(
                 env,
                 state.media,
                 state.console,
+                state.floppy,
                 state.stereo_fallback,
                 state.composite_merge_fallback,
                 force,
@@ -252,6 +260,8 @@ pub fn sync_option_display(
                 && !console.is_some_and(ConsoleKind::is_vt),
             media == MediaKind::Fds,
             media == MediaKind::Fds,
+            floppy || media == MediaKind::None,
+            floppy,
             composite_merge_visible,
             stereo_enabled,
             console == Some(ConsoleKind::Epsm),
@@ -260,7 +270,7 @@ pub fn sync_option_display(
             console == Some(ConsoleKind::Vt369),
         ];
 
-        let mut updates = [None; 9];
+        let mut updates = [None; DYNAMIC_KEYS.len()];
         let mut stale = false;
         {
             let mut state = DISPLAY_STATE
@@ -345,6 +355,8 @@ pub struct CoreOptions {
     pub game_genie: bool,
     pub fds_write_protect: bool,
     pub fds_auto_insert: bool,
+    pub floppy_boot: String,
+    pub floppy_protect: Option<bool>,
     pub initial_ram: String,
     pub power_up_alignment: String,
     // Video
@@ -383,6 +395,8 @@ impl Default for CoreOptions {
             game_genie: false,
             fds_write_protect: false,
             fds_auto_insert: false,
+            floppy_boot: "auto".to_string(),
+            floppy_protect: None,
             initial_ram: "00".to_string(),
             power_up_alignment: "default".to_string(),
             palette: "default".to_string(),
@@ -430,6 +444,14 @@ impl CoreOptions {
                 b"yukines_game_genie" => options.game_genie = value == "enabled",
                 b"yukines_fds_write_protect" => options.fds_write_protect = value == "enabled",
                 b"yukines_fds_auto_insert" => options.fds_auto_insert = value == "enabled",
+                b"yukines_floppy_boot" => options.floppy_boot = value,
+                b"yukines_floppy_write_protect" => {
+                    options.floppy_protect = match value.as_str() {
+                        "enabled" => Some(true),
+                        "disabled" => Some(false),
+                        _ => None,
+                    };
+                }
                 b"yukines_initial_ram" => options.initial_ram = value,
                 b"yukines_power_up_alignment" => options.power_up_alignment = value,
                 b"yukines_palette" => options.palette = value,

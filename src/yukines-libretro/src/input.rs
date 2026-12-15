@@ -12,10 +12,7 @@ pub fn poll(core: &mut LibretroCore) -> FrameInput {
     if core.session.keyboard_device().is_some() {
         input.keyboard = keyboard(callbacks.input_state);
     }
-    if matches!(
-        core.session.expansion_device(),
-        Some(ExpansionDevice::Um6578Mouse | ExpansionDevice::Um6578Keyboard)
-    ) {
+    if core.session.has_mouse() {
         let mouse = |id| state(callbacks.input_state, 0, RETRO_DEVICE_MOUSE, 0, id);
         input.mouse_dx = i32::from(mouse(0));
         input.mouse_dy = i32::from(mouse(1));
@@ -74,6 +71,7 @@ fn keyboard(input: retro_input_state_t) -> yukines_bridge::KeyboardState {
         (39, Apostrophe), (44, Comma), (45, Minus), (46, Dot), (47, Slash),
         (59, Semicolon), (61, Equal), (91, LeftBracket), (92, Backslash),
         (93, RightBracket), (96, Grave), (127, Delete), (300, NumLock), (301, CapsLock),
+        (302, ScrollLock), (311, LeftMeta), (312, RightMeta), (316, PrintScreen), (319, Menu),
     ] {
         poll(id, key);
     }

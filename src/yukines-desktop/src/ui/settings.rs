@@ -73,7 +73,7 @@ pub const PALETTE_NAMES: [&str; 7] = [
     "Green",
     "From File",
 ];
-pub const PORT_DEVICES: [&str; 9] = [
+pub const PORT_DEVICES: [&str; 10] = [
     "StandardPad",
     "Zapper",
     "Arkanoid",
@@ -83,6 +83,7 @@ pub const PORT_DEVICES: [&str; 9] = [
     "SnesController",
     "NesController",
     "VirtualBoyController",
+    "YuxingMouse",
 ];
 pub const PORT_LABELS: [&str; 3] = [
     "Standard Pad",
@@ -386,6 +387,7 @@ fn port_labels() -> Vec<String> {
         t("option.port.snes_controller"),
         t("option.port.nes_controller"),
         t("option.port.virtual_boy"),
+        t("option.port.yuxing_mouse"),
     ]
 }
 

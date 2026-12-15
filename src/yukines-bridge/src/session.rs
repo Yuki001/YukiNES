@@ -583,7 +583,7 @@ impl HostSession {
             .map(|machine| machine.bus.cart.data.rom_path.as_str())
     }
 
-    pub fn floppy(&self) -> Option<&yukines_core::mappers::families::um6578::FloppyDrive> {
+    pub fn floppy(&self) -> Option<&yukines_core::mappers::common::floppy::FloppyDrive> {
         self.emu.machine.as_ref()?.bus.cart.mapper.floppy()
     }
 
@@ -604,8 +604,21 @@ impl HostSession {
             .cart_mut()
             .mapper
             .floppy_mut()
-            .ok_or_else(|| EmuError::invalid_rom("No SB-2000 drive."))?
+            .ok_or_else(|| EmuError::invalid_rom("No floppy drive."))?
             .mount(bytes, protected)?;
+        self.run_ahead_valid = false;
+        self.rewind_clear();
+        Ok(())
+    }
+
+    pub fn unmount_floppy(&mut self) -> EmuResult<()> {
+        self.require_loaded()?;
+        self.emu
+            .cart_mut()
+            .mapper
+            .floppy_mut()
+            .ok_or_else(|| EmuError::invalid_rom("No floppy drive."))?
+            .unmount();
         self.run_ahead_valid = false;
         self.rewind_clear();
         Ok(())
@@ -618,11 +631,25 @@ impl HostSession {
             .cart_mut()
             .mapper
             .floppy_mut()
-            .ok_or_else(|| EmuError::invalid_rom("No SB-2000 drive."))?;
+            .ok_or_else(|| EmuError::invalid_rom("No floppy drive."))?;
         if inserted && drive.image().is_empty() {
-            return Err(EmuError::invalid_rom("No SB-2000 disk image."));
+            return Err(EmuError::invalid_rom("No floppy image."));
         }
         drive.insert(inserted);
+        self.run_ahead_valid = false;
+        self.rewind_clear();
+        Ok(())
+    }
+
+    pub fn set_floppy_write_protected(&mut self, protected: bool) -> EmuResult<()> {
+        self.require_loaded()?;
+        self.emu
+            .cart_mut()
+            .mapper
+            .floppy_mut()
+            .filter(|drive| !drive.image().is_empty())
+            .ok_or_else(|| EmuError::invalid_rom("No floppy image."))?
+            .set_write_protected(protected);
         self.run_ahead_valid = false;
         self.rewind_clear();
         Ok(())

@@ -136,6 +136,7 @@ fn menu_has_seven_roots_and_all_required_commands() {
         ids::SB_OPEN,
         ids::SB_TOGGLE,
         ids::SB_SAVE,
+        ids::SB_PROTECT,
         ids::TAPE_INSERT,
         ids::TAPE_EJECT,
         ids::SAVE_STATE,

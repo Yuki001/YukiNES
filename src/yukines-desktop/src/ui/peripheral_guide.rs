@@ -77,6 +77,7 @@ pub fn guide_text() -> String {
         (
             "peripheral_guide.section_storage",
             &[
+                "peripheral_guide.item.floppy",
                 "peripheral_guide.item.turbofile",
                 "peripheral_guide.item.battle_box",
                 "peripheral_guide.item.barcode",

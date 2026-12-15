@@ -1,4 +1,4 @@
-//! SB-2000 floppy controller. Drive B uses a raw image of 512-byte sectors.
+//! PC-compatible floppy controller with one populated drive and 512-byte sectors.
 //! The CPU services the FIFO through programmed I/O, one byte per request.
 use crate::{
     error::EmuResult,
@@ -49,8 +49,18 @@ enum Phase {
     Result,
 }
 
+/// The physical connector is fixed by the board, independent of DOR and save states.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DriveUnit {
+    A,
+    #[default]
+    B,
+}
+
 #[derive(Default)]
 pub struct FloppyDrive {
+    unit: DriveUnit,
     image: Vec<u8>,
     inserted: bool,
     changed: bool,
@@ -74,15 +84,37 @@ pub struct FloppyDrive {
 }
 
 impl FloppyDrive {
+    pub(crate) fn new(unit: DriveUnit) -> Self {
+        Self {
+            unit,
+            ..Self::default()
+        }
+    }
+    pub fn unit(&self) -> DriveUnit {
+        self.unit
+    }
+    pub fn write_protected(&self) -> bool {
+        self.protected
+    }
+    pub fn set_write_protected(&mut self, protected: bool) {
+        self.protected = protected;
+        if protected && matches!(self.phase, Phase::Write | Phase::Format) {
+            self.finish(2, 0);
+        }
+    }
     pub fn mount(&mut self, image: &[u8], protected: bool) -> EmuResult<()> {
         let g = geometry(image.len())
-            .ok_or_else(|| EmuError::invalid_rom("Unsupported SB-2000 floppy geometry."))?;
+            .ok_or_else(|| EmuError::invalid_rom("Unsupported floppy geometry."))?;
         self.image = image.to_vec();
         self.dirty = false;
         self.protected = protected;
         self.rate = g.rate;
         self.insert(true);
         Ok(())
+    }
+    pub fn unmount(&mut self) {
+        *self = Self::new(self.unit);
+        self.changed = true;
     }
     /// Only clear the modified flag if the host exported this exact revision.
     pub fn mark_exported(&mut self, image: &[u8]) {
@@ -105,24 +137,21 @@ impl FloppyDrive {
         self.changed = true;
         self.reset();
     }
-    pub(super) fn reset(&mut self) {
-        self.dor = if self.inserted { 0x25 } else { 0 };
+    pub(crate) fn reset(&mut self) {
+        self.dor = if self.inserted { self.running_dor() } else { 0 };
         self.cylinder = 0;
         self.config = 0;
         self.clear();
     }
     fn clear(&mut self) {
-        self.phase = Phase::Command;
-        self.len = 0;
-        self.index = 0;
-        self.count = 0;
-        self.offset = 0;
+        self.idle();
+        self.command = [0; 9];
+        self.buffer = [0; 7];
         self.irq = false;
         self.sense = 0x80;
         self.poll = 0;
-        self.delay = 0;
     }
-    pub(super) fn tick(&mut self) {
+    pub(crate) fn tick(&mut self) {
         if self.dor & 4 == 0 {
             return;
         }
@@ -142,12 +171,16 @@ impl FloppyDrive {
             self.irq = true;
         }
     }
-    pub(super) fn irq(&self) -> bool {
+    pub(crate) fn irq(&self) -> bool {
         self.irq
+    }
+    fn running_dor(&self) -> u8 {
+        let unit = self.unit as u8;
+        4 | unit | (0x10 << unit)
     }
     fn ready(&self) -> bool {
         self.inserted
-            && self.dor & 0x27 == 0x25
+            && self.dor & (self.running_dor() | 3) == self.running_dor()
             && geometry(self.image.len()).is_some_and(|g| self.rate == g.rate)
     }
     fn position(&self) -> Option<usize> {
@@ -177,7 +210,7 @@ impl FloppyDrive {
         };
         flags | if self.delay == 0 { 0x80 } else { 0 }
     }
-    pub(super) fn peek(&self, addr: u16) -> u8 {
+    pub(crate) fn peek(&self, addr: u16) -> u8 {
         match addr & 7 {
             0 => u8::from(self.irq) << 7,
             2 => self.dor,
@@ -194,7 +227,7 @@ impl FloppyDrive {
             _ => 0xff,
         }
     }
-    pub(super) fn read(&mut self, addr: u16) -> u8 {
+    pub(crate) fn read(&mut self, addr: u16) -> u8 {
         let value = self.peek(addr);
         match addr & 7 {
             5 if self.delay == 0 && self.status() & 0x40 != 0 => {
@@ -213,7 +246,7 @@ impl FloppyDrive {
         }
         value
     }
-    pub(super) fn write(&mut self, addr: u16, value: u8) {
+    pub(crate) fn write(&mut self, addr: u16, value: u8) {
         match addr & 7 {
             2 => {
                 if value & 4 == 0 {
@@ -306,7 +339,7 @@ impl FloppyDrive {
     }
     fn execute(&mut self) {
         let [op, unit, c, head, ..] = self.command;
-        let selected = unit & 3 == 1 && self.dor & 3 == 1;
+        let selected = unit & 3 == self.unit as u8 && self.dor & 3 == self.unit as u8;
         match op & 31 {
             3 => self.idle(),
             19 => {
@@ -396,7 +429,7 @@ impl FloppyDrive {
             self.finish(4, 0);
         }
     }
-    pub(super) fn save(&self, w: &mut StateWriter) {
+    pub(crate) fn save(&self, w: &mut StateWriter) {
         w.write_sized_bytes(&self.image);
         for b in [
             self.inserted,
@@ -424,9 +457,9 @@ impl FloppyDrive {
         w.write_u16(self.offset);
         w.write_u16(self.delay);
     }
-    pub(super) fn load(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
+    pub(crate) fn load(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
         let image = r.read_sized_bytes()?;
-        let bad = || EmuError::corrupt_state("Invalid SB-2000 drive state.");
+        let bad = || EmuError::corrupt_state("Invalid floppy drive state.");
         if !image.is_empty() && geometry(image.len()).is_none() {
             return Err(bad());
         }
@@ -459,11 +492,31 @@ impl FloppyDrive {
         self.delay = r.read_u16()?;
         let valid = match self.phase {
             Phase::Command => self.len < self.command_size() && self.offset == 0,
-            Phase::Read | Phase::Write => self.offset < 512 && self.position().is_some(),
-            Phase::Format => self.offset < 4 && (1..=36).contains(&self.count),
+            Phase::Read | Phase::Write => {
+                self.inserted
+                    && self.len == 9
+                    && self.command[0] & 31 == if self.phase == Phase::Read { 6 } else { 5 }
+                    && (self.phase == Phase::Read || !self.protected)
+                    && self.offset < 512
+                    && self.position().is_some()
+            }
+            Phase::Format => {
+                self.inserted
+                    && !self.protected
+                    && self.len == 6
+                    && self.command[0] & 31 == 13
+                    && self.offset < 4
+                    && geometry(self.image.len())
+                        .is_some_and(|g| (1..=g.sectors).contains(&self.count))
+            }
             Phase::Result => self.index < self.count && self.count <= 7,
         };
-        if !valid || (self.inserted && self.image.is_empty()) || self.rate > 3 || self.poll > 4 {
+        if !valid
+            || (self.inserted && self.image.is_empty())
+            || self.rate > 3
+            || self.poll > 4
+            || self.delay > 1
+        {
             return Err(bad());
         }
         Ok(())

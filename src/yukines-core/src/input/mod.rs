@@ -68,6 +68,8 @@ pub enum ExpansionDevice {
     Um6578Keyboard = 0x41,
     Um6578Mouse = 0x42,
     HoriTrack = 0x50,
+    /// Board-mounted matrix, independent of the serial mouse on port 1.
+    YuxingKeyboard = 0xfd,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -316,6 +318,7 @@ impl InputPorts {
             self.vt_mouse = None;
         }
         self.board_keyboard = match cart.mapper_number {
+            169 => Some(KeyboardKind::Yuxing),
             442 => Some(KeyboardKind::Golden),
             365 => Some(KeyboardKind::Asder),
             531 => Some(KeyboardKind::LittleCom),
@@ -329,7 +332,7 @@ impl InputPorts {
             }
         }
         self.expansion.sharp_c1 = exp_id == 0x30;
-        self.expansion.tape_available = keyboard.is_some() || matches!(exp_id, 0x11 | 0x20 | 0x30);
+        self.expansion.tape_available = Self::tape_available(keyboard, exp_id);
         if !self.expansion.tape_available {
             self.expansion.tape.stop();
         }
@@ -351,6 +354,8 @@ impl InputPorts {
             0x28 => [Some(MouseKind::Subor24), None],
             0x29 => [Some(MouseKind::Snes), None],
             0x36 => [None, Some(MouseKind::Subor24)],
+            0x43 | 0x44 => [Some(MouseKind::Yuxing), None],
+            0 if cart.mapper_number == 169 => [Some(MouseKind::Yuxing), None],
             _ => [None, None],
         };
         let ports = [port1, port2];
@@ -402,9 +407,16 @@ impl InputPorts {
         }
     }
 
+    fn tape_available(keyboard: Option<KeyboardKind>, id: u8) -> bool {
+        keyboard.is_some_and(|kind| kind != KeyboardKind::Yuxing) || matches!(id, 0x11 | 0x20 | 0x30)
+    }
+
     fn keyboard_kind(&self, id: u8, auto: bool) -> Option<KeyboardKind> {
         let kind = KeyboardKind::from_id(id);
         match self.board_keyboard {
+            Some(KeyboardKind::Yuxing) if auto || id == ExpansionDevice::YuxingKeyboard as u8 => {
+                self.board_keyboard
+            }
             // Older Golden Key headers use the PEC-586 device number,
             // but its firmware scans the eleven-row keyboard.
             Some(KeyboardKind::Golden) if auto && matches!(id, 0 | 1 | 0x24) => self.board_keyboard,
@@ -424,6 +436,16 @@ impl InputPorts {
         self.expansion.keyboard.as_ref().map_or(0xff, Keyboard::pc95_data)
     }
 
+    pub(crate) fn select_yuxing_rows(&mut self, high: bool, value: u8) {
+        if let Some(keyboard) = &mut self.expansion.keyboard {
+            keyboard.select_yuxing_rows(high, value);
+        }
+    }
+
+    pub(crate) fn yuxing_data(&self, extended: bool) -> u8 {
+        self.expansion.keyboard.as_ref().map_or(0, |keyboard| keyboard.yuxing_data(extended))
+    }
+
     pub fn has_keyboard(&self) -> bool {
         self.at_keyboard.is_some() || self.expansion.keyboard.is_some()
     }
@@ -440,6 +462,7 @@ impl InputPorts {
             KeyboardKind::Pec586 => ExpansionDevice::Pec586Keyboard,
             KeyboardKind::Bit79 => ExpansionDevice::Bit79Keyboard,
             KeyboardKind::Golden => ExpansionDevice::GoldenKeyboard,
+            KeyboardKind::Yuxing => ExpansionDevice::YuxingKeyboard,
         })
     }
 
@@ -496,8 +519,7 @@ impl InputPorts {
             && self.bandai_hyper_shot.is_some() == (exp_id == 0x0A)
             && self.expansion.keyboard.as_ref().map(|k| k.kind) == keyboard
             && self.expansion.sharp_c1 == (exp_id == 0x30)
-            && self.expansion.tape_available
-                == (keyboard.is_some() || matches!(exp_id, 0x11 | 0x20 | 0x30))
+            && self.expansion.tape_available == Self::tape_available(keyboard, exp_id)
             && self.expansion.classic.as_ref().map(|c| c.device() as u8)
                 == ClassicController::from_id(exp_id).map(|c| c.device() as u8)
             && self.expansion.barcode.is_some() == (exp_id == 0x18)
@@ -826,7 +848,7 @@ impl InputPorts {
         } else if let Some(zapper) = self.header_zappers[0].as_ref() {
             v = (open_bus & 0xE0) | zapper.read_lines(scanline, framebuffer);
         } else if let Some(mouse) = &mut self.mice[0] {
-            v = (open_bus & 0xE0) | mouse.read(self.controller_strobing);
+            v = (open_bus & 0xE0) | mouse.read(self.controller_strobing, self.expansion.lines);
         } else if let Some(controller) = &mut self.snes_pads[0] {
             v = (open_bus & 0xe0) | controller.read(self.controller_strobing, self.controller1.live_state());
         } else if mode == ControllerMode::FourScore {
@@ -875,7 +897,7 @@ impl InputPorts {
         } else if let Some(zapper) = self.header_zappers[1].as_ref().filter(|_| !expansion_zapper) {
             v = (open_bus & 0xE0) | zapper.read_lines(scanline, framebuffer);
         } else if let Some(mouse) = &mut self.mice[1] {
-            v = (open_bus & 0xE0) | mouse.read(self.controller_strobing);
+            v = (open_bus & 0xE0) | mouse.read(self.controller_strobing, self.expansion.lines);
         } else if let Some(controller) = &mut self.snes_pads[1] {
             v = (open_bus & 0xe0) | controller.read(self.controller_strobing, self.controller2.live_state());
         } else if mode == ControllerMode::FourScore
@@ -1040,7 +1062,7 @@ impl InputPorts {
             &mut self.controller2
         };
         let mut ctrl = if let Some(mouse) = &mut self.mice[port] {
-            (external_bus & 0xe0) | mouse.read(self.controller_strobing)
+            (external_bus & 0xe0) | mouse.read(self.controller_strobing, self.expansion.lines)
         } else if let Some(controller) = &mut self.snes_pads[port] {
             (external_bus & 0xe0) | controller.read(self.controller_strobing, pad.live_state())
         } else {

@@ -96,7 +96,7 @@ impl InputPorts {
 
     pub(crate) fn save_stage2(&self, w: &mut StateWriter, stage3: bool) {
         let expansion = &self.expansion;
-        if !stage3 && self.expansion_auto && !expansion.tape_available
+        if !stage3 && self.expansion_auto && !expansion.tape_available && expansion.keyboard.is_none()
             && self.mice.iter().all(Option::is_none)
         {
             return;
@@ -135,8 +135,10 @@ impl InputPorts {
         let keyboard = load(r, Keyboard::load)?;
         let mice = [load(r, Mouse::load)?, load(r, Mouse::load)?];
         let tape = TapeDeck::load(r)?;
+        let yuxing = keyboard.as_ref().is_some_and(|k| k.kind == super::KeyboardKind::Yuxing);
         if lines > 7 || sharp_c1 && keyboard.is_some()
-            || !tape_available && (sharp_c1 || keyboard.is_some() || tape.status != TapeStatus::Stopped)
+            || yuxing && (tape_available || self.board_keyboard != Some(super::KeyboardKind::Yuxing))
+            || !tape_available && (sharp_c1 || keyboard.is_some() && !yuxing || tape.status != TapeStatus::Stopped)
         {
             return Err(EmuError::corrupt_state("Invalid expansion port state."));
         }

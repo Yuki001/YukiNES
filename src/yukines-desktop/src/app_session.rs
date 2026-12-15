@@ -13,7 +13,7 @@ use yukines_bridge::{
 };
 
 pub const MEDIA_FILTER: &str =
-    "*.nes;SB2000.BIN;*.unf;*.unif;*.fds;*.qd;*.nsf;*.nsfe;*.studybox;*.zip;*.7z";
+    "*.nes;*.bin;*.unf;*.unif;*.fds;*.qd;*.nsf;*.nsfe;*.studybox;*.zip;*.7z";
 
 /// Stable save identity for the unpacked, unpatched image. Images up to 1 MiB
 /// contribute every byte. Larger ones contribute 65 evenly spaced KiB.
@@ -50,6 +50,7 @@ pub struct MediaStatus {
     pub region: String,
     pub fds: Option<FdsStatus>,
     pub sb_drive: Option<bool>,
+    pub sb_protected: bool,
     pub sb_disk: bool,
     pub is_vs_system: bool,
     pub is_vs_dual: bool,
@@ -340,6 +341,7 @@ impl AppSession {
             .unwrap_or_default();
         self.media.fds = self.host.fds_status();
         self.media.sb_drive = self.host.floppy().map(|drive| drive.inserted());
+        self.media.sb_protected = self.host.floppy().is_some_and(|drive| drive.write_protected());
         self.media.sb_disk = self
             .host
             .floppy()
