@@ -115,7 +115,9 @@ fn boot_to_menu_and_word_processor() {
         assert_eq!(app.host.cart_info().unwrap().mapper_number, 169);
         assert_eq!(app.media.has_mouse, crc != V83);
         assert!(app.host.has_keyboard());
-        assert_eq!(app.media.sb_drive, Some(false));
+        let drive = app.media.floppy.unwrap();
+        assert_eq!(drive.unit, yukines_bridge::DriveUnit::A);
+        assert!(!drive.inserted && !drive.has_disk);
         app.host.load_state(&e.save_state().unwrap()).unwrap();
         for frame in 0..103 {
             let mut input = FrameInput::default();

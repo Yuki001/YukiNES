@@ -612,8 +612,9 @@ fn desktop_passthrough_model_keys_mouse_and_drive_actions() {
         );
         assert!(app.host.expansion_matches_config());
         assert!(app.media.has_mouse && !app.media.has_data_recorder);
-        assert_eq!(app.media.sb_drive, Some(false));
-        assert!(!app.media.sb_disk);
+        let empty = app.media.floppy.unwrap();
+        assert_eq!(empty.unit, DriveUnit::A);
+        assert!(!empty.inserted && !empty.has_disk);
         assert!(app.host.set_floppy_write_protected(true).is_err());
         let mut router = InputRouter::default();
         router.set_keyboard_connected(app.host.has_keyboard());
@@ -645,13 +646,12 @@ fn desktop_passthrough_model_keys_mouse_and_drive_actions() {
         app.host.mount_floppy(&vec![0; 1440 * 1024], false).unwrap();
         app.host.set_floppy_write_protected(true).unwrap();
         app.refresh();
-        assert_eq!(app.media.sb_drive, Some(true));
-        assert!(app.media.sb_protected && app.media.sb_disk);
+        let mounted = app.media.floppy.unwrap();
+        assert_eq!(mounted.unit, DriveUnit::A);
+        assert!(mounted.inserted && mounted.write_protected && mounted.has_disk);
         let menu = build_menu(
             &MenuSnapshot {
-                sb_drive: app.media.sb_drive,
-                sb_protected: app.media.sb_protected,
-                sb_disk: app.media.sb_disk,
+                floppy: app.media.floppy,
                 ..MenuSnapshot::default()
             },
             false,
@@ -659,15 +659,15 @@ fn desktop_passthrough_model_keys_mouse_and_drive_actions() {
         let items = collect_items(&menu);
         assert!(items
             .iter()
-            .any(|it| it.0 == ids::SB_PROTECT && it.2 && it.3));
-        assert!(items.iter().any(|it| it.0 == ids::SB_SAVE && it.3));
+            .any(|it| it.0 == ids::YUXING_PROTECT && it.2 && it.3));
+        assert!(items.iter().any(|it| it.0 == ids::YUXING_SAVE && it.3));
+        assert!(items.iter().any(|it| it.0 == ids::SB_OPEN && !it.3));
         assert!(items.iter().any(|it| it.0 == ids::FDS_EJECT && !it.3));
         let saved = app.host.save_state().unwrap();
         app.host.insert_floppy(false).unwrap();
         app.host.set_floppy_write_protected(false).unwrap();
         app.host.load_state(&saved).unwrap();
         app.refresh();
-        assert_eq!(app.media.sb_drive, Some(true));
-        assert!(app.media.sb_protected);
+        assert_eq!(app.media.floppy, Some(mounted));
     }
 }

@@ -88,6 +88,7 @@ pub fn run_ui_probe(out_dir: &Path) -> Result<(), String> {
     let mut report = Report::default();
 
     business_checks(&mut report, &work);
+    floppy_menu_checks(&mut report);
     layout_checks(&mut report, out_dir, &work);
     window_checks(&mut report, out_dir, &work);
 
@@ -105,6 +106,61 @@ pub fn run_ui_probe(out_dir: &Path) -> Result<(), String> {
             report.failures,
             out_dir.join("ui_report.txt").display()
         ))
+    }
+}
+
+fn floppy_menu_checks(report: &mut Report) {
+    use yukines_bridge::DriveUnit::{A, B};
+    use yukines_desktop::app_session::FloppyStatus;
+
+    report.section("Emulation: native floppy submenus across media changes");
+    for skin in [false, true] {
+        let menu = match MenuBarHost::build(&menus::build_menu(&MenuSnapshot::default(), skin)) {
+            Ok(menu) => menu,
+            Err(error) => {
+                report.check("floppy.menu.build", false, error);
+                continue;
+            }
+        };
+        let handle = menu.handle();
+        let Some(root) = menu.submenu_handle(menu_ids::EMU_ROOT) else {
+            report.check("floppy.menu.root", false, "Missing Emulation menu");
+            continue;
+        };
+        // Keep the same native popup handles for the entire sequence.
+        for (step, active) in [None, Some(A), Some(B), None].into_iter().enumerate() {
+            let snapshot = MenuSnapshot {
+                has_media: active.is_some(),
+                floppy: active.map(|unit| FloppyStatus {
+                    unit,
+                    inserted: unit == A,
+                    has_disk: unit == A,
+                    write_protected: unit == A,
+                }),
+                ..MenuSnapshot::default()
+            };
+            let refreshed = menus::apply_snapshot(&snapshot, &handle, root).is_ok();
+            for (unit, id, open, save) in [
+                (A, menu_ids::YUXING_DRIVE, menu_ids::YUXING_OPEN, menu_ids::YUXING_SAVE),
+                (B, menu_ids::SB_DRIVE, menu_ids::SB_OPEN, menu_ids::SB_SAVE),
+            ] {
+                let enabled = active == Some(unit);
+                let ok = refreshed
+                    && handle.owner_of_item(id) == Some(root)
+                    && handle.submenu_enabled(id) == Some(enabled)
+                    && menu.submenu_handle(id).is_some_and(|popup| {
+                        menus::apply_snapshot(&snapshot, &handle, popup).is_ok()
+                            && handle.owner_of_item(open) == Some(popup)
+                            && handle.item_enabled(open) == Some(enabled)
+                            && handle.item_enabled(save) == Some(enabled && unit == A)
+                    });
+                report.check(
+                    &format!("floppy.skin={skin}.step={step}.active={active:?}.drive={unit:?}"),
+                    ok,
+                    "Incorrect Win32 submenu or command state",
+                );
+            }
+        }
     }
 }
 

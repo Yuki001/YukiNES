@@ -380,19 +380,27 @@ fn database_preserves_extended_device_ids_and_desktop_drive_actions() {
         assert_eq!(rom.input_device, device);
         assert_eq!(rom.mapper_number, if device == 65 { 602 } else { 405 });
     }
+    let mut app = yukines_desktop::app_session::AppSession::new();
+    app.host.load_bytes(&image(602, 0x41), "sb.nes").unwrap();
     for loaded in [false, true] {
+        if loaded {
+            app.host.mount_floppy(&vec![0; 720 * 1024], false).unwrap();
+        }
+        app.refresh();
+        assert_eq!(app.media.floppy.unwrap().unit, yukines_bridge::DriveUnit::B);
         let snapshot = MenuSnapshot {
             has_media: true,
-            sb_drive: Some(loaded),
-            sb_disk: loaded,
+            floppy: app.media.floppy,
             ..Default::default()
         };
         let menu = build_menu(&snapshot, false);
         let entries = collect_items(&menu);
         for (id, enabled) in [
+            (ids::YUXING_OPEN, false),
             (ids::SB_OPEN, true),
             (ids::SB_SAVE, loaded),
             (ids::SB_TOGGLE, loaded),
+            (ids::SB_PROTECT, loaded),
         ] {
             assert!(entries.iter().any(|item| item.0 == id && item.3 == enabled));
         }

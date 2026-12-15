@@ -61,7 +61,7 @@ YukiNES 通过了 AccuracyCoin（147/147）、`nestest` 及全套 blargg CPU/PPU
 - **四人联机、SFC 手柄与麦克风**：支持 **NES Four Score** 与 **Famicom 4-Player 扩展口四人联机**、**SNES 16-bit 手柄**（支持 NES 2.0 `$2B` 自动挂载与双口独立手动选配，兼容键盘扩展键与 SDL 面键/肩键），以及 **Famicom 2P 麦克风**与 **Bandai Karaoke Studio 麦克风**（Mapper 188）。
 - **光枪、旋钮、鼠标与轨迹球**：完整覆盖 **NES / Famicom / 双 Zapper 光枪**、**VS 街机光枪**、**City Patrolman 光枪**（VT/OneBus）、**NES / Famicom / 双 Arkanoid Vaus 旋钮**、**小霸王鼠标**（8 位 / 24 位 1P & 2P）、**SNES 鼠标** 与 **Hori Track 轨迹球**，自动适配画面旋转与翻转逆变换。
 - **键盘、磁带机与外部存储盒**：支持 **Family BASIC**、**小霸王（Subor）**、**PEC-586**、**Bit-79** 与 **科达（Golden）** 扩展键盘并配备 `Scroll Lock` **键盘直通模式**；支持 **Famicom 磁带记录仪**与 **Sharp C1 磁带接口**（通过 `模拟 > 磁带记录仪` 播放/录制 `.tap` / `.wav`）；支持 **ASCII Turbo File**（8 KiB `.tf`）与 **IGS Battle Box**（512 B `.battlebox.sav`）外部电池存档自动持久化。
-- **裕兴学习机（Mapper 169）** 支持内置键盘、裕兴鼠标和软驱 A。打开固件后从「模拟 → 软驱」装盘、换盘或切换写保护，用「软盘另存为」导出修改。Libretro 支持用系统目录的 `YUXING.BIN` 加载软盘。固件和软盘需自行提供。
+- **裕兴学习机（Mapper 169）** 支持内置键盘、裕兴鼠标和软驱 A。打开固件后从「模拟 → 裕兴软驱 A」装盘、换盘或切换写保护，用「软盘另存为」导出修改。旁边的「SB-2000 软驱 B」仅在运行 SB-2000 时启用。Libretro 支持用系统目录的 `YUXING.BIN` 加载软盘。固件和软盘需自行提供。
 - **条码读取器与日系专用外设**：通过统一的 `模拟 > 条码读取器...` 弹窗同时支持 **Bandai Datach**（Mapper 157）与 **Sunsoft 条码战士（Barcode Battler）**；并支持 **NES Power Pad**、**Famicom Family Trainer**、**Oeka Kids 画板**、**Bandai Hyper Shot**、**Konami Hyper Shot**、**实战麻将**、**Party Tap**、**Exciting Boxing**、**Coconuts 柏青哥**、**Top Rider**、**Pokkun Moguraa** 与 **FC 网络系统控制器**——默认通过 NES 2.0 与内嵌 `nes20db` 自动识别，也可在 `F12 > 输入` 中自由手动选配。
 
 ### 原生界面、异步录制与实用工具

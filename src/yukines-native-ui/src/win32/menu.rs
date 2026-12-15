@@ -65,23 +65,27 @@ impl MenuHandle {
         (flags != u32::MAX).then_some(flags & (MF_DISABLED | MF_GRAYED) == 0)
     }
 
-    pub fn set_submenu_enabled(&self, id: u16, enabled: bool) {
-        let Ok(registry) = self.registry.lock() else { return };
-        let Some(parent) = registry.owner_of(id) else { return };
-        let Some((&popup, _)) = registry.popup_ids.iter().find(|(_, value)| **value == id) else {
-            return;
+    // Win32 identifies a popup by its HMENU, not the logical ID of a leaf command.
+    fn submenu_position(&self, id: u16) -> Option<(HMENU, u32)> {
+        let registry = self.registry.lock().ok()?;
+        let parent = registry.owner_of(id)? as HMENU;
+        let (&popup, _) = registry.popup_ids.iter().find(|(_, value)| **value == id)?;
+        let index = unsafe {
+            (0..GetMenuItemCount(parent)).find(|&i| GetSubMenu(parent, i) as isize == popup)?
         };
-        let parent = parent as HMENU;
+        Some((parent, index as u32))
+    }
+
+    pub fn submenu_enabled(&self, id: u16) -> Option<bool> {
+        let (parent, index) = self.submenu_position(id)?;
+        let flags = unsafe { GetMenuState(parent, index, MF_BYPOSITION) };
+        (flags != u32::MAX).then_some(flags & (MF_DISABLED | MF_GRAYED) == 0)
+    }
+
+    pub fn set_submenu_enabled(&self, id: u16, enabled: bool) {
+        let Some((parent, index)) = self.submenu_position(id) else { return };
         unsafe {
-            for index in 0..GetMenuItemCount(parent) {
-                if GetSubMenu(parent, index) as isize == popup {
-                    EnableMenuItem(
-                        parent, index as u32,
-                        MF_BYPOSITION | if enabled { MF_ENABLED } else { MF_GRAYED },
-                    );
-                    break;
-                }
-            }
+            EnableMenuItem(parent, index, MF_BYPOSITION | if enabled { MF_ENABLED } else { MF_GRAYED });
         }
     }
 

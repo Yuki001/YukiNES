@@ -79,6 +79,7 @@ fn menu_has_seven_roots_and_all_required_commands() {
     let emu = find_submenu(&spec.items, ids::EMU_ROOT).expect("emulation submenu");
     for hardware_submenu in [
         ids::FDS,
+        ids::YUXING_DRIVE,
         ids::SB_DRIVE,
         ids::STUDYBOX,
         ids::VS_SYSTEM,
@@ -133,6 +134,10 @@ fn menu_has_seven_roots_and_all_required_commands() {
         ids::TURN_OFF,
         ids::FDS_NEXT_SIDE,
         ids::FDS_EJECT,
+        ids::YUXING_OPEN,
+        ids::YUXING_TOGGLE,
+        ids::YUXING_SAVE,
+        ids::YUXING_PROTECT,
         ids::SB_OPEN,
         ids::SB_TOGGLE,
         ids::SB_SAVE,
@@ -190,6 +195,85 @@ fn menu_has_seven_roots_and_all_required_commands() {
     assert!(shortcut(ids::SCREENSHOT).contains("F9"));
     assert!(shortcut(ids::FULLSCREEN).contains("Alt+Enter"));
     assert!(shortcut(ids::SETTINGS_GENERAL).contains("F12"));
+}
+
+#[test]
+fn floppy_menus_follow_machine_changes_and_ejected_disks() {
+    use yukines_bridge::DriveUnit::{A, B};
+    use yukines_desktop::app_session::AppSession;
+    use yukines_desktop::i18n::t;
+    use yukines_tests::synthetic_rom::{build, Spec};
+
+    let mut app = AppSession::new();
+    for (mapper, device, active) in [(169, 0x43, Some(A)), (602, 0x41, Some(B)), (0, 0, None)] {
+        let mut rom = build(Spec {
+            mapper,
+            prg_banks16k: if mapper == 0 { 2 } else { 32 },
+            chr_banks8k: 0,
+            nes2: true,
+            ..Spec::default()
+        });
+        rom[15] = device;
+        app.host.load_bytes(&rom, "drive-test.nes").unwrap();
+        for (has_disk, inserted) in [(false, false), (true, true), (true, false)] {
+            if has_disk && active.is_none() {
+                break;
+            }
+            if inserted {
+                app.host.mount_floppy(&vec![0; 720 * 1024], true).unwrap();
+            } else if has_disk {
+                app.host.insert_floppy(false).unwrap();
+            }
+            app.refresh();
+            assert_eq!(app.media.floppy.map(|d| d.unit), active);
+            let snapshot = MenuSnapshot {
+                has_media: true,
+                floppy: app.media.floppy,
+                ..MenuSnapshot::default()
+            };
+            for skin in [false, true] {
+                let menu = menus::build_menu(&snapshot, skin);
+                let emu = find_submenu(&menu.items, ids::EMU_ROOT).unwrap();
+                let commands = menus::collect_items(&menu);
+                for (unit, root, open, toggle, protect, save) in [
+                    (
+                        A, ids::YUXING_DRIVE, ids::YUXING_OPEN, ids::YUXING_TOGGLE,
+                        ids::YUXING_PROTECT, ids::YUXING_SAVE,
+                    ),
+                    (
+                        B, ids::SB_DRIVE, ids::SB_OPEN, ids::SB_TOGGLE,
+                        ids::SB_PROTECT, ids::SB_SAVE,
+                    ),
+                ] {
+                    let connected = active == Some(unit);
+                    let loaded = connected && has_disk;
+                    assert!(emu.iter().any(|item| matches!(
+                        item, MenuItemSpec::Submenu { id, enabled, .. }
+                            if *id == root && *enabled == connected
+                    )));
+                    for id in [open, toggle, protect, save] {
+                        let enabled = if id == open { connected } else { loaded };
+                        let mut entries = commands.iter().filter(|entry| entry.0 == id);
+                        let (_, label, checked, actual) = entries.next().expect("floppy command");
+                        assert!(entries.next().is_none(), "duplicate command {id}");
+                        assert_eq!(*actual, enabled, "command {id} on mapper {mapper}");
+                        assert_eq!(menus::floppy_command_enabled(id, snapshot.floppy), enabled);
+                        assert_eq!(*checked, id == protect && loaded);
+                        if id == toggle {
+                            let key = if loaded && inserted {
+                                "menu.emu.sb_eject"
+                            } else {
+                                "menu.emu.sb_insert"
+                            };
+                            assert_eq!(*label, t(key));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    app.unload().unwrap();
+    assert!(app.media.floppy.is_none());
 }
 
 #[test]

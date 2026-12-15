@@ -2011,6 +2011,11 @@ impl Desktop {
     }
 
     fn command(&mut self, id: u16) -> Result<(), String> {
+        if matches!(id, ids::YUXING_OPEN..=ids::YUXING_PROTECT | ids::SB_OPEN..=ids::SB_PROTECT)
+            && !menus::floppy_command_enabled(id, self.media().floppy)
+        {
+            return Ok(());
+        }
         match id {
             ids::OPEN => {
                 if let Some(path) = self.pick(
@@ -2093,8 +2098,8 @@ impl Desktop {
                 self.apply_video();
                 self.overlay_key = None;
             }
-            ids::SB_OPEN | ids::SB_SAVE => {
-                let save = id == ids::SB_SAVE;
+            ids::YUXING_OPEN | ids::YUXING_SAVE | ids::SB_OPEN | ids::SB_SAVE => {
+                let save = matches!(id, ids::YUXING_SAVE | ids::SB_SAVE);
                 let title = t(if save {
                     "menu.emu.sb_save"
                 } else {
@@ -2144,7 +2149,7 @@ impl Desktop {
                     })?;
                 }
             }
-            ids::SB_PROTECT => self.worker.call(|engine| {
+            ids::YUXING_PROTECT | ids::SB_PROTECT => self.worker.call(|engine| {
                 engine.interrupt_timeline()?;
                 let protected = engine.app.host.floppy().is_some_and(|d| d.write_protected());
                 engine
@@ -2155,7 +2160,7 @@ impl Desktop {
                 engine.app.refresh();
                 Ok(())
             })?,
-            ids::SB_TOGGLE => self.worker.call(|engine| {
+            ids::YUXING_TOGGLE | ids::SB_TOGGLE => self.worker.call(|engine| {
                 engine.interrupt_timeline()?;
                 let inserted = engine.app.host.floppy().is_some_and(|d| d.inserted());
                 engine
@@ -2703,13 +2708,13 @@ impl Desktop {
     }
 
     fn can_discard_floppy(&mut self) -> Result<bool, String> {
-        if self.media().sb_drive.is_none() {
+        let Some(floppy) = self.media().floppy else {
             return Ok(true);
-        }
+        };
         let dirty = self
             .worker
             .call(|engine| Ok(engine.app.host.floppy().is_some_and(|d| d.dirty())))?;
-        let title = strip_menu_mnemonic(&t("menu.emu.sb_drive"));
+        let title = strip_menu_mnemonic(&menus::floppy_title(floppy.unit));
         Ok(!dirty || self.ask(&title, &t("dialog.sb_replace")))
     }
 
@@ -3249,9 +3254,7 @@ impl Desktop {
         snapshot.has_media = media.path.is_some();
         snapshot.patched = media.patched;
         snapshot.is_fds = media.fds.is_some();
-        snapshot.sb_drive = media.sb_drive;
-        snapshot.sb_protected = media.sb_protected;
-        snapshot.sb_disk = media.sb_disk;
+        snapshot.floppy = media.floppy;
         snapshot.is_vs_system = media.is_vs_system;
         snapshot.is_playchoice = media.playchoice_seconds.is_some();
         if let Some(fds) = media.fds {

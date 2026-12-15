@@ -8,7 +8,7 @@ use std::io::{self, BufRead, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 use yukines_bridge::tools::{self, CheatFile, Palette};
 use yukines_bridge::{
-    BootConfig, ExpansionDevice, FdsStatus, HostSession, LiveConfig, MediaKind, TapeFormat,
+    BootConfig, DriveUnit, ExpansionDevice, FdsStatus, HostSession, LiveConfig, MediaKind, TapeFormat,
     TapeStatus,
 };
 
@@ -36,6 +36,15 @@ pub fn battery_filename(path: &Path, raw: &[u8]) -> OsString {
     name
 }
 
+/// The drive stays connected even while its disk is ejected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FloppyStatus {
+    pub unit: DriveUnit,
+    pub inserted: bool,
+    pub has_disk: bool,
+    pub write_protected: bool,
+}
+
 #[derive(Clone, Default)]
 pub struct MediaStatus {
     pub path: Option<PathBuf>,
@@ -49,9 +58,7 @@ pub struct MediaStatus {
     pub target_fps: f64,
     pub region: String,
     pub fds: Option<FdsStatus>,
-    pub sb_drive: Option<bool>,
-    pub sb_protected: bool,
-    pub sb_disk: bool,
+    pub floppy: Option<FloppyStatus>,
     pub is_vs_system: bool,
     pub is_vs_dual: bool,
     pub playchoice_seconds: Option<u32>,
@@ -340,12 +347,12 @@ impl AppSession {
             .map(|machine| format!("{machine:?}"))
             .unwrap_or_default();
         self.media.fds = self.host.fds_status();
-        self.media.sb_drive = self.host.floppy().map(|drive| drive.inserted());
-        self.media.sb_protected = self.host.floppy().is_some_and(|drive| drive.write_protected());
-        self.media.sb_disk = self
-            .host
-            .floppy()
-            .is_some_and(|drive| !drive.image().is_empty());
+        self.media.floppy = self.host.floppy().map(|drive| FloppyStatus {
+            unit: drive.unit(),
+            inserted: drive.inserted(),
+            has_disk: !drive.image().is_empty(),
+            write_protected: drive.write_protected(),
+        });
         self.media.is_vs_system = self.host.is_vs_system();
         self.media.is_vs_dual = self.host.is_vs_dual();
         self.media.playchoice_seconds = self.host.playchoice_seconds();

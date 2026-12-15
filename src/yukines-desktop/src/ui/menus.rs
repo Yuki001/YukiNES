@@ -6,9 +6,10 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use crate::app_session::FloppyStatus;
 use crate::config::{ShaderSource, DEFAULT_SHADER, RECENT_PRESET_LIMIT};
 use crate::i18n::{self, t, tf};
-use yukines_bridge::TapeStatus;
+use yukines_bridge::{DriveUnit, TapeStatus};
 use yukines_native_ui::win32::menu::{MenuHandle, MenuRegistry};
 pub use yukines_native_ui::MenuItemSpec;
 use yukines_native_ui::MenuSpec;
@@ -43,6 +44,11 @@ pub mod ids {
     pub const SB_TOGGLE: u16 = 1261;
     pub const SB_SAVE: u16 = 1262;
     pub const SB_PROTECT: u16 = 1263;
+    pub const YUXING_DRIVE: u16 = 1233;
+    pub const YUXING_OPEN: u16 = 1264;
+    pub const YUXING_TOGGLE: u16 = 1265;
+    pub const YUXING_SAVE: u16 = 1266;
+    pub const YUXING_PROTECT: u16 = 1267;
     pub const FDS_EJECT: u16 = 1250;
     pub const FDS_NEXT_SIDE: u16 = 1251;
     pub const FDS_SIDE: u16 = 1252;
@@ -188,9 +194,7 @@ pub struct MenuSnapshot {
     pub has_media: bool,
     pub patched: bool,
     pub is_fds: bool,
-    pub sb_drive: Option<bool>,
-    pub sb_protected: bool,
-    pub sb_disk: bool,
+    pub floppy: Option<FloppyStatus>,
     pub fds_sides: i32,
     pub fds_current: i32,
     pub fds_pending: i32,
@@ -376,31 +380,55 @@ fn fds_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
     items
 }
 
-fn sb_drive_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
-    let has_drive = snapshot.sb_drive.is_some();
-    let inserted = snapshot.sb_drive == Some(true);
+pub fn floppy_title(unit: DriveUnit) -> String {
+    t(match unit {
+        DriveUnit::A => "menu.emu.yuxing_drive",
+        DriveUnit::B => "menu.emu.sb_drive",
+    })
+}
+
+/// Reject commands queued for a different machine, including after a media change.
+pub fn floppy_command_enabled(id: u16, drive: Option<FloppyStatus>) -> bool {
+    let unit = match id {
+        ids::YUXING_OPEN..=ids::YUXING_PROTECT => DriveUnit::A,
+        ids::SB_OPEN..=ids::SB_PROTECT => DriveUnit::B,
+        _ => return false,
+    };
+    drive.is_some_and(|d| {
+        d.unit == unit && (d.has_disk || matches!(id, ids::YUXING_OPEN | ids::SB_OPEN))
+    })
+}
+
+fn floppy_items(snapshot: &MenuSnapshot, unit: DriveUnit) -> Vec<MenuItemSpec> {
+    let (open, toggle, protect, save) = match unit {
+        DriveUnit::A => (
+            ids::YUXING_OPEN,
+            ids::YUXING_TOGGLE,
+            ids::YUXING_PROTECT,
+            ids::YUXING_SAVE,
+        ),
+        DriveUnit::B => (ids::SB_OPEN, ids::SB_TOGGLE, ids::SB_PROTECT, ids::SB_SAVE),
+    };
+    let drive = snapshot.floppy.filter(|d| d.unit == unit);
+    let enabled = |id| floppy_command_enabled(id, drive);
     vec![
-        action(ids::SB_OPEN, t("menu.emu.sb_open"), has_drive),
+        action(open, t("menu.emu.sb_open"), enabled(open)),
         action(
-            ids::SB_TOGGLE,
-            t(if inserted {
+            toggle,
+            t(if drive.is_some_and(|d| d.inserted) {
                 "menu.emu.sb_eject"
             } else {
                 "menu.emu.sb_insert"
             }),
-            has_drive && snapshot.sb_disk,
+            enabled(toggle),
         ),
         check(
-            ids::SB_PROTECT,
+            protect,
             t("menu.emu.sb_protect"),
-            snapshot.sb_protected,
-            has_drive && snapshot.sb_disk,
+            drive.is_some_and(|d| d.has_disk && d.write_protected),
+            enabled(protect),
         ),
-        action(
-            ids::SB_SAVE,
-            t("menu.emu.sb_save"),
-            has_drive && snapshot.sb_disk,
-        ),
+        action(save, t("menu.emu.sb_save"), enabled(save)),
     ]
 }
 
@@ -649,10 +677,16 @@ fn emulation_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
             items: fds_items(snapshot),
         },
         MenuItemSpec::Submenu {
+            id: ids::YUXING_DRIVE,
+            text: floppy_title(DriveUnit::A),
+            enabled: snapshot.floppy.is_some_and(|d| d.unit == DriveUnit::A),
+            items: floppy_items(snapshot, DriveUnit::A),
+        },
+        MenuItemSpec::Submenu {
             id: ids::SB_DRIVE,
-            text: t("menu.emu.sb_drive"),
-            enabled: snapshot.sb_drive.is_some(),
-            items: sb_drive_items(snapshot),
+            text: floppy_title(DriveUnit::B),
+            enabled: snapshot.floppy.is_some_and(|d| d.unit == DriveUnit::B),
+            items: floppy_items(snapshot, DriveUnit::B),
         },
         MenuItemSpec::Submenu {
             id: ids::STUDYBOX,
@@ -961,7 +995,8 @@ fn dynamic_items(snapshot: &MenuSnapshot, id: u16) -> Option<Vec<MenuItemSpec>> 
         ids::RECENT => recent_items(snapshot),
         ids::SLOT => slot_items(snapshot),
         ids::FDS => fds_items(snapshot),
-        ids::SB_DRIVE => sb_drive_items(snapshot),
+        ids::YUXING_DRIVE => floppy_items(snapshot, DriveUnit::A),
+        ids::SB_DRIVE => floppy_items(snapshot, DriveUnit::B),
         ids::VS_SYSTEM => vs_items(snapshot),
         ids::STUDYBOX => studybox_items(snapshot),
         ids::DATA_RECORDER => data_recorder_items(snapshot),
@@ -984,7 +1019,9 @@ pub fn apply_snapshot(
 ) -> Result<(), String> {
     if popup_hmenu == 0 || handle.popup_id(popup_hmenu) == Some(ids::EMU_ROOT) {
         handle.set_submenu_enabled(ids::FDS, snapshot.is_fds);
-        handle.set_submenu_enabled(ids::SB_DRIVE, snapshot.sb_drive.is_some());
+        let unit = snapshot.floppy.map(|d| d.unit);
+        handle.set_submenu_enabled(ids::YUXING_DRIVE, unit == Some(DriveUnit::A));
+        handle.set_submenu_enabled(ids::SB_DRIVE, unit == Some(DriveUnit::B));
         handle.set_submenu_enabled(ids::STUDYBOX, snapshot.is_studybox);
         handle.set_submenu_enabled(
             ids::VS_SYSTEM,
