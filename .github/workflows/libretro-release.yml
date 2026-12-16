@@ -1,0 +1,201 @@
+name: Libretro release
+
+'on':
+  push:
+    tags: ['**']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version or tag (empty uses v<Cargo version>-dev-<short SHA>)
+        type: string
+        required: false
+      create_release:
+        description: Create or update a draft release in addition to workflow artifacts
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: libretro-release-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  RUST_DIR: src
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      toolchain: ${{ steps.resolve.outputs.toolchain }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: resolve
+        env:
+          VERSION: ${{ inputs.version }}
+        shell: bash
+        run: python3 .github/scripts/package_libretro.py version
+
+  build:
+    needs: version
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: win64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            binary: yukines_libretro.dll
+          - platform: linux-x86_64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            binary: libyukines_libretro.so
+          - platform: linux-aarch64
+            runner: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            binary: libyukines_libretro.so
+          - platform: android-arm64-v8a
+            runner: ubuntu-latest
+            target: aarch64-linux-android
+            binary: libyukines_libretro.so
+          - platform: android-armeabi-v7a
+            runner: ubuntu-latest
+            target: armv7-linux-androideabi
+            binary: libyukines_libretro.so
+          - platform: macos-universal
+            runner: macos-latest
+            target: aarch64-apple-darwin
+            binary: yukines_libretro.dylib
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      RUSTUP_TOOLCHAIN: ${{ needs.version.outputs.toolchain }}
+      PLATFORM: ${{ matrix.platform }}
+      TARGET: ${{ matrix.target }}
+      BINARY: ${{ matrix.binary }}
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install minimal Rust toolchain and target from rust-toolchain.toml
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update --target "$TARGET"
+          if [[ "$PLATFORM" == macos-universal ]]; then
+            rustup target add --toolchain "$RUSTUP_TOOLCHAIN" x86_64-apple-darwin
+          fi
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ env.RUST_DIR }}
+          shared-key: libretro-${{ matrix.platform }}
+
+      - name: Build Windows DLL with the workspace static CRT flags
+        if: matrix.platform == 'win64'
+        working-directory: ${{ env.RUST_DIR }}
+        run: cargo build --release -p yukines-libretro --lib --locked --target "$TARGET"
+
+      - name: Build Linux shared library for glibc 2.28
+        if: startsWith(matrix.platform, 'linux-')
+        working-directory: ${{ env.RUST_DIR }}
+        run: |
+          python -m pip install cargo-zigbuild==0.20.1 ziglang==0.14.1
+          cargo zigbuild --release -p yukines-libretro --lib --locked --target "$TARGET.2.28"
+
+      - name: Install cargo-ndk
+        if: startsWith(matrix.platform, 'android-')
+        uses: taiki-e/install-action@v2
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        with:
+          tool: cargo-ndk@4.1.2
+
+      - name: Build Android shared library with the runner NDK
+        if: startsWith(matrix.platform, 'android-')
+        working-directory: ${{ env.RUST_DIR }}
+        run: |
+          test -d "$ANDROID_NDK_HOME/toolchains/llvm"
+          if [[ "$TARGET" == aarch64-linux-android ]]; then
+            export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="${CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS:+$CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS }-C link-arg=-Wl,-z,max-page-size=16384"
+          fi
+          cargo ndk -t "$TARGET" --platform 21 build --release -p yukines-libretro --lib --locked
+
+      - name: Build and ad hoc sign both macOS slices
+        if: matrix.platform == 'macos-universal'
+        working-directory: ${{ env.RUST_DIR }}
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+          RUSTFLAGS: -C link-arg=-Wl,-headerpad_max_install_names
+        run: |
+          cargo build --release -p yukines-libretro --lib --locked --target "$TARGET" --target x86_64-apple-darwin
+          output="target/$TARGET/release/$BINARY"
+          lipo -create target/{aarch64,x86_64}-apple-darwin/release/libyukines_libretro.dylib -output "$output"
+          install_name_tool -id @rpath/yukines_libretro.dylib "$output"
+          codesign --force --sign - "$output"
+
+      - name: Check final binary and package only the three distribution files
+        run: |
+          binary="$RUST_DIR/target/$TARGET/release/$BINARY"
+          python .github/scripts/check_libretro.py "$PLATFORM" "$binary"
+          python .github/scripts/package_libretro.py pack "$PLATFORM" "$binary"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: core-${{ matrix.platform }}
+          path: release-assets/*.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: core-*
+          merge-multiple: true
+          path: release-assets
+      - name: Verify archives, calculate checksums and write bilingual notes
+        env:
+          LC_ALL: C
+        run: python3 .github/scripts/package_libretro.py summarize
+      - uses: actions/upload-artifact@v6
+        with:
+          name: YukiNES-${{ env.VERSION }}-libretro
+          path: release-assets/
+          if-no-files-found: error
+          compression-level: 0
+      - name: Create or refresh a draft without changing published releases
+        if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'workflow_dispatch' && inputs.create_release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          git check-ref-format "refs/tags/$VERSION"
+          if draft=$(gh release view "$VERSION" --json isDraft --jq .isDraft); then
+            if [[ "$draft" != true ]]; then
+              echo "::error::Refusing to overwrite a published release"
+              exit 1
+            fi
+            gh release edit "$VERSION" --draft --target "$GITHUB_SHA" --notes-file release-notes.md
+          else
+            gh release create "$VERSION" --draft --target "$GITHUB_SHA" \
+              --title "YukiNES $VERSION" --notes-file release-notes.md
+          fi
+          gh release upload "$VERSION" release-assets/*.zip release-assets/SHA256SUMS.txt --clobber
