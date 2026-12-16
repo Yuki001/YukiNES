@@ -44,7 +44,7 @@ YukiNES 通过了 AccuracyCoin（147/147）、`nestest` 及全套 blargg CPU/PPU
 - **VT 音频、硬件 ALU 与独立声音副 CPU**：支持 OneBus 双 APU 与 Raw PCM（VT02–VT09）、VT32 延迟指令解密、双声道 PCM/IMA-ADPCM 与硬件乘除 ALU，以及 VT369 3× CPU / 半速 PPU-APU 时钟组合、独立 **VT369 Sound CPU**（LLE 含 9 条自定义指令、Timer IRQ、硬件乘加与数据包 ADPCM，及可选 3/4 通道固件 HLE）与确定性 v14 即时存档。
 
 ### 视频、着色器与透明桌面皮肤
-- **wgpu 硬件渲染（DirectX 12 / OpenGL）**：原生 Windows 硬件加速渲染，分别提供纯 DX12（`yukines-desktop-dx.exe`）与纯 OpenGL/WGL（`yukines-desktop-gl.exe`）独立构建（含 DX12 低显存/内存调优），支持 1×–6× 整数缩放、窗口自适应与全屏（`Alt+Enter`），支持 1:1 / 8:7 / 5:4 / 11:8 宽高比、0°/90°/180°/270° 旋转与水平翻转、四边独立过扫描裁剪、像素覆盖率锐利缩放或双线性平滑、VSync、背景/精灵图层开关、无限精灵开关与 PPU 超频扫描线。
+- **wgpu 硬件渲染（DirectX 12 / OpenGL）**：原生 Windows 硬件加速渲染，分别提供纯 DX12（`yukines-desktop-dx.exe`）与纯 OpenGL/WGL（`yukines-desktop-gl.exe`）独立构建（含 DX12 低显存/内存调优），支持 1×–6× 整数缩放、窗口自适应与全屏（`Alt+Enter`），支持 1:1 / 8:7 / 5:4 / 11:8 宽高比、0°/90°/180°/270° 旋转与水平翻转、四边独立过扫描裁剪、像素覆盖率锐利缩放或双线性平滑、VSync、背景/精灵图层开关、解除精灵限制（关闭、自适应、无限制）与 PPU 超频扫描线。
 - **GPU 像素滤镜与外置 WGSL 着色器**：内置 **Scale2x**、**hq2x** 与 **精确 IEEE-754 `f64` xBRZ**（CPU 精确分类 + GPU 整数 2× 混合——可在**任意**支持 wgpu 的显卡上运行，不再受 `fp64` 显卡扩展限制）；支持向 `Shaders/` 目录添加自定义单 pass `*.display.wgsl` 屏幕着色器（支持 8 层 `#include` 与无损回退）。
 - **内置与自定义 RetroArch Slang 预设**：DX12 与 OpenGL 两个版本均内置 4 套精简多 pass `.slangp` 预设（`Shaders/slangp/` 下的 `Scanline`、`Scanline (Diffusion)`、`CRT`、`CRT (Diffusion)`），并支持后台异步加载外部 `.slangp` 预设、嵌套 `#reference`、外部 LUT、历史帧、pass 反馈以及原生 `Shader Parameters` 调参窗口。
 - **调色板系统**：内置 Default、Sony CXA2025AS、Firebrandx Nostalgia / YUV、单色/绿屏等预设，支持导入导出外部 `.pal` 文件及内置 64 色调色板实时编辑与预览。

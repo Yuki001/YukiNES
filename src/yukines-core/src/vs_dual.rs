@@ -140,6 +140,7 @@ impl MachineCore {
         self.bus.ppu.hide_background = main.ppu.hide_background;
         self.bus.ppu.hide_sprites = main.ppu.hide_sprites;
         self.bus.ppu.unlimited_sprites = main.ppu.unlimited_sprites;
+        self.bus.ppu.adaptive_sprite_limit = main.ppu.adaptive_sprite_limit;
         self.bus.ppu.overclock_extra_lines = main.ppu.overclock_extra_lines;
     }
 

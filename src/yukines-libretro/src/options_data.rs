@@ -394,11 +394,15 @@ pub const OPTIONS: &[OptionSpec] = &[
             c"スプライト制限解除",
         ),
         info: text(
-            c"Eliminate hardware 8-sprites-per-scanline flicker. May reveal intended masking glitches in a few games.",
-            c"消除每条扫描线最多 8 个精灵的硬件闪烁限制，少数利用该特性的游戏可能出现遮罩异常。",
-            c"1走査線あたり8個のスプライト制限を解除し、ちらつきを軽減します。",
+            c"Off keeps eight sprites per line. Adaptive reduces flicker while preserving likely masks. Unlimited draws all sprites.",
+            c"关闭时每行最多显示 8 个精灵。自适应模式减轻闪烁，并保留疑似遮罩行的限制。无限制模式显示全部精灵。",
+            c"オフは1行8個まで表示します。自動調整はマスクと推定した行の制限を保ち、ちらつきを軽減します。無制限ではすべて表示します。",
         ),
-        values: OFF_ON,
+        values: &[
+            val(c"disabled", c"Off", c"关闭", c"オフ"),
+            val(c"adaptive", c"Adaptive", c"自适应", c"自動調整"),
+            val(c"enabled", c"Unlimited", c"无限制", c"無制限"),
+        ],
         default_value: c"disabled",
     },
     OptionSpec {

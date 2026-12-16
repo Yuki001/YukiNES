@@ -174,8 +174,10 @@ impl Mapper for MapperW2Jy {
         self.core.write_low(cart, addr, value);
     }
 
-    fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
-        self.core.ppu_read_clock();
+    fn ppu_read(&mut self, cart: &CartData, addr: u16, ctx: &PpuBusCtx) -> u8 {
+        if !ctx.display_only {
+            self.core.ppu_read_clock();
+        }
         self.core.read_chr(cart, addr)
     }
 

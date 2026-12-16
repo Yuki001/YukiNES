@@ -365,10 +365,11 @@ impl Mapper for MapperW2Hsk007 {
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, ctx: &PpuBusCtx) -> u8 {
         if self.jy_mode {
-            self.jy.ppu_read_clock();
+            if !ctx.display_only {
+                self.jy.ppu_read_clock();
+            }
             return self.jy.read_chr(cart, addr);
         }
-        let _ = ctx;
         let addr = addr & 0x1FFF;
         let page = self.chr1k[usize::from(addr >> 10)] as usize;
         cart.chr

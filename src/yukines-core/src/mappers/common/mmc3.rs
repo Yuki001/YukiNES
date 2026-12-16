@@ -627,8 +627,10 @@ impl<V: Mmc3Variant> Mapper for Mmc3Board<V> {
         self.variant.write_exp(&mut self.core, cart, addr, val);
     }
 
-    fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
-        self.variant.ppu_hook(&self.core, addr);
+    fn ppu_read(&mut self, cart: &CartData, addr: u16, ctx: &PpuBusCtx) -> u8 {
+        if !ctx.display_only {
+            self.variant.ppu_hook(&self.core, addr);
+        }
         if let Some(v) = self.variant.ppu_read_override(&self.core, cart, addr) {
             return v;
         }

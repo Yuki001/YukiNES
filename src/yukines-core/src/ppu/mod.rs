@@ -206,6 +206,8 @@ pub struct Ppu {
     /// Allow more than 8 sprites per scanline (display-time extension;
     /// hardware sprite evaluation, overflow flag and sprite-0 hit stay intact).
     pub unlimited_sprites: bool,
+    /// Keep hardware-only lines when the game uses sprites as a mask.
+    pub adaptive_sprite_limit: bool,
     ext_pat_lo: [u8; 64],
     ext_pat_hi: [u8; 64],
     ext_attr: [u8; 64],
@@ -323,6 +325,7 @@ impl Ppu {
             hide_background: false,
             hide_sprites: false,
             unlimited_sprites: false,
+            adaptive_sprite_limit: false,
             ext_pat_lo: [0; 64],
             ext_pat_hi: [0; 64],
             ext_attr: [0; 64],
@@ -576,6 +579,8 @@ impl Ppu {
                 self.addr_bus = self.v & 0x3FFF;
             } else if self.scanline == self.pre_render_scanline() + 1 {
                 self.scanline = 0;
+                // A program may enable sprites on just one line per frame.
+                self.ext_scanline = -1;
                 if let Some(shutter) = &mut self.shutter {
                     shutter.right = shutter.next_right;
                 }
@@ -1006,12 +1011,12 @@ impl Ppu {
                 &mut spr_is_s0,
             );
 
-            if self.unlimited_sprites {
+            // The first eight slots always come from the actual shifters.
+            // A display-only sprite cannot replace their priority or set a hit.
+            if self.unlimited_sprites && pixel >= self.sprite_clip && spr_pat == 0 {
                 if self.ext_scanline != self.scanline {
                     self.evaluate_unlimited_sprites::<VT>(cart, gg, regs);
                 }
-                // display from the extended (up to 64) sprite set; sprite-0 hit
-                // above still comes from the hardware 8-slot evaluation
                 for i in 0..self.ext_count {
                     let offset = pixel - self.ext_x[i];
                     let ext = if VT { self.extended.as_deref() } else { None };
@@ -1434,9 +1439,42 @@ impl Ppu {
         (lo, hi, wide)
     }
 
-    /// Display-time evaluation of all 64 OAM sprites for the current scanline
-    /// (UnlimitedSprites). Uses the same fetch addressing as the hardware path
-    /// but never touches `addr_bus`, so mapper A12 clocking is unaffected.
+    /// Select excess sprites before fetching pattern data. The hardware
+    /// evaluated this row one line earlier, so OAM Y holds top minus one.
+    /// A repeated X or eight low-priority blockers followed by foreground
+    /// sprites commonly indicates deliberate masking. Limit only that line.
+    fn extra_sprite_indices(&self, indices: &mut [u8; 56]) -> usize {
+        let mut seen = [0u64; 4];
+        let mut count: usize = 0;
+        let mut behind = true;
+        let height = if self.sprite_size8 { 8 } else { 16 };
+        for (index, sprite) in self.oam.chunks_exact(4).enumerate() {
+            if !(0..height).contains(&(self.scanline - 1 - i32::from(sprite[0]))) {
+                continue;
+            }
+            if self.adaptive_sprite_limit {
+                let bits = &mut seen[usize::from(sprite[3] >> 6)];
+                let mask = 1u64 << (sprite[3] & 63);
+                if *bits & mask != 0 {
+                    return 0;
+                }
+                *bits |= mask;
+                let low_priority = sprite[2] & 0x20 != 0;
+                if count < 8 {
+                    behind &= low_priority;
+                } else if behind && !low_priority {
+                    return 0;
+                }
+            }
+            if count >= 8 {
+                indices[count - 8] = index as u8;
+            }
+            count += 1;
+        }
+        count.saturating_sub(8)
+    }
+
+    /// Display fetches never drive the PPU address bus or clock mapper logic.
     fn evaluate_unlimited_sprites<const VT: bool>(
         &mut self,
         cart: &mut Cartridge,
@@ -1445,20 +1483,13 @@ impl Ppu {
     ) {
         self.ext_scanline = self.scanline;
         self.ext_count = 0;
-        let vt03 = VT && self.extended.is_some();
-        let height8 = if vt03 || self.um6578.is_some() {
-            self.sprite_size8
-        } else {
-            !self.sprite_size8
-        };
+        let height8 = self.sprite_size8;
         let h = if height8 { 8 } else { 16 };
-        for i in 0..64 {
-            let y = self.oam[i * 4] as i32;
-            let diff = self.scanline - y - i32::from(vt03 || self.um6578.is_some());
-            if !(0..h).contains(&diff) {
-                continue;
-            }
-
+        let mut indices = [0; 56];
+        let count = self.extra_sprite_indices(&mut indices);
+        for &slot in &indices[..count] {
+            let i = usize::from(slot);
+            let diff = self.scanline - 1 - i32::from(self.oam[i * 4]);
             let index = self.oam[i * 4 + 1];
             let attr = self.oam[i * 4 + 2];
             let n = self.ext_count;
@@ -1502,8 +1533,21 @@ impl Ppu {
             let lo = self.um6578.as_ref().map_or(lo, |video| {
                 (lo & if height8 { 0xfff } else { 0x1fff }) | video.sprite_base(height8)
             });
-            let mut p_lo = self.read_vram::<VT>(cart, gg, regs, lo);
-            let mut p_hi = self.read_vram::<VT>(cart, gg, regs, lo.wrapping_add(8));
+            let mut read = |addr| {
+                if VT || self.um6578.is_some() || gg.is_some_and(|bios| bios.booting()) {
+                    self.read_vram::<VT>(cart, gg, regs, addr)
+                } else {
+                    let ctx = PpuBusCtx {
+                        display_only: true,
+                        sprite_fetch: true,
+                        bg_fetch: false,
+                        ..self.bus_ctx()
+                    };
+                    cart.ppu_read(addr, &ctx)
+                }
+            };
+            let mut p_lo = read(lo);
+            let mut p_hi = read(lo.wrapping_add(8));
             if VT {
                 self.sprite_fetch = false;
             }

@@ -174,6 +174,8 @@ fn per_game_video_follows_quick_slots_without_a_battery() {
     let mut cfg = Config::default();
     cfg.set("OverclockScanlines", 20);
     cfg.set("OverscanCrop", true);
+    cfg.set("UnlimitedSprites", true);
+    cfg.set("AdaptiveSpriteLimit", true);
     cfg.set("OverscanTop", 5);
     cfg.set("PaletteName", "Green");
     assert_eq!(app.open_configured(path.clone(), &boot, &cfg, false).unwrap(), None);
@@ -190,6 +192,8 @@ fn per_game_video_follows_quick_slots_without_a_battery() {
     assert_eq!(app.open_configured(path.clone(), &boot, &defaults, false).unwrap(), None);
     assert_eq!(app.host.live_config().overclock_extra_lines, 20);
     assert_eq!(app.host.palette(), &palette(&cfg).unwrap());
+    assert!(app.host.live_config().unlimited_sprites);
+    assert!(app.host.live_config().adaptive_sprite_limit);
     let active = app.media.effective(&defaults, Some(("skin", Some(2))));
     assert!(active.flag("OverscanCrop", false));
     assert_eq!(active.int("OverscanTop", 0), 5);

@@ -176,8 +176,10 @@ impl Mapper for MapperMmc2 {
         }
     }
 
-    fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
-        self.ppu_hook(addr);
+    fn ppu_read(&mut self, cart: &CartData, addr: u16, ctx: &PpuBusCtx) -> u8 {
+        if !ctx.display_only {
+            self.ppu_hook(addr);
+        }
         let addr = addr & 0x1FFF;
         let banks = Self::chr_banks4(cart);
         let bank = self.chr_bank(addr).rem_euclid(banks as usize);

@@ -631,7 +631,7 @@ impl SettingsState {
         model.define_bool(ids::OSD_FPS, flag("ShowFpsOsd", false));
         model.define_bool(ids::OSD_INPUT, flag("ShowInputOsd", false));
         model.define_index(ids::CROSSHAIR, config.crosshair_style() as usize);
-        model.define_bool(ids::UNLIMITED_SPRITES, flag("UnlimitedSprites", false));
+        model.define_index(ids::UNLIMITED_SPRITES, config.sprite_limit());
         model.define_index(
             ids::OVERCLOCK,
             nearest_index(&OVERCLOCK_LINES, int("OverclockScanlines", 0)),
@@ -1628,13 +1628,22 @@ impl SettingsState {
                 DialogLayoutSpec::vstack(
                     6,
                     vec![
-                        DialogLayoutSpec::Control(DialogControlSpec::check(
-                            ids::UNLIMITED_SPRITES,
-                            t("settings.video.unlimited_sprites"),
-                            m.bool_at(ids::UNLIMITED_SPRITES, false),
-                        )),
                         labels.row_w(
-                            LABEL_COLUMN_SM_DIP,
+                            LABEL_COLUMN_DIP,
+                            &t("settings.video.unlimited_sprites"),
+                            DialogControlSpec::combo(
+                                ids::UNLIMITED_SPRITES,
+                                vec![
+                                    t("common.off"),
+                                    t("settings.video.sprite_adaptive"),
+                                    t("settings.video.sprite_unlimited"),
+                                ],
+                                m.index_at(ids::UNLIMITED_SPRITES, 0),
+                                140,
+                            ),
+                        ),
+                        labels.row_w(
+                            LABEL_COLUMN_DIP,
                             &t("settings.video.overclock"),
                             DialogControlSpec::combo(
                                 ids::OVERCLOCK,
@@ -1650,7 +1659,7 @@ impl SettingsState {
                                     })
                                     .collect(),
                                 m.index_at(ids::OVERCLOCK, 0),
-                                170,
+                                140,
                             ),
                         ),
                     ],
@@ -2420,10 +2429,7 @@ impl SettingsState {
         config.set("ShowFpsOsd", m.bool_at(ids::OSD_FPS, false));
         config.set("ShowInputOsd", m.bool_at(ids::OSD_INPUT, false));
         config.set("LightGunCrosshair", m.index_at(ids::CROSSHAIR, 0).min(2));
-        config.set(
-            "UnlimitedSprites",
-            m.bool_at(ids::UNLIMITED_SPRITES, false),
-        );
+        config.set_sprite_limit(m.index_at(ids::UNLIMITED_SPRITES, 0));
         config.set(
             "OverclockScanlines",
             OVERCLOCK_LINES[m.index_at(ids::OVERCLOCK, 0).min(OVERCLOCK_LINES.len() - 1)] as i32,

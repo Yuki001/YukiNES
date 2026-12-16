@@ -690,9 +690,9 @@ impl Mapper for Mapper342 {
         self.coolgirl_write(cart, addr, val);
     }
 
-    fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
+    fn ppu_read(&mut self, cart: &CartData, addr: u16, ctx: &PpuBusCtx) -> u8 {
         let value = self.read_chr_slot(cart, addr);
-        if self.cg.mapper == 0x11 && self.cg.chr_mode == 5 {
+        if !ctx.display_only && self.cg.mapper == 0x11 && self.cg.chr_mode == 5 {
             let high = addr & 0x1000 != 0;
             let mask = if high || self.cg.flags & 1 != 0 {
                 0xff8

@@ -1206,3 +1206,24 @@ fn gun_sight_settings_and_client_pixels_follow_the_visible_game() {
         }
     }
 }
+
+#[test]
+fn sprite_limit_modes_keep_the_legacy_boolean_and_round_trip_settings() {
+    let dir = temp_dir("sprite-limit");
+    let mut cfg = Config::default();
+    assert_eq!(cfg.sprite_limit(), 0);
+    cfg.set("UnlimitedSprites", true);
+    assert_eq!(cfg.sprite_limit(), 2);
+    for (mode, extra, adaptive) in [(1, true, true), (0, false, false), (2, true, false)] {
+        let mut state = SettingsState::new_with_devices(&cfg, false, None, &dir, Vec::new());
+        let id = settings::ids::UNLIMITED_SPRITES;
+        assert_eq!(state.model.index_at(id, 99), cfg.sprite_limit());
+        state.apply_value(id, DialogValue::Index(mode));
+        state.apply().unwrap();
+        cfg = state.config;
+        assert_eq!(cfg.sprite_limit(), mode);
+        let live = cfg.live();
+        assert_eq!((live.unlimited_sprites, live.adaptive_sprite_limit), (extra, adaptive));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

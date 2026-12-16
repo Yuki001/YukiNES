@@ -61,6 +61,8 @@ pub struct PpuBusCtx {
     pub bg_fetch: bool,
     /// True while the PPU is fetching sprite pattern data (MMC5 page select).
     pub sprite_fetch: bool,
+    /// Extra display reads must not switch CHR banks or clock an IRQ.
+    pub display_only: bool,
     /// True while fetching 8x16 sprite patterns (MMC5 page select).
     pub sprite_16: bool,
     /// Source of a VT CHR access.

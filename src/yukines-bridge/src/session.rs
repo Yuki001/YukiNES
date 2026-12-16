@@ -163,6 +163,7 @@ impl HostSession {
         bus.ppu.hide_background = cfg.hide_background;
         bus.ppu.hide_sprites = cfg.hide_sprites;
         bus.ppu.unlimited_sprites = cfg.unlimited_sprites;
+        bus.ppu.adaptive_sprite_limit = cfg.adaptive_sprite_limit;
         bus.ppu.overclock_extra_lines = cfg.overclock_extra_lines;
         bus.ppu.set_palette(self.palette);
         bus.cart

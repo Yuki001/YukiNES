@@ -238,8 +238,10 @@ impl Mapper for Mapper169 {
         self.ciram_index(cart, addr)
     }
 
-    fn ppu_read(&mut self, cart: &CartData, mut addr: u16, _: &PpuBusCtx) -> u8 {
-        self.nt_high = false;
+    fn ppu_read(&mut self, cart: &CartData, mut addr: u16, ctx: &PpuBusCtx) -> u8 {
+        if !ctx.display_only {
+            self.nt_high = false;
+        }
         if self.bitmap() {
             addr = (addr & !0x1008) | self.bitmap_lines;
         }

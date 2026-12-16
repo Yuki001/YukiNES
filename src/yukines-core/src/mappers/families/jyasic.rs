@@ -552,8 +552,8 @@ impl Mapper for MapperJyasic {
         self.nt_ram[nt_bank * 0x400 + off] = value;
     }
 
-    fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
-        if self.irq_control & 3 == 2 {
+    fn ppu_read(&mut self, cart: &CartData, addr: u16, ctx: &PpuBusCtx) -> u8 {
+        if !ctx.display_only && self.irq_control & 3 == 2 {
             self.clock_irq();
         }
         let addr = addr & 0x1FFF;

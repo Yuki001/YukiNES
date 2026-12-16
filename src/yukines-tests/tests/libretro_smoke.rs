@@ -3023,3 +3023,62 @@ fn yuxing_direct_floppy_boot_prefers_selected_firmware_and_honors_protection() {
     FDS_SYS_DIR.store(std::ptr::null_mut(), Ordering::Relaxed);
     FDS_DISK_INTERFACE.store(std::ptr::null_mut(), Ordering::Relaxed);
 }
+
+#[test]
+fn libretro_sprite_limit_values_preserve_legacy_unlimited_and_mask_only_in_adaptive() {
+    static MODE: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn options(command: u32, data: *mut c_void) -> bool {
+        if command == RETRO_ENVIRONMENT_GET_VARIABLE && !data.is_null() {
+            let var = unsafe { &mut *data.cast::<retro_variable>() };
+            if unsafe { CStr::from_ptr(var.key) } == c"yukines_unlimited_sprites" {
+                var.value = [c"disabled", c"adaptive", c"enabled"][MODE.load(Ordering::Relaxed)].as_ptr();
+                return true;
+            }
+        }
+        unsafe { environment(command, data) }
+    }
+
+    let _guard = TestSessionGuard::acquire();
+    retro_set_environment(Some(options));
+    LAST_WIDTH.store(256, Ordering::Relaxed);
+    retro_set_video_refresh(Some(vt_video));
+    retro_init();
+    // Nine sprites on two rows, with a repeated X on the second row only.
+    let mut rom = build(Spec::default());
+    let mut code = vec![0x78, 0x2c, 2, 0x20, 0x10, 0xfb, 0x2c, 2, 0x20, 0x10, 0xfb];
+    let mut write = |reg, value| code.extend([0xa9, value, 0x8d, reg, 0x20]);
+    write(3, 0);
+    for y in [99, 119] {
+        for slot in 0..9 {
+            for byte in [y, 0, 0, if y == 119 && slot == 1 { 0 } else { slot * 8 }] {
+                write(4, byte);
+            }
+        }
+    }
+    write(6, 0x3f);
+    write(6, 0x13);
+    write(7, 0x16);
+    write(1, 0x14);
+    let [lo, hi] = (0x8000 + code.len() as u16).to_le_bytes();
+    code.extend([0x4c, lo, hi]);
+    rom[16..16 + code.len()].copy_from_slice(&code);
+    rom[16 + 0x3ffc..16 + 0x3ffe].copy_from_slice(&[0, 0x80]);
+    rom[16 + 0x4000..16 + 0x4010].fill(0xff);
+    for (mode, ninth) in [(0, [false, false]), (1, [true, false]), (2, [true, true])] {
+        MODE.store(mode, Ordering::Relaxed);
+        assert!(retro_load_game(&retro_game_info {
+            path: c"sprites.nes".as_ptr(),
+            data: rom.as_ptr().cast(),
+            size: rom.len(),
+            meta: std::ptr::null(),
+        }));
+        for _ in 0..5 { retro_run(); }
+        let pixels = VT_VIDEO_PIXELS.lock().unwrap();
+        for (row, visible) in [100usize, 120].into_iter().zip(ninth) {
+            let offset = (row - 8) * 256;
+            assert_ne!(pixels[offset + 4], pixels[offset + 200]);
+            assert_eq!(pixels[offset + 4] == pixels[offset + 68], visible, "mode {mode} row {row}");
+        }
+        retro_unload_game();
+    }
+}

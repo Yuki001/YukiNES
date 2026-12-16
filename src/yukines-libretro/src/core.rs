@@ -134,6 +134,7 @@ impl LibretroCore {
         };
         live.composite_merge_fields = self.options.composite_merge_fields;
         live.unlimited_sprites = self.options.unlimited_sprites;
+        live.adaptive_sprite_limit = self.options.adaptive_sprite_limit;
         live.stereo = self.options.stereo;
         live.reduce_dmc_popping = self.options.reduce_dmc_popping;
         live.silence_triangle_high_freq = self.options.silence_triangle_high_freq;

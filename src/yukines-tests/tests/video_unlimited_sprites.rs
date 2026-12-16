@@ -21,16 +21,12 @@ fn build_stub_rom(dir: &TempDirGuard) -> String {
     path.to_string_lossy().to_string()
 }
 
-#[test]
-fn ninth_sprite_renders_only_when_unlimited() {
+fn scene() -> Emulator {
     let dir = TempDirGuard::new("unlimspr");
     let mut emu = Emulator::new();
     emu.load_rom(&build_stub_rom(&dir)).unwrap();
 
-    // solid tile 0 (CHR RAM)
-    for i in 0..16 {
-        emu.cart_mut().data.chr[i] = 0xFF;
-    }
+    emu.bus_mut().ppu.oam.fill(0xff);
 
     // 10 sprites on scanline 100, each 8px apart, tile 0, palette 0
     {
@@ -49,8 +45,12 @@ fn ninth_sprite_renders_only_when_unlimited() {
         let core = emu.machine.as_mut().unwrap();
         let core = &mut *core;
         core.bus.ppu.read_register(2, &mut core.bus.cart, None); // reset the w toggle
-        core.bus.ppu.write_register(6, 0x3F, &mut core.bus.cart, None);
-        core.bus.ppu.write_register(6, 0x13, &mut core.bus.cart, None);
+        core.bus
+            .ppu
+            .write_register(6, 0x3F, &mut core.bus.cart, None);
+        core.bus
+            .ppu
+            .write_register(6, 0x13, &mut core.bus.cart, None);
     }
     for _ in 0..2 {
         emu.step_cpu(); // let the pending v update land
@@ -58,7 +58,9 @@ fn ninth_sprite_renders_only_when_unlimited() {
     {
         let core = emu.machine.as_mut().unwrap();
         let core = &mut *core;
-        core.bus.ppu.write_register(7, 0x16, &mut core.bus.cart, None);
+        core.bus
+            .ppu
+            .write_register(7, 0x16, &mut core.bus.cart, None);
     }
     // re-solidify tile 0 in case an earlier stray write hit CHR RAM
     for i in 0..16 {
@@ -68,6 +70,12 @@ fn ninth_sprite_renders_only_when_unlimited() {
     // enable sprites only (background off => bgPixel 0 everywhere)
     emu.bus_mut().cpu_write(0x2001, 0x10 | 0x04, 0);
 
+    emu
+}
+
+#[test]
+fn ninth_sprite_renders_only_when_unlimited() {
+    let mut emu = scene();
     emu.step_frame();
 
     let spr_color = Palette::default().lookup(0x16, 0);
@@ -81,4 +89,112 @@ fn ninth_sprite_renders_only_when_unlimited() {
     emu.bus_mut().ppu.unlimited_sprites = true;
     emu.step_frame();
     assert_eq!(spr_color, emu.framebuffer()[100 * 256 + x9]);
+}
+
+fn adaptive_scene() -> Emulator {
+    let mut emu = scene();
+    let ppu = &mut emu.bus_mut().ppu;
+    ppu.unlimited_sprites = true;
+    ppu.adaptive_sprite_limit = true;
+    emu
+}
+
+fn extra_visible(emu: &Emulator, y: usize) -> bool {
+    emu.framebuffer()[y * 256 + 76] == Palette::default().lookup(0x16, 0)
+}
+
+#[test]
+fn masks_fall_back_on_the_affected_line_only() {
+    let mut emu = adaptive_scene();
+    let oam = &mut emu.bus_mut().ppu.oam;
+    // Sprite 0 shares X with sprite 5, but ends on row 100.
+    oam[0] = 92;
+    oam[3] = 40;
+    emu.step_frame();
+    assert!(!extra_visible(&emu, 100));
+    assert!(extra_visible(&emu, 101));
+    assert!(extra_visible(&emu, 107));
+    assert!(!extra_visible(&emu, 108));
+    emu.bus_mut().ppu.adaptive_sprite_limit = false;
+    emu.step_frame();
+    assert!(extra_visible(&emu, 100));
+}
+
+#[test]
+fn priority_masks_and_left_edge_clipping_are_preserved() {
+    let mut emu = adaptive_scene();
+    for i in 0..8 {
+        emu.bus_mut().ppu.oam[i * 4 + 2] = 0x20;
+    }
+    emu.step_frame();
+    assert!(!extra_visible(&emu, 101));
+    emu.bus_mut().ppu.oam[2] = 0;
+    emu.step_frame();
+    assert!(extra_visible(&emu, 101));
+    // Swap the first and last X so the extra sprite is in the clipped area.
+    emu.bus_mut().ppu.oam.swap(3, 39);
+    emu.bus_mut().cpu_write(0x2001, 0x10, 0);
+    emu.step_frame();
+    let color = Palette::default().lookup(0x16, 0);
+    assert_ne!(emu.framebuffer()[101 * 256 + 4], color);
+    emu.bus_mut().cpu_write(0x2001, 0x14, 0);
+    emu.step_frame();
+    assert_eq!(emu.framebuffer()[101 * 256 + 4], color);
+}
+
+#[test]
+fn tall_extra_sprites_follow_pattern_rows_and_vertical_flip() {
+    let mut emu = adaptive_scene();
+    emu.bus_mut().cpu_write(0x2000, 0x20, 0);
+    emu.cart_mut().data.chr[16..32].fill(0);
+    emu.step_frame();
+    assert!(extra_visible(&emu, 107));
+    assert!(!extra_visible(&emu, 108));
+    emu.bus_mut().ppu.oam[38] = 0x80;
+    emu.step_frame();
+    assert!(!extra_visible(&emu, 107));
+    assert!(extra_visible(&emu, 108));
+    assert!(extra_visible(&emu, 115));
+    assert!(!extra_visible(&emu, 116));
+}
+
+#[test]
+fn display_modes_do_not_change_the_machine_snapshot_or_mapper_latches() {
+    use yukines_core::mappers::PpuBusCtx;
+    use yukines_tests::synthetic_rom::{build, Spec};
+    let mut emu = scene();
+    emu.bus_mut().cpu_write(0x2001, 0x1e, 0);
+    let start = emu.save_state().unwrap();
+    emu.step_frame();
+    let hardware = emu.save_state().unwrap();
+    for adaptive in [true, false] {
+        emu.load_state(&start).unwrap();
+        emu.bus_mut().ppu.unlimited_sprites = true;
+        emu.bus_mut().ppu.adaptive_sprite_limit = adaptive;
+        emu.step_frame();
+        assert!(hardware == emu.save_state().unwrap());
+    }
+    for mapper in [9, 10, 165] {
+        let rom = build(Spec {
+            mapper,
+            prg_banks16k: 8,
+            chr_banks8k: 8,
+            ..Default::default()
+        });
+        emu.load_rom_from_bytes(&rom, "latch.nes").unwrap();
+        let ctx = PpuBusCtx {
+            display_only: true,
+            sprite_fetch: true,
+            ..Default::default()
+        };
+        let before = emu.save_state().unwrap();
+        let addr = if mapper == 165 { 0x1fe8 } else { 0x0fd8 };
+        emu.cart_mut().ppu_read(addr, &ctx);
+        assert!(before == emu.save_state().unwrap(), "mapper {mapper}");
+        emu.cart_mut().ppu_read(addr, &PpuBusCtx::default());
+        assert!(
+            before != emu.save_state().unwrap(),
+            "mapper {mapper} should latch real fetches"
+        );
+    }
 }

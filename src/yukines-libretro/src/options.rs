@@ -376,6 +376,7 @@ pub struct CoreOptions {
     pub composite_merge_fields: bool,
     pub aspect_ratio: String,
     pub unlimited_sprites: bool,
+    pub adaptive_sprite_limit: bool,
     pub overscan_top: usize,
     pub overscan_bottom: usize,
     pub overscan_left: usize,
@@ -419,6 +420,7 @@ impl Default for CoreOptions {
             composite_merge_fields: false,
             aspect_ratio: "4:3".to_string(),
             unlimited_sprites: false,
+            adaptive_sprite_limit: false,
             overscan_top: 8,
             overscan_bottom: 8,
             overscan_left: 0,
@@ -479,7 +481,10 @@ impl CoreOptions {
                     options.composite_merge_fields = value == "enabled";
                 }
                 b"yukines_aspect_ratio" => options.aspect_ratio = value,
-                b"yukines_unlimited_sprites" => options.unlimited_sprites = value == "enabled",
+                b"yukines_unlimited_sprites" => {
+                    options.unlimited_sprites = matches!(value.as_str(), "enabled" | "adaptive");
+                    options.adaptive_sprite_limit = value == "adaptive";
+                }
                 b"yukines_overscan_top" => {
                     options.overscan_top = value.parse().unwrap_or(8);
                     saw_top = true;

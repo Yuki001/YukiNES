@@ -608,6 +608,19 @@ impl Config {
         }
     }
 
+    pub fn sprite_limit(&self) -> usize {
+        match (self.flag("UnlimitedSprites", false), self.flag("AdaptiveSpriteLimit", false)) {
+            (false, _) => 0,
+            (true, true) => 1,
+            (true, false) => 2,
+        }
+    }
+
+    pub(crate) fn set_sprite_limit(&mut self, mode: usize) {
+        self.set("UnlimitedSprites", matches!(mode, 1 | 2));
+        self.set("AdaptiveSpriteLimit", mode == 1);
+    }
+
     pub fn live(&self) -> LiveConfig {
         use yukines_bridge::{ControllerMode, Vt03PaletteStyle, Vt369SoundMode};
         LiveConfig {
@@ -639,6 +652,7 @@ impl Config {
             hide_background: self.flag("HideBackground", false),
             hide_sprites: self.flag("HideSprites", false),
             unlimited_sprites: self.flag("UnlimitedSprites", false),
+            adaptive_sprite_limit: self.flag("AdaptiveSpriteLimit", false),
             overclock_extra_lines: self.int("OverclockScanlines", 0).clamp(0, 1000),
             fds_write_protected: self.flag("FdsWriteProtected", false),
             fds_auto_insert_disk: self.flag("FdsAutoInsertDisk", false),
@@ -680,6 +694,9 @@ impl Config {
         if let Some(fields) = video {
             result.set("OverclockScanlines", fields.overclock);
             result.set("OverscanCrop", fields.crop);
+            if let Some(mode) = fields.sprite_limit {
+                result.set_sprite_limit(mode);
+            }
             for (name, value) in GameVideo::EDGES.into_iter().zip(fields.edges) {
                 result.set(name, value);
             }
@@ -728,6 +745,8 @@ pub(crate) struct GameVideo {
     crop: bool,
     edges: [i32; 4],
     palette: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sprite_limit: Option<usize>,
 }
 
 impl GameVideo {
@@ -739,6 +758,7 @@ impl GameVideo {
             crop: config.flag("OverscanCrop", false),
             edges: Self::EDGES.map(|key| config.int(key, 8)),
             palette: Some(config.text("PaletteName", "Default").to_owned()),
+            sprite_limit: Some(config.sprite_limit()),
         }
     }
 
@@ -761,6 +781,7 @@ impl GameVideo {
                 right.parse().ok()?,
             ],
             palette: palette.map(str::to_owned),
+            sprite_limit: None,
         })
     }
 }
