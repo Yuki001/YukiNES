@@ -151,13 +151,27 @@ pub struct GamepadState {
 }
 
 impl GamepadState {
+    /// Digital buttons and thresholded axes share one binding index space.
+    pub fn held(&self) -> u64 {
+        self.binding_inputs | u64::from(self.sdl_buttons)
+    }
+
+    pub fn nes_buttons_without(&self, blocked: u64) -> u16 {
+        if blocked == 0 {
+            self.nes_buttons
+        } else {
+            standard_buttons(self.held() & !blocked)
+        }
+    }
+
     /// SNES face and shoulder buttons in B, Y, A, X, L, R order.
-    pub fn snes_action_buttons(&self) -> u8 {
+    pub fn snes_action_buttons(&self, blocked: u64) -> u8 {
+        let buttons = self.held() & !blocked;
         use SDL_GamepadButton as Button;
         [Button::SOUTH, Button::WEST, Button::EAST, Button::NORTH,
             Button::LEFT_SHOULDER, Button::RIGHT_SHOULDER]
             .into_iter().enumerate().fold(0, |bits, (i, button)| {
-                bits | (((self.sdl_buttons >> button.0) & 1) as u8) << i
+                bits | (((buttons >> button.0) & 1) as u8) << i
             })
     }
 }
@@ -174,6 +188,16 @@ const STANDARD_BUTTONS: [SDL_GamepadButton; 10] = [
     SDL_GamepadButton::NORTH,
     SDL_GamepadButton::WEST,
 ];
+
+pub fn standard_buttons(inputs: u64) -> u16 {
+    let mut bits = ((inputs >> FIRST_AXIS_BINDING) as u16 & 0x0f) << 4;
+    for (i, button) in STANDARD_BUTTONS.into_iter().enumerate() {
+        if inputs & (1 << button.0) != 0 {
+            bits |= 1 << i;
+        }
+    }
+    bits
+}
 
 pub const DEFAULT_GAMEPAD_BINDING: i64 = -2;
 pub const UNBOUND_GAMEPAD_BUTTON: i64 = -1;
@@ -192,6 +216,12 @@ const AXIS_BINDING_NAMES: [&str; 10] = [
     "L2 / LT",
     "R2 / RT",
 ];
+
+pub fn gamepad_binding(index: i64) -> Option<u32> {
+    (0..FIRST_AXIS_BINDING + AXIS_BINDING_NAMES.len() as i64)
+        .contains(&index)
+        .then_some(index as u32)
+}
 
 pub fn gamepad_button_name(button: i64) -> &'static str {
     use SDL_GamepadButton as Button;
@@ -313,12 +343,6 @@ impl Pad {
                 buttons |= 1u32 << i;
             }
         }
-        let mut nes_buttons = 0;
-        for (i, button) in STANDARD_BUTTONS.into_iter().enumerate() {
-            if buttons & (1 << button.0) != 0 {
-                nes_buttons |= 1 << i;
-            }
-        }
         let cutoff = (dead_zone.clamp(0.0, 0.9) * 32767.0) as i16;
         use SDL_GamepadAxis as Axis;
         let stick_directions = |x, y| {
@@ -333,7 +357,6 @@ impl Pad {
         let right_stick = stick_directions(Axis::RIGHTX, Axis::RIGHTY);
         let left_trigger = u64::from(SDL_GetGamepadAxis(handle, Axis::LEFT_TRIGGER) > cutoff);
         let right_trigger = u64::from(SDL_GetGamepadAxis(handle, Axis::RIGHT_TRIGGER) > cutoff);
-        nes_buttons |= (left_stick as u16) << 4;
         let axes = left_stick | right_stick << 4 | left_trigger << 8 | right_trigger << 9;
         let binding_inputs = u64::from(buttons) | axes << FIRST_AXIS_BINDING;
         let pressed_bindings =
@@ -342,7 +365,7 @@ impl Pad {
             id,
             guid: self.guid.clone(),
             path: self.path.clone(),
-            nes_buttons,
+            nes_buttons: standard_buttons(binding_inputs),
             sdl_buttons: buttons,
             binding_inputs,
             pressed_bindings,

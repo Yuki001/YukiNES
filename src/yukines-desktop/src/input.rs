@@ -1,5 +1,6 @@
 use crate::config::{Config, GamepadIdentity};
 use crate::ui::input_dialog::PAD_BUTTONS;
+use crate::ui::settings::SHORTCUT_DEFAULTS;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use yukines_bridge::{ExpansionDevice, FrameInput, Key, KeyboardState};
@@ -18,26 +19,6 @@ const DEFAULT_PADS: [[&str; 10]; 2] = [
 const SNES_EXTRA_KEYS: [[Key; 4]; 2] = [
     [Key::A, Key::S, Key::D, Key::F],
     [Key::NumpadDot, Key::NumpadPlus, Key::NumpadMinus, Key::NumpadMultiply],
-];
-
-const SHORTCUTS: [(&str, &str); 17] = [
-    ("Pause", "P"),
-    ("FrameAdvance", "OemPeriod"),
-    ("FastForwardToggle", "Oemtilde"),
-    ("FastForwardHold", "Tab"),
-    ("RewindHold", "Back"),
-    ("SoftReset", "R"),
-    ("HardReset", "T"),
-    ("SaveState", "F5"),
-    ("LoadState", "F8"),
-    ("Screenshot", "F9"),
-    ("SlotNext", "PageUp"),
-    ("SlotPrev", "PageDown"),
-    ("Microphone", "M"),
-    ("FdsNextSide", "None"),
-    ("VsInsertCoin1", "None"),
-    ("VsInsertCoin2", "None"),
-    ("VsServiceButton", "None"),
 ];
 
 #[derive(Clone, Copy, Default)]
@@ -110,6 +91,8 @@ pub struct InputRouter {
     pub mouse_buttons: (bool, bool),
     mouse_motion: (i32, i32),
     previous_shortcuts: HashSet<&'static str>,
+    shortcut_pad: Option<u32>,
+    blocked_buttons: u64,
     pub fast_toggle: bool,
 }
 
@@ -209,19 +192,33 @@ impl InputRouter {
                 }
             }
         }
-        for (action, default) in SHORTCUTS {
+        // A chord must come from one device. Keep its inputs suppressed until
+        // individually released, even if the modifier is released first.
+        let pad_id = pads[0].map(|pad| pad.id);
+        if self.shortcut_pad != pad_id {
+            self.shortcut_pad = pad_id;
+            self.blocked_buttons = 0;
+        }
+        let held = pads[0].map_or(0, GamepadState::held);
+        let enable = cfg.hotkey_enable().map_or(0, |bit| 1u64 << bit);
+        let enabled = enable == 0 || held & enable != 0;
+        let suppress = enable != 0 && cfg.flag("BlockHotkeyButtons", true);
+        self.blocked_buttons = if suppress {
+            (self.blocked_buttons | enable) & held
+        } else {
+            0
+        };
+        for (action, default) in SHORTCUT_DEFAULTS {
             let value = cfg.value("ShortcutKeys")[action]
                 .as_str()
+                .filter(|value| !value.is_empty())
                 .unwrap_or(default);
-            let Some((key, modifiers)) = shortcut(value) else {
-                continue;
-            };
-            let mapped_button = cfg.value("SdlShortcutButtons")[action]
-                .as_u64()
-                .filter(|&n| n < 32);
-            let from_gamepad = pads[0]
-                .zip(mapped_button)
-                .is_some_and(|(pad, n)| pad.sdl_buttons & (1 << n) != 0);
+            let (key, modifiers) = shortcut(value).unwrap_or_default();
+            let button = cfg.shortcut_button(action).map_or(0, |bit| 1u64 << bit);
+            let from_gamepad = enabled && button != enable && held & button != 0;
+            if from_gamepad && suppress {
+                self.blocked_buttons |= button;
+            }
             let from_keyboard = !passthrough && key.is_some_and(|key| {
                 self.keys.contains(&key)
                     && !keyboard_mapping().get(&key).is_some_and(|&key| is_peripheral_key(key))
@@ -267,9 +264,10 @@ impl InputRouter {
             let bindings = cfg.value(name);
             let snes = self.snes_ports.get(i).copied().unwrap_or(false);
             if let Some(pad) = pads[i] {
-                state.pad[i] = pad.nes_buttons;
+                let blocked = if i == 0 { self.blocked_buttons } else { 0 };
+                state.pad[i] = pad.nes_buttons_without(blocked);
                 if snes {
-                    let buttons = pad.snes_action_buttons();
+                    let buttons = pad.snes_action_buttons(blocked);
                     state.pad[i] = (state.pad[i] & !3) | u16::from(buttons & 3);
                     state.snes_extra[i] = buttons >> 2;
                 }
@@ -277,7 +275,7 @@ impl InputRouter {
                     let binding = &cfg.value("SdlGamepadBindings")[i][button];
                     if let Some(sdl) = binding.as_i64() {
                         state.pad[i] &= !(1 << bit);
-                        if (0..64).contains(&sdl) && pad.binding_inputs & (1 << sdl) != 0 {
+                        if (0..64).contains(&sdl) && pad.held() & !blocked & (1 << sdl) != 0 {
                             state.pad[i] |= 1 << bit;
                         }
                     }

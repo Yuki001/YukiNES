@@ -192,6 +192,7 @@ impl BusinessWindow {
     fn is_dirty(&self) -> bool {
         match self {
             Self::Input(state) => state.is_dirty(),
+            Self::Settings(state) => state.is_dirty(),
             _ => self.model().is_dirty(),
         }
     }
@@ -789,17 +790,26 @@ impl Desktop {
             return;
         };
         for window in self.dialogs.iter_mut().rev() {
-            let (BusinessWindow::Input(state), Some(native)) = (&mut window.window, &window.native)
-            else {
-                continue;
-            };
+            let Some(native) = &window.native else { continue };
             if !has_foreground(native.hwnd()) {
                 continue;
             }
             if let Some(control) = native.active_gamepad_capture() {
-                state.bind_gamepad(control, pad, devices);
-                native.write_values(&state.model);
-                native.set_apply_enabled(state.is_dirty());
+                match &mut window.window {
+                    BusinessWindow::Input(state) => state.bind_gamepad(control, pad, devices),
+                    BusinessWindow::Settings(state) => {
+                        let button = i64::from(pad.pressed_bindings.trailing_zeros());
+                        state.apply_value(control, DialogValue::Int(button));
+                        native.set_list_items(
+                            settings::ids::SHORTCUT_LIST,
+                            &state.shortcut_items(),
+                            state.model.index_at(settings::ids::SHORTCUT_LIST, 0),
+                        );
+                    }
+                    _ => continue,
+                }
+                native.write_values(window.window.model());
+                native.set_apply_enabled(window.window.is_dirty());
                 break;
             }
         }
@@ -1146,6 +1156,11 @@ impl Desktop {
             return Ok(());
         }
         let actions = self.dialogs[index].window.apply_value(control, value);
+        if matches!(self.dialogs[index].window, BusinessWindow::Settings(_))
+            && matches!(control, settings::ids::SHORTCUT_JOY | settings::ids::HOTKEY_ENABLE)
+        {
+            return self.sync_native(dialog_id);
+        }
         if control == finder::WRAM && matches!(self.dialogs[index].window, BusinessWindow::Cheats(_)) {
             return self.finder_action(dialog_id, finder::RESET);
         }
@@ -1158,7 +1173,8 @@ impl Desktop {
         let derived = matches!(
             self.dialogs[index].window,
             BusinessWindow::Palette(_) | BusinessWindow::Stereo(_)
-        );
+        ) || (control == settings::ids::SHORTCUT_LIST
+            && matches!(self.dialogs[index].window, BusinessWindow::Settings(_)));
         if let Some(native) = &self.dialogs[index].native {
             native.set_apply_enabled(dirty);
             if derived {
@@ -1320,19 +1336,14 @@ impl Desktop {
                 self.sync_native(dialog_id)?;
             }
             ("Settings", settings::ids::SHORTCUT_CLEAR)
-            | ("Settings", settings::ids::SHORTCUT_SET_JOY)
             | ("Settings", settings::ids::SHORTCUT_RESET) => {
                 if let Some(BusinessWindow::Settings(state)) =
                     self.window_mut(dialog_id).map(|window| &mut window.window)
                 {
-                    match control {
-                        settings::ids::SHORTCUT_CLEAR => state.clear_shortcut(),
-                        settings::ids::SHORTCUT_SET_JOY => {
-                            let button =
-                                state.model.int_at(settings::ids::SHORTCUT_JOY, -1) as i32;
-                            state.set_shortcut_joystick(button);
-                        }
-                        _ => state.reset_shortcuts(),
+                    if control == settings::ids::SHORTCUT_CLEAR {
+                        state.clear_shortcut();
+                    } else {
+                        state.reset_shortcuts();
                     }
                 }
                 self.sync_native(dialog_id)?;

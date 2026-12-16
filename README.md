@@ -131,6 +131,8 @@ Optional command-line flags:
 
 > All controller bindings and shortcuts can be customized in `Options > Input Settings` or via `F12`. When a Zapper or Arkanoid paddle is connected, use your mouse to aim/move and fire. For light guns, choose **Off**, **Crosshair** or **Dot** in `F12 > Video > Gun sight`. The sight is off by default and stays out of screenshots and recordings.
 
+> In `F12 > Shortcuts`, click a gamepad field and press a button or trigger. Set **Hotkey Enable** to require a P1 modifier, for example Back + RB to save or Back + LT to rewind. By default both inputs are blocked in the game until released. Press Delete in the capture field to return to single-button shortcuts.
+
 #### Optional BIOS Setup
 
 YukiNES does not bundle any copyrighted BIOS files. To use the following hardware add-ons, configure your own BIOS paths under `F12 > General`:

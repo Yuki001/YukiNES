@@ -12,6 +12,7 @@ use crate::ui::dialogs::{footer, index_of, nearest_index, SessionAction};
 use crate::ui::menus::{composite_label, palette_display_label};
 use std::path::{Path, PathBuf};
 use yukines_bridge::tools::Palette;
+use yukines_native_ui::sdl_input::{gamepad_binding, gamepad_button_name};
 use yukines_native_ui::{
     DialogControlSpec, DialogLayoutSpec, DialogModel, DialogSpec, DialogTabSpec, DialogValue,
 };
@@ -208,7 +209,8 @@ pub mod ids {
     pub const SHORTCUT_EDIT: u16 = 1402;
     pub const SHORTCUT_CLEAR: u16 = 1403;
     pub const SHORTCUT_JOY: u16 = 1404;
-    pub const SHORTCUT_SET_JOY: u16 = 1405;
+    pub const HOTKEY_ENABLE: u16 = 1405;
+    pub const BLOCK_HOTKEYS: u16 = 1407;
     pub const SHORTCUT_RESET: u16 = 1406;
 
     pub const ABOUT_TITLE: u16 = 1501;
@@ -251,7 +253,7 @@ pub const SHORTCUT_ACTIONS: [(&str, &str); 17] = [
 /// Built-in screen-effect presets (mirrors `Shaders/*.display.wgsl`).
 pub use crate::config::{CRT_SHADER, DEFAULT_SHADER};
 
-/// Shortcut defaults, matching `MainForm.DefaultShortcuts` / `input.rs`.
+/// Keyboard defaults shared by the shortcut list and the input router.
 pub const SHORTCUT_DEFAULTS: [(&str, &str); 17] = [
     ("Pause", "P"),
     ("FrameAdvance", "OemPeriod"),
@@ -743,9 +745,10 @@ impl SettingsState {
         // --- Shortcuts ---------------------------------------------------
         model.define_index(ids::SHORTCUT_LIST, 0);
 
-        let joy = config.int("ShortcutJoyButtons", -1);
-        let _ = joy;
-        let mut state = Self {
+        model.define_int(ids::SHORTCUT_JOY, config.shortcut_button("Pause").map_or(-1, i64::from));
+        model.define_int(ids::HOTKEY_ENABLE, config.hotkey_enable().map_or(-1, i64::from));
+        model.define_bool(ids::BLOCK_HOTKEYS, config.flag("BlockHotkeyButtons", true));
+        Self {
             config: config.clone(),
             model,
             aspect_locked,
@@ -757,11 +760,7 @@ impl SettingsState {
             languages,
             pending_shortcuts: std::collections::BTreeMap::new(),
             pending_joy: std::collections::BTreeMap::new(),
-        };
-        let joy = config.value("ShortcutKeys")["Pause"].as_str();
-        let _ = joy;
-        state.model.define_int(ids::SHORTCUT_JOY, -1);
-        state
+        }
     }
 
     /// Combo labels for the `Screen effect` presets.
@@ -800,13 +799,19 @@ impl SettingsState {
         device_items(&self.devices)
     }
 
-    /// Shortcut list rows (action, keyboard, joystick) with staged overrides.
-    ///
-    /// Unset actions fall back to `MainForm.DefaultShortcuts` (so the list is
-    /// never a wall of `(none)`); only an explicit clear shows `(none)`.
+    fn button_for(&self, action: &str) -> i64 {
+        self.pending_joy.get(action).copied().map(i64::from)
+            .unwrap_or_else(|| self.config.shortcut_button(action).map_or(-1, i64::from))
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.model.is_dirty() || !self.pending_shortcuts.is_empty() || !self.pending_joy.is_empty()
+    }
+
+    /// Display the entire chord, including edits staged before Apply.
     pub fn shortcut_items(&self) -> Vec<String> {
-        let keys = self.config.value("ShortcutKeys").clone();
-        let joy = self.config.value("ShortcutJoyButtons").clone();
+        let keys = self.config.value("ShortcutKeys");
+        let modifier = self.model.int_at(ids::HOTKEY_ENABLE, -1);
         let none_label = t("common.none_paren");
         SHORTCUT_ACTIONS
             .iter()
@@ -832,17 +837,18 @@ impl SettingsState {
                 } else {
                     pretty_key(key)
                 };
-                let button = self
-                    .pending_joy
-                    .get(*action)
-                    .copied()
-                    .or_else(|| joy[*action].as_i64().map(|value| value as i32))
-                    .filter(|value| *value >= 0)
-                    .map(|value| {
-                        let number = (value + 1).to_string();
-                        tf("settings.shortcuts.button_n", &[("number", &number)])
-                    })
-                    .unwrap_or_else(|| none_label.clone());
+                let index = self.button_for(action);
+                let button = if index < 0 {
+                    none_label.clone()
+                } else if modifier >= 0 {
+                    format!("{} + {}", gamepad_button_name(modifier), gamepad_button_name(index))
+                } else if index >= 32 {
+                    gamepad_button_name(index).into()
+                } else {
+                    let number = (index + 1).to_string();
+                    let label = tf("settings.shortcuts.button_n", &[("number", &number)]);
+                    format!("{label} ({})", gamepad_button_name(index))
+                };
                 format!("{label}\t{key}\t{button}")
             })
             .collect()
@@ -888,8 +894,11 @@ impl SettingsState {
             .insert(action.to_string(), "None".to_string());
     }
 
-    /// `Reset All`: drop every override and restore the built-in defaults.
+    /// Restore the built-in shortcuts and disable the modifier.
     pub fn reset_shortcuts(&mut self) {
+        self.model.set_int(ids::HOTKEY_ENABLE, -1);
+        self.model.set_bool(ids::BLOCK_HOTKEYS, true);
+        self.model.set_int(ids::SHORTCUT_JOY, -1);
         for (action, _) in SHORTCUT_ACTIONS {
             self.pending_shortcuts
                 .insert(action.to_string(), String::new());
@@ -897,9 +906,10 @@ impl SettingsState {
         }
     }
 
-    /// `Set Joystick`: bind the selected action to a joystick button index.
     pub fn set_shortcut_joystick(&mut self, button: i32) {
         let action = self.selected_shortcut_action();
+        let button = gamepad_binding(i64::from(button)).map_or(-1, |index| index as i32);
+        self.model.set_int(ids::SHORTCUT_JOY, i64::from(button));
         self.pending_joy.insert(action.to_string(), button);
     }
 
@@ -2025,14 +2035,14 @@ impl SettingsState {
                     DialogControlSpec::table(
                         ids::SHORTCUT_LIST,
                         vec![
-                            (t("settings.shortcuts.col_action"), 420),
+                            (t("settings.shortcuts.col_action"), 335),
                             (t("settings.shortcuts.col_keyboard"), 190),
-                            (t("settings.shortcuts.col_gamepad"), 190),
+                            (t("settings.shortcuts.col_gamepad"), 275),
                         ],
                         items,
                         selected,
                     )
-                    .with_height(300),
+                    .with_height(272),
                 )],
             ),
         );
@@ -2069,54 +2079,36 @@ impl SettingsState {
                             )),
                         ],
                     ),
-                    DialogLayoutSpec::hstack(
-                        8,
-                        vec![
-                            DialogLayoutSpec::Control(
-                                DialogControlSpec::label(
-                                    labels.alloc(),
-                                    t("settings.shortcuts.gamepad_button"),
-                                )
-                                .fixed()
-                                .with_width(102),
-                            ),
-                            DialogLayoutSpec::Control(
-                                DialogControlSpec::spin(
-                                    ids::SHORTCUT_JOY,
-                                    self.model.int_at(ids::SHORTCUT_JOY, -1),
-                                    -1,
-                                    31,
-                                )
-                                .fixed()
-                                .with_width(68),
-                            ),
-                            DialogLayoutSpec::Control(DialogControlSpec::button(
-                                ids::SHORTCUT_SET_JOY,
-                                t("settings.shortcuts.set_joystick"),
-                                false,
-                            )),
-                            DialogLayoutSpec::Control(DialogControlSpec::hint(
-                                labels.alloc(),
-                                t("settings.shortcuts.unbound_hint"),
-                            )),
-                        ],
+                    labels.row_w(
+                        102, &t("settings.shortcuts.gamepad_button"),
+                        DialogControlSpec::gamepad_capture(
+                            ids::SHORTCUT_JOY, self.model.int_at(ids::SHORTCUT_JOY, -1),
+                        ),
                     ),
+                    DialogLayoutSpec::control(DialogControlSpec::hint(
+                        labels.alloc(), t("settings.shortcuts.capture_hint"),
+                    )),
                 ],
             ),
         );
         let reset_group = DialogLayoutSpec::group(
             GROUP_BASE + 42,
-            t("settings.shortcuts.group_defaults"),
+            t("settings.shortcuts.group_hotkeys"),
             DialogLayoutSpec::vstack(
                 6,
                 vec![
-                    DialogLayoutSpec::Control(DialogControlSpec::hint(
-                        labels.alloc(),
-                        t("settings.shortcuts.note_dblclick"),
+                    labels.row_w(
+                        124, &t("settings.shortcuts.enable"),
+                        DialogControlSpec::gamepad_capture(
+                            ids::HOTKEY_ENABLE, self.model.int_at(ids::HOTKEY_ENABLE, -1),
+                        ),
+                    ),
+                    DialogLayoutSpec::control(DialogControlSpec::check(
+                        ids::BLOCK_HOTKEYS, t("settings.shortcuts.block"),
+                        self.model.bool_at(ids::BLOCK_HOTKEYS, true),
                     )),
-                    DialogLayoutSpec::Control(DialogControlSpec::hint(
-                        labels.alloc(),
-                        t("settings.shortcuts.note_hold"),
+                    DialogLayoutSpec::control(DialogControlSpec::hint(
+                        labels.alloc(), t("settings.shortcuts.enable_hint"),
                     )),
                     DialogLayoutSpec::hstack(
                         6,
@@ -2271,7 +2263,15 @@ impl SettingsState {
 
     /// Updates the model and returns the ids that changed.
     pub fn apply_value(&mut self, id: u16, value: DialogValue) -> Vec<SessionAction> {
-        self.model.set(id, value);
+        if let (ids::SHORTCUT_JOY, DialogValue::Int(button)) = (id, &value) {
+            self.set_shortcut_joystick(*button as i32);
+        } else {
+            self.model.set(id, value);
+            if id == ids::SHORTCUT_LIST {
+                let binding = self.button_for(self.selected_shortcut_action());
+                self.model.define_int(ids::SHORTCUT_JOY, binding);
+            }
+        }
         Vec::new()
     }
 
@@ -2522,27 +2522,33 @@ impl SettingsState {
             m.int_at(ids::TURBO_PERIOD, 4).clamp(1, 120) as i32,
         );
 
+        let enable = m.int_at(ids::HOTKEY_ENABLE, -1);
+        if enable >= 0 && SHORTCUT_ACTIONS.iter().any(|(action, _)| self.button_for(action) == enable) {
+            return Err(t("settings.shortcuts.same_button"));
+        }
+        config.set("SdlHotkeyEnable", enable);
+        config.set("BlockHotkeyButtons", m.bool_at(ids::BLOCK_HOTKEYS, true));
+        if self.pending_joy.values().any(|&button| button >= 0) {
+            config.set("EnableJoystick", true);
+        }
         if !self.pending_shortcuts.is_empty() || !self.pending_joy.is_empty() {
             let mut keys = config.value("ShortcutKeys").clone();
             if !keys.is_object() {
                 keys = serde_json::json!({});
-            }
-            let mut joy = config.value("ShortcutJoyButtons").clone();
-            if !joy.is_object() {
-                joy = serde_json::json!({});
             }
             if let Some(object) = keys.as_object_mut() {
                 for (action, value) in &self.pending_shortcuts {
                     object.insert(action.clone(), serde_json::json!(value));
                 }
             }
-            if let Some(object) = joy.as_object_mut() {
-                for (action, value) in &self.pending_joy {
-                    object.insert(action.clone(), serde_json::json!(value));
-                }
-            }
             config.set("ShortcutKeys", keys);
-            config.set("ShortcutJoyButtons", joy);
+            for name in ["SdlShortcutButtons", "ShortcutJoyButtons"] {
+                let mut joy = config.value(name).as_object().cloned().unwrap_or_default();
+                for (action, value) in &self.pending_joy {
+                    joy.insert(action.clone(), serde_json::json!(value));
+                }
+                config.set(name, joy);
+            }
             self.pending_shortcuts.clear();
             self.pending_joy.clear();
         }
@@ -2571,6 +2577,8 @@ impl SettingsState {
         self.pending_shortcuts.clear();
         self.pending_joy.clear();
         self.model.rollback();
+        let binding = self.button_for(self.selected_shortcut_action());
+        self.model.define_int(ids::SHORTCUT_JOY, binding);
         let mut actions = Vec::new();
         if let Ok(palette) = palette(&self.config) {
             actions.push(SessionAction::SetPalette(palette));

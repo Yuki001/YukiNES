@@ -588,6 +588,19 @@ impl Config {
         }
     }
 
+    /// The SDL mapping takes precedence, including an explicit unbind.
+    pub fn shortcut_button(&self, action: &str) -> Option<u32> {
+        self.value("SdlShortcutButtons")[action]
+            .as_i64()
+            .or_else(|| self.value("ShortcutJoyButtons")[action].as_i64())
+            .and_then(yukines_native_ui::sdl_input::gamepad_binding)
+    }
+
+    pub fn hotkey_enable(&self) -> Option<u32> {
+        self.value("SdlHotkeyEnable").as_i64()
+            .and_then(yukines_native_ui::sdl_input::gamepad_binding)
+    }
+
     pub fn crosshair_style(&self) -> u32 {
         match self.int("LightGunCrosshair", 0) {
             style @ 1..=2 => style as u32,

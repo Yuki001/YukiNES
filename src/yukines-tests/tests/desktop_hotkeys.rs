@@ -1,0 +1,163 @@
+//! Shortcut capture, old settings and input routing across device changes.
+use std::collections::BTreeMap;
+use std::path::Path;
+use yukines_desktop::config::Config;
+use yukines_desktop::input::{claim_gamepads, InputRouter, InputState};
+use yukines_desktop::native_ui::sdl_input::{winforms_key, GamepadState};
+use yukines_desktop::native_ui::DialogValue;
+use yukines_desktop::ui::settings::{ids, SettingsState, SHORTCUT_ACTIONS};
+
+const BACK: u64 = 1 << 4;
+const SOUTH: u64 = 1;
+const RB: u64 = 1 << 10;
+const LT: u64 = 1 << 40;
+const RT: u64 = 1 << 41;
+
+fn pad(id: u32, inputs: u64) -> GamepadState {
+    let mut state = GamepadState {
+        id,
+        path: "usb-pad".into(),
+        guid: "guid".into(),
+        nes_buttons: 0,
+        sdl_buttons: inputs as u32,
+        binding_inputs: inputs,
+        pressed_bindings: inputs,
+    };
+    state.nes_buttons = yukines_desktop::native_ui::sdl_input::standard_buttons(inputs);
+    state
+}
+
+fn poll(router: &mut InputRouter, cfg: &Config, inputs: u64) -> (InputState, Vec<&'static str>) {
+    router.update(cfg, [Some(&pad(1, inputs)), None, None, None], true)
+}
+
+fn config() -> Config {
+    let mut cfg = Config::default();
+    cfg.set("SdlHotkeyEnable", 4);
+    cfg.set(
+        "SdlShortcutButtons",
+        BTreeMap::from([
+            ("SaveState", 10),
+            ("LoadState", 0),
+            ("RewindHold", 40),
+            ("FastForwardHold", 41),
+        ]),
+    );
+    cfg
+}
+
+#[test]
+fn legacy_single_button_is_unchanged_and_keyboard_needs_no_modifier() {
+    let mut cfg = Config::default();
+    cfg.set(
+        "ShortcutJoyButtons",
+        BTreeMap::from([("Pause", 10), ("SaveState", 4)]),
+    );
+    cfg.set("SdlShortcutButtons", BTreeMap::from([("Pause", 0)]));
+    let mut router = InputRouter::default();
+    assert!(poll(&mut router, &cfg, RB).1.is_empty());
+    let (input, edges) = poll(&mut router, &cfg, SOUTH | BACK);
+    assert_eq!(input.pad[0], 6);
+    assert_eq!(edges, ["Pause", "SaveState"]);
+    assert!(poll(&mut router, &cfg, SOUTH | BACK).1.is_empty());
+    cfg.set("SdlHotkeyEnable", 5);
+    router.key(winforms_key("F8").unwrap(), 0, true);
+    assert_eq!(poll(&mut router, &cfg, SOUTH).1, ["LoadState"]);
+    cfg.set(
+        "SdlShortcutButtons",
+        BTreeMap::from([("Pause", -1), ("SaveState", 1000)]),
+    );
+    assert_eq!(cfg.shortcut_button("Pause"), None);
+    assert_eq!(cfg.shortcut_button("SaveState"), None);
+}
+
+#[test]
+fn chord_edges_holds_release_order_and_focus() {
+    let cfg = config();
+    let mut router = InputRouter::default();
+    assert_eq!(poll(&mut router, &cfg, SOUTH).0.pad[0], 2);
+    assert!(poll(&mut router, &cfg, SOUTH).1.is_empty());
+    assert_eq!(poll(&mut router, &cfg, BACK).0.pad[0], 0);
+    assert_eq!(poll(&mut router, &cfg, BACK | RB).1, ["SaveState"]);
+    assert!(poll(&mut router, &cfg, BACK | RB).1.is_empty());
+    let (input, edges) = poll(&mut router, &cfg, BACK | SOUTH | LT);
+    assert_eq!(edges, ["RewindHold", "LoadState"]);
+    assert!(input.rewind && !input.fast);
+    assert_eq!(input.pad[0], 0);
+    let (released, edges) = poll(&mut router, &cfg, SOUTH | LT);
+    assert!(!released.rewind && edges.is_empty());
+    assert_eq!(released.pad[0], 0);
+    poll(&mut router, &cfg, 0);
+    assert_eq!(poll(&mut router, &cfg, SOUTH).0.pad[0], 2);
+    assert!(poll(&mut router, &cfg, BACK | RT).0.fast);
+    let (inactive, edges) =
+        router.update(&cfg, [Some(&pad(1, BACK | RB)), None, None, None], false);
+    assert!(!inactive.fast && edges.is_empty());
+    assert!(poll(&mut router, &cfg, BACK | RB).1.is_empty());
+}
+
+#[test]
+fn suppress_only_consumed_inputs_across_snes_remaps_and_hotplug() {
+    let mut cfg = config();
+    cfg.set("EnableJoystick", true);
+    cfg.set(
+        "SdlGamepadBindings",
+        [BTreeMap::from([("A", 41), ("TurboB", 10)])],
+    );
+    let mut router = InputRouter::default();
+    router.set_peripherals(None, [true, false]);
+    let p1 = pad(8, BACK | RB | RT | (1 << 32) | (1 << 9));
+    let p2 = pad(9, SOUTH);
+    let (input, edges) = router.update(&cfg, [Some(&p1), Some(&p2), None, None], true);
+    assert!(input.fast && edges.contains(&"SaveState") && !edges.contains(&"LoadState"));
+    assert_eq!(input.pad[..2], [0x10, 2]);
+    assert_eq!(input.snes_extra[0], 4);
+    assert!(!router.update(&cfg, [None; 4], true).0.fast);
+    let restored = [pad(22, BACK | RB | RT)];
+    let (assigned, _) = claim_gamepads(&mut cfg, &restored, false);
+    let (input, edges) = router.update(&cfg, assigned, true);
+    assert!(input.fast && edges.contains(&"SaveState"));
+    assert_eq!((input.pad[0], input.snes_extra[0]), (0, 0));
+    cfg.set("BlockHotkeyButtons", false);
+    let (input, _) = router.update(&cfg, assigned, true);
+    assert_eq!((input.pad[0], input.snes_extra[0]), (0x205, 8));
+}
+
+#[test]
+fn settings_capture_chords_persist_cancel_reset_and_reject_self_chords() {
+    let mut state =
+        SettingsState::new_with_devices(&Config::default(), false, None, Path::new("."), vec![]);
+    let index = SHORTCUT_ACTIONS
+        .iter()
+        .position(|(a, _)| *a == "RewindHold")
+        .unwrap();
+    state.apply_value(ids::SHORTCUT_LIST, DialogValue::Index(index));
+    state.apply_value(ids::HOTKEY_ENABLE, DialogValue::Int(4));
+    state.apply_value(ids::SHORTCUT_JOY, DialogValue::Int(4));
+    assert!(state.apply().is_err());
+    state.apply_value(ids::SHORTCUT_JOY, DialogValue::Int(40));
+    assert!(state.shortcut_items()[index].contains("Back + L2 / LT"));
+    state.apply_value(ids::SHORTCUT_LIST, DialogValue::Index(0));
+    assert_eq!(state.model.int_at(ids::SHORTCUT_JOY, 0), -1);
+    state.apply_value(ids::SHORTCUT_LIST, DialogValue::Index(index));
+    assert_eq!(state.model.int_at(ids::SHORTCUT_JOY, 0), 40);
+    state.apply().unwrap();
+    assert!(state.config.flag("EnableJoystick", false));
+    assert_eq!(state.config.shortcut_button("RewindHold"), Some(40));
+    assert!(
+        poll(&mut InputRouter::default(), &state.config, BACK | LT)
+            .0
+            .rewind
+    );
+    state.reset_shortcuts();
+    state.cancel();
+    assert_eq!(state.model.int_at(ids::HOTKEY_ENABLE, -1), 4);
+    assert_eq!(state.model.int_at(ids::SHORTCUT_JOY, -1), 40);
+    state.reset_shortcuts();
+    state.apply().unwrap();
+    assert_eq!(state.config.hotkey_enable(), None);
+    assert_eq!(state.config.shortcut_button("RewindHold"), None);
+    let mut router = InputRouter::default();
+    router.key(winforms_key("Back").unwrap(), 0, true);
+    assert!(poll(&mut router, &state.config, 0).0.rewind);
+}
