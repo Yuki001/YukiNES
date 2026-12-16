@@ -110,7 +110,6 @@ struct Desktop {
     fps_last: Instant,
     last_revision: u64,
     overlay_key: Option<u64>,
-    nsf_frames: u64,
     log: Vec<String>,
     dialogs: Vec<OpenWindow>,
     next_dialog_id: u32,
@@ -565,7 +564,6 @@ fn create_desktop(
         fps_last: Instant::now(),
         last_revision: 0,
         overlay_key: None,
-        nsf_frames: 0,
         log: Vec::new(),
         dialogs: Vec::new(),
         next_dialog_id: 1,
@@ -1087,15 +1085,7 @@ impl Desktop {
             }
             return Ok(());
         }
-        let state = NsfState::new(
-            if info.title.is_empty() {
-                "NSF".to_string()
-            } else {
-                info.title.clone()
-            },
-            info.total_songs,
-            info.current_song,
-        );
+        let state = NsfState::from_info(&info);
         self.open_window(BusinessWindow::Nsf(state), None, false)?;
         Ok(())
     }
@@ -1646,7 +1636,17 @@ impl Desktop {
                 self.sync_native(dialog_id)?;
                 self.run_actions(actions)?;
             }
-            ("NsfTrackList", nsf_ids::SELECT) | ("NsfTrackList", nsf_ids::REFRESH) => {
+            ("NsfTrackList", nsf_ids::REFRESH) => {
+                if let Some(info) = self.worker.call(|engine| Ok(engine.app.host.nsf_info()))? {
+                    if let Some(BusinessWindow::Nsf(state)) =
+                        self.window_mut(dialog_id).map(|window| &mut window.window)
+                    {
+                        *state = NsfState::from_info(&info);
+                    }
+                    self.sync_native(dialog_id)?;
+                }
+            }
+            ("NsfTrackList", nsf_ids::SELECT) => {
                 let actions = match self.window_mut(dialog_id).map(|window| &mut window.window) {
                     Some(BusinessWindow::Nsf(state)) => state.select()?,
                     _ => Vec::new(),
@@ -1720,6 +1720,12 @@ impl Desktop {
                     yukines_desktop::ui::header_dialog::ids::VALIDATION,
                     &state.status,
                 ),
+                BusinessWindow::Nsf(state) => {
+                    use yukines_desktop::ui::log_dialog::nsf_ids;
+                    native.set_list_items(nsf_ids::TRACKS, &state.list_items(),
+                        state.model.index_at(nsf_ids::TRACKS, 0));
+                    native.set_control_text(nsf_ids::STATUS, &state.status_text());
+                }
                 BusinessWindow::Settings(state) => native.set_list_items(
                     settings::ids::SHORTCUT_LIST,
                     &state.shortcut_items(),
@@ -2767,7 +2773,6 @@ impl Desktop {
         }
         self.router.set_keyboard_connected(false);
         self.worker.pause.clear_bits(pause_bits::USER);
-        self.nsf_frames = 0;
         self.apply_video();
         self.view.set_overlay(None)?;
         self.overlay_key = None;
@@ -3199,7 +3204,6 @@ impl Desktop {
             engine.app.refresh();
             engine.after_media_change()
         })?;
-        self.nsf_frames = 0;
         self.overlay_key = None;
         Ok(())
     }
@@ -3218,7 +3222,6 @@ impl Desktop {
             engine.app.refresh();
             engine.after_media_change()
         })?;
-        self.nsf_frames = 0;
         self.overlay_key = None;
         Ok(())
     }
@@ -3353,32 +3356,42 @@ impl Desktop {
                 .expect("published frame poisoned");
             (frame.spectrum, frame.revision)
         };
-        if revision != self.last_revision {
-            self.nsf_frames += 1;
-            self.last_revision = revision;
-        }
+        self.last_revision = revision;
         if media.song.is_some() {
             let (song, total) = media.song.unwrap_or((1, 1));
+            if let Some(id) = self.window_of_kind("NsfTrackList") {
+                if let Some(BusinessWindow::Nsf(state)) =
+                    self.window_mut(id).map(|window| &mut window.window)
+                {
+                    if state.current != song {
+                        state.follow(song);
+                        self.sync_native(id)?;
+                    }
+                }
+            }
             let state = yukines_desktop::nsf_screen::NsfScreenState {
                 title: media.nsf_title.clone(),
                 artist: media.nsf_artist.clone(),
                 copyright: media.nsf_copyright.clone(),
                 song,
                 total_songs: total,
-                elapsed_secs: f64::from(self.nsf_frames as u32) / media.target_fps.max(1.0),
+                elapsed_secs: media.nsf_elapsed_ms as f64 / 1000.0,
                 paused: self.worker.pause.is_paused(),
             };
-            let layout = yukines_desktop::nsf_screen::layout(&state);
             let key = hash_text(&[
                 state.title.clone(),
                 state.artist.clone(),
                 state.copyright.clone(),
                 state.song.to_string(),
                 state.total_songs.to_string(),
-                format!("{:.0}", state.elapsed_secs),
+                (media.nsf_elapsed_ms / 1000).to_string(),
+                format!("{:?}:{}", media.nsf_duration_ms, media.nsf_fade_ms),
                 state.paused.to_string(),
             ]);
             if self.overlay_key != Some(key) {
+                let layout = yukines_desktop::nsf_screen::layout_with_timing(
+                    &state, media.nsf_duration_ms, media.nsf_fade_ms,
+                );
                 let rgba = render_layout(&layout.fills, &layout.lines, &layout.text)?;
                 let bars = SpectrumBars {
                     x0: layout.bars.x0 as f32,

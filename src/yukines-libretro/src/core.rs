@@ -139,6 +139,7 @@ impl LibretroCore {
         live.reduce_dmc_popping = self.options.reduce_dmc_popping;
         live.silence_triangle_high_freq = self.options.silence_triangle_high_freq;
         live.clean_n163 = self.options.clean_n163;
+        live.nsf_playback = self.options.nsf_playback;
         let profile = yukines_bridge::audio_profile::PROFILES[self.options.profile];
         live.expansion_percent = profile.expansion_percent;
         let coefficient = yukines_bridge::audio_profile::low_pass(

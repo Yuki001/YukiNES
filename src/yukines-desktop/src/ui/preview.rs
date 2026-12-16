@@ -59,6 +59,23 @@ pub fn all_specs(dir: &Path) -> Vec<(&'static str, DialogSpec)> {
         log.append(format!("log line {index}: boot, configure audio, load media"));
     }
 
+    let music = yukines_bridge::NsfInfo {
+        title: "Night Journey".into(),
+        total_songs: 3,
+        current_song: 2,
+        metadata: yukines_bridge::NsfMetadata {
+            tracks: ["Prelude", "Starfield", "Finale"].into_iter().enumerate()
+                .map(|(index, label)| yukines_bridge::NsfTrack {
+                    label: label.into(),
+                    author: "Moon Ensemble".into(),
+                    time_ms: Some(83_000 + index as u32 * 41_000),
+                    fade_ms: Some(if index == 2 { 0 } else { 5_000 }),
+                    ..Default::default()
+                }).collect(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     let header = HeaderState::open(&rom, synthetic_ines(), false)
         .expect("synthetic iNES image must parse");
 
@@ -80,7 +97,7 @@ pub fn all_specs(dir: &Path) -> Vec<(&'static str, DialogSpec)> {
         ("DatachBarcode", BarcodeState::default().spec()),
         ("PeripheralGuide", PeripheralGuideState::new().spec()),
         ("Log", log.spec()),
-        ("NsfTrackList", NsfState::new("Demo NSF", 6, 2).spec()),
+        ("NsfTrackList", NsfState::from_info(&music).spec()),
     ]
 }
 

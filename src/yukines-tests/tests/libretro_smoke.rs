@@ -9,7 +9,7 @@ use yukines_tests::synthetic_rom::{build, Spec};
 #[path = "libretro_smoke/rollback.rs"]
 mod rollback;
 
-const OPTION_COUNT: usize = 35;
+const OPTION_COUNT: usize = 38;
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 struct TestSessionGuard<'a> {
@@ -1115,6 +1115,7 @@ fn core_options_dynamic_display_tracks_media_console_and_stereo_state() {
         assert_eq!(states.get("yukines_floppy_write_protect"), Some(&false));
         assert_eq!(states.get("yukines_stereo_delay_ms"), Some(&false));
         assert_eq!(states.get("yukines_clean_n163"), Some(&false));
+        assert_eq!(states.get("yukines_nsf_duration"), Some(&false));
         assert_eq!(states.get("yukines_epsm_volume"), Some(&false));
         assert_eq!(states.get("yukines_vt03_palette_style"), Some(&false));
         assert_eq!(states.get("yukines_vt32_remove_blueish_cast"), Some(&false));
@@ -1142,6 +1143,18 @@ fn core_options_dynamic_display_tracks_media_console_and_stereo_state() {
     EXPANSION_ENABLED.store(true, Ordering::Relaxed);
     assert!(unsafe { update_cb() });
     assert_eq!(visible(), Some(true));
+    retro_unload_game();
+
+    let mut music = [0; 129];
+    music[..5].copy_from_slice(b"NESM\x1a");
+    music[5..14].copy_from_slice(&[2, 1, 1, 0, 0x80, 0, 0x80, 0, 0x80]);
+    music[128] = 0x60;
+    load_rom(&music, c"track.nsf");
+    for option in ["yukines_nsf_duration", "yukines_nsf_fade", "yukines_nsf_silence"] {
+        assert_eq!(DISPLAY_STATES.lock().unwrap().get(option), Some(&true));
+    }
+    retro_run();
+    assert_eq!(retro_serialize_size(), 0);
     retro_unload_game();
 
     // 2. VT03 ROM: only VT03 palette option visible in VT group.

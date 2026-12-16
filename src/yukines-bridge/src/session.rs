@@ -139,6 +139,11 @@ impl HostSession {
             return;
         }
         let cfg = &self.live_cfg;
+        let mut volumes = cfg.channel_volumes;
+        if let Some(player) = &mut self.emu.nsf {
+            player.playback = cfg.nsf_playback;
+            player.header.metadata.apply_mix(&mut volumes);
+        }
         let bus = self.emu.bus_mut();
         bus.apu.set_sample_rate(cfg.sample_rate);
         bus.apu.stereo = cfg.stereo;
@@ -156,7 +161,7 @@ impl HostSession {
         bus.apu.enable_dmc = cfg.enable_dmc;
         bus.apu.enable_expansion = cfg.enable_expansion;
         bus.apu.epsm_volume = cfg.epsm_volume;
-        bus.apu.channel_volumes[..cfg.channel_volumes.len()].copy_from_slice(&cfg.channel_volumes);
+        bus.apu.channel_volumes[..volumes.len()].copy_from_slice(&volumes);
         bus.apu.channel_enabled[..cfg.channel_enabled.len()].copy_from_slice(&cfg.channel_enabled);
         bus.apu.channel_pans[..cfg.channel_pans.len()].copy_from_slice(&cfg.channel_pans);
         bus.input.controller_mode = cfg.controller_mode;
@@ -753,11 +758,23 @@ impl HostSession {
         Ok(())
     }
 
+    /// Frame-rate poll without cloning the track list or embedded patch data.
+    pub fn nsf_progress(&self) -> Option<(i32, u64)> {
+        self.emu.nsf.as_ref().map(|nsf| (nsf.current_song, nsf.elapsed_ms))
+    }
+
     pub fn nsf_info(&self) -> Option<NsfInfo> {
         self.emu.nsf.as_ref().map(|nsf| NsfInfo {
             total_songs: nsf.header.total_songs,
             current_song: nsf.current_song,
             expansion_flags: nsf.header.chips,
+            version: nsf.header.version,
+            features: nsf.header.features,
+            metadata: nsf.header.metadata.clone(),
+            playback: nsf.playback,
+            elapsed_ms: nsf.elapsed_ms,
+            duration_ms: nsf.timing().0,
+            fade_ms: nsf.timing().1,
             title: nsf.header.title.clone(),
             artist: nsf.header.artist.clone(),
             copyright: nsf.header.copyright.clone(),
@@ -766,9 +783,9 @@ impl HostSession {
 
     pub fn nsf_select_song(&mut self, song: i32) -> EmuResult<()> {
         let total = self
-            .nsf_info()
+            .emu.nsf.as_ref()
             .ok_or_else(|| EmuError::Unsupported("Open an NSF/NSFE image first.".to_string()))?
-            .total_songs;
+            .header.total_songs;
         if !(1..=total).contains(&song) {
             return Err(EmuError::Unsupported(format!(
                 "NSF song must be in 1..={total}."

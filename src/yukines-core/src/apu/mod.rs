@@ -442,6 +442,25 @@ impl Apu {
         self.available
     }
 
+    /// Retain the newest PCM on overrun, reserving room for a full music
+    /// frame even when a host temporarily stops draining the queue.
+    pub(crate) fn begin_music_frame(&mut self) -> usize {
+        let channels = if self.stereo { 2 } else { 1 };
+        let reserve = self.sample_rate.max(1) as usize * channels / 40;
+        self.available = self.available.min(SAMPLE_BUFFER_LEN.saturating_sub(reserve));
+        self.available
+    }
+
+    /// Process only the samples produced since the start of this frame.
+    pub(crate) fn music_samples(&mut self, previous: usize, mut f: impl FnMut(usize, &mut i16)) {
+        let count = self.available.saturating_sub(previous);
+        let base = self.write_pos + SAMPLE_BUFFER_LEN - count;
+        let channels = if self.stereo { 2 } else { 1 };
+        for i in 0..count {
+            f(i / channels, &mut self.samples[(base + i) % SAMPLE_BUFFER_LEN]);
+        }
+    }
+
     /// Mix newly produced samples of both VS cabinets. The other CPU can be
     /// ahead by an instruction or a DMA, so leave its surplus samples queued.
     pub(crate) fn mix_vs_samples(&mut self, other: &mut Self, previous: usize) {

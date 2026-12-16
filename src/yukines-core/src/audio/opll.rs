@@ -313,7 +313,10 @@ struct Tables {
 }
 
 fn dump_to_patch(inst: &[[[u8; 8]; 19]; 3], chip_type: usize, num: usize) -> [Patch; 2] {
-    let d = &inst[chip_type % 3][num];
+    decode_patch(&inst[chip_type % 3][num])
+}
+
+fn decode_patch(d: &[u8]) -> [Patch; 2] {
     let mut m = Patch::default();
     let mut c = Patch::default();
     m.am = u32::from(d[0] >> 7) & 1;
@@ -506,6 +509,13 @@ impl Opll {
     /// Creates a chip with standard NTSC defaults.
     pub fn new_default() -> Opll {
         Opll::default()
+    }
+
+    /// Load complete eight-byte FM instruments from an NSFe VRC7 bank.
+    pub(crate) fn set_instrument_bank(&mut self, data: &[u8]) {
+        for (pair, bytes) in self.patch.chunks_exact_mut(2).zip(data.chunks_exact(8)) {
+            pair.copy_from_slice(&decode_patch(bytes));
+        }
     }
 
     fn reset_patch(&mut self, chip_type: i32) {

@@ -1,13 +1,19 @@
 //! NSF/NSFE music player support.
 //!
-//! A pseudo-cartridge mapper hosts the NSF data image, a RAM trampoline calls
+//! A pseudo-cartridge mapper hosts the NSF data image, an expansion ROM calls
 //! the init/play routines, and the expansion audio chips from the mapper ports
 //! are wired to their hardware register ranges.
+
+mod format;
+mod nsf2;
+mod player;
+pub use player::{NsfPlayback, NsfPlayer};
+pub use format::{nsfe_to_nsf, NsfMetadata, NsfTrack};
 
 use crate::audio::fds::FdsAudio;
 use crate::audio::mmc5::Mmc5Audio;
 use crate::audio::n163::N163Audio;
-use crate::audio::opll::{Opll, TONE_VRC7};
+use crate::audio::opll::{Opll, TONE_2413, TONE_VRC7};
 use crate::audio::sunsoft5b::Sunsoft5bAudio;
 use crate::audio::vrc6::Vrc6Audio;
 use crate::audio::{calibration, AudioChannel};
@@ -16,9 +22,8 @@ use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::rom::CartData;
 use crate::savestate::{StateReader, StateWriter};
 use crate::Machine;
-use crate::MachineCore;
 
-/// Parsed NSF header (0x80 bytes of metadata).
+/// Normalized NSF, NSFe or NSF2 header. Host song numbers follow the playlist.
 #[derive(Clone, Debug, Default)]
 pub struct NsfHeader {
     pub version: i32,
@@ -40,9 +45,23 @@ pub struct NsfHeader {
     pub region: i32,
     /// bit0 VRC6, bit1 VRC7, bit2 FDS, bit3 MMC5, bit4 N163, bit5 5B.
     pub chips: u8,
+    pub features: u8,
+    pub dendy_speed: u16,
+    pub metadata: NsfMetadata,
 }
 
 impl NsfHeader {
+    fn opll(&self) -> Opll {
+        let tone = if self.metadata.ym2413 { TONE_2413 } else { TONE_VRC7 };
+        let mut chip = Opll::new(3579545, 49716, tone);
+        chip.set_instrument_bank(&self.metadata.patches);
+        chip
+    }
+
+    fn has_overlay(&self) -> bool {
+        self.features & (nsf2::IRQ | nsf2::NON_RETURNING) != 0
+    }
+
     /// True when the header requests the VRC6 chip.
     pub fn uses_vrc6(&self) -> bool {
         (self.chips & 0x01) != 0
@@ -70,125 +89,18 @@ impl NsfHeader {
 
     /// Parses an NSF (or NSFE) image.
     pub fn parse(data: &[u8]) -> EmuResult<NsfHeader> {
-        let data = if data.len() >= 4 && &data[0..4] == b"NSFE" {
-            nsfe_to_nsf(data)?
-        } else {
-            data.to_vec()
-        };
-        if data.len() < 0x80
-            || data[0] != b'N'
-            || data[1] != b'E'
-            || data[2] != b'S'
-            || data[3] != b'M'
-            || data[4] != 0x1A
-        {
-            return Err(EmuError::invalid_rom("Not an NSF file."));
-        }
-
-        let read_string = |off: usize| -> String {
-            let bytes = &data[off..off + 32];
-            let end = bytes
-                .iter()
-                .position(|b| *b == 0)
-                .unwrap_or(bytes.len());
-            String::from_utf8_lossy(&bytes[..end])
-                .trim_end_matches(['\0', ' '])
-                .to_string()
-        };
-
-        let mut header = NsfHeader {
-            version: i32::from(data[5]),
-            total_songs: i32::from(data[6]),
-            starting_song: if data[7] == 0 { 1 } else { i32::from(data[7]) },
-            load_addr: u16::from(data[8]) | (u16::from(data[9]) << 8),
-            init_addr: u16::from(data[10]) | (u16::from(data[11]) << 8),
-            play_addr: u16::from(data[12]) | (u16::from(data[13]) << 8),
-            title: read_string(14),
-            artist: read_string(46),
-            copyright: read_string(78),
-            ntsc_speed: u16::from(data[110]) | (u16::from(data[111]) << 8),
-            banks: [0; 8],
-            banked: false,
-            pal_speed: u16::from(data[120]) | (u16::from(data[121]) << 8),
-            region: i32::from(data[122]),
-            chips: data[123],
-        };
-        header.banks.copy_from_slice(&data[112..120]);
-        header.banked = header.banks.iter().any(|b| *b != 0);
-        if header.load_addr < 0x6000 {
-            return Err(EmuError::invalid_rom("NSF load address below $6000."));
-        }
-        Ok(header)
-    }
-}
-
-/// Converts an NSFE container to a plain NSF byte stream.
-pub fn nsfe_to_nsf(data: &[u8]) -> EmuResult<Vec<u8>> {
-    let mut load = 0u16;
-    let mut init = 0u16;
-    let mut play = 0u16;
-    let mut region = 0u8;
-    let mut chips = 0u8;
-    let mut banks = [0u8; 8];
-    let mut title = String::new();
-    let mut song_count: usize = 0;
-    let mut nsf_data: Option<Vec<u8>> = None;
-
-    let mut pos = 4usize;
-    while pos + 8 <= data.len() {
-        let tag = &data[pos..pos + 4];
-        let len = u32::from(data[pos + 4])
-            | (u32::from(data[pos + 5]) << 8)
-            | (u32::from(data[pos + 6]) << 16)
-            | (u32::from(data[pos + 7]) << 24);
-        pos += 8;
-        if len as usize > data.len() - pos {
-            break;
-        }
-        let payload = &data[pos..pos + len as usize];
-        match tag {
-            b"INFO" if len >= 8 => {
-                load = u16::from(payload[0]) | (u16::from(payload[1]) << 8);
-                init = u16::from(payload[2]) | (u16::from(payload[3]) << 8);
-                play = u16::from(payload[4]) | (u16::from(payload[5]) << 8);
-                region = payload[6];
-                chips = payload[7];
-            }
-            b"BANK" if len >= 8 => banks.copy_from_slice(&payload[..8]),
-            b"titl" => {
-                let bytes = &payload[..len as usize];
-                let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
-                title = String::from_utf8_lossy(&bytes[..end]).to_string();
-            }
-            b"plst" => song_count = len as usize,
-            b"DATA" => nsf_data = Some(payload.to_vec()),
-            b"NEND" => pos = data.len(),
-            _ => {}
-        }
-        pos += len as usize;
+        format::parse(data).map(|(header, _)| header)
     }
 
-    let nsf_data = nsf_data.ok_or_else(|| EmuError::invalid_rom("NSFE: missing DATA chunk."))?;
+    /// Translate the one-based player position to the zero-based INIT argument.
+    pub fn physical_track(&self, song: i32) -> u8 {
+        let position = song.saturating_sub(1).max(0) as usize;
+        self.metadata.playlist.get(position).copied().unwrap_or(position as u8)
+    }
 
-    let mut out = vec![0u8; 0x80];
-    out[0..5].copy_from_slice(b"NESM\x1a");
-    out[5] = 1;
-    out[6] = song_count.clamp(1, 255) as u8;
-    out[7] = 1;
-    out[8] = load as u8;
-    out[9] = (load >> 8) as u8;
-    out[10] = init as u8;
-    out[11] = (init >> 8) as u8;
-    out[12] = play as u8;
-    out[13] = (play >> 8) as u8;
-    let title_bytes = title.as_bytes();
-    let len = title_bytes.len().min(32);
-    out[14..14 + len].copy_from_slice(&title_bytes[..len]);
-    out[112..120].copy_from_slice(&banks);
-    out[122] = region;
-    out[123] = chips;
-    out.extend_from_slice(&nsf_data);
-    Ok(out)
+    pub fn track(&self, song: i32) -> Option<&NsfTrack> {
+        self.metadata.track(song)
+    }
 }
 
 /// NSF pseudo-cartridge mapper.
@@ -196,6 +108,8 @@ pub struct MapperNsf {
     rom: Vec<u8>,
     header: NsfHeader,
     banks: [i32; 8],
+    timer: nsf2::Timer,
+    irq_vector: [u8; 2],
     n163_addr: u8,
     s5b_addr: i32,
     opll_timer: f64,
@@ -228,6 +142,8 @@ impl MapperNsf {
             rom,
             header: header.clone(),
             banks,
+            timer: nsf2::Timer::default(),
+            irq_vector: [0; 2],
             n163_addr: 0,
             s5b_addr: 0,
             opll_timer: 0.0,
@@ -247,7 +163,7 @@ impl MapperNsf {
             mapper.vrc6 = Some(Vrc6Audio::new());
         }
         if header.uses_vrc7() {
-            mapper.opll = Some(Opll::new(3579545, 49716, TONE_VRC7));
+            mapper.opll = Some(header.opll());
         }
         if header.uses_n163() {
             let iram = vec![0u8; 128];
@@ -272,6 +188,7 @@ impl MapperNsf {
             mapper.fds_bank_data = Some(bank_data);
             mapper.reset_fds_memory();
         }
+        mapper.reset_vectors();
         mapper
     }
 
@@ -332,7 +249,7 @@ impl MapperNsf {
             self.vrc6 = Some(Vrc6Audio::new());
         }
         if self.opll.is_some() {
-            self.opll = Some(Opll::new(3579545, 49716, TONE_VRC7));
+            self.opll = Some(self.header.opll());
         }
         if let Some(iram) = &mut self.n163_iram {
             iram.fill(0);
@@ -348,6 +265,14 @@ impl MapperNsf {
             self.fds = Some(FdsAudio::new());
         }
         self.reset_fds_memory();
+        self.reset_vectors();
+    }
+
+    fn reset_vectors(&mut self) {
+        self.timer = nsf2::Timer::default();
+        if self.header.has_overlay() {
+            self.irq_vector = [self.read_image(0xfffe), self.read_image(0xffff)];
+        }
     }
 
     /// Header as parsed.
@@ -356,25 +281,57 @@ impl MapperNsf {
     }
 
     fn read_prg(&self, addr: u16) -> u8 {
+        if self.header.has_overlay() && addr >= 0xfffa {
+            return match addr {
+                0xfffa..=0xfffb => nsf2::NMI.to_le_bytes()[usize::from(addr & 1)],
+                0xfffc..=0xfffd => nsf2::IDLE.to_le_bytes()[usize::from(addr & 1)],
+                _ => self.irq_vector[usize::from(addr & 1)],
+            };
+        }
+        self.read_image(addr)
+    }
+
+    fn read_image(&self, addr: u16) -> u8 {
         if let Some(ram) = &self.fds_ram {
             return ram[(addr - 0x6000) as usize];
         }
         let offset = if self.header.banked {
             let page = self.banks[((addr >> 12) - 8) as usize];
-            (page * 0x1000 + i32::from(addr & 0xFFF)) as i64
+            i64::from(page * 0x1000 + i32::from(addr & 0xfff))
+                - i64::from(self.header.load_addr & 0xfff)
         } else {
             i64::from(addr) - i64::from(self.header.load_addr)
         };
-        if self.rom.is_empty() {
-            return 0;
-        }
-        let len = self.rom.len() as i64;
-        let offset = offset.rem_euclid(len);
-        self.rom[offset as usize]
+        // Unaligned BANK images are zero-padded to a page boundary.
+        self.rom.get(offset as usize).copied().unwrap_or(0)
     }
 }
 
 impl Mapper for MapperNsf {
+    fn handles_apu_regs(&self) -> bool {
+        self.header.features & nsf2::IRQ != 0
+    }
+
+    fn cpu_write_apu_reg(&mut self, _cart: &mut CartData, addr: u16, value: u8) -> Option<u8> {
+        self.timer.write(addr, value)
+    }
+
+    fn cpu_read_apu_reg(&mut self, _cart: &CartData, addr: u16, value: u8) -> u8 {
+        self.timer.read(addr, value)
+    }
+
+    fn wants_cpu_tick(&self) -> bool {
+        self.handles_apu_regs()
+    }
+
+    fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {
+        self.timer.tick();
+    }
+
+    fn irq_line(&self) -> bool {
+        self.timer.pending
+    }
+
     fn wram_enabled(&self) -> bool {
         self.fds_ram.is_none()
     }
@@ -408,6 +365,12 @@ impl Mapper for MapperNsf {
     }
 
     fn cpu_write(&mut self, _cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
+        if self.header.has_overlay() && addr >= 0xfffa {
+            if addr >= 0xfffe {
+                self.irq_vector[usize::from(addr & 1)] = value;
+            }
+            return;
+        }
         // expansion audio register ranges
         if let Some(vrc6) = &mut self.vrc6 {
             if addr == 0x9003 {
@@ -506,6 +469,15 @@ impl Mapper for MapperNsf {
     }
 
     fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        // Keep player code out of song RAM. Even NSF1 drivers use $07E0–$07FF.
+        if let Some(byte) = nsf2::entry(self.header.init_addr, self.header.play_addr, addr) {
+            return byte;
+        }
+        if self.header.has_overlay() {
+            if let Some(byte) = nsf2::wrapper(self.header.play_addr, addr) {
+                return byte;
+            }
+        }
         if let Some(fds) = &self.fds {
             if (0x4040..=0x4097).contains(&addr) {
                 return fds.read(addr, ctx.open_bus);
@@ -713,118 +685,5 @@ impl Mapper for MapperNsf {
             r.read_into(ram)?;
         }
         Ok(())
-    }
-}
-
-/// NSF playback machine: runs init/play routines against the pseudo-cart bus.
-pub struct NsfPlayer {
-    pub header: NsfHeader,
-    pub data: Vec<u8>,
-    /// 1-based current song.
-    pub current_song: i32,
-    pub initialized: bool,
-}
-
-/// RAM trampoline: top of the 2 KiB internal RAM, away from the stack page and
-/// the low RAM most NSFs use.
-const TRAMP_ADDR: u16 = 0x07F0;
-
-impl NsfPlayer {
-    /// Parses an NSF/NSFE file into a player.
-    pub fn new(file: &[u8]) -> EmuResult<NsfPlayer> {
-        // An NSFe container must be fully materialized
-        // (header AND prg data) before playback.
-        let file = if file.len() >= 4 && &file[0..4] == b"NSFE" {
-            nsfe_to_nsf(file)?
-        } else {
-            file.to_vec()
-        };
-        let header = NsfHeader::parse(&file)?;
-        if file.len() < 0x80 {
-            return Err(EmuError::invalid_rom("Truncated NSF file."));
-        }
-        let data = file[0x80..].to_vec();
-        let current_song = header.starting_song;
-        Ok(NsfPlayer {
-            header,
-            data,
-            current_song,
-            initialized: false,
-        })
-    }
-
-    /// Machine mode implied by the header.
-    pub fn machine(&self) -> Machine {
-        if self.header.region == 1 {
-            Machine::Pal
-        } else {
-            Machine::Ntsc
-        }
-    }
-
-    /// JSR to the init routine via the RAM trampoline.
-    pub fn init_song(&mut self, core: &mut MachineCore) {
-        let machine = core.bus.machine;
-        // zero RAM (NSF convention)
-        core.bus.ram[..0x800].fill(0);
-        if core.bus.cart.data.wram.len() >= 8192 {
-            core.bus.cart.data.wram.fill(0);
-        }
-        // Reset NSF banks, expansion audio chips, FDS RAM, and 2A03 APU per NSF spec
-        // so residual voices/DMC/pops from the previous track cannot bleed into the new track.
-        core.bus.cart.mapper.reset_nsf_fds_memory();
-        core.bus.apu.reset_for_nsf();
-
-        // Trampoline: JSR init/play, then idle in a self-loop. Falling through
-        // into unused RAM would execute BRK and corrupt the stack/APU state.
-        let tramp = TRAMP_ADDR;
-        core.bus.ram[tramp as usize] = 0x20; // JSR
-        core.bus.ram[tramp as usize + 1] = self.header.init_addr as u8;
-        core.bus.ram[tramp as usize + 2] = (self.header.init_addr >> 8) as u8;
-        core.bus.ram[tramp as usize + 3] = 0x4C; // JMP $07F3
-        core.bus.ram[tramp as usize + 4] = (tramp + 3) as u8;
-        core.bus.ram[tramp as usize + 5] = ((tramp + 3) >> 8) as u8;
-
-        core.cpu.a = (self.current_song - 1) as u8;
-        core.cpu.x = u8::from(machine == Machine::Pal);
-        core.cpu.s = 0xFD;
-        core.cpu.set_p(0x24);
-        core.cpu.pc = tramp;
-
-        // run until the CPU falls into the JMP-loop (or a generous budget expires)
-        let mut budget = 10_000_000i64;
-        while budget > 0 {
-            budget -= 1;
-            core.step_cpu();
-            if core.cpu.pc >= tramp + 3 && core.cpu.pc <= tramp + 5 {
-                break;
-            }
-        }
-
-        // Discard any audio samples accumulated while INIT ran and re-anchor
-        // the high-pass filter so the new track starts cleanly without a pop.
-        core.bus.apu.clear_samples();
-
-        // switch the trampoline to the play call
-        core.bus.ram[tramp as usize + 1] = self.header.play_addr as u8;
-        core.bus.ram[tramp as usize + 2] = (self.header.play_addr >> 8) as u8;
-        self.initialized = true;
-    }
-
-    /// Runs one video frame: call the play routine, then idle the CPU until the
-    /// PPU completes the frame.
-    pub fn step_frame(&mut self, core: &mut MachineCore) {
-        if !self.initialized {
-            self.init_song(core);
-        }
-
-        // restart the trampoline for this frame's play call
-        core.cpu.s = 0xFD;
-        core.cpu.pc = TRAMP_ADDR;
-
-        core.bus.ppu.frame_complete = false;
-        while !core.bus.ppu.frame_complete {
-            core.step_cpu();
-        }
     }
 }

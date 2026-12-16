@@ -640,6 +640,11 @@ impl Config {
             enable_dmc: self.flag("EnableDmc", true),
             enable_expansion: self.flag("EnableExpansionAudio", true),
             epsm_volume: self.int("EpsmVolume", 100),
+            nsf_playback: yukines_bridge::NsfPlayback {
+                duration_ms: self.int("NsfDurationSecs", 180).clamp(0, 3600) as u32 * 1000,
+                fade_ms: self.int("NsfFadeSecs", 5).clamp(0, 60) as u32 * 1000,
+                silence_ms: self.int("NsfSilenceSecs", 5).clamp(0, 60) as u32 * 1000,
+            },
             channel_volumes: self.array("ChannelVolumes", [100; 12]),
             channel_enabled: self.array("ChannelEnabled", [true; 12]),
             channel_pans: self.array("ChannelPans", [-50, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),

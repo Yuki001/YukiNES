@@ -77,6 +77,18 @@ const ON_OFF: &[ValueSpec] = &[
     val(c"disabled", c"Disabled", c"关闭", c"無効"),
 ];
 
+const NSF_TRANSITION: &[ValueSpec] = &[
+    val(c"0", c"0 s", c"0 秒", c"0 秒"),
+    val(c"1", c"1 s", c"1 秒", c"1 秒"),
+    val(c"2", c"2 s", c"2 秒", c"2 秒"),
+    val(c"3", c"3 s", c"3 秒", c"3 秒"),
+    val(c"5", c"5 s", c"5 秒", c"5 秒"),
+    val(c"10", c"10 s", c"10 秒", c"10 秒"),
+    val(c"15", c"15 s", c"15 秒", c"15 秒"),
+    val(c"30", c"30 s", c"30 秒", c"30 秒"),
+    val(c"60", c"60 s", c"60 秒", c"60 秒"),
+];
+
 const OVERSCAN_PX: &[ValueSpec] = &[
     val(c"0", c"0 px (None)", c"0 像素（不裁剪）", c"0 px（なし）"),
     val(c"4", c"4 px", c"4 像素", c"4 px"),
@@ -523,6 +535,52 @@ pub const OPTIONS: &[OptionSpec] = &[
         ),
         values: ON_OFF,
         default_value: c"enabled",
+    },
+    OptionSpec {
+        key: c"yukines_nsf_duration",
+        category_key: c"audio",
+        desc: text(c"NSF Track Length", c"NSF 默认时长", c"NSF の再生時間"),
+        info: text(
+            c"Default length for tracks with no timing metadata. Set to 0 to play indefinitely.",
+            c"未标注时长的曲目在此时长后淡出。设为 0 取消时长限制。",
+            c"長さの指定がない曲の再生時間です。0 で時間制限を解除します。",
+        ),
+        values: &[
+            val(c"0", c"0 s", c"0 秒", c"0 秒"),
+            val(c"60", c"60 s", c"60 秒", c"60 秒"),
+            val(c"90", c"90 s", c"90 秒", c"90 秒"),
+            val(c"120", c"120 s", c"120 秒", c"120 秒"),
+            val(c"150", c"150 s", c"150 秒", c"150 秒"),
+            val(c"180", c"180 s", c"180 秒", c"180 秒"),
+            val(c"240", c"240 s", c"240 秒", c"240 秒"),
+            val(c"300", c"300 s", c"300 秒", c"300 秒"),
+            val(c"600", c"600 s", c"600 秒", c"600 秒"),
+        ],
+        default_value: c"180",
+    },
+    OptionSpec {
+        key: c"yukines_nsf_fade",
+        category_key: c"audio",
+        desc: text(c"NSF Fade-Out", c"NSF 默认淡出", c"NSF のフェードアウト"),
+        info: text(
+            c"Fade after the track ends unless the file specifies a fade time. Use 0 for immediate advance.",
+            c"在未指定淡出时长时生效，0 表示直接切歌。",
+            c"曲ごとの指定がない場合のフェード時間です。0 ですぐに次の曲へ進みます。",
+        ),
+        values: NSF_TRANSITION,
+        default_value: c"5",
+    },
+    OptionSpec {
+        key: c"yukines_nsf_silence",
+        category_key: c"audio",
+        desc: text(c"NSF Silence Timeout", c"NSF 静音切歌", c"NSF の無音スキップ"),
+        info: text(
+            c"Advance untimed tracks after sustained silence. Use 0 to disable silence detection.",
+            c"未标注时长的曲目持续静音后自动切歌。设为 0 关闭静音检测。",
+            c"長さの指定がない曲で無音が続くと次の曲へ進みます。0 で無効にします。",
+        ),
+        values: NSF_TRANSITION,
+        default_value: c"5",
     },
     OptionSpec {
         key: c"yukines_audio_stereo",

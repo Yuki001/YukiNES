@@ -11,7 +11,7 @@ const LEGACY_OVERSCAN_H_KEY: &CStr = c"yukines_overscan_h";
 const LEGACY_OVERSCAN_V_KEY: &CStr = c"yukines_overscan_v";
 const LEGACY_FOURSCORE_KEY: &CStr = c"yukines_fourscore";
 
-const DYNAMIC_KEYS: [&CStr; 12] = [
+const DYNAMIC_KEYS: [&CStr; 15] = [
     c"yukines_game_genie",
     c"yukines_fds_write_protect",
     c"yukines_fds_auto_insert",
@@ -21,6 +21,9 @@ const DYNAMIC_KEYS: [&CStr; 12] = [
     c"yukines_stereo_delay_ms",
     c"yukines_epsm_volume",
     c"yukines_clean_n163",
+    c"yukines_nsf_duration",
+    c"yukines_nsf_fade",
+    c"yukines_nsf_silence",
     c"yukines_vt03_palette_style",
     c"yukines_vt32_remove_blueish_cast",
     c"yukines_vt369_sound_mode",
@@ -276,6 +279,9 @@ pub fn sync_option_display(
             stereo_enabled,
             expansion_enabled && console == Some(ConsoleKind::Epsm),
             expansion_enabled && audio.n163,
+            media == MediaKind::Nsf,
+            media == MediaKind::Nsf,
+            media == MediaKind::Nsf,
             matches!(console, Some(ConsoleKind::Vt03 | ConsoleKind::Vt09)),
             console == Some(ConsoleKind::Vt32),
             console == Some(ConsoleKind::Vt369),
@@ -386,6 +392,7 @@ pub struct CoreOptions {
     pub reduce_dmc_popping: bool,
     pub silence_triangle_high_freq: bool,
     pub clean_n163: bool,
+    pub nsf_playback: yukines_bridge::NsfPlayback,
     pub stereo: bool,
     pub stereo_delay_ms: i32,
     pub expansion_audio: bool,
@@ -429,6 +436,7 @@ impl Default for CoreOptions {
             reduce_dmc_popping: false,
             silence_triangle_high_freq: true,
             clean_n163: true,
+            nsf_playback: yukines_bridge::NsfPlayback::default(),
             stereo: false,
             stereo_delay_ms: 15,
             expansion_audio: true,
@@ -508,6 +516,15 @@ impl CoreOptions {
                 b"yukines_reduce_dmc_popping" => options.reduce_dmc_popping = value == "enabled",
                 b"yukines_silence_triangle_high_freq" => options.silence_triangle_high_freq = value != "disabled",
                 b"yukines_clean_n163" => options.clean_n163 = value != "disabled",
+                b"yukines_nsf_duration" => {
+                    options.nsf_playback.duration_ms = value.parse::<u32>().unwrap_or(180).min(3600) * 1000;
+                }
+                b"yukines_nsf_fade" => {
+                    options.nsf_playback.fade_ms = value.parse::<u32>().unwrap_or(5).min(60) * 1000;
+                }
+                b"yukines_nsf_silence" => {
+                    options.nsf_playback.silence_ms = value.parse::<u32>().unwrap_or(5).min(60) * 1000;
+                }
                 b"yukines_audio_stereo" => options.stereo = value == "enabled",
                 b"yukines_stereo_delay_ms" => {
                     options.stereo_delay_ms = value.parse().unwrap_or(15);

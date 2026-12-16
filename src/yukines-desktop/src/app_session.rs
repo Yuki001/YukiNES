@@ -79,6 +79,9 @@ pub struct MediaStatus {
     pub nsf_title: String,
     pub nsf_artist: String,
     pub nsf_copyright: String,
+    pub nsf_elapsed_ms: u64,
+    pub nsf_duration_ms: Option<u32>,
+    pub nsf_fade_ms: u32,
 }
 
 impl MediaStatus {
@@ -374,12 +377,27 @@ impl AppSession {
         self.media.song = nsf
             .as_ref()
             .map(|info| (info.current_song, info.total_songs));
-        self.media.nsf_title = nsf.as_ref().map(|info| info.title.clone()).unwrap_or_default();
-        self.media.nsf_artist = nsf.as_ref().map(|info| info.artist.clone()).unwrap_or_default();
-        self.media.nsf_copyright = nsf
-            .as_ref()
-            .map(|info| info.copyright.clone())
-            .unwrap_or_default();
+        let track = nsf.as_ref().and_then(|i| i.metadata.track(i.current_song));
+        let label = track.map(|t| t.label.as_str()).filter(|s| !s.is_empty());
+        let author = track.map(|t| t.author.as_str()).filter(|s| !s.is_empty());
+        self.media.nsf_title = label.or_else(|| nsf.as_ref().map(|i| i.title.as_str()))
+            .unwrap_or_default().to_owned();
+        self.media.nsf_artist = author.or_else(|| nsf.as_ref().map(|i| i.artist.as_str()))
+            .unwrap_or_default().to_owned();
+        self.media.nsf_copyright = nsf.as_ref().map(|i| {
+            if label.is_some() && !i.title.is_empty() {
+                if i.copyright.is_empty() {
+                    i.title.clone()
+                } else {
+                    format!("{} · {}", i.title, i.copyright)
+                }
+            } else {
+                i.copyright.clone()
+            }
+        }).unwrap_or_default();
+        self.media.nsf_elapsed_ms = nsf.as_ref().map_or(0, |i| i.elapsed_ms);
+        self.media.nsf_duration_ms = nsf.as_ref().and_then(|i| i.duration_ms);
+        self.media.nsf_fade_ms = nsf.as_ref().map_or(0, |i| i.fade_ms);
     }
 
     pub fn play_tape(&mut self, path: &Path, format: TapeFormat) -> Result<(), String> {

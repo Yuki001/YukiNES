@@ -210,7 +210,7 @@ fn overlay_from_nsf() -> Result<Overlay, String> {
         elapsed_secs: 83.0,
         paused: false,
     };
-    let layout = yukines_desktop::nsf_screen::layout(&state);
+    let layout = yukines_desktop::nsf_screen::layout_with_timing(&state, Some(180_000), 5000);
     let rgba = render_layer(
         256,
         240,

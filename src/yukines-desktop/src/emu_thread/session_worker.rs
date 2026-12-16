@@ -584,6 +584,12 @@ impl Engine {
             .host
             .compute_run_ahead(!playing && matches!(playback, Playback::Normal) && !is_recording)
             .map_err(|e| e.to_string())?;
+        if let Some((song, elapsed)) = self.app.host.nsf_progress() {
+            if self.app.media.song.map(|(current, _)| current) != Some(song) {
+                self.app.refresh();
+            }
+            self.app.media.nsf_elapsed_ms = elapsed;
+        }
         self.app.media.tape_status = self.app.host.tape_status();
         self.app.media.playchoice_seconds = self.app.host.playchoice_seconds();
         if self.app.media.fds.is_some() {

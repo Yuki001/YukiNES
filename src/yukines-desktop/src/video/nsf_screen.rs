@@ -280,6 +280,29 @@ fn text(run: &str, x: i32, y: i32, height: i32, bold: bool, rgba: [u8; 4]) -> Te
 }
 
 pub fn layout(state: &NsfScreenState) -> NsfScreenLayout {
+    layout_with_timing(state, None, 0)
+}
+
+fn fit_text(value: &str, height: i32) -> String {
+    let mut remaining = 220;
+    let mut result = String::new();
+    for ch in value.chars() {
+        remaining -= if ch.is_ascii() { (height * 3 + 4) / 5 } else { height };
+        if remaining < 0 {
+            result.pop();
+            result.push('…');
+            break;
+        }
+        result.push(if ch.is_control() { ' ' } else { ch });
+    }
+    result
+}
+
+pub fn layout_with_timing(
+    state: &NsfScreenState,
+    duration_ms: Option<u32>,
+    fade_ms: u32,
+) -> NsfScreenLayout {
     // NOTE: the full-screen gradient and the spectrum-graph trough are drawn procedurally by
     // `Shaders/nsf-screen.wgsl`; this overlay layer must stay transparent there so the live GPU
     // spectrum bars are not occluded.
@@ -362,6 +385,17 @@ pub fn layout(state: &NsfScreenState) -> NsfScreenLayout {
         ));
     }
 
+    let mut clock = elapsed_text(state.elapsed_secs);
+    if let Some(duration) = duration_ms {
+        clock.push_str(&format!(" / {}", elapsed_text(f64::from(duration) / 1000.0)));
+        if fade_ms > 0 {
+            clock.push_str(&format!(" + {}", elapsed_text(f64::from(fade_ms) / 1000.0)));
+        }
+    }
+    let clock_height = if clock.len() > 21 { 8 } else { 10 };
+    let clock_x = 239 - clock.len() as i32 * (clock_height * 3 / 5);
+    let title = fit_text(&state.title, 14);
+    let artist = fit_text(&state.artist, 11);
     let mut text_runs = vec![
         text("NES / MUSIC PLAYER", 23, 10, 8, true, ACCENT),
         text("NSF", 221, 10, 8, true, MUTED),
@@ -369,7 +403,7 @@ pub fn layout(state: &NsfScreenState) -> NsfScreenLayout {
             if state.title.trim().is_empty() {
                 "Untitled soundtrack"
             } else {
-                &state.title
+                &title
             },
             15,
             34,
@@ -381,7 +415,7 @@ pub fn layout(state: &NsfScreenState) -> NsfScreenLayout {
             if state.artist.trim().is_empty() {
                 "Unknown artist"
             } else {
-                &state.artist
+                &artist
             },
             16,
             56,
@@ -405,8 +439,8 @@ pub fn layout(state: &NsfScreenState) -> NsfScreenLayout {
             true,
             if state.paused { MUTED } else { ACCENT },
         ),
-        text(&elapsed_text(state.elapsed_secs), 203, 104, 11, false, MUTED),
-        text("FREQUENCY SPECTRUM  /  Hz", 16, 109, 8, true, MUTED),
+        text(&clock, clock_x, 106, clock_height, false, MUTED),
+        text("SPECTRUM  /  Hz", 16, 109, 8, true, MUTED),
         text("SELECT TRACK", 16, 168, 8, true, MUTED),
         text("CLICK TO JUMP", 173, 168, 8, true, MUTED),
         text("LEFT / RIGHT: TRACK     P: PAUSE", 30, 225, 8, true, MUTED),
@@ -416,7 +450,7 @@ pub fn layout(state: &NsfScreenState) -> NsfScreenLayout {
         text("LIST", 201, 202, 11, false, ACCENT),
     ];
     if !state.copyright.trim().is_empty() {
-        text_runs.push(text(&state.copyright, 16, 72, 8, false, MUTED));
+        text_runs.push(text(&fit_text(&state.copyright, 8), 16, 72, 8, false, MUTED));
     }
     for (index, label) in ["20", "150", "400", "700", "1k", "2k", "4k", "6k", "20k"]
         .into_iter()

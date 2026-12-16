@@ -5,6 +5,9 @@
 use yukines_core::{Emulator, Machine};
 use yukines_tests::TempDirGuard;
 
+#[path = "media_nsf/nsf2.rs"]
+mod nsf2;
+
 /// Minimal 1-song NSF: init enables the APU channels, play increments
 /// RAM[$0200] once per call.
 fn write_nsf(data: &mut Vec<u8>, region: u8, chips: u8, banks: Option<[u8; 8]>) {
@@ -88,7 +91,7 @@ fn init_enables_apu_play_called_per_frame() {
     assert_eq!(3, emu.bus().ram[0x200]);
     // Once the play routine returns, the CPU must idle at the trampoline
     // rather than execute zero-filled RAM as BRK and consume the stack.
-    assert_eq!(0x07F3, emu.cpu().pc);
+    assert_eq!(0x4113, emu.cpu().pc);
     assert_eq!(0xFD, emu.cpu().s);
     // init started pulse 1 (enabled + length loaded); other channels are
     // enabled but have zero length so they correctly report clear

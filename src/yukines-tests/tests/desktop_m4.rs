@@ -953,6 +953,27 @@ fn settings_audio_tab_has_twelve_channel_mixer() {
 }
 
 #[test]
+fn nsf_time_defaults_clamp_and_can_be_turned_off_independently() {
+    let dir = temp_dir("nsf-defaults");
+    let mut state = settings_state(&dir);
+    assert_eq!(state.config.live().nsf_playback, yukines_bridge::NsfPlayback::default());
+    for (id, value) in [
+        (settings::ids::NSF_DURATION, 0),
+        (settings::ids::NSF_FADE, 99),
+        (settings::ids::NSF_SILENCE, 7),
+    ] {
+        state.apply_value(id, DialogValue::Int(value));
+    }
+    state.apply().unwrap();
+    let timing = state.config.live().nsf_playback;
+    assert_eq!(timing.duration_ms, 0);
+    assert_eq!(timing.fade_ms, 60_000);
+    assert_eq!(timing.silence_ms, 7_000);
+    state.config.set("NsfSilenceSecs", -1);
+    assert_eq!(state.config.live().nsf_playback.silence_ms, 0);
+}
+
+#[test]
 fn settings_audio_mixer_applies_channels_and_legacy_flags() {
     let dir = temp_dir("settings-audio-apply");
     let mut state = settings_state(&dir);

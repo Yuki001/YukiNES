@@ -11,6 +11,7 @@ pub mod tools;
 pub use config::{BatteryMode, BiosConfig, BootConfig, LiveConfig, PortDevice};
 pub use input::{FrameInput, PointerInput};
 pub use media::{CartInfo, FdsStatus, MediaKind, NsfInfo};
+pub use yukines_core::media::nsf::{NsfMetadata, NsfPlayback, NsfTrack};
 pub use session::HostSession;
 pub use yukines_core::input::{ControllerMode, ExpansionDevice, Key, KeyboardState, TapeFormat, TapeStatus};
 pub use yukines_core::mappers::common::floppy::DriveUnit;

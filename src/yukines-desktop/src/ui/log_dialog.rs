@@ -103,6 +103,7 @@ pub struct NsfTrack {
     pub number: i32,
     pub title: String,
     pub duration: Option<f64>,
+    pub fade_ms: u32,
 }
 
 pub struct NsfState {
@@ -122,6 +123,7 @@ impl NsfState {
                     number,
                     title: tf("nsf.track", &[("number", &num)]),
                     duration: None,
+                    fade_ms: 0,
                 }
             })
             .collect::<Vec<_>>();
@@ -138,6 +140,38 @@ impl NsfState {
         state.model
             .define_text(nsf_ids::STATUS, state.status_text());
         state
+    }
+
+    pub fn from_info(info: &yukines_bridge::NsfInfo) -> Self {
+        let title = if info.title.is_empty() { "NSF" } else { &info.title };
+        let mut state = Self::new(title, info.total_songs, info.current_song);
+        for row in &mut state.tracks {
+            let Some(track) = info.metadata.track(row.number) else { continue };
+            if !track.label.is_empty() {
+                row.title.clone_from(&track.label);
+            }
+            if !track.author.is_empty() {
+                row.title.push_str(" — ");
+                row.title.push_str(&track.author);
+            }
+            if track.sound_effect {
+                row.title.push_str(&format!(" [{}]", t("nsf.sfx")));
+            }
+            let fallback = info.playback.duration_ms;
+            row.duration = track.time_ms.or((fallback != 0).then_some(fallback))
+                .map(|ms| f64::from(ms) / 1000.0);
+            row.fade_ms = track.fade_ms.unwrap_or(info.playback.fade_ms);
+        }
+        state
+    }
+
+    pub fn follow(&mut self, song: i32) {
+        // Preserve an in-progress manual selection while playback advances.
+        if self.selected_song() == self.current {
+            self.model.set_index(nsf_ids::TRACKS, (song - 1) as usize);
+        }
+        self.current = song;
+        self.model.set_text(nsf_ids::STATUS, self.status_text());
     }
 
     /// Applies NSFe per-track titles (and durations) when available.
@@ -162,24 +196,25 @@ impl NsfState {
         )
     }
 
+    pub fn list_items(&self) -> Vec<String> {
+        self.tracks.iter().map(|track| {
+            let mut line = format!("{:02}. {}", track.number, track.title);
+            if let Some(duration) = track.duration {
+                let length = crate::nsf_screen::elapsed_text(duration);
+                if track.fade_ms > 0 {
+                    let fade = crate::nsf_screen::elapsed_text(f64::from(track.fade_ms) / 1000.0);
+                    let timing = tf("nsf.timing", &[("length", &length), ("fade", &fade)]);
+                    line.push_str(&format!("  [{timing}]"));
+                } else {
+                    line.push_str(&format!("  [{length}]"));
+                }
+            }
+            line
+        }).collect()
+    }
+
     pub fn spec(&self) -> DialogSpec {
-        let items = self
-            .tracks
-            .iter()
-            .map(|track| {
-                let duration = track
-                    .duration
-                    .map(|seconds| {
-                        format!(
-                            "  [{:02}:{:02}]",
-                            (seconds / 60.0) as i64,
-                            (seconds % 60.0) as i64
-                        )
-                    })
-                    .unwrap_or_default();
-                format!("{:02}. {}{duration}", track.number, track.title)
-            })
-            .collect::<Vec<_>>();
+        let items = self.list_items();
         let layout = DialogLayoutSpec::vstack(
             8,
             vec![

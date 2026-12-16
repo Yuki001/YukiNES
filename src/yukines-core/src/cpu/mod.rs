@@ -573,6 +573,13 @@ impl Cpu6502 {
     // Interrupts
     // ------------------------------------------------------------------
 
+    /// Schedule an external NMI at this instruction boundary. A concurrent
+    /// level IRQ will be sampled again once the NMI handler returns.
+    pub(crate) fn request_nmi(&mut self) {
+        self.pending_nmi = true;
+        self.pending_irq = false;
+    }
+
     fn poll_interrupts(&mut self, bus: &mut impl InstructionBus) {
         if bus.take_nmi() {
             self.pending_nmi = true;

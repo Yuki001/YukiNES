@@ -475,6 +475,15 @@ impl Emulator {
         self.install_cart(cart)
     }
 
+    fn nsf_machine(&self, player: &NsfPlayer) -> Machine {
+        match self.config.region_mode {
+            1 => Machine::Ntsc,
+            2 => Machine::Pal,
+            3 => Machine::Dendy,
+            _ => player.machine(),
+        }
+    }
+
     /// Loads an NSF/NSFE music file.
     pub fn load_nsf(&mut self, path: &str) -> EmuResult<()> {
         let raw = loader::read_rom_bytes(std::path::Path::new(path))?;
@@ -496,13 +505,9 @@ impl Emulator {
         let mapper = crate::media::nsf::MapperNsf::new(data, header.clone());
         let cart = crate::rom::Cartridge::new(cart_data, Box::new(mapper));
         let mut bus = Bus::new(cart, None, Machine::Ntsc);
-        bus.set_machine(match self.config.region_mode {
-            1 => Machine::Ntsc,
-            2 => Machine::Pal,
-            3 => Machine::Dendy,
-            _ => player.machine(),
-        });
+        bus.set_machine(self.nsf_machine(&player));
         bus.cart.mapper.set_machine_hint(bus.machine);
+        player.header.metadata.apply_mix(&mut bus.apu.channel_volumes);
         self.machine = Some(MachineCore::new(bus));
         self.nsf = Some(player);
         self.rewind.clear();
@@ -692,8 +697,7 @@ impl Emulator {
     /// Selects a 1-based NSF song and schedules its init routine.
     pub fn nsf_select_song(&mut self, song: i32) {
         if let Some(nsf) = self.nsf.as_mut() {
-            nsf.current_song = song;
-            nsf.initialized = false;
+            nsf.select_song(song);
         }
     }
 
@@ -1124,6 +1128,13 @@ impl Emulator {
 
     /// Hard reset (power cycle): fresh machine, RAM re-initialized.
     pub fn reset(&mut self) {
+        if let Some(player) = &self.nsf {
+            let machine = self.nsf_machine(player);
+            self.nsf_select_song(player.current_song);
+            self.bus_mut().set_machine(machine);
+            self.bus_mut().cart.mapper.set_machine_hint(machine);
+            return;
+        }
         self.save_battery();
         let Some(old) = self.machine.take() else {
             return;
@@ -1155,6 +1166,10 @@ impl Emulator {
 
     /// Soft reset (reset button), preserving RAM.
     pub fn soft_reset(&mut self) {
+        if let Some(player) = &mut self.nsf {
+            player.select_song(player.current_song);
+            return;
+        }
         let Some(core) = self.machine.as_mut() else {
             return;
         };

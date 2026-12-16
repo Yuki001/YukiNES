@@ -39,6 +39,11 @@ const AUDIO_FLAGS: [(u16, &str, bool); 6] = [
     (ids::REVERB, "AudioReverb", false),
     (ids::DYNAMIC_RATE, "DynamicRateControl", false),
 ];
+const NSF_TIMING: [(u16, &str, &str, i64, i64); 3] = [
+    (ids::NSF_DURATION, "NsfDurationSecs", "settings.audio.nsf_duration", 180, 3600),
+    (ids::NSF_FADE, "NsfFadeSecs", "settings.audio.nsf_fade", 5, 60),
+    (ids::NSF_SILENCE, "NsfSilenceSecs", "settings.audio.nsf_silence", 5, 60),
+];
 const EQ_BANDS: [(u16, &str, &str); 3] = [
     (ids::EQ_BASS, "EqBassDb", "settings.audio.bass"),
     (ids::EQ_MID, "EqMidDb", "settings.audio.mid"),
@@ -194,6 +199,9 @@ pub mod ids {
     pub const BACKGROUND_VOLUME: u16 = 1225;
     pub const FAST_VOLUME: u16 = 1226;
     pub const DYNAMIC_RATE: u16 = 1227;
+    pub const NSF_DURATION: u16 = 1228;
+    pub const NSF_FADE: u16 = 1229;
+    pub const NSF_SILENCE: u16 = 1230;
 
     pub const CONTROLLER_MODE: u16 = 1301;
     pub const PORT1: u16 = 1302;
@@ -709,6 +717,9 @@ impl SettingsState {
         model.define_bool(ids::REVERSE_DMC, flag("ReverseDmcBits", false));
         for (id, key, default) in AUDIO_FLAGS {
             model.define_bool(id, flag(key, default));
+        }
+        for (id, key, _, default, max) in NSF_TIMING {
+            model.define_int(id, int(key, default as i32).clamp(0, max));
         }
         let profile = int("AudioProfile", 0) as usize;
         model.define_index(ids::AUDIO_PROFILE, if profile < PROFILES.len() { profile } else { 0 });
@@ -1810,6 +1821,17 @@ impl SettingsState {
         };
         let builtin = DialogLayoutSpec::vstack(2, (0..5).map(channel_row).collect::<Vec<_>>());
         let expansion = DialogLayoutSpec::vstack(2, (5..12).map(channel_row).collect::<Vec<_>>());
+        // Use the two spare rows below the five built-in voices.
+        let timing = NSF_TIMING.iter().map(|&(id, _, key, default, max)| {
+            DialogLayoutSpec::row(
+                DialogControlSpec::label(labels.alloc(), t(key)),
+                DialogControlSpec::spin(id, m.int_at(id, default), 0, max).with_width(58),
+            )
+        }).collect();
+        let music = DialogLayoutSpec::vstack(3, vec![
+            DialogLayoutSpec::Control(DialogControlSpec::label(labels.alloc(), t("settings.audio.nsf"))),
+            DialogLayoutSpec::hstack(8, timing),
+        ]);
         let mixer = DialogLayoutSpec::vstack(
             4,
             vec![
@@ -1825,7 +1847,7 @@ impl SettingsState {
                         t("settings.audio.expansion_audio"),
                     ))],
                 ),
-                DialogLayoutSpec::two_column(18, 4, vec![builtin], vec![expansion]),
+                DialogLayoutSpec::two_column(18, 4, vec![builtin, music], vec![expansion]),
             ],
         );
         let channel_actions = DialogLayoutSpec::hstack(
@@ -2473,6 +2495,9 @@ impl SettingsState {
         config.set("AudioStereo", m.bool_at(ids::STEREO, false));
         for (id, key, default) in AUDIO_FLAGS {
             config.set(key, m.bool_at(id, default));
+        }
+        for (id, key, _, default, max) in NSF_TIMING {
+            config.set(key, m.int_at(id, default).clamp(0, max));
         }
         config.set("AudioProfile", m.index_at(ids::AUDIO_PROFILE, 0).min(PROFILES.len() - 1));
         for (id, key, _) in EQ_BANDS {
