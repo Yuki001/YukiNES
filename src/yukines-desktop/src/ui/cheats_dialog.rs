@@ -138,7 +138,10 @@ pub struct CheatsState {
 
 impl CheatsState {
     pub fn new(rom: Option<&Path>) -> Self {
-        let path = cheat_path_for(rom);
+        Self::for_path(cheat_path_for(rom))
+    }
+
+    pub fn for_path(path: Option<PathBuf>) -> Self {
         let (cheats, status) = match path.as_deref() {
             Some(existing) if existing.exists() => match load_cheat_file(existing) {
                 Ok(cheats) => {
@@ -294,6 +297,9 @@ impl CheatsState {
         let Some(path) = self.path.clone() else {
             return Err(t("cheats.status_no_rom_save"));
         };
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
         save_cheat_file(&path, &self.cheats)?;
         self.dirty = false;
         let count = self.cheats.len().to_string();

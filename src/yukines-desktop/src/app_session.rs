@@ -1,4 +1,4 @@
-use crate::config::{atomic_write, Config, GameVideo};
+use crate::config::{atomic_write, Config, GameProfile, MediaPaths};
 use crate::ui::cheat_finder::CheatFinder;
 use sevenz_rust2::{Archive, BlockDecoder, Password};
 use sha2::{Digest, Sha256};
@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use yukines_bridge::tools::{self, CheatFile, Palette};
 use yukines_bridge::{
     BootConfig, DriveUnit, ExpansionDevice, FdsStatus, HostSession, LiveConfig, MediaKind, TapeFormat,
@@ -48,9 +49,8 @@ pub struct FloppyStatus {
 #[derive(Clone, Default)]
 pub struct MediaStatus {
     pub path: Option<PathBuf>,
-    /// Shared base for battery, quick slots and video settings, computed once per image.
-    save_path: Option<PathBuf>,
-    game_video: Option<GameVideo>,
+    paths: Option<Arc<MediaPaths>>,
+    profile: Option<Arc<GameProfile>>,
     pub archived: bool,
     pub patched: bool,
     pub movie_recording: bool,
@@ -85,58 +85,86 @@ pub struct MediaStatus {
 }
 
 impl MediaStatus {
-    pub fn has_game_video(&self) -> bool {
-        self.game_video.is_some()
+    pub fn has_game_profile(&self) -> bool {
+        self.profile.as_ref().is_some_and(|p| p.video.is_some() || p.settings().is_some())
+    }
+
+    /// Only the port device names are read here. The input router still uses
+    /// the host's active physical controllers and key bindings.
+    pub fn port_settings<'a>(&'a self, global: &'a Config) -> &'a Config {
+        self.profile.as_ref().and_then(|p| p.settings()).unwrap_or(global)
+    }
+
+    pub fn cheat_path(&self) -> Option<&Path> {
+        self.paths.as_ref().map(|p| p.cheats.as_path())
     }
 
     pub fn effective(&self, config: &Config, skin: Option<(&str, Option<i32>)>) -> Config {
-        config.effective_with_video(self.path.as_deref(), skin, self.game_video.as_ref())
+        config.effective_with_profile(skin, self.profile.as_deref())
     }
 
-    fn video_path(&self) -> Result<PathBuf, String> {
-        self.save_path
-            .as_deref()
-            .map(|path| path.with_extension("settings.json"))
-            .ok_or_else(|| crate::i18n::t("status.err_open_rom"))
+    fn paths(&self) -> Result<&MediaPaths, String> {
+        self.paths.as_deref().ok_or_else(|| crate::i18n::t("status.err_open_rom"))
     }
 
-    fn load_video(&mut self, config: &Config) -> Result<(), String> {
-        let path = self.video_path()?;
-        self.game_video = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
+    fn load_profile(&mut self, config: &Config, rom: &Path) -> Result<(), String> {
+        let path = &self.paths()?.profile;
+        self.profile = match fs::read(path) {
+            Ok(bytes) => GameProfile::decode(&bytes, config, rom)
                 .map_err(|e| format!("{}: {e}", path.display()))?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                self.path.as_deref().and_then(|rom| config.legacy_game_video(rom))
-            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => GameProfile::legacy(config, rom),
             Err(e) => return Err(format!("{}: {e}", path.display())),
-        };
+        }.map(Arc::new);
         Ok(())
     }
 
-    pub fn update_game_video(&mut self, config: &Config, save: bool) -> Result<(), String> {
-        let path = self.video_path()?;
-        let video = save.then(|| GameVideo::capture(&self.effective(config, None)));
+    fn store_profile(&mut self, profile: Option<GameProfile>, mask_legacy: bool) -> Result<(), String> {
+        let path = &self.paths()?.profile;
         // An explicit null masks a shared legacy entry for just this image.
-        let result = if save || self.path.as_deref().and_then(|rom| config.legacy_game_video(rom)).is_some() {
-            let bytes = serde_json::to_vec_pretty(&video).map_err(|e| e.to_string())?;
+        let result = if profile.is_some() || mask_legacy {
+            let bytes = serde_json::to_vec_pretty(&profile).map_err(|e| e.to_string())?;
             if let Some(dir) = path.parent() {
                 fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             }
-            atomic_write(&path, &bytes)
+            atomic_write(path, &bytes)
         } else {
-            match fs::remove_file(&path) {
+            match fs::remove_file(path) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
                 result => result,
             }
         };
         result.map_err(|e| format!("{}: {e}", path.display()))?;
-        self.game_video = video;
+        self.profile = profile.map(Arc::new);
         Ok(())
+    }
+
+    pub fn update_game_profile(&mut self, config: &Config, save: bool) -> Result<(), String> {
+        let profile = save.then(|| GameProfile::capture(&self.effective(config, None)));
+        let legacy = self.path.as_deref().and_then(|rom| GameProfile::legacy(config, rom));
+        self.store_profile(profile, legacy.is_some())
+    }
+
+    pub fn save_game_dip(&mut self, value: u8) -> Result<(), String> {
+        let profile = GameProfile::with_dip(self.profile.as_deref(), value);
+        self.store_profile(Some(profile), false)
+    }
+
+    /// Route fields from an effective settings dialog back to their owners.
+    /// A failed profile write leaves both the active and global settings intact.
+    pub fn commit_settings(&mut self, mut edited: Config, global: &Config) -> Result<Config, String> {
+        if self.has_game_profile() {
+            let profile = GameProfile::capture(&edited);
+            self.store_profile(Some(profile), false)?;
+            edited.retain_global_game_settings(global);
+        } else {
+            edited.retain_global_dip(global);
+        }
+        Ok(edited)
     }
 
     fn slot_path(&self, slot: u8, save: bool) -> Option<PathBuf> {
         let extension = format!("slot{slot}.state");
-        let path = self.save_path.as_ref()?.with_extension(&extension);
+        let path = self.paths.as_ref()?.states.with_extension(&extension);
         // Legacy slots include the original extension, e.g. game.zip.slot3.state.
         // Never redirect writes or hide an inaccessible new file.
         if !save && matches!(path.try_exists(), Ok(false)) {
@@ -199,7 +227,7 @@ impl AppSession {
         palette: Palette,
         require_study_bios: bool,
     ) -> Result<(), String> {
-        self.open_with(path, boot, require_study_bios, |_| Ok((live, palette)))
+        self.open_with(path, boot, &Config::default(), require_study_bios, |_, _| Ok((live, palette)))
     }
 
     /// Resolve the image-specific settings before starting the machine. A broken
@@ -212,10 +240,30 @@ impl AppSession {
         require_study_bios: bool,
     ) -> Result<Option<String>, String> {
         let mut warning = None;
-        self.open_with(path, boot, require_study_bios, |media| {
-            warning = media.load_video(config).err();
+        self.open_with(path, boot, config, require_study_bios, |media, boot| {
+            let rom = media.path.clone().ok_or_else(|| crate::i18n::t("status.err_open_rom"))?;
+            warning = media.load_profile(config, &rom).err();
             let effective = media.effective(config, None);
-            Ok((effective.live(), palette(&effective)?))
+            if media.profile.as_ref().and_then(|profile| profile.settings()).is_some() {
+                effective.apply_game_boot(boot);
+            } else if media.profile.as_ref().is_some_and(|p| p.dip_switch.is_some())
+                || config.legacy_dip(&rom).is_some()
+            {
+                // A cleared profile can mask the old name-based DIP setting.
+                boot.dip_switch = effective.value("DipSwitch").as_i64().map(|v| v.clamp(0, 255) as u8);
+            }
+            let colors = match palette(&effective) {
+                Ok(colors) => colors,
+                Err(error) if media.has_game_profile() => {
+                    warning = Some(error);
+                    if let Some(profile) = &mut media.profile {
+                        Arc::make_mut(profile).reset_palette();
+                    }
+                    tools::palette_preset(0).unwrap_or_default()
+                }
+                Err(error) => return Err(error),
+            };
+            Ok((effective.live(), colors))
         })?;
         Ok(warning)
     }
@@ -224,8 +272,9 @@ impl AppSession {
         &mut self,
         path: PathBuf,
         boot: &BootConfig,
+        config: &Config,
         require_study_bios: bool,
-        configure: impl FnOnce(&mut MediaStatus) -> Result<(LiveConfig, Palette), String>,
+        configure: impl FnOnce(&mut MediaStatus, &mut BootConfig) -> Result<(LiveConfig, Palette), String>,
     ) -> Result<(), String> {
         let (raw, archived) = read_media(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         if require_study_bios
@@ -246,20 +295,21 @@ impl AppSession {
                 .map_err(|e| e.to_string())?
                 .with_file_name("Save"),
         };
-        let save_path = save_dir.join(battery_filename(&path, &raw));
+        let paths = Arc::new(MediaPaths::new(config, &save_dir, &path, &battery_filename(&path, &raw)));
         let mut media = MediaStatus {
             path: Some(path.clone()),
-            save_path: Some(save_path.clone()),
+            paths: Some(paths.clone()),
             archived,
             patched: patched.as_ref().is_some_and(|data| *data != raw),
             ..MediaStatus::default()
         };
-        let (live, palette) = configure(&mut media)?;
+        let mut boot = boot.clone();
+        let (live, palette) = configure(&mut media, &mut boot)?;
         self.install(
             patched.as_deref().unwrap_or(&raw),
             &path,
-            save_path,
-            boot,
+            &paths,
+            &boot,
             live,
             palette,
         )?;
@@ -288,10 +338,11 @@ impl AppSession {
         };
         let data = fs::read(patch).map_err(|e| format!("{}: {e}", patch.display()))?;
         let patched = tools::apply_patch(format, &self.raw, &data).map_err(|e| e.to_string())?;
+        let paths = self.media.paths()?.clone();
         self.install(
             &patched,
             &path,
-            self.media.save_path.clone().ok_or("Open a ROM before applying a patch.")?,
+            &paths,
             &self.host.boot_config().clone(),
             self.host.live_config().clone(),
             *self.host.palette(),
@@ -305,7 +356,7 @@ impl AppSession {
         &mut self,
         data: &[u8],
         path: &Path,
-        save_path: PathBuf,
+        paths: &MediaPaths,
         boot: &BootConfig,
         live: LiveConfig,
         palette: Palette,
@@ -318,12 +369,10 @@ impl AppSession {
         next.set_boot_config(boot.clone());
         next.set_live_config(live).map_err(|e| e.to_string())?;
         next.set_palette(palette);
-        next.load_bytes_with_save_path(data, &path.to_string_lossy(), Some(save_path))
+        next.load_bytes_with_save_path(data, &path.to_string_lossy(), Some(paths.battery.clone()))
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut cheat_path = path.as_os_str().to_os_string();
-        cheat_path.push(".cht");
-        let cheat_path = PathBuf::from(cheat_path);
-        match fs::read_to_string(&cheat_path) {
+        let cheat_path = &paths.cheats;
+        match fs::read_to_string(cheat_path) {
             Ok(text) => next.set_cheats(CheatFile::parse(&text).cheats),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("{}: {error}", cheat_path.display())),

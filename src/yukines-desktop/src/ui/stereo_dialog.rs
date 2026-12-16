@@ -62,14 +62,6 @@ fn int12_or(config: &Config, key: &str, defaults: [i32; 12]) -> [i32; 12] {
     }
 }
 
-fn bool12_or(config: &Config, key: &str, defaults: [bool; 12]) -> [bool; 12] {
-    if config.value(key).is_array() {
-        config.decode(key)
-    } else {
-        defaults
-    }
-}
-
 pub struct StereoState {
     pub config: Config,
     pub model: DialogModel,
@@ -78,7 +70,7 @@ pub struct StereoState {
 impl StereoState {
     pub fn new(config: &Config) -> Self {
         let volumes = int12_or(config, "ChannelVolumes", [100i32; 12]);
-        let enabled = bool12_or(config, "ChannelEnabled", [true; 12]);
+        let enabled = config.mixer_enabled();
         let pans = int12_or(config, "ChannelPans", default_pans());
         let mut model = DialogModel::new();
         for channel in 0..12 {
@@ -279,8 +271,7 @@ impl StereoState {
             pans[channel] = self.model.int_at(base + 2, 0).clamp(-100, 100) as i32;
         }
         let mut config = self.config.clone();
-        config.set("ChannelVolumes", volumes);
-        config.set("ChannelEnabled", enabled);
+        config.set_mixer(enabled, volumes);
         config.set("ChannelPans", pans);
         config.set("AudioStereo", self.model.bool_at(ids::ENABLE, false));
         config.set(

@@ -162,15 +162,25 @@ impl InputRouter {
         pads: [Option<&GamepadState>; 4],
         focused: bool,
     ) -> (InputState, Vec<&'static str>) {
+        self.update_with_ports(cfg, cfg, pads, focused)
+    }
+
+    pub fn update_with_ports(
+        &mut self,
+        cfg: &Config,
+        ports: &Config,
+        pads: [Option<&GamepadState>; 4],
+        focused: bool,
+    ) -> (InputState, Vec<&'static str>) {
         let mut actions = Vec::new();
         let mut active = HashSet::new();
         let mut consumed = HashSet::new();
         let passthrough = self.keyboard_passthrough();
         let peripheral_keys = self.expansion_device.map_or(&[][..], ExpansionDevice::controller_keys);
         let vb_keys = [
-            (cfg.value("Port1Device").as_str() == Some("VirtualBoyController"))
+            (ports.value("Port1Device").as_str() == Some("VirtualBoyController"))
                 .then_some([Key::Q, Key::W]),
-            (cfg.value("Port2Device").as_str() == Some("VirtualBoyController"))
+            (ports.value("Port2Device").as_str() == Some("VirtualBoyController"))
                 .then_some([Key::I, Key::O]),
         ];
         let snes_keys = |key| {

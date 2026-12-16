@@ -6,7 +6,7 @@
 use crate::app_session::palette;
 use crate::audio_effects::PROFILES;
 use crate::avi_recorder::AviCodec;
-use crate::config::{Config, ShaderSource};
+use crate::config::{Config, DataDirectory, ShaderSource};
 use crate::i18n::{self, t, tf, LanguageInfo};
 use crate::ui::dialogs::{footer, index_of, nearest_index, SessionAction};
 use crate::ui::menus::{composite_label, palette_display_label};
@@ -132,6 +132,10 @@ pub mod ids {
     pub const FDS_FAST_FORWARD: u16 = 1030;
     pub const HISTORY_SECONDS: u16 = 1031;
     pub const HISTORY_LIMIT: u16 = 1032;
+    pub const DATA_KIND: u16 = 1033;
+    pub const DATA_PATH: u16 = 1034;
+    pub const DATA_BROWSE: u16 = 1035;
+    pub(super) const DATA_VALUE: u16 = 1040;
 
     pub const FILTER: u16 = 1101;
     pub const COMPOSITE_VIDEO: u16 = 1135;
@@ -551,6 +555,11 @@ impl SettingsState {
             nearest_index(&[0, 1, 2], int("InitialRamValue", 0)),
         );
         model.define_int(ids::STATE_SLOT, int("StateSlot", 0) + 1);
+        model.define_index(ids::DATA_KIND, 0);
+        model.define_text(ids::DATA_PATH, DataDirectory::Battery.configured(config));
+        for (index, folder) in DataDirectory::ALL.into_iter().enumerate() {
+            model.define_text(ids::DATA_VALUE + index as u16, folder.configured(config));
+        }
         model.define_text(ids::FDS_BIOS, config.text("FdsBiosPath", ""));
         model.define_text(ids::STUDY_BIOS, config.text("StudyBoxBiosPath", ""));
         model.define_text(ids::GG_BIOS, config.text("GameGenieBiosPath", ""));
@@ -670,33 +679,12 @@ impl SettingsState {
             ids::BUFFER_FACTOR,
             index_of(&BUFFER_VALUES, &buffer),
         );
-        let volumes: [i32; 12] = if config.value("ChannelVolumes").is_array() {
-            config.decode("ChannelVolumes")
-        } else {
-            [100; 12]
-        };
-        let channel_enabled: [bool; 12] = if config.value("ChannelEnabled").is_array() {
-            config.decode("ChannelEnabled")
-        } else {
-            [true; 12]
-        };
-        let legacy = [
-            flag("EnablePulse1", true),
-            flag("EnablePulse2", true),
-            flag("EnableTriangle", true),
-            flag("EnableNoise", true),
-            flag("EnableDmc", true),
-            flag("EnableExpansionAudio", true),
-        ];
+        let volumes = config.live().channel_volumes;
+        let channel_enabled = config.mixer_enabled();
         for channel in 0..12 {
-            let legacy_on = if channel < 5 {
-                legacy[channel]
-            } else {
-                legacy[5]
-            };
             model.define_bool(
                 ids::CH_ENABLE_BASE + channel as u16,
-                legacy_on && channel_enabled[channel],
+                channel_enabled[channel],
             );
             model.define_int(
                 ids::CH_VOLUME_BASE + channel as u16,
@@ -926,7 +914,10 @@ impl SettingsState {
 
     pub fn spec(&self) -> DialogSpec {
         DialogSpec {
-            title: t("settings.title"),
+            title: self.media_stem.as_ref().map_or_else(
+                || t("settings.title"),
+                |stem| tf("settings.profile_title", &[("stem", stem)]),
+            ),
             width_dip: 900,
             height_dip: 620,
             tabs: vec![
@@ -1258,6 +1249,30 @@ impl SettingsState {
                         ),
                     ],
                 ),
+            ),
+            DialogLayoutSpec::group(
+                GROUP_BASE + 5,
+                t("settings.paths.group"),
+                DialogLayoutSpec::vstack(5, vec![
+                    labels.row_w(
+                        LABEL_COLUMN_SM_DIP, &t("settings.paths.kind"),
+                        DialogControlSpec::combo(
+                            ids::DATA_KIND, DataDirectory::ALL.iter().map(|k| t(k.label())).collect(),
+                            m.index_at(ids::DATA_KIND, 0), 170,
+                        ),
+                    ),
+                    DialogLayoutSpec::hstack(6, vec![
+                        DialogLayoutSpec::Control(
+                            DialogControlSpec::edit(ids::DATA_PATH, m.text_at(ids::DATA_PATH)).expanding(),
+                        ),
+                        DialogLayoutSpec::Control(
+                            DialogControlSpec::button(ids::DATA_BROWSE, t("common.browse"), false).fixed(),
+                        ),
+                    ]),
+                    DialogLayoutSpec::Control(DialogControlSpec::hint(
+                        labels.alloc(), t("settings.paths.hint"),
+                    )),
+                ]),
             ),
         ];
         DialogLayoutSpec::two_column(14, 10, left, right)
@@ -2294,6 +2309,19 @@ impl SettingsState {
 
     /// Updates the model and returns the ids that changed.
     pub fn apply_value(&mut self, id: u16, value: DialogValue) -> Vec<SessionAction> {
+        // The visible editor is shared. Its per-category values participate in
+        // the same Apply/Cancel baseline as the rest of the dialog.
+        if let (ids::DATA_KIND, DialogValue::Index(index)) = (id, &value) {
+            let index = (*index).min(DataDirectory::ALL.len() - 1);
+            let text = self.model.text_at(ids::DATA_VALUE + index as u16).to_owned();
+            self.model.define_index(id, index);
+            self.model.define_text(ids::DATA_PATH, text);
+            return Vec::new();
+        }
+        if let (ids::DATA_PATH, DialogValue::Text(path)) = (id, &value) {
+            let index = self.model.index_at(ids::DATA_KIND, 0);
+            self.model.set_text(ids::DATA_VALUE + index as u16, path);
+        }
         if let (ids::SHORTCUT_JOY, DialogValue::Int(button)) = (id, &value) {
             self.set_shortcut_joystick(*button as i32);
         } else {
@@ -2304,6 +2332,29 @@ impl SettingsState {
             }
         }
         Vec::new()
+    }
+
+    /// Copy only changed child controls so unsaved edits on other tabs survive.
+    pub fn adopt_child_config(&mut self, config: &Config) {
+        if self.config.int("ControllerMode", 0) != config.int("ControllerMode", 0) {
+            self.model.define_index(ids::CONTROLLER_MODE, config.int("ControllerMode", 0).clamp(0, 3) as usize);
+        }
+        let old = self.config.live();
+        let new = config.live();
+        let old_enabled = self.config.mixer_enabled();
+        let new_enabled = config.mixer_enabled();
+        if old.stereo != new.stereo {
+            self.model.define_bool(ids::STEREO, new.stereo);
+        }
+        for channel in 0..12 {
+            if old_enabled[channel] != new_enabled[channel] {
+                self.model.define_bool(ids::CH_ENABLE_BASE + channel as u16, new_enabled[channel]);
+            }
+            if old.channel_volumes[channel] != new.channel_volumes[channel] {
+                self.model.define_int(ids::CH_VOLUME_BASE + channel as u16, i64::from(new.channel_volumes[channel]));
+            }
+        }
+        self.adopt_input_config(config);
     }
 
     /// Carries a nested Input Settings commit into this dialog's baseline.
@@ -2337,6 +2388,9 @@ impl SettingsState {
             "FastForwardSpeed",
             FF_SPEEDS[m.index_at(ids::FAST_FORWARD, 0).min(FF_SPEEDS.len() - 1)] as i32,
         );
+        for (index, folder) in DataDirectory::ALL.into_iter().enumerate() {
+            folder.set(&mut config, m.text_at(ids::DATA_VALUE + index as u16));
+        }
         config.set("AutoPatch", m.bool_at(ids::AUTO_PATCH, false));
         config.set("RegionMode", m.index_at(ids::REGION, 0) as i32);
         config.set("PowerUpAlignment", m.index_at(ids::POWER_ALIGN, 0) as i32);
@@ -2507,8 +2561,6 @@ impl SettingsState {
             config.set(key, VOLUME_STEPS[m.index_at(id, 0).min(VOLUME_STEPS.len() - 1)]);
         }
 
-        // 12-channel mixer -> ChannelEnabled/ChannelVolumes plus the legacy
-        // per-APU flags, exactly like `SettingsForm.ApplyAudioPage`.
         let mut channel_enabled = [true; 12];
         let mut channel_volumes = [100i32; 12];
         for channel in 0..12 {
@@ -2518,17 +2570,7 @@ impl SettingsState {
                 .int_at(ids::CH_VOLUME_BASE + channel as u16, 100)
                 .clamp(0, 200) as i32;
         }
-        config.set("ChannelEnabled", channel_enabled);
-        config.set("ChannelVolumes", channel_volumes);
-        config.set("EnablePulse1", channel_enabled[0]);
-        config.set("EnablePulse2", channel_enabled[1]);
-        config.set("EnableTriangle", channel_enabled[2]);
-        config.set("EnableNoise", channel_enabled[3]);
-        config.set("EnableDmc", channel_enabled[4]);
-        config.set(
-            "EnableExpansionAudio",
-            channel_enabled[5..].iter().any(|on| *on),
-        );
+        config.set_mixer(channel_enabled, channel_volumes);
         config.set("SwapDutyCycles", m.bool_at(ids::SWAP_DUTY, false));
         config.set("ReverseDmcBits", m.bool_at(ids::REVERSE_DMC, false));
         config.set("EnableMic", m.bool_at(ids::ENABLE_MIC, false));
@@ -2609,6 +2651,9 @@ impl SettingsState {
         self.pending_joy.clear();
         self.model.rollback();
         let binding = self.button_for(self.selected_shortcut_action());
+        let index = self.model.index_at(ids::DATA_KIND, 0);
+        let path = self.model.text_at(ids::DATA_VALUE + index as u16).to_owned();
+        self.model.define_text(ids::DATA_PATH, path);
         self.model.define_int(ids::SHORTCUT_JOY, binding);
         let mut actions = Vec::new();
         if let Ok(palette) = palette(&self.config) {

@@ -94,6 +94,63 @@ pub fn prevent_sleep(active: bool) {
     unsafe { SetThreadExecutionState(flags) };
 }
 
+/// Shell folder picker. Keep the initial selection alive through the synchronous callback.
+pub fn choose_folder(
+    owner: isize,
+    title: &str,
+    initial: &Path,
+) -> Result<Option<std::path::PathBuf>, String> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+    };
+    use windows_sys::Win32::UI::Shell::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
+
+    unsafe extern "system" fn select(hwnd: HWND, message: u32, _: isize, path: isize) -> i32 {
+        if message == BFFM_INITIALIZED && path != 0 {
+            unsafe { SendMessageW(hwnd, BFFM_SETSELECTIONW, 1, path) };
+        }
+        0
+    }
+
+    let title = super::to_wide_null(title);
+    let initial: Vec<u16> = initial.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut name = [0u16; 260];
+    let mut path = vec![0u16; 32768];
+    unsafe {
+        let sta = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0;
+        let spec = BROWSEINFOW {
+            hwndOwner: super::hwnd_from_isize(owner),
+            pidlRoot: std::ptr::null_mut(),
+            pszDisplayName: name.as_mut_ptr(),
+            lpszTitle: title.as_ptr(),
+            ulFlags: BIF_RETURNONLYFSDIRS | BIF_EDITBOX | if sta { BIF_NEWDIALOGSTYLE } else { 0 },
+            lpfn: Some(select),
+            lParam: initial.as_ptr() as isize,
+            iImage: 0,
+        };
+        let item = SHBrowseForFolderW(&spec);
+        let result = if item.is_null() {
+            Ok(None)
+        } else {
+            let valid = SHGetPathFromIDListEx(item, path.as_mut_ptr(), path.len() as u32, 0);
+            CoTaskMemFree(item.cast());
+            if valid == 0 {
+                Err(io::Error::last_os_error().to_string())
+            } else {
+                let end = path.iter().position(|&ch| ch == 0).unwrap_or(path.len());
+                Ok(Some(std::ffi::OsString::from_wide(&path[..end]).into()))
+            }
+        };
+        if sta {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
 pub fn choose_file(
     owner: isize,
     title: &str,
@@ -112,6 +169,18 @@ pub fn choose_file_with_all_label(
     all_files_label: &str,
     save: bool,
 ) -> Result<Option<std::path::PathBuf>, String> {
+    choose_file_in(owner, title, label, patterns, all_files_label, save, None)
+}
+
+pub fn choose_file_in(
+    owner: isize,
+    title: &str,
+    label: &str,
+    patterns: &str,
+    all_files_label: &str,
+    save: bool,
+    directory: Option<&Path>,
+) -> Result<Option<std::path::PathBuf>, String> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::UI::Controls::Dialogs::*;
     let filter: Vec<_> = format!("{label}\0{patterns}\0{all_files_label}\0*.*\0\0")
@@ -127,6 +196,12 @@ pub fn choose_file_with_all_label(
     spec.lpstrFile = path.as_mut_ptr();
     spec.nMaxFile = path.len() as u32;
     spec.lpstrTitle = title.as_ptr();
+    let initial = directory.map(|dir| {
+        dir.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>()
+    });
+    if let Some(dir) = &initial {
+        spec.lpstrInitialDir = dir.as_ptr();
+    }
     let default_ext = patterns
         .split(';')
         .next()

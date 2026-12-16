@@ -1,3 +1,9 @@
+mod paths;
+mod profile;
+pub(crate) use profile::GameProfile;
+pub use paths::DataDirectory;
+pub(crate) use paths::MediaPaths;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -530,23 +536,7 @@ impl Config {
     }
 
     pub fn boot(&self, dir: &Path) -> BootConfig {
-        let port = |name| match self.text(name, "") {
-            "Zapper" => PortDevice::Zapper,
-            "Arkanoid" => PortDevice::Arkanoid,
-            "SuborMouse" => PortDevice::SuborMouse,
-            "SuborMouse24" => PortDevice::SuborMouse24,
-            "SnesMouse" => PortDevice::SnesMouse,
-            "YuxingMouse" => PortDevice::YuxingMouse,
-            "VirtualBoyController" => PortDevice::VirtualBoyController,
-            "SnesController" => PortDevice::SnesController,
-            "NesController" => PortDevice::NesController,
-            "" if name == "Port2Device" && self.flag("ZapperConnected", false) => {
-                PortDevice::Zapper
-            }
-            _ => PortDevice::StandardPad,
-        };
-        BootConfig {
-            region_mode: self.int("RegionMode", 0).clamp(0, 3) as u8,
+        let mut boot = BootConfig {
             initial_ram_mode: self.int("InitialRamValue", 0).clamp(0, 2) as u8,
             power_up_alignment: self.int("PowerUpAlignment", 0).clamp(0, 2) as u8,
             auto_patch: self.flag("AutoPatch", false),
@@ -566,17 +556,35 @@ impl Config {
                 epsm_adpcm_rom_path: resolve_epsm_adpcm_path(self.text("EpsmAdpcmRomPath", ""), dir),
                 system_dir: String::new(),
             },
-            port1_device: port("Port1Device"),
-            port2_device: port("Port2Device"),
-            expansion_device: EXPANSION_DEVICES.iter()
-                .find(|(name, _, _)| *name == self.text("ExpansionDevice", "Auto"))
-                .map_or(ExpansionDevice::Auto, |(_, device, _)| *device),
-            dip_switch: self
-                .value("DipSwitch")
-                .as_i64()
-                .map(|value| value.clamp(0, 255) as u8),
             ..BootConfig::default()
-        }
+        };
+        self.apply_game_boot(&mut boot);
+        boot
+    }
+
+    pub(crate) fn apply_game_boot(&self, boot: &mut BootConfig) {
+        let port = |name| match self.text(name, "") {
+            "Zapper" => PortDevice::Zapper,
+            "Arkanoid" => PortDevice::Arkanoid,
+            "SuborMouse" => PortDevice::SuborMouse,
+            "SuborMouse24" => PortDevice::SuborMouse24,
+            "SnesMouse" => PortDevice::SnesMouse,
+            "YuxingMouse" => PortDevice::YuxingMouse,
+            "VirtualBoyController" => PortDevice::VirtualBoyController,
+            "SnesController" => PortDevice::SnesController,
+            "NesController" => PortDevice::NesController,
+            "" if name == "Port2Device" && self.flag("ZapperConnected", false) => {
+                PortDevice::Zapper
+            }
+            _ => PortDevice::StandardPad,
+        };
+        boot.region_mode = self.int("RegionMode", 0).clamp(0, 3) as u8;
+        boot.port1_device = port("Port1Device");
+        boot.port2_device = port("Port2Device");
+        boot.expansion_device = EXPANSION_DEVICES.iter()
+            .find(|(name, _, _)| *name == self.text("ExpansionDevice", "Auto"))
+            .map_or(ExpansionDevice::Auto, |(_, device, _)| *device);
+        boot.dip_switch = self.value("DipSwitch").as_i64().map(|v| v.clamp(0, 255) as u8);
     }
 
     fn bios_path(&self, key: &str, dir: &Path, filename: &str) -> String {
@@ -619,6 +627,27 @@ impl Config {
     pub(crate) fn set_sprite_limit(&mut self, mode: usize) {
         self.set("UnlimitedSprites", matches!(mode, 1 | 2));
         self.set("AdaptiveSpriteLimit", mode == 1);
+    }
+
+    pub(crate) fn mixer_enabled(&self) -> [bool; 12] {
+        let mut enabled = self.array("ChannelEnabled", [true; 12]);
+        for (index, channel) in enabled.iter_mut().enumerate() {
+            let key = ["EnablePulse1", "EnablePulse2", "EnableTriangle", "EnableNoise",
+                "EnableDmc", "EnableExpansionAudio"][index.min(5)];
+            *channel &= self.flag(key, true);
+        }
+        enabled
+    }
+
+    pub(crate) fn set_mixer(&mut self, enabled: [bool; 12], volumes: [i32; 12]) {
+        self.set("ChannelEnabled", enabled);
+        self.set("ChannelVolumes", volumes);
+        self.set("EnablePulse1", enabled[0]);
+        self.set("EnablePulse2", enabled[1]);
+        self.set("EnableTriangle", enabled[2]);
+        self.set("EnableNoise", enabled[3]);
+        self.set("EnableDmc", enabled[4]);
+        self.set("EnableExpansionAudio", enabled[5..].iter().any(|on| *on));
     }
 
     pub fn live(&self) -> LiveConfig {
@@ -680,8 +709,8 @@ impl Config {
     }
 
     pub fn effective(&self, rom: Option<&Path>, skin: Option<(&str, Option<i32>)>) -> Self {
-        let video = rom.and_then(|path| self.legacy_game_video(path));
-        self.effective_with_video(rom, skin, video.as_ref())
+        let profile = rom.and_then(|path| GameProfile::legacy(self, path));
+        self.effective_with_profile(skin, profile.as_ref())
     }
 
     pub(crate) fn legacy_game_video(&self, rom: &Path) -> Option<GameVideo> {
@@ -689,14 +718,16 @@ impl Config {
         GameVideo::parse(self.value("PerGameSettings")[stem].as_str()?)
     }
 
-    pub(crate) fn effective_with_video(
+    pub(crate) fn effective_with_profile(
         &self,
-        rom: Option<&Path>,
         skin: Option<(&str, Option<i32>)>,
-        video: Option<&GameVideo>,
+        profile: Option<&GameProfile>,
     ) -> Self {
         let mut result = self.clone();
-        if let Some(fields) = video {
+        if let Some(profile) = profile {
+            profile.apply(&mut result);
+        }
+        if let Some(fields) = profile.and_then(|profile| profile.video.as_ref()) {
             result.set("OverclockScanlines", fields.overclock);
             result.set("OverscanCrop", fields.crop);
             if let Some(mode) = fields.sprite_limit {
@@ -707,15 +738,6 @@ impl Config {
             }
             if let Some(palette) = &fields.palette {
                 result.set("PaletteName", palette);
-            }
-        }
-        if let Some(path) = rom {
-            let dip_map = self.value("PerGameDipSwitches");
-            let dip = dip_map[dip_game_key(path)].as_u64().or_else(|| {
-                dip_map[path.file_stem()?.to_str()?].as_u64()
-            });
-            if let Some(dip) = dip {
-                result.set("DipSwitch", (dip.min(255)) as i32);
             }
         }
         if let Some((id, fixed_aspect)) = skin {

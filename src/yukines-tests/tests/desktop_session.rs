@@ -10,6 +10,9 @@ use yukines_desktop::config::Config;
 use yukines_desktop::ui::header_dialog::HeaderState;
 use yukines_desktop::wav_writer::{AudioFormat, WavWriter};
 
+#[path = "desktop_session/profiles.rs"]
+mod profiles;
+
 struct TempDir(PathBuf);
 
 impl TempDir {
@@ -180,7 +183,7 @@ fn per_game_video_follows_quick_slots_without_a_battery() {
     cfg.set("PaletteName", "Green");
     assert_eq!(app.open_configured(path.clone(), &boot, &cfg, false).unwrap(), None);
     assert!(!saves.exists());
-    app.media.update_game_video(&cfg, true).unwrap();
+    app.media.update_game_profile(&cfg, true).unwrap();
     assert!(file.is_file());
     assert!(!dir.0.join(file.file_name().unwrap()).exists());
     assert!(cfg.value("PerGameSettings").is_null());
@@ -202,15 +205,15 @@ fn per_game_video_follows_quick_slots_without_a_battery() {
     image[5000] = 1;
     fs::write(&path, &image).unwrap();
     app.open_configured(path.clone(), &boot, &defaults, false).unwrap();
-    assert!(!app.media.has_game_video());
+    assert!(!app.media.has_game_profile());
     assert_eq!(app.host.live_config().overclock_extra_lines, 0);
     assert!(!app.media.slots_used()[3]);
     image[5000] = 0;
     fs::write(&path, image).unwrap();
     app.open_configured(path, &boot, &defaults, false).unwrap();
-    app.media.update_game_video(&defaults, false).unwrap();
+    app.media.update_game_profile(&defaults, false).unwrap();
     assert!(!file.exists());
-    assert!(!app.media.has_game_video());
+    assert!(!app.media.has_game_profile());
     assert!(app.media.slots_used()[3]);
 }
 
@@ -226,10 +229,10 @@ fn per_game_clear_masks_only_the_current_image_in_legacy_config() {
     let boot = BootConfig::default();
     app.open_configured(path.clone(), &boot, &cfg, false).unwrap();
     assert_eq!(app.host.live_config().overclock_extra_lines, 10);
-    app.media.update_game_video(&cfg, true).unwrap();
+    app.media.update_game_profile(&cfg, true).unwrap();
     app.open_configured(path.clone(), &boot, &Config::default(), false).unwrap();
     assert_eq!(app.host.live_config().overclock_extra_lines, 10);
-    app.media.update_game_video(&cfg, false).unwrap();
+    app.media.update_game_profile(&cfg, false).unwrap();
     app.open_configured(path.clone(), &boot, &cfg, false).unwrap();
     assert_eq!(app.host.live_config().overclock_extra_lines, 0);
     image[5000] = 1;
@@ -250,15 +253,15 @@ fn per_game_io_errors_do_not_replace_active_settings_or_block_playback() {
     let boot = BootConfig::default();
     app.open_configured(path.clone(), &boot, &cfg, false).unwrap();
     fs::write(&saves, b"blocked").unwrap();
-    assert!(app.media.update_game_video(&cfg, true).is_err());
-    assert!(!app.media.has_game_video());
+    assert!(app.media.update_game_profile(&cfg, true).is_err());
+    assert!(!app.media.has_game_profile());
     fs::remove_file(&saves).unwrap();
     fs::create_dir(&saves).unwrap();
     fs::write(&file, b"broken").unwrap();
     let warning = app.open_configured(path, &boot, &cfg, false).unwrap();
     assert!(warning.unwrap().contains("settings.json"));
     assert!(app.host.is_loaded());
-    assert!(!app.media.has_game_video());
+    assert!(!app.media.has_game_profile());
     assert_eq!(fs::read(file).unwrap(), b"broken");
 }
 
@@ -336,7 +339,7 @@ fn patch_uses_cached_zip_payload_and_preserves_sidecar_identity() {
     fs::remove_file(&path).unwrap();
     session.patch(&first).unwrap();
     assert!(session.media.slots_used()[3]);
-    session.media.update_game_video(&Config::default(), true).unwrap();
+    session.media.update_game_profile(&Config::default(), true).unwrap();
     assert!(saves.join("original-fcb984ed490c38e2.settings.json").is_file());
     let first_crc = session.host.cart_info().unwrap().rom_crc32;
     assert_ne!(first_crc, original);
@@ -348,8 +351,8 @@ fn patch_uses_cached_zip_payload_and_preserves_sidecar_identity() {
     assert_eq!(session.host.cart_info().unwrap().rom_crc32, first_crc);
 
     session.patch(&second).unwrap();
-    assert!(session.media.has_game_video());
-    session.media.update_game_video(&Config::default(), false).unwrap();
+    assert!(session.media.has_game_profile());
+    session.media.update_game_profile(&Config::default(), false).unwrap();
     let second_crc = session.host.cart_info().unwrap().rom_crc32;
     assert_ne!(second_crc, first_crc);
     assert_ne!(second_crc, original);

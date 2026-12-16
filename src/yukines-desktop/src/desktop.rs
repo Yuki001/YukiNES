@@ -15,7 +15,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use yukines_bridge::{TapeFormat, TapeStatus};
-use yukines_desktop::config::{Config, ConfigStore, ShaderSource};
+use yukines_desktop::config::{Config, ConfigStore, DataDirectory, ShaderSource};
 use yukines_desktop::i18n::{self, t, tf};
 use yukines_desktop::input::{claim_gamepads, InputRouter};
 use yukines_desktop::osd::{self, OsdState};
@@ -40,7 +40,7 @@ use yukines_native_ui::sdl_input::{GamepadState, Gamepads};
 use yukines_native_ui::win32::dialog::{DialogOptions, PseudoModalDialog};
 use yukines_native_ui::win32::menu::{show_popup_menu, MenuBarHost};
 use yukines_native_ui::win32::platform::{
-    choose_file_with_all_label, client_to_screen, confirm, has_foreground, mouse_buttons, pointer_client,
+    choose_file_in, choose_file_with_all_label, choose_folder, client_to_screen, confirm, has_foreground, mouse_buttons, pointer_client,
     show_notice,
 };
 use yukines_native_ui::win32::pump::{pump_once, set_keyboard_passthrough, RawMouse};
@@ -414,8 +414,9 @@ pub fn run(start: Startup) -> Result<(), String> {
         yukines_native_ui::win32::platform::set_game_cursor_hidden(
             app.view.target_hwnd().filter(|_| crosshair.is_some()),
         );
-        let (mut input, actions) = app.router.update(
+        let (mut input, actions) = app.router.update_with_ports(
             &app.store.values,
+            media.port_settings(&app.store.values),
             pads,
             gameplay_focus,
         );
@@ -813,10 +814,11 @@ impl Desktop {
         }
     }
 
-    fn sync_parent_input(&mut self, parent: Option<u32>) -> Result<(), String> {
+    fn sync_parent_settings(&mut self, parent: Option<u32>) -> Result<(), String> {
         if let Some(index) = parent.and_then(|id| self.window_index(id)) {
+            let effective = self.media().effective(&self.store.values, None);
             if let BusinessWindow::Settings(state) = &mut self.dialogs[index].window {
-                state.adopt_input_config(&self.store.values);
+                state.adopt_child_config(&effective);
                 self.sync_native(self.dialogs[index].id)?;
             }
         }
@@ -890,12 +892,12 @@ impl Desktop {
         let stem = media
             .path
             .as_deref()
-            .filter(|_| media.has_game_video())
+            .filter(|_| media.has_game_profile())
             .and_then(Path::file_stem)
             .and_then(|stem| stem.to_str())
             .map(str::to_owned);
         let mut state = SettingsState::new(
-            &self.store.values,
+            &media.effective(&self.store.values, None),
             self.aspect_locked(),
             stem,
             &self.dir,
@@ -932,7 +934,7 @@ impl Desktop {
             .and_then(|path| path.file_name())
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| t("common.no_media"));
-        let state = InputState::new(&self.store.values, media);
+        let state = InputState::new(&self.media().effective(&self.store.values, None), media);
         let id = self.open_window(BusinessWindow::Input(state), parent, false)?;
         if let Some(native) = self
             .window_index(id)
@@ -953,8 +955,7 @@ impl Desktop {
     }
 
     fn open_cheats(&mut self) -> Result<(), String> {
-        let path = self.media().path.clone();
-        let mut state = CheatsState::new(path.as_deref());
+        let mut state = CheatsState::for_path(self.media().cheat_path().map(Path::to_owned));
         state.set_finder(self.worker.call(|engine| Ok(engine.app.finder.clone()))?);
         let resume = state.finder.scans > 0;
         let has_matches = !state.finder.results.is_empty();
@@ -1033,7 +1034,7 @@ impl Desktop {
     }
 
     fn open_palette(&mut self, parent: Option<u32>) -> Result<(), String> {
-        let palette = yukines_desktop::app_session::palette(&self.store.values)
+        let palette = yukines_desktop::app_session::palette(&self.media().effective(&self.store.values, None))
             .unwrap_or_else(|_| yukines_bridge::tools::palette_preset(0).unwrap_or_default());
         let state = PaletteState::new(palette);
         self.open_window(BusinessWindow::Palette(state), parent, false)?;
@@ -1041,7 +1042,7 @@ impl Desktop {
     }
 
     fn open_stereo(&mut self, parent: Option<u32>) -> Result<(), String> {
-        let state = StereoState::new(&self.store.values);
+        let state = StereoState::new(&self.media().effective(&self.store.values, None));
         self.open_window(BusinessWindow::Stereo(state), parent, false)?;
         Ok(())
     }
@@ -1147,7 +1148,7 @@ impl Desktop {
         }
         let actions = self.dialogs[index].window.apply_value(control, value);
         if matches!(self.dialogs[index].window, BusinessWindow::Settings(_))
-            && matches!(control, settings::ids::SHORTCUT_JOY | settings::ids::HOTKEY_ENABLE)
+            && matches!(control, settings::ids::SHORTCUT_JOY | settings::ids::HOTKEY_ENABLE | settings::ids::DATA_KIND)
         {
             return self.sync_native(dialog_id);
         }
@@ -1241,11 +1242,10 @@ impl Desktop {
                 None => return Ok(()),
             };
             if let Some(config) = self.window_of(dialog_id).and_then(|w| w.window.config()) {
-                self.store.values = self.with_current_presets(config.clone());
-                self.save_preferences();
+                self.commit_dialog_config(config.clone())?;
             }
-            if name == "InputConfig" {
-                self.sync_parent_input(self.window_of(dialog_id).and_then(|window| window.parent))?;
+            if matches!(name, "InputConfig" | "StereoSetup") {
+                self.sync_parent_settings(self.window_of(dialog_id).and_then(|window| window.parent))?;
             }
             self.sync_native(dialog_id)?;
             self.run_actions(actions)?;
@@ -1401,6 +1401,19 @@ impl Desktop {
                         settings::ids::VT369_BIOS,
                         DialogValue::Text(path.to_string_lossy().into_owned()),
                     );
+                }
+            }
+            ("Settings", settings::ids::DATA_BROWSE) => {
+                if let Some(BusinessWindow::Settings(state)) =
+                    self.window_of(dialog_id).map(|w| &w.window)
+                {
+                    let owner = self.native_hwnd(dialog_id).unwrap_or_else(|| self.owner());
+                    let initial = self.dir.join(state.model.text_at(settings::ids::DATA_PATH).trim());
+                    let kind = DataDirectory::ALL[state.model.index_at(settings::ids::DATA_KIND, 0)];
+                    if let Some(path) = choose_folder(owner, &t(kind.label()), &initial)? {
+                        self.set_dialog_value(dialog_id, settings::ids::DATA_PATH,
+                            DialogValue::Text(path.to_string_lossy().into_owned()));
+                    }
                 }
             }
             ("Settings", settings::ids::EPSM_BROWSE) => {
@@ -1798,7 +1811,16 @@ impl Desktop {
         {
             self.close_dialog(child, false)?;
         }
-        let mut window = self.dialogs.remove(index);
+        let actions = if accepted {
+            let actions = self.dialogs[index].window.apply()?;
+            if let Some(config) = self.dialogs[index].window.config() {
+                self.commit_dialog_config(config.clone())?;
+            }
+            actions
+        } else {
+            self.dialogs[index].window.cancel()
+        };
+        let window = self.dialogs.remove(index);
         let was_modeless = window.window.is_modeless();
         let is_cheat_edit = matches!(window.window, BusinessWindow::CheatEdit(_));
         let cheat = if accepted && is_cheat_edit {
@@ -1813,20 +1835,8 @@ impl Desktop {
             BusinessWindow::CheatEdit(state) => state.index,
             _ => None,
         };
-        let actions = if accepted {
-            window.window.apply().unwrap_or_else(|error| {
-                self.log(error);
-                Vec::new()
-            })
-        } else {
-            window.window.cancel()
-        };
-        if let Some(config) = window.window.config() {
-            self.store.values = self.with_current_presets(config.clone());
-            self.save_preferences();
-        }
-        if accepted && matches!(window.window, BusinessWindow::Input(_)) {
-            self.sync_parent_input(window.parent)?;
+        if accepted && matches!(window.window, BusinessWindow::Input(_) | BusinessWindow::Stereo(_)) {
+            self.sync_parent_settings(window.parent)?;
         }
         if let Some(cheat) = cheat {
             if let Some(parent_id) = window.parent {
@@ -1948,9 +1958,14 @@ impl Desktop {
         self.apply_video();
     }
 
-    fn with_current_presets(&self, mut config: Config) -> Config {
-        config.retain_preset_preferences_from(&self.store.values);
-        config
+    fn commit_dialog_config(&mut self, mut config: Config) -> Result<(), String> {
+        let global = self.store.values.clone();
+        config.retain_preset_preferences_from(&global);
+        self.store.values = self.worker.call(move |engine| {
+            engine.app.media.commit_settings(config, &global)
+        })?;
+        self.save_preferences();
+        Ok(())
     }
 
     fn commit_shader_parameters(&mut self, id: u32) -> bool {
@@ -2479,11 +2494,12 @@ impl Desktop {
             }
             ids::PALETTE_ITEM..=ids::PALETTE_ITEM_END => {
                 let name = ids::PALETTE_NAMES[(id - ids::PALETTE_ITEM) as usize];
-                self.store.values.set("PaletteName", name);
-                self.store.values.set("PaletteFile", "");
+                let mut cfg = self.media().effective(&self.store.values, None);
+                cfg.set("PaletteName", name);
+                cfg.set("PaletteFile", "");
+                self.commit_dialog_config(cfg)?;
                 self.apply_live()?;
                 self.apply_video();
-                self.save_preferences();
             }
             ids::PALETTE_FROM_FILE => {
                 if let Some(path) = self.pick(
@@ -2492,10 +2508,12 @@ impl Desktop {
                     "*.pal",
                     false,
                 )? {
-                    self.store.values.set("PaletteName", "From File");
-                    self.store.values.set("PaletteFile", path);
+                    let mut cfg = self.media().effective(&self.store.values, None);
+                    cfg.set("PaletteName", "From File");
+                    cfg.set("PaletteFile", path);
+                    self.commit_dialog_config(cfg)?;
                     self.apply_live()?;
-                    self.save_preferences();
+                    self.apply_video();
                 }
             }
             ids::PALETTE_EDITOR => self.open_palette(None)?,
@@ -2689,16 +2707,29 @@ impl Desktop {
         patterns: &str,
         save: bool,
     ) -> Result<Option<PathBuf>, String> {
+        let kind = match patterns {
+            "*.state" => Some(DataDirectory::States),
+            "*.png" if save => Some(DataDirectory::Screenshots),
+            "*.avi" if save => Some(DataDirectory::Avi),
+            "*.wav" if save => Some(DataDirectory::Wav),
+            "*.cht" | "*.cht;*.xml;*.json" => Some(DataDirectory::Cheats),
+            _ => None,
+        };
+        let directory = match kind {
+            Some(kind) => kind.for_dialog(&self.store.values, &self.dir, save)?,
+            None => None,
+        };
         self.clear_input();
         let already_modal = self.worker.pause.load() & pause_bits::MODAL != 0;
         self.worker.pause.set_bits(pause_bits::MODAL);
-        let path = choose_file_with_all_label(
+        let path = choose_file_in(
             self.owner(),
             title,
             label,
             patterns,
             &t("common.all_files"),
             save,
+            directory.as_deref(),
         );
         if !already_modal {
             self.worker.pause.clear_bits(pause_bits::MODAL);
@@ -2763,8 +2794,9 @@ impl Desktop {
                 .app
                 .open_configured(path, &boot, &config, study_bios)?;
             let mut live = engine.app.host.live_config().clone();
-            engine.configure_audio(&mut live, &config);
-            engine.history.configure(&config, engine.app.host.target_fps());
+            let effective = engine.app.media.effective(&config, None);
+            engine.configure_audio(&mut live, &effective);
+            engine.history.configure(&effective, engine.app.host.target_fps());
             engine.after_media_change()?;
             Ok(warning)
         })?;
@@ -2860,24 +2892,32 @@ impl Desktop {
             let reconnect = boot.expansion_device != devices.expansion_device
                 || boot.port1_device != devices.port1_device || boot.port2_device != devices.port2_device;
             engine.history.configure(&cfg, engine.app.host.target_fps());
-            if reconnect || cfg.live().controller_mode != engine.app.host.live_config().controller_mode {
+            let dip_changed = boot.dip_switch != devices.dip_switch;
+            let mut live = cfg.live();
+            if reconnect || dip_changed || live.controller_mode != engine.app.host.live_config().controller_mode {
                 engine.interrupt_timeline()?;
             }
-            if reconnect || boot.bios.epsm_adpcm_rom_path != devices.bios.epsm_adpcm_rom_path {
+            if reconnect || dip_changed || boot.region_mode != devices.region_mode
+                || boot.bios.epsm_adpcm_rom_path != devices.bios.epsm_adpcm_rom_path
+            {
                 if boot.expansion_device != devices.expansion_device {
                     engine.app.stop_tape(None)?;
                     engine.app.host.save_peripheral_storage_disk().map_err(|e| e.to_string())?;
                 }
+                boot.region_mode = devices.region_mode;
+                boot.dip_switch = devices.dip_switch;
                 boot.expansion_device = devices.expansion_device;
                 boot.port1_device = devices.port1_device;
                 boot.port2_device = devices.port2_device;
                 boot.bios.epsm_adpcm_rom_path = devices.bios.epsm_adpcm_rom_path;
+                if dip_changed && engine.app.host.is_loaded() {
+                    engine.app.host.set_dip_switch(devices.dip_switch.unwrap_or(0));
+                }
                 engine.app.host.set_boot_config(boot);
             }
             if reconnect {
                 engine.app.host.reconnect_devices();
             }
-            let mut live = cfg.live();
             engine.configure_audio(&mut live, &cfg);
             engine.app.host.set_palette(palette(&cfg)?);
             engine
@@ -2906,24 +2946,8 @@ impl Desktop {
     }
 
     fn apply_dip_switch(&mut self, value: u8, hard_reset: bool) -> Result<(), String> {
-        if let Some(key) = self
-            .media()
-            .path
-            .as_deref()
-            .map(yukines_desktop::config::dip_game_key)
-        {
-            let mut map = self
-                .store
-                .values
-                .value("PerGameDipSwitches")
-                .as_object()
-                .cloned()
-                .unwrap_or_default();
-            map.insert(key, serde_json::json!(value));
-            self.store.values.set("PerGameDipSwitches", map);
-            self.save_preferences();
-        }
         self.worker.call(move |engine| {
+            engine.app.media.save_game_dip(value)?;
             engine.interrupt_timeline()?;
             engine.app.host.set_dip_switch(value);
             if hard_reset {
@@ -3238,7 +3262,7 @@ impl Desktop {
             return Err(t("status.err_open_rom"));
         };
         let config = self.store.values.clone();
-        self.worker.call(move |engine| engine.app.media.update_game_video(&config, save))?;
+        self.worker.call(move |engine| engine.app.media.update_game_profile(&config, save))?;
         if !save {
             self.apply_live()?;
             self.apply_video();
@@ -3257,7 +3281,7 @@ impl Desktop {
                 crate::video::shader_lib::discover_display_presets(&shader_dir_or_default());
             self.cached_slots_used = media.slots_used();
         }
-        let cfg = &self.store.values;
+        let cfg = &media.effective(&self.store.values, None);
         let mut snapshot = MenuSnapshot::default();
         fill_config_snapshot(
             &mut snapshot,
