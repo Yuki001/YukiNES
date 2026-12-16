@@ -1,42 +1,7 @@
 //! Stateful processing at the host PCM rate. Playback clock corrections are
 //! separate from effects so recordings always retain their native time base.
 use crate::{config::Config, wav_writer::AudioFormat};
-use std::f32::consts::TAU;
-
-pub struct Profile {
-    pub label: &'static str,
-    pub cutoff: u32,
-    pub expansion_percent: u16,
-}
-
-// Approximate output paths. Zero cutoff bypasses the extra low-pass stage.
-pub const PROFILES: [Profile; 5] = [
-    Profile {
-        label: "default",
-        cutoff: 0,
-        expansion_percent: 100,
-    },
-    Profile {
-        label: "rf",
-        cutoff: 3183,
-        expansion_percent: 75,
-    },
-    Profile {
-        label: "rp2a03g",
-        cutoff: 4800,
-        expansion_percent: 80,
-    },
-    Profile {
-        label: "av",
-        cutoff: 15392,
-        expansion_percent: 133,
-    },
-    Profile {
-        label: "twin",
-        cutoff: 10000,
-        expansion_percent: 80,
-    },
-];
+pub use yukines_bridge::audio_profile::{Profile, PROFILES};
 
 pub fn profile(cfg: &Config) -> &'static Profile {
     PROFILES
@@ -115,7 +80,7 @@ impl Processor {
             channels,
             difference: 0.0,
             coefficients: [options.cutoff as f32, 250.0, 4000.0, 700.0]
-                .map(|hz| 1.0 - (-TAU * hz / rate).exp()),
+                .map(|hz| yukines_bridge::audio_profile::low_pass(hz, rate)),
             gains: options.eq.map(|db| 10.0_f32.powf(db as f32 / 20.0)),
         }
     }

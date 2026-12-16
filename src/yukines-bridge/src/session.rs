@@ -424,6 +424,11 @@ impl HostSession {
     }
 
     pub fn read_audio_stereo_frames(&mut self) -> EmuResult<&[i16]> {
+        self.read_audio_stereo_frames_mut().map(|frames| &*frames)
+    }
+
+    /// Allow host-side PCM filtering without a second per-frame allocation.
+    pub fn read_audio_stereo_frames_mut(&mut self) -> EmuResult<&mut [i16]> {
         self.require_loaded()?;
         let stereo = self.emu.bus().apu.stereo;
         let available = self.emu.bus().apu.available();
@@ -450,7 +455,7 @@ impl HostSession {
             }
             self.stereo_scratch.truncate(read * 2);
         }
-        Ok(&self.stereo_scratch)
+        Ok(&mut self.stereo_scratch)
     }
 
     pub fn save_state(&self) -> EmuResult<Vec<u8>> {
@@ -801,6 +806,43 @@ impl HostSession {
             machine.bus.cart.data.battery
                 || !machine.bus.cart.mapper.get_battery_blocks().is_empty()
         })
+    }
+
+    /// Contiguous CPU work RAM and the byte count of its persistent prefix.
+    /// Do not expose reserved allocation padding, Flash files or mapper registers.
+    pub fn work_ram_window_mut(&mut self) -> Option<(&mut [u8], usize)> {
+        let media = self.media_kind();
+        let cart = &mut self.emu.machine.as_mut()?.bus.cart;
+        let data = &mut cart.data;
+        if media == MediaKind::Fds {
+            return Some((data.wram.get_mut(..0x8000)?, 0));
+        }
+        let stock_mmc3 = data.mapper_number == 4 && !(data.nes2 && data.submapper == 1);
+        if media != MediaKind::Cartridge || (!cart.mapper.wram_enabled() && !stock_mmc3) {
+            return None;
+        }
+        let declared = data.prg_ram_size + data.prg_ram_save_size;
+        let size = if declared == 0 && (!data.nes2 || data.battery) {
+            8192
+        } else {
+            declared.min(8192)
+        };
+        let size = size.min(data.wram.len());
+        let saved = data.saved_work_ram_len(size);
+        (size > 0).then_some((&mut data.wram[..size], saved))
+    }
+
+    pub fn banked_work_ram(&self) -> Option<&[u8]> {
+        let cart = &self.emu.machine.as_ref()?.bus.cart;
+        let data = &cart.data;
+        if data.nes2 && !data.battery && data.prg_ram_size + data.prg_ram_save_size == 0 {
+            return None;
+        }
+        cart.mapper.banked_work_ram(data)
+    }
+
+    pub fn extra_cpu_ram_mut(&mut self) -> Option<(u16, &mut [u8])> {
+        self.emu.machine.as_mut()?.bus.cart.mapper.extra_cpu_ram()
     }
 
     pub fn has_direct_save_ram(&self) -> bool {

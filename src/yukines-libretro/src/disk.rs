@@ -443,14 +443,16 @@ unsafe extern "C" fn get_image_label(index: u32, path: *mut c_char, len: usize) 
     })
 }
 
-pub fn register(environment: retro_environment_t) {
+pub fn register(environment: retro_environment_t, enabled: bool) {
     if let Some(environment) = environment {
         unsafe {
             environment(
                 RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE,
-                (&DISK_INTERFACE as *const retro_disk_control_ext_callback)
-                    .cast_mut()
-                    .cast::<c_void>(),
+                if enabled {
+                    std::ptr::addr_of!(DISK_INTERFACE).cast_mut().cast::<c_void>()
+                } else {
+                    std::ptr::null_mut()
+                },
             );
         }
     }

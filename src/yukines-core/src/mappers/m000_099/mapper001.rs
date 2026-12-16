@@ -134,6 +134,14 @@ impl Mapper for MapperMmc1 {
         cart.mirroring = Mirroring::SingleLow;
     }
 
+    fn banked_work_ram<'a>(&'a self, cart: &'a CartData) -> Option<&'a [u8]> {
+        if !self.has_wram || !self.banked_wram || cart.wram.is_empty() {
+            return None;
+        }
+        let offset = self.wram_bank(cart) * 8192 % cart.wram.len();
+        Some(&cart.wram[offset..(offset + 8192).min(cart.wram.len())])
+    }
+
     fn wram_enabled(&self) -> bool {
         // UNIF MMC1 boards whose PCB has no WRAM chip (`SLROM`, `SGROM`, ...)
         // leave `$6000-$7FFF` floating.

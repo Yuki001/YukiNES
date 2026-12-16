@@ -11,8 +11,10 @@
 mod core;
 mod disk;
 mod input;
+mod memory;
 mod options;
 mod options_data;
+mod state;
 pub mod sys;
 
 use std::cell::Cell;
@@ -134,7 +136,7 @@ pub extern "C" fn retro_set_environment(callback: retro_environment_t) {
         register_option_display_callback(callback);
         // Publish an initial no-content visibility snapshot honoring saved stereo state.
         options::sync_option_display(true, true, false);
-        disk::register(callback);
+        disk::register(callback, true);
     });
 }
 
@@ -410,6 +412,18 @@ pub extern "C" fn retro_load_game(info: *const retro_game_info) -> bool {
             set_input_descriptors(core.callbacks.environment);
             true
         });
+        if loaded {
+            // Only disk content has an initial image path to verify. Leave the
+            // interface available before loading so a host can select a side.
+            let (env, drive) = with_core((None, false), |core| {
+                (
+                    core.callbacks.environment,
+                    core.session.fds_status().is_some() || core.session.floppy().is_some(),
+                )
+            });
+            disk::register(env, drive);
+            memory::publish();
+        }
         loaded
     })
 }
@@ -468,8 +482,9 @@ pub extern "C" fn retro_load_game_special(
 #[no_mangle]
 pub extern "C" fn retro_unload_game() {
     retro_guard!((), {
-        with_core((), |core| {
+        let env = with_core(None, |core| {
             core.session.unload();
+            core.banked_ram.clear();
             core.floppies.clear();
             core.loaded = false;
             core.serialize_size = 0;
@@ -479,7 +494,9 @@ pub extern "C" fn retro_unload_game() {
             core.sram_shadow.clear();
             core.sram_hash = 0;
             core.publish_display_context(true);
+            core.callbacks.environment
         });
+        disk::register(env, true);
     });
 }
 
@@ -489,6 +506,8 @@ pub extern "C" fn retro_reset() {
         with_core((), |core| {
             if core.loaded {
                 let _ = core.session.soft_reset();
+                core.filter_state = [0.0; 2];
+                core.refresh_banked_ram();
             }
         });
     });
@@ -524,6 +543,7 @@ pub extern "C" fn retro_run() {
                 return;
             }
             core.update_sram_shadow();
+            core.refresh_banked_ram();
 
             let mut geometry = core.geometry();
             if geometry != core.reported_geometry {
@@ -584,11 +604,7 @@ pub extern "C" fn retro_run() {
                     }
                 }
             }
-            if let Some(audio) = core.callbacks.audio_batch {
-                if let Ok(samples) = core.session.read_audio_stereo_frames() {
-                    unsafe { audio(samples.as_ptr(), samples.len() / 2) };
-                }
-            }
+            core.output_audio();
         });
     });
 }
@@ -629,29 +645,14 @@ pub extern "C" fn retro_serialize_size() -> usize {
 #[no_mangle]
 pub extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool {
     retro_guard!(false, {
-        if data.is_null() {
+        if data.is_null() || size > isize::MAX as usize {
             return false;
         }
         with_core(false, |core| {
             if !core.loaded || core.serialize_size == 0 || size < core.serialize_size {
                 return false;
             }
-            if core
-                .session
-                .save_state_into(&mut core.serialize_scratch)
-                .is_err()
-            {
-                return false;
-            }
-            let state = &core.serialize_scratch;
-            if size < state.len() {
-                return false;
-            }
-            unsafe {
-                std::ptr::copy_nonoverlapping(state.as_ptr(), data.cast::<u8>(), state.len());
-                std::ptr::write_bytes(data.cast::<u8>().add(state.len()), 0, size - state.len());
-            }
-            true
+            unsafe { core.write_state(data.cast::<u8>(), size) }
         })
     })
 }
@@ -659,7 +660,7 @@ pub extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool {
 #[no_mangle]
 pub extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
     retro_guard!(false, {
-        if data.is_null() {
+        if data.is_null() || size > isize::MAX as usize {
             return false;
         }
         with_core(false, |core| {
@@ -668,11 +669,12 @@ pub extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
             }
             let state = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) };
             disk::cache_floppy(core);
-            let ok = core.session.load_state(state).is_ok();
+            let ok = core.read_state(state);
             if ok {
                 // A frontend may persist SAVE_RAM immediately after a state
                 // load, before the next frame gets a chance to refresh it.
                 core.update_sram_shadow();
+                core.refresh_banked_ram();
                 disk::sync_after_load_state(core);
                 if !core.session.expansion_matches_config() {
                     core.session.reconnect_devices();

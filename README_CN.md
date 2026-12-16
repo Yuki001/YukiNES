@@ -170,6 +170,8 @@ YukiNES 提供独立单文件 Libretro 核心，无需额外运行库，也是**
    - `gamegenie.nes`（Game Genie BIOS）
    - `ymf288_adpcm_rom.bin` 或 `ym2608_adpcm_rom.bin`（8 KiB EPSM ADPCM-A 节奏 ROM）
 
+升级时请同时替换核心与 `.info` 文件，让 RetroArch 识别成就内存映射和确定性存档。**音频**分类新增主机音色、减轻 DMC 爆音、抑制三角波高频和净化 N163 混音。N163 选项仅在载入对应内容并启用扩展音源时显示。
+
 ---
 
 ## 从源码编译

@@ -39,6 +39,7 @@ pub struct LibretroCore {
     pub serialize_scratch: Vec<u8>,
     pub video_scratch: Vec<u32>,
     pub sram_shadow: Vec<u8>,
+    pub banked_ram: Vec<u8>,
     pub sram_hash: u64,
     sram_used: usize,
     pub selected_disk: Option<u32>,
@@ -46,6 +47,8 @@ pub struct LibretroCore {
     pub disk_ejected: bool,
     pub floppies: Vec<crate::disk::FloppySlot>,
     pub frame_counter: u32,
+    pub filter_state: [f32; 2],
+    pub filter_coefficient: f32,
     pub fds_shortcuts: u8,
     pub reported_geometry: retro_game_geometry,
     pub applied_expansion: Option<ExpansionDevice>,
@@ -68,6 +71,7 @@ impl Default for LibretroCore {
             serialize_scratch: Vec::new(),
             video_scratch: Vec::new(),
             sram_shadow: Vec::new(),
+            banked_ram: Vec::new(),
             sram_hash: 0,
             sram_used: 0,
             selected_disk: Some(0),
@@ -75,6 +79,8 @@ impl Default for LibretroCore {
             disk_ejected: false,
             floppies: Vec::new(),
             frame_counter: 0,
+            filter_state: [0.0; 2],
+            filter_coefficient: 0.0,
             fds_shortcuts: 0,
             reported_geometry: retro_game_geometry::default(),
             applied_expansion: None,
@@ -129,6 +135,18 @@ impl LibretroCore {
         live.composite_merge_fields = self.options.composite_merge_fields;
         live.unlimited_sprites = self.options.unlimited_sprites;
         live.stereo = self.options.stereo;
+        live.reduce_dmc_popping = self.options.reduce_dmc_popping;
+        live.silence_triangle_high_freq = self.options.silence_triangle_high_freq;
+        live.clean_n163 = self.options.clean_n163;
+        let profile = yukines_bridge::audio_profile::PROFILES[self.options.profile];
+        live.expansion_percent = profile.expansion_percent;
+        let coefficient = yukines_bridge::audio_profile::low_pass(
+            profile.cutoff as f32, DEFAULT_SAMPLE_RATE as f32,
+        );
+        if coefficient != self.filter_coefficient {
+            self.filter_state = [0.0; 2];
+            self.filter_coefficient = coefficient;
+        }
         live.stereo_delay_ms = self.options.stereo_delay_ms;
         live.enable_expansion = self.options.expansion_audio;
         live.epsm_volume = self.options.epsm_volume;
@@ -192,12 +210,19 @@ impl LibretroCore {
             self.options.composite_video.as_str(),
             "auto" | "ntsc_composite" | "pal_composite"
         );
+        let cart = self.session.cart_info();
+        let n163 = cart.as_ref().is_some_and(|c| matches!(c.mapper_number, 19 | 532))
+            || self.session.nsf_info().is_some_and(|nsf| nsf.expansion_flags & 0x10 != 0);
         crate::options::update_display_context(
             self.callbacks.environment,
             self.session.media_kind(),
-            self.session.cart_info().map(|info| info.console_kind),
+            cart.map(|info| info.console_kind),
             self.session.floppy().is_some(),
-            self.options.stereo,
+            crate::options::AudioDisplay {
+                stereo: self.options.stereo,
+                expansion: self.options.expansion_audio,
+                n163,
+            },
             composite_merge,
             reset_cache,
         );
@@ -238,6 +263,12 @@ impl LibretroCore {
     }
 
     pub fn initialize_after_load(&mut self) {
+        self.banked_ram = if self.session.banked_work_ram().is_some() {
+            vec![0; 8192]
+        } else {
+            Vec::new()
+        };
+        self.refresh_banked_ram();
         self.reported_geometry = self.geometry();
         self.applied_expansion = Some(self.session.boot_config().expansion_device);
         self.serialize_scratch = Vec::new();
@@ -267,7 +298,7 @@ impl LibretroCore {
                 .save_state_into(&mut self.serialize_scratch)
                 .ok()
                 .map(|()| {
-                    (self.serialize_scratch.len() + SERIALIZE_HEADROOM_BYTES + growth + 15) & !15
+                    (self.serialize_scratch.len() + SERIALIZE_HEADROOM_BYTES + growth + crate::state::TRAILER_LEN + 15) & !15
                 })
                 .unwrap_or(0)
         };
@@ -309,7 +340,28 @@ impl LibretroCore {
         self.cheats.clear();
         self.session.set_cheats(Vec::new());
         self.frame_counter = 0;
+        self.filter_state = [0.0; 2];
         self.fds_shortcuts = 0;
+    }
+
+    /// Always drain the APU, including frames the frontend elects to mute.
+    pub fn output_audio(&mut self) {
+        let Ok(samples) = self.session.read_audio_stereo_frames_mut() else { return };
+        if self.filter_coefficient != 0.0 {
+            for frame in samples.chunks_exact_mut(2) {
+                for (sample, state) in frame.iter_mut().zip(&mut self.filter_state) {
+                    *state += self.filter_coefficient * (f32::from(*sample) - *state);
+                    *sample = state.round() as i16;
+                }
+            }
+        }
+        if let Some(batch) = self.callbacks.audio_batch {
+            unsafe { batch(samples.as_ptr(), samples.len() / 2) };
+        } else if let Some(audio) = self.callbacks.audio {
+            for pair in samples.chunks_exact(2) {
+                unsafe { audio(pair[0], pair[1]) };
+            }
+        }
     }
 
     pub fn sync_sram_from_frontend(&mut self) {

@@ -568,6 +568,17 @@ pub trait Mapper: Send {
         None
     }
 
+    /// Currently selected bank at $6000, for hosts that need a stable copy
+    /// of a switching CPU window. An empty slice denotes an unpopulated bank.
+    fn banked_work_ram<'a>(&'a self, _cart: &'a CartData) -> Option<&'a [u8]> {
+        None
+    }
+
+    /// On-board CPU RAM decoded separately from standard work RAM.
+    fn extra_cpu_ram(&mut self) -> Option<(u16, &mut [u8])> {
+        None
+    }
+
     // ---- persistence ----
     /// Primary work RAM when the board owns the CPU window itself.
     fn private_wram(&self) -> Option<&[u8]> {

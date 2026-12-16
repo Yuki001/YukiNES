@@ -11,7 +11,7 @@ const LEGACY_OVERSCAN_H_KEY: &CStr = c"yukines_overscan_h";
 const LEGACY_OVERSCAN_V_KEY: &CStr = c"yukines_overscan_v";
 const LEGACY_FOURSCORE_KEY: &CStr = c"yukines_fourscore";
 
-const DYNAMIC_KEYS: [&CStr; 11] = [
+const DYNAMIC_KEYS: [&CStr; 12] = [
     c"yukines_game_genie",
     c"yukines_fds_write_protect",
     c"yukines_fds_auto_insert",
@@ -20,6 +20,7 @@ const DYNAMIC_KEYS: [&CStr; 11] = [
     c"yukines_composite_merge_fields",
     c"yukines_stereo_delay_ms",
     c"yukines_epsm_volume",
+    c"yukines_clean_n163",
     c"yukines_vt03_palette_style",
     c"yukines_vt32_remove_blueish_cast",
     c"yukines_vt369_sound_mode",
@@ -31,18 +32,25 @@ static OPTIONS_DIRTY_FROM_DISPLAY: AtomicBool = AtomicBool::new(false);
 
 static DISPLAY_STATE: Mutex<DisplaySyncState> = Mutex::new(DisplaySyncState::new());
 
+#[derive(Clone, Copy)]
+pub struct AudioDisplay {
+    pub stereo: bool,
+    pub expansion: bool,
+    pub n163: bool,
+}
+
 struct DisplaySyncState {
     environment: retro_environment_t,
     media: MediaKind,
     console: Option<ConsoleKind>,
     floppy: bool,
-    stereo_fallback: bool,
+    audio: AudioDisplay,
     composite_merge_fallback: bool,
     last: Option<[bool; DYNAMIC_KEYS.len()]>,
     generation: u64,
     pending_sync: bool,
     pending_force_all: bool,
-    pending_read_stereo: bool,
+    pending_read_options: bool,
     pending_mark_dirty: bool,
     in_progress: bool,
 }
@@ -54,13 +62,13 @@ impl DisplaySyncState {
             media: MediaKind::None,
             console: None,
             floppy: false,
-            stereo_fallback: false,
+            audio: AudioDisplay { stereo: false, expansion: true, n163: false },
             composite_merge_fallback: false,
             last: None,
             generation: 0,
             pending_sync: false,
             pending_force_all: false,
-            pending_read_stereo: false,
+            pending_read_options: false,
             pending_mark_dirty: false,
             in_progress: false,
         }
@@ -105,7 +113,7 @@ pub fn update_display_context(
     media: MediaKind,
     console: Option<ConsoleKind>,
     floppy: bool,
-    stereo_fallback: bool,
+    audio: AudioDisplay,
     composite_merge_fallback: bool,
     reset_cache: bool,
 ) {
@@ -116,7 +124,7 @@ pub fn update_display_context(
     state.media = media;
     state.console = console;
     state.floppy = floppy;
-    state.stereo_fallback = stereo_fallback;
+    state.audio = audio;
     state.composite_merge_fallback = composite_merge_fallback;
     state.generation = state.generation.wrapping_add(1);
     state.pending_sync = true;
@@ -134,7 +142,7 @@ pub fn defer_display_refresh() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     state.pending_sync = true;
-    state.pending_read_stereo = true;
+    state.pending_read_options = true;
     state.pending_mark_dirty = true;
 }
 
@@ -146,7 +154,7 @@ pub fn drain_pending_display() {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         !state.in_progress
             && state.environment.is_some()
-            && (state.pending_sync || state.pending_force_all || state.pending_read_stereo)
+            && (state.pending_sync || state.pending_force_all || state.pending_read_options)
     };
     if needs_sync {
         sync_option_display(false, false, false);
@@ -171,10 +179,10 @@ pub fn take_dirty_from_display() -> bool {
 /// and never acquires `CORE`.
 pub fn sync_option_display(
     force_all: bool,
-    read_stereo_from_env: bool,
+    read_options_from_env: bool,
     mark_dirty: bool,
 ) -> bool {
-    let (mut cur_force, mut cur_read_stereo, mut cur_mark_dirty) = {
+    let (mut cur_force, mut cur_read_options, mut cur_mark_dirty) = {
         let mut state = DISPLAY_STATE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -189,11 +197,11 @@ pub fn sync_option_display(
         }
         state.in_progress = true;
         let f = force_all || state.pending_force_all;
-        let r = read_stereo_from_env || state.pending_read_stereo;
+        let r = read_options_from_env || state.pending_read_options;
         let d = mark_dirty || state.pending_mark_dirty;
         state.pending_sync = false;
         state.pending_force_all = false;
-        state.pending_read_stereo = false;
+        state.pending_read_options = false;
         state.pending_mark_dirty = false;
         (f, r, d)
     };
@@ -207,7 +215,7 @@ pub fn sync_option_display(
             media,
             console,
             floppy,
-            stereo_fallback,
+            audio,
             composite_merge_fallback,
             effective_force,
         ) = {
@@ -227,26 +235,28 @@ pub fn sync_option_display(
                 state.media,
                 state.console,
                 state.floppy,
-                state.stereo_fallback,
+                state.audio,
                 state.composite_merge_fallback,
                 force,
             )
         };
         cur_force = false;
 
-        let (stereo_enabled, composite_merge_enabled) = if cur_read_stereo {
+        let (stereo_enabled, composite_merge_enabled, expansion_enabled) = if cur_read_options {
             if cur_mark_dirty {
                 OPTIONS_DIRTY_FROM_DISPLAY.store(true, Ordering::Release);
             }
             let stereo = variable(Some(environment), c"yukines_audio_stereo")
-                .map_or(stereo_fallback, |value| value == "enabled");
+                .map_or(audio.stereo, |value| value == "enabled");
             let comp = variable(Some(environment), c"yukines_composite_video").map_or(
                 composite_merge_fallback,
                 |value| matches!(value.as_str(), "auto" | "ntsc_composite" | "pal_composite"),
             );
-            (stereo, comp)
+            let expansion = variable(Some(environment), c"yukines_expansion_audio")
+                .map_or(audio.expansion, |value| value != "disabled");
+            (stereo, comp, expansion)
         } else {
-            (stereo_fallback, composite_merge_fallback)
+            (audio.stereo, composite_merge_fallback, audio.expansion)
         };
 
         let composite_merge_visible = !matches!(media, MediaKind::Nsf)
@@ -264,7 +274,8 @@ pub fn sync_option_display(
             floppy,
             composite_merge_visible,
             stereo_enabled,
-            console == Some(ConsoleKind::Epsm),
+            expansion_enabled && console == Some(ConsoleKind::Epsm),
+            expansion_enabled && audio.n163,
             matches!(console, Some(ConsoleKind::Vt03 | ConsoleKind::Vt09)),
             console == Some(ConsoleKind::Vt32),
             console == Some(ConsoleKind::Vt369),
@@ -297,7 +308,7 @@ pub fn sync_option_display(
         if stale {
             // A concurrent load/unload/env update arrived while querying the frontend;
             // discard stale results and immediately resync with the latest context.
-            cur_read_stereo = false;
+            cur_read_options = false;
             cur_mark_dirty = false;
             continue;
         }
@@ -324,12 +335,12 @@ pub fn sync_option_display(
             if state.generation != snapped_gen
                 || state.pending_sync
                 || state.pending_force_all
-                || state.pending_read_stereo
+                || state.pending_read_options
             {
-                cur_read_stereo = state.pending_read_stereo;
+                cur_read_options = state.pending_read_options;
                 cur_mark_dirty = state.pending_mark_dirty;
                 state.pending_sync = false;
-                state.pending_read_stereo = false;
+                state.pending_read_options = false;
                 state.pending_mark_dirty = false;
                 true
             } else {
@@ -370,6 +381,10 @@ pub struct CoreOptions {
     pub overscan_left: usize,
     pub overscan_right: usize,
     // Audio
+    pub profile: usize,
+    pub reduce_dmc_popping: bool,
+    pub silence_triangle_high_freq: bool,
+    pub clean_n163: bool,
     pub stereo: bool,
     pub stereo_delay_ms: i32,
     pub expansion_audio: bool,
@@ -408,6 +423,10 @@ impl Default for CoreOptions {
             overscan_bottom: 8,
             overscan_left: 0,
             overscan_right: 0,
+            profile: 0,
+            reduce_dmc_popping: false,
+            silence_triangle_high_freq: true,
+            clean_n163: true,
             stereo: false,
             stereo_delay_ms: 15,
             expansion_audio: true,
@@ -477,6 +496,13 @@ impl CoreOptions {
                     options.overscan_right = value.parse().unwrap_or(0);
                     saw_right = true;
                 }
+                b"yukines_audio_profile" => {
+                    options.profile = yukines_bridge::audio_profile::PROFILES
+                        .iter().position(|profile| profile.label == value).unwrap_or(0);
+                }
+                b"yukines_reduce_dmc_popping" => options.reduce_dmc_popping = value == "enabled",
+                b"yukines_silence_triangle_high_freq" => options.silence_triangle_high_freq = value != "disabled",
+                b"yukines_clean_n163" => options.clean_n163 = value != "disabled",
                 b"yukines_audio_stereo" => options.stereo = value == "enabled",
                 b"yukines_stereo_delay_ms" => {
                     options.stereo_delay_ms = value.parse().unwrap_or(15);

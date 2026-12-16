@@ -16,6 +16,7 @@ pub const RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME: u32 = 18;
 pub const RETRO_ENVIRONMENT_GET_LOG_INTERFACE: u32 = 27;
 pub const RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: u32 = 31;
 pub const RETRO_ENVIRONMENT_SET_CONTROLLER_INFO: u32 = 35;
+pub const RETRO_ENVIRONMENT_SET_MEMORY_MAPS: u32 = 36 | RETRO_ENVIRONMENT_EXPERIMENTAL;
 pub const RETRO_ENVIRONMENT_SET_GEOMETRY: u32 = 37;
 pub const RETRO_ENVIRONMENT_GET_LANGUAGE: u32 = 39;
 pub const RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS: u32 = 42 | RETRO_ENVIRONMENT_EXPERIMENTAL;
@@ -38,6 +39,29 @@ pub const RETRO_NUM_CORE_OPTION_VALUES_MAX: usize = 128;
 pub const RETRO_PIXEL_FORMAT_XRGB8888: u32 = 1;
 pub const RETRO_MEMORY_SAVE_RAM: u32 = 0;
 pub const RETRO_MEMORY_SYSTEM_RAM: u32 = 2;
+
+pub const RETRO_MEMDESC_SYSTEM_RAM: u64 = 1 << 2;
+pub const RETRO_MEMDESC_SAVE_RAM: u64 = 1 << 3;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct retro_memory_descriptor {
+    pub flags: u64,
+    pub ptr: *mut c_void,
+    pub offset: usize,
+    pub start: usize,
+    pub select: usize,
+    pub disconnect: usize,
+    pub len: usize,
+    pub addrspace: *const c_char,
+}
+
+#[repr(C)]
+pub struct retro_memory_map {
+    pub descriptors: *const retro_memory_descriptor,
+    pub num_descriptors: u32,
+}
+
 
 pub const RETRO_DEVICE_NONE: u32 = 0;
 pub const RETRO_DEVICE_JOYPAD: u32 = 1;

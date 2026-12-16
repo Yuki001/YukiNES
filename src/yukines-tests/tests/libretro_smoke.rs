@@ -6,6 +6,10 @@ use yukines_libretro::sys::*;
 use yukines_libretro::*;
 use yukines_tests::synthetic_rom::{build, Spec};
 
+#[path = "libretro_smoke/rollback.rs"]
+mod rollback;
+
+const OPTION_COUNT: usize = 35;
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 struct TestSessionGuard<'a> {
@@ -172,8 +176,8 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
         }
         RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE => {
             if data.is_null() {
-                record_error(false);
-                return false;
+                DISK_EXT_SEEN.store(false, Ordering::Relaxed);
+                return true;
             }
             let iface = unsafe { &*data.cast::<retro_disk_control_ext_callback>() };
             let ok = iface.get_image_index.is_some() && iface.set_image_index.is_some();
@@ -316,6 +320,9 @@ fn libretro_abi_constants_and_struct_layouts_match_official_header() {
         RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK
     );
     assert_eq!(42 | 0x10000, RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS);
+    assert_eq!(36 | 0x10000, RETRO_ENVIRONMENT_SET_MEMORY_MAPS);
+    assert_eq!(4, RETRO_MEMDESC_SYSTEM_RAM);
+    assert_eq!(8, RETRO_MEMDESC_SAVE_RAM);
     assert_eq!(1, RETRO_LANGUAGE_JAPANESE);
     assert_eq!(12, RETRO_LANGUAGE_CHINESE_SIMPLIFIED);
 
@@ -389,7 +396,7 @@ fn mock_frontend_drives_complete_lifecycle() {
     );
     assert_eq!(4, CONTROLLER_PORTS.load(Ordering::Relaxed));
     assert_eq!(5, OPTIONS_V2_CATEGORIES.load(Ordering::Relaxed));
-    assert_eq!(31, OPTIONS_V2_DEFINITIONS.load(Ordering::Relaxed));
+    assert_eq!(OPTION_COUNT, OPTIONS_V2_DEFINITIONS.load(Ordering::Relaxed));
     assert!(ACHIEVEMENTS_SEEN.load(Ordering::Relaxed));
     assert!(DISK_EXT_SEEN.load(Ordering::Relaxed));
 
@@ -432,6 +439,7 @@ fn mock_frontend_drives_complete_lifecycle() {
         meta: std::ptr::null(),
     };
     assert!(retro_load_game(&info));
+    assert!(!DISK_EXT_SEEN.load(Ordering::Relaxed));
     assert_eq!(1, PIXEL_FORMAT_SEEN.load(Ordering::Relaxed));
     assert_eq!(40, INPUT_DESCRIPTOR_COUNT.load(Ordering::Relaxed));
 
@@ -575,6 +583,7 @@ fn mock_frontend_drives_complete_lifecycle() {
     }
 
     retro_unload_game();
+    assert!(DISK_EXT_SEEN.load(Ordering::Relaxed));
     assert_eq!(0, retro_serialize_size());
     assert_eq!(0, retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM));
     assert_eq!(0, CALLBACK_ERRORS.load(Ordering::Relaxed));
@@ -596,11 +605,11 @@ fn core_options_version_negotiation_matches_libretro_spec() {
 
     // Version 1 frontend: registers via SET_CORE_OPTIONS only.
     retro_set_environment(Some(env_v1_only));
-    assert_eq!(31, FALLBACK_V1_COUNT.load(Ordering::Relaxed));
+    assert_eq!(OPTION_COUNT, FALLBACK_V1_COUNT.load(Ordering::Relaxed));
 
     // Version 0 / unsupported version query: registers via SET_VARIABLES only.
     retro_set_environment(Some(env_legacy_only));
-    assert_eq!(31, FALLBACK_LEGACY_COUNT.load(Ordering::Relaxed));
+    assert_eq!(OPTION_COUNT, FALLBACK_LEGACY_COUNT.load(Ordering::Relaxed));
     assert_eq!(0, CALLBACK_ERRORS.load(Ordering::Relaxed));
 }
 
@@ -946,7 +955,7 @@ unsafe extern "C" fn env_intl_frontend(command: u32, data: *mut c_void) -> bool 
                 }
                 defs += 1;
             }
-            record_error(defs == 31);
+            record_error(defs == OPTION_COUNT);
             INTL_V2_CALLS.fetch_add(1, Ordering::Relaxed);
             true
         }
@@ -972,7 +981,7 @@ unsafe extern "C" fn env_intl_frontend(command: u32, data: *mut c_void) -> bool 
                 record_error(!d_loc.desc.is_null() && !d_loc.info.is_null());
                 defs += 1;
             }
-            record_error(defs == 31);
+            record_error(defs == OPTION_COUNT);
             INTL_V1_CALLS.fetch_add(1, Ordering::Relaxed);
             true
         }
@@ -1009,6 +1018,7 @@ fn core_options_v2_and_v1_intl_provide_aligned_zh_and_ja_translations() {
 
 static DISPLAY_STATES: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
 static DISPLAY_CALLBACK: Mutex<retro_core_options_update_display_callback_t> = Mutex::new(None);
+static EXPANSION_ENABLED: AtomicBool = AtomicBool::new(true);
 static STEREO_VAR_ENABLED: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "C" fn env_display_frontend(command: u32, data: *mut c_void) -> bool {
@@ -1041,6 +1051,16 @@ unsafe extern "C" fn env_display_frontend(command: u32, data: *mut c_void) -> bo
                 && unsafe { CStr::from_ptr(var.key) } == c"yukines_audio_stereo"
             {
                 var.value = if STEREO_VAR_ENABLED.load(Ordering::Relaxed) {
+                    c"enabled".as_ptr()
+                } else {
+                    c"disabled".as_ptr()
+                };
+                return true;
+            }
+            if !var.key.is_null()
+                && unsafe { CStr::from_ptr(var.key) } == c"yukines_expansion_audio"
+            {
+                var.value = if EXPANSION_ENABLED.load(Ordering::Relaxed) {
                     c"enabled".as_ptr()
                 } else {
                     c"disabled".as_ptr()
@@ -1094,6 +1114,7 @@ fn core_options_dynamic_display_tracks_media_console_and_stereo_state() {
         assert_eq!(states.get("yukines_floppy_boot"), Some(&false));
         assert_eq!(states.get("yukines_floppy_write_protect"), Some(&false));
         assert_eq!(states.get("yukines_stereo_delay_ms"), Some(&false));
+        assert_eq!(states.get("yukines_clean_n163"), Some(&false));
         assert_eq!(states.get("yukines_epsm_volume"), Some(&false));
         assert_eq!(states.get("yukines_vt03_palette_style"), Some(&false));
         assert_eq!(states.get("yukines_vt32_remove_blueish_cast"), Some(&false));
@@ -1109,6 +1130,18 @@ fn core_options_dynamic_display_tracks_media_console_and_stereo_state() {
     );
     // Calling again with no change must report false.
     assert!(!unsafe { update_cb() });
+    retro_unload_game();
+
+    let n163 = build(Spec { mapper: 19, prg_banks16k: 4, ..Default::default() });
+    load_rom(&n163, c"n163.nes");
+    let visible = || DISPLAY_STATES.lock().unwrap().get("yukines_clean_n163").copied();
+    assert_eq!(visible(), Some(true));
+    EXPANSION_ENABLED.store(false, Ordering::Relaxed);
+    assert!(unsafe { update_cb() });
+    assert_eq!(visible(), Some(false));
+    EXPANSION_ENABLED.store(true, Ordering::Relaxed);
+    assert!(unsafe { update_cb() });
+    assert_eq!(visible(), Some(true));
     retro_unload_game();
 
     // 2. VT03 ROM: only VT03 palette option visible in VT group.

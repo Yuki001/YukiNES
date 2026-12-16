@@ -158,6 +158,10 @@ impl Mmc3Variant for StockMmc3 {
         }
     }
 
+    fn extra_cpu_ram(&mut self) -> Option<(u16, &mut [u8])> {
+        self.mmc6_hardware.then_some((0x7000, self.mmc6_wram.as_mut_slice()))
+    }
+
     fn save_extra(&self, w: &mut StateWriter) {
         if self.mmc6_hardware {
             w.write_bytes(&self.mmc6_wram);

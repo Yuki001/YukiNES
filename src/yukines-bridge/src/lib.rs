@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Host-facing facade shared by the Desktop FFI and libretro connectors.
 
+pub mod audio_profile;
 pub mod config;
 pub mod input;
 pub mod media;

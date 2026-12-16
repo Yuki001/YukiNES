@@ -306,6 +306,11 @@ pub trait Mmc3Variant: Send {
         false
     }
 
+    /// Physical RAM decoded by the board separately from cartridge RAM.
+    fn extra_cpu_ram(&mut self) -> Option<(u16, &mut [u8])> {
+        None
+    }
+
     /// `WramEnabled`.
     fn wram_enabled(&self) -> bool {
         false
@@ -540,6 +545,10 @@ impl<V: Mmc3Variant> Mapper for Mmc3Board<V> {
 
     // MMC3 WRAM is mapper-owned so variants can replace the $6000-$7FFF
     // handler without the bus writing Cart.Wram first.
+    fn extra_cpu_ram(&mut self) -> Option<(u16, &mut [u8])> {
+        self.variant.extra_cpu_ram()
+    }
+
     fn wram_enabled(&self) -> bool {
         self.variant.wram_enabled()
     }

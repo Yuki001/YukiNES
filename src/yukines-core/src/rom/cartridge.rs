@@ -264,7 +264,7 @@ impl CartData {
 
     /// Persistent PRG pages occupy the first socket, followed by scratch RAM.
     /// A lone battery bit on a legacy image does not specify the capacity.
-    pub(crate) fn saved_work_ram_len(&self, capacity: usize) -> usize {
+    pub fn saved_work_ram_len(&self, capacity: usize) -> usize {
         if self.mapper_number == 164 && self.prg_ram_save_size == 512 {
             // The 93C66 has a separate serial interface and battery block.
             return 0;

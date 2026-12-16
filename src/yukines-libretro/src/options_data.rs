@@ -465,7 +465,61 @@ pub const OPTIONS: &[OptionSpec] = &[
         values: OVERSCAN_PX,
         default_value: c"0",
     },
-    // --- Audio (6) ---
+    // --- Audio (10) ---
+    OptionSpec {
+        key: c"yukines_audio_profile",
+        category_key: c"audio",
+        desc: text(c"Console Profile", c"主机音色", c"本体の音色"),
+        info: text(
+            c"Match the console's output filter and expansion audio balance.",
+            c"模拟主机输出滤波和扩展音源的混音比例。",
+            c"本体の出力フィルターと拡張音源の音量バランスを再現します。",
+        ),
+        values: &[
+            val(c"default", c"Default", c"默认", c"既定"),
+            val(c"rf", c"Famicom (RF)", c"红白机（RF）", c"ファミコン (RF)"),
+            val(c"rp2a03g", c"FC (RP2A03G)", c"红白机（RP2A03G）", c"ファミコン (RP2A03G)"),
+            val(c"av", c"AV Famicom", c"AV 红白机", c"AV ファミコン"),
+            val(c"twin", c"Twin Famicom", c"双子星红白机", c"ツインファミコン"),
+        ],
+        default_value: c"default",
+    },
+    OptionSpec {
+        key: c"yukines_reduce_dmc_popping",
+        category_key: c"audio",
+        desc: text(c"Reduce DMC Popping", c"减轻 DMC 爆音", c"DMC のポップ音を軽減"),
+        info: text(
+            c"Reduce clicks from abrupt DMC output level changes.",
+            c"降低 DMC 输出电平突变产生的爆音。",
+            c"DMC の出力レベルが急変したときのノイズを抑えます。",
+        ),
+        values: OFF_ON,
+        default_value: c"disabled",
+    },
+    OptionSpec {
+        key: c"yukines_silence_triangle_high_freq",
+        category_key: c"audio",
+        desc: text(c"Suppress High Triangle Frequencies", c"抑制三角波高频", c"三角波の高周波を抑制"),
+        info: text(
+            c"Suppress aliasing when software silences the triangle by setting a very short period.",
+            c"减少游戏用极短周期关闭三角波时产生的混叠声。",
+            c"極端に短い周期で三角波を消音する際の折り返しノイズを抑えます。",
+        ),
+        values: ON_OFF,
+        default_value: c"enabled",
+    },
+    OptionSpec {
+        key: c"yukines_clean_n163",
+        category_key: c"audio",
+        desc: text(c"Clean Namco 163 Mixing", c"净化 N163 混音", c"N163 のミックスを改善"),
+        info: text(
+            c"Mix Namco 163 voices together to suppress multiplexing noise.",
+            c"同时混合 N163 各声道，抑制分时复用产生的噪声。",
+            c"N163 の各チャンネルを同時にミックスして時分割ノイズを低減します。",
+        ),
+        values: ON_OFF,
+        default_value: c"enabled",
+    },
     OptionSpec {
         key: c"yukines_audio_stereo",
         category_key: c"audio",

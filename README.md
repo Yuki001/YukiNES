@@ -170,6 +170,8 @@ YukiNES ships as a standalone single-file Libretro core with no external DLL dep
    - `gamegenie.nes` (Game Genie BIOS)
    - `ymf288_adpcm_rom.bin` or `ym2608_adpcm_rom.bin` (8 KiB EPSM ADPCM-A rhythm ROM)
 
+When upgrading, replace both the core and its `.info` file so RetroArch can recognize memory maps and deterministic save states. The **Audio** category includes console profiles, DMC click reduction, high-frequency triangle suppression and N163 mixing. N163 controls appear only for matching content with expansion audio enabled.
+
 ---
 
 ## Building from Source

@@ -480,6 +480,16 @@ impl Mapper for Mapper005 {
         true
     }
 
+    fn extra_cpu_ram(&mut self) -> Option<(u16, &mut [u8])> {
+        Some((0x5c00, &mut self.ex_ram))
+    }
+
+    fn banked_work_ram<'a>(&'a self, cart: &'a CartData) -> Option<&'a [u8]> {
+        let bank = self.map_slot(cart, 0)
+            .and_then(|(offset, _)| self.wram.get(offset..offset + 8192));
+        Some(bank.unwrap_or_default())
+    }
+
     fn wram_enabled(&self) -> bool {
         false // mapper owns $6000-$7FFF
     }
