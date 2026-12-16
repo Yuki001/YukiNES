@@ -297,7 +297,8 @@ impl KeyboardKind {
             0x23 => Some(Self::FamilyBasic),
             0x24 => Some(Self::Pec586),
             0x25 => Some(Self::Bit79),
-            0x26..=0x28 | 0x36 | 0x44 => Some(Self::Subor),
+            // Both PS/2 adapters use the extended Subor keyboard matrix.
+            0x26..=0x28 | 0x36 | 0x40 | 0x44 | 0x46 => Some(Self::Subor),
             0x35 => Some(Self::Golden),
             _ => None,
         }

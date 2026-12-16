@@ -79,11 +79,14 @@ pub fn all_specs(dir: &Path) -> Vec<(&'static str, DialogSpec)> {
     let header = HeaderState::open(&rom, synthetic_ines(), false)
         .expect("synthetic iNES image must parse");
 
+    let mut settings = SettingsState::new(&config, false, Some("sample".to_string()), dir);
+    settings.attached = crate::ui::settings::AttachedDevices {
+        mice: [None, Some(yukines_bridge::MouseKind::BbkPs2)],
+        keyboard: Some(yukines_bridge::ExpansionDevice::SuborKeyboard),
+        passthrough: true,
+    };
     vec![
-        (
-            "Settings",
-            SettingsState::new(&config, false, Some("sample".to_string()), dir).spec(),
-        ),
+        ("Settings", settings.spec()),
         (
             "InputConfig",
             InputState::new(&config, "sample.nes").spec(),

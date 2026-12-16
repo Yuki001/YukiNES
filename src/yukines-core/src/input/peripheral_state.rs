@@ -134,6 +134,11 @@ impl InputPorts {
         let lines = r.read_u8()?;
         let keyboard = load(r, Keyboard::load)?;
         let mice = [load(r, Mouse::load)?, load(r, Mouse::load)?];
+        if mice[0].as_ref().is_some_and(|mouse| {
+            matches!(mouse.kind, super::MouseKind::SuborPs2 | super::MouseKind::BbkPs2)
+        }) {
+            return Err(EmuError::corrupt_state("PS/2 adapter requires port 2."));
+        }
         let tape = TapeDeck::load(r)?;
         let yuxing = keyboard.as_ref().is_some_and(|k| k.kind == super::KeyboardKind::Yuxing);
         if lines > 7 || sharp_c1 && keyboard.is_some()

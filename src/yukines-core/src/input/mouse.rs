@@ -1,13 +1,16 @@
+use super::ps2_mouse::{Event, Ps2Port};
 use crate::error::{EmuError, EmuResult};
 use crate::savestate::{StateReader, StateWriter};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub(super) enum MouseKind {
+pub enum MouseKind {
     Subor = 1,
     Subor24 = 2,
     Snes = 3,
     Yuxing = 4,
+    SuborPs2 = 5,
+    BbkPs2 = 6,
 }
 
 impl MouseKind {
@@ -36,6 +39,7 @@ pub(super) struct Mouse {
     sensitivity: u8,
     negative_x: bool,
     negative_y: bool,
+    ps2: Option<Box<Ps2Port>>,
 }
 
 impl Mouse {
@@ -53,6 +57,8 @@ impl Mouse {
             sensitivity: 0,
             negative_x: false,
             negative_y: false,
+            ps2: matches!(kind, MouseKind::SuborPs2 | MouseKind::BbkPs2)
+                .then(|| Box::new(Ps2Port::new())),
         }
     }
 
@@ -91,6 +97,11 @@ impl Mouse {
                     self.remaining = 28;
                 }
                 self.remaining -= 1;
+            }
+            MouseKind::SuborPs2 | MouseKind::BbkPs2 => {
+                if let Some(port) = &mut self.ps2 {
+                    port.write(value, self.kind == MouseKind::BbkPs2);
+                }
             }
             MouseKind::Subor if falling => {
                 self.packet = u32::from(self.subor_byte(buttons));
@@ -133,6 +144,43 @@ impl Mouse {
         }
     }
 
+    pub(super) fn tick_ps2(&mut self) {
+        let Some(port) = &mut self.ps2 else { return };
+        let command = match port.tick() {
+            Some(Event::Command(byte)) => byte,
+            Some(Event::Delivered(x, y)) => {
+                self.dx = self.dx.saturating_sub(x);
+                self.dy = self.dy.saturating_sub(y);
+                return;
+            }
+            None => return,
+        };
+        match command {
+            0xff => {
+                self.dx = 0;
+                self.dy = 0;
+                port.respond(&[0xfa, 0xaa, 0x00]);
+            }
+            0xf0 => port.respond(&[0xfa]), // Remote mode
+            0xf2 => port.respond(&[0xfa, 0x00]), // Standard mouse
+            0xeb => {
+                // The two adapters rotate the axes in opposite directions
+                // and wire the primary button to different bits.
+                let dx = self.dx.clamp(-255, 255);
+                let dy = self.dy.clamp(-255, 255);
+                let (x, y, left) = if self.kind == MouseKind::BbkPs2 {
+                    (dy, -dx, 4)
+                } else {
+                    (-dy, dx, 2)
+                };
+                let status = 8 | (u8::from(self.left) * left) | u8::from(self.right)
+                    | (u8::from(x < 0) << 4) | (u8::from(y < 0) << 5);
+                port.report([0xfa, status, x as u8, y as u8], dx, dy);
+            }
+            _ => port.respond(&[0xfe]),
+        }
+    }
+
     fn subor_byte(&mut self, buttons: u8) -> u8 {
         if self.subor_next != 0 {
             let byte = self.subor_pending[usize::from(self.subor_next - 1)];
@@ -163,6 +211,9 @@ impl Mouse {
     }
 
     pub(super) fn read(&mut self, strobe: bool, lines: u8) -> u8 {
+        if let Some(port) = &self.ps2 {
+            return port.read();
+        }
         if self.kind == MouseKind::Yuxing {
             if lines & 4 != 0 {
                 return u8::from(self.dx != 0 || self.dy != 0 || self.left || self.right);
@@ -193,6 +244,9 @@ impl Mouse {
         w.write_u8(self.sensitivity);
         w.write_bool(self.negative_x);
         w.write_bool(self.negative_y);
+        if let Some(port) = &self.ps2 {
+            port.save(w);
+        }
     }
 
     pub(super) fn load(r: &mut StateReader<'_>) -> EmuResult<Self> {
@@ -201,6 +255,8 @@ impl Mouse {
             2 => MouseKind::Subor24,
             3 => MouseKind::Snes,
             4 => MouseKind::Yuxing,
+            5 => MouseKind::SuborPs2,
+            6 => MouseKind::BbkPs2,
             _ => return Err(EmuError::corrupt_state("Unknown mouse.")),
         };
         let mut mouse = Self::new(kind);
@@ -220,6 +276,12 @@ impl Mouse {
             MouseKind::Subor24 => 24,
             MouseKind::Snes => 32,
             MouseKind::Yuxing => 27,
+            MouseKind::SuborPs2 | MouseKind::BbkPs2 => {
+                if let Some(port) = &mut mouse.ps2 {
+                    port.load(r)?;
+                }
+                0
+            }
         };
         if mouse.remaining > max_bits || mouse.subor_next > 2 || mouse.sensitivity > 2 {
             return Err(EmuError::corrupt_state("Invalid mouse report state."));

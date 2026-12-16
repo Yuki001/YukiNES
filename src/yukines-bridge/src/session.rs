@@ -233,6 +233,10 @@ impl HostSession {
         self.emu.machine.as_ref().is_some_and(|core| core.bus.input.has_light_gun())
     }
 
+    pub fn mouse_ports(&self) -> [Option<crate::MouseKind>; 2] {
+        self.emu.machine.as_ref().map_or([None; 2], |core| core.bus.input.mouse_ports())
+    }
+
     pub fn has_mouse(&self) -> bool {
         self.emu.machine.as_ref().is_some_and(|core| core.bus.input.has_mouse())
     }

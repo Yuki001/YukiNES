@@ -12,6 +12,7 @@ use crate::ui::dialogs::{footer, index_of, nearest_index, SessionAction};
 use crate::ui::menus::{composite_label, palette_display_label};
 use std::path::{Path, PathBuf};
 use yukines_bridge::tools::Palette;
+use yukines_bridge::{ExpansionDevice, MouseKind};
 use yukines_native_ui::sdl_input::{gamepad_binding, gamepad_button_name};
 use yukines_native_ui::{
     DialogControlSpec, DialogLayoutSpec, DialogModel, DialogSpec, DialogTabSpec, DialogValue,
@@ -216,6 +217,7 @@ pub mod ids {
     pub const PERIPHERAL_GUIDE: u16 = 1307;
     pub const INPUT_CONFIG: u16 = 1309;
     pub const FOURSCORE_CONFIG: u16 = 1310;
+    pub const ATTACHED_BASE: u16 = 1311;
 
     pub const SHORTCUT_LIST: u16 = 1401;
     pub const SHORTCUT_EDIT: u16 = 1402;
@@ -489,12 +491,56 @@ pub fn validate_epsm_rom(path: &Path) -> Result<(), String> {
         .map_err(|_| tf("settings.general.epsm_rom_invalid", &[("path", &path.to_string_lossy())]))
 }
 
+/// Live connections are read-only. Pending changes in the device combos
+/// only affect this summary once the core has actually reconnected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AttachedDevices {
+    pub mice: [Option<MouseKind>; 2],
+    pub keyboard: Option<ExpansionDevice>,
+    pub passthrough: bool,
+}
+
+impl AttachedDevices {
+    pub fn active(media: &crate::app_session::MediaStatus, passthrough: bool) -> Self {
+        Self { mice: media.mouse_ports, keyboard: media.keyboard_device, passthrough }
+    }
+
+    pub fn values(self) -> [String; 4] {
+        let mouse = |port| t(match port {
+            None => "common.none",
+            Some(MouseKind::Subor) => "option.port.subor_mouse",
+            Some(MouseKind::Subor24) => "option.port.subor_mouse24",
+            Some(MouseKind::Snes) => "option.port.snes_mouse",
+            Some(MouseKind::Yuxing) => "option.port.yuxing_mouse",
+            Some(MouseKind::SuborPs2) => "settings.input.subor_ps2",
+            Some(MouseKind::BbkPs2) => "settings.input.bbk_ps2",
+        });
+        let keyboard = match self.keyboard {
+            Some(ExpansionDevice::Um6578Keyboard) => "settings.input.um_keyboard",
+            Some(ExpansionDevice::SuborKeyboard) if self.mice[1] == Some(MouseKind::BbkPs2) => {
+                "settings.input.bbk_keyboard"
+            }
+            Some(device) => crate::config::EXPANSION_DEVICES.iter()
+                .find(|(_, candidate, _)| *candidate == device)
+                .map_or("common.none", |(_, _, name)| *name),
+            None => "common.none",
+        };
+        let mode = match (self.keyboard, self.passthrough) {
+            (None, _) => "common.none",
+            (_, true) => "settings.input.passthrough",
+            (_, false) => "settings.input.shortcuts",
+        };
+        [mouse(self.mice[0]), mouse(self.mice[1]), t(keyboard), t(mode)]
+    }
+}
+
 /// Editable settings snapshot + model.
 pub struct SettingsState {
     pub config: Config,
     pub model: DialogModel,
     pub aspect_locked: bool,
     pub media_stem: Option<String>,
+    pub attached: AttachedDevices,
     pub dir: PathBuf,
     /// SDL playback device names (without the leading `"Default"` entry).
     pub devices: Vec<String>,
@@ -758,6 +804,7 @@ impl SettingsState {
             shader_skin: None,
             languages,
             pending_shortcuts: std::collections::BTreeMap::new(),
+            attached: AttachedDevices::default(),
             pending_joy: std::collections::BTreeMap::new(),
         }
     }
@@ -1967,6 +2014,24 @@ impl SettingsState {
                             m.bool_at(ids::ALLOW_OPPOSITE, false),
                         )),
                     ],
+                ),
+            ),
+            DialogLayoutSpec::group(
+                GROUP_BASE + 35,
+                t("settings.input.attached"),
+                DialogLayoutSpec::vstack(
+                    6,
+                    ["settings.input.mouse1", "settings.input.mouse2",
+                        "settings.input.keyboard", "settings.input.routing"]
+                        .into_iter()
+                        .zip(self.attached.values())
+                        .enumerate()
+                        .map(|(index, (name, value))| labels.row(
+                            &t(name),
+                            DialogControlSpec::label(ids::ATTACHED_BASE + index as u16, value)
+                                .expanding(),
+                        ))
+                        .collect(),
                 ),
             ),
         ];

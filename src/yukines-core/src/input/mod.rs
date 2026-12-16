@@ -12,6 +12,7 @@ pub mod expansion;
 mod keyboard;
 mod mouse;
 mod peripheral_state;
+mod ps2_mouse;
 pub mod power_pad;
 mod snes_controller;
 mod storage;
@@ -24,6 +25,7 @@ pub use arkanoid::Arkanoid;
 pub use controller::Controller;
 pub use expansion::{BandaiHyperShot, FamilyTrainerMat, OekaKidsTablet};
 pub use keyboard::{Key, KeyboardState};
+pub use mouse::MouseKind;
 pub use power_pad::PowerPad;
 pub use tape::{TapeFormat, TapeImage, TapeStatus};
 pub use zapper::Zapper;
@@ -31,7 +33,7 @@ pub use zapper::Zapper;
 use arkanoid::FamicomArkanoid;
 use classic::{BarcodeBattler, CityPatrolmanLightgun, ClassicController};
 use keyboard::{Keyboard, KeyboardKind};
-use mouse::{Mouse, MouseKind};
+use mouse::Mouse;
 use snes_controller::{PadKind, SnesController};
 use storage::StoragePort;
 use tape::TapeDeck;
@@ -354,7 +356,10 @@ impl InputPorts {
             0x28 => [Some(MouseKind::Subor24), None],
             0x29 => [Some(MouseKind::Snes), None],
             0x36 => [None, Some(MouseKind::Subor24)],
+            0x40 => [None, Some(MouseKind::SuborPs2)],
             0x43 | 0x44 => [Some(MouseKind::Yuxing), None],
+            0x46 => [None, Some(MouseKind::BbkPs2)],
+            0x48 => [None, Some(MouseKind::Snes)],
             0 if cart.mapper_number == 169 => [Some(MouseKind::Yuxing), None],
             _ => [None, None],
         };
@@ -473,6 +478,11 @@ impl InputPorts {
             || self.header_zappers.iter().any(Option::is_some)
             || self.bandai_hyper_shot.is_some()
             || self.expansion.city_patrolman.is_some()
+    }
+
+    /// Resolved serial mice after applying header defaults and manual overrides.
+    pub fn mouse_ports(&self) -> [Option<MouseKind>; 2] {
+        self.mice.each_ref().map(|mouse| mouse.as_ref().map(|m| m.kind))
     }
 
     pub fn has_mouse(&self) -> bool {
@@ -648,6 +658,9 @@ impl InputPorts {
     }
 
     pub(crate) fn tick_peripherals(&mut self, machine: crate::machine::Machine) {
+        if let Some(mouse) = &mut self.mice[1] {
+            mouse.tick_ps2();
+        }
         if self.has_tape() {
             self.expansion.tape_tick(machine);
         }

@@ -13,7 +13,7 @@ pub use input::{FrameInput, PointerInput};
 pub use media::{CartInfo, FdsStatus, MediaKind, NsfInfo};
 pub use yukines_core::media::nsf::{NsfMetadata, NsfPlayback, NsfTrack};
 pub use session::HostSession;
-pub use yukines_core::input::{ControllerMode, ExpansionDevice, Key, KeyboardState, TapeFormat, TapeStatus};
+pub use yukines_core::input::{ControllerMode, ExpansionDevice, Key, KeyboardState, MouseKind, TapeFormat, TapeStatus};
 pub use yukines_core::mappers::common::floppy::DriveUnit;
 pub use yukines_core::rewind::RewindBuffer;
 pub use yukines_core::rom::ConsoleKind;

@@ -3095,3 +3095,43 @@ fn libretro_sprite_limit_values_preserve_legacy_unlimited_and_mask_only_in_adapt
         retro_unload_game();
     }
 }
+
+#[test]
+fn automatic_port_two_snes_mouse_reaches_game_via_frontend_pointer() {
+    let _guard = TestSessionGuard::acquire();
+    retro_set_environment(Some(environment));
+    retro_set_video_refresh(Some(video));
+    retro_set_audio_sample_batch(Some(audio_batch));
+    retro_set_input_poll(Some(input_poll));
+    retro_set_input_state(Some(yuxing_input));
+    retro_init();
+    let mut rom = build(Spec {
+        nes2: true,
+        prg_banks16k: 2,
+        ..Default::default()
+    });
+    rom[15] = 0x48;
+    // Latch a report and store each D0 sample separately. Keep the CPU
+    // in a loop after the first report to avoid consuming the next frame.
+    let mut program = vec![0xa9, 1, 0x8d, 0x16, 0x40, 0xa9, 0, 0x8d, 0x16, 0x40];
+    for byte in 0x20..0x40 {
+        program.extend_from_slice(&[0xad, 0x17, 0x40, 0x29, 1, 0x85, byte]);
+    }
+    program.extend_from_slice(&[0x4c, program.len() as u8, 0x80]);
+    rom[16..16 + program.len()].copy_from_slice(&program);
+    rom[16 + 0x7ffc..16 + 0x7ffe].copy_from_slice(&[0, 0x80]);
+    let info = retro_game_info {
+        path: c"port2.nes".as_ptr(),
+        data: rom.as_ptr().cast(),
+        size: rom.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&info));
+    retro_run();
+    let ram = retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM).cast::<u8>();
+    assert!(!ram.is_null());
+    let sample = unsafe { std::slice::from_raw_parts(ram.add(0x20), 32) };
+    let packet = sample.iter().fold(0u32, |acc, &bit| (acc << 1) | u32::from(bit));
+    assert_eq!(packet, 0x0041_0017); // primary button, X = 23
+    retro_unload_game();
+}

@@ -69,6 +69,7 @@ pub struct MediaStatus {
     pub keyboard_device: Option<ExpansionDevice>,
     pub expansion_device: Option<ExpansionDevice>,
     pub snes_ports: [bool; 2],
+    pub mouse_ports: [Option<yukines_bridge::MouseKind>; 2],
     pub has_mouse: bool,
     pub has_light_gun: bool,
     pub has_data_recorder: bool,
@@ -416,6 +417,7 @@ impl AppSession {
         self.media.keyboard_device = self.host.keyboard_device();
         self.media.expansion_device = self.host.expansion_device();
         self.media.snes_ports = self.host.snes_ports();
+        self.media.mouse_ports = self.host.mouse_ports();
         self.media.has_mouse = self.host.has_mouse();
         self.media.has_light_gun = self.host.has_light_gun();
         self.media.has_data_recorder = self.host.has_tape();

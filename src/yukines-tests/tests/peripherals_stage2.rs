@@ -13,6 +13,9 @@ use yukines_desktop::ui::menus;
 use yukines_tests::synthetic_rom::{build, Spec};
 use yukines_tests::testrom_path;
 
+#[path = "peripherals_stage2/automatic.rs"]
+mod automatic;
+
 fn rom(device: u8) -> Vec<u8> {
     let mut bytes = build(Spec {
         nes2: true,
@@ -544,6 +547,20 @@ fn desktop_peripheral_controls_fit_and_apply_in_all_locales() {
     for language in ["en", "zh", "ja"] {
         i18n::set_language(language).unwrap();
         let mut settings = SettingsState::new(&Config::default(), false, None, base);
+        use yukines_desktop::ui::settings::AttachedDevices;
+        let mut session = yukines_desktop::app_session::AppSession::new();
+        session.host.load_bytes(&rom(0x46), "devices.nes").unwrap();
+        session.refresh();
+        settings.attached = AttachedDevices::active(&session.media, true);
+        assert_eq!(settings.attached.values(), [
+            i18n::t("common.none"),
+            i18n::t("settings.input.bbk_ps2"),
+            i18n::t("settings.input.bbk_keyboard"),
+            i18n::t("settings.input.passthrough"),
+        ]);
+        assert_eq!(AttachedDevices::active(&session.media, false).values()[3],
+            i18n::t("settings.input.shortcuts"));
+        assert!(!settings.is_dirty());
         settings.apply_value(ids::EXPANSION, DialogValue::Index(7));
         settings.apply_value(ids::PORT1, DialogValue::Index(4));
         settings.apply_value(ids::PORT2, DialogValue::Index(5));
@@ -563,6 +580,18 @@ fn desktop_peripheral_controls_fit_and_apply_in_all_locales() {
             }
             let measured = measure_spec(&spec, dpi);
             for (id, labels) in [
+                (
+                    ids::ATTACHED_BASE + 1,
+                    &["settings.input.bbk_ps2", "settings.input.subor_ps2", "option.port.yuxing_mouse"][..],
+                ),
+                (
+                    ids::ATTACHED_BASE + 2,
+                    &["settings.input.bbk_keyboard", "settings.input.um_keyboard", "option.expansion.yuxing"][..],
+                ),
+                (
+                    ids::ATTACHED_BASE + 3,
+                    &["settings.input.passthrough", "settings.input.shortcuts"][..],
+                ),
                 (
                     ids::PORT1,
                     &[

@@ -329,6 +329,7 @@ pub fn run(start: Startup) -> Result<(), String> {
         }
         app.router.set_keyboard_connected(keyboard_device.is_some());
         set_keyboard_passthrough(app.router.keyboard_passthrough());
+        app.refresh_attached_devices(&media);
         if let Err(error) = raw_mouse.set_enabled(media.has_mouse) {
             app.status = error;
         }
@@ -878,6 +879,22 @@ impl Desktop {
         Ok(id)
     }
 
+    fn refresh_attached_devices(&mut self, media: &MediaStatus) {
+        for dialog in &mut self.dialogs {
+            if let BusinessWindow::Settings(state) = &mut dialog.window {
+                let current = settings::AttachedDevices::active(media, self.router.keyboard_passthrough());
+                if state.attached != current {
+                    state.attached = current;
+                    if let Some(native) = &dialog.native {
+                        for (i, value) in current.values().into_iter().enumerate() {
+                            native.set_control_text(settings::ids::ATTACHED_BASE + i as u16, &value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn open_settings(&mut self, tab: usize) -> Result<(), String> {
         if let Some(existing) = self.window_of_kind("Settings") {
             if let Some(native) = self
@@ -902,6 +919,7 @@ impl Desktop {
             stem,
             &self.dir,
         );
+        state.attached = settings::AttachedDevices::active(&media, self.router.keyboard_passthrough());
         if let Some(id) = self.skin_id() {
             state.edit_skin_shader(id);
         }
