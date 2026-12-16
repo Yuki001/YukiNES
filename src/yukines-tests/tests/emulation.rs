@@ -1,0 +1,31 @@
+//! CPU, PPU, audio, media, ROM loading, state and accuracy tests.
+
+mod accuracy_coin;
+mod aprnes_additional_roms;
+mod audio_expansion;
+mod audio_options;
+mod audio_pal_dendy_stereo;
+mod audio_triangle;
+mod batch1_features;
+mod blargg_core;
+mod blargg_extended;
+mod core_types;
+mod cpu_nestest;
+mod epsm_ymf288;
+mod media_avi;
+mod media_fds;
+mod media_nsf;
+mod media_studybox;
+mod persistence_fixtures;
+mod rewind;
+mod rom_cheats;
+mod rom_game_genie;
+mod rom_loader;
+mod rom_nes2_wram;
+mod rom_patcher;
+mod rust_invariants;
+mod save_state;
+mod video_game_rendering;
+mod video_palette;
+mod video_sprite_hit;
+mod video_unlimited_sprites;

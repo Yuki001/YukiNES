@@ -402,6 +402,7 @@ fn city_patrolman_latches_interleaved_aim_and_two_buttons_on_out1() {
 #[cfg(windows)]
 #[test]
 fn stage3_settings_options_are_localized_and_fit_at_high_dpi() {
+    let _locale = super::LocaleGuard::acquire();
     use yukines_desktop::i18n;
     use yukines_desktop::native_ui::win32::{dialog::measure_spec, measure_text_width};
     use yukines_desktop::native_ui::DialogValue;
@@ -682,6 +683,7 @@ fn host_managed_storage_does_not_use_sidecars_and_retains_data_after_reconnect_a
 
 #[test]
 fn desktop_input_and_barcode_dialog_reach_the_selected_hardware() {
+    let _locale = super::LocaleGuard::acquire();
     let mut cfg = Config::default();
     cfg.set("Port2Device", "SnesController");
     cfg.set("ExpansionDevice", "PokkunMoguraa");

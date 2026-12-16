@@ -584,6 +584,7 @@ fn invalid_drive_motor_rate_chs_and_reset_are_non_destructive() {
 
 #[test]
 fn desktop_passthrough_model_keys_mouse_and_drive_actions() {
+    let _locale = super::LocaleGuard::acquire();
     use yukines_bridge::PortDevice;
     use yukines_desktop::{
         app_session::{AppSession, MEDIA_FILTER},

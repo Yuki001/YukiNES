@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+# Each suite links the shared dependencies once. Register new test modules
+# with a mod declaration in the matching suite in tests/.
+autotests = false
 
 [dependencies]
 yukines-core = { path = "../yukines-core" }
@@ -18,3 +21,28 @@ librashader = { version = "=0.12.1", default-features = false, features = ["runt
 zip = { workspace = true }
 yukines-desktop = { path = "../yukines-desktop" }
 sevenz-rust2 = { version = "0.20.2", default-features = false, features = ["compress"] }
+
+[[test]]
+name = "emulation"
+path = "tests/emulation.rs"
+
+[[test]]
+name = "cartridges"
+path = "tests/cartridges.rs"
+
+[[test]]
+name = "hardware"
+path = "tests/hardware.rs"
+
+[[test]]
+name = "desktop"
+path = "tests/desktop.rs"
+
+[[test]]
+name = "sessions"
+path = "tests/sessions.rs"
+
+# Changes the process-wide language and locale directory.
+[[test]]
+name = "desktop_i18n"
+path = "tests/desktop_i18n.rs"

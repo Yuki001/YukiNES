@@ -489,6 +489,7 @@ fn desktop_keyboard_mode_routes_keys_and_reserves_scroll_lock() {
 
 #[test]
 fn desktop_tape_menu_tracks_capability_and_transport() {
+    let _locale = super::LocaleGuard::acquire();
     for (available, status) in [
         (false, TapeStatus::Stopped),
         (true, TapeStatus::Stopped),
@@ -533,6 +534,7 @@ fn desktop_tape_menu_tracks_capability_and_transport() {
 #[cfg(windows)]
 #[test]
 fn desktop_peripheral_controls_fit_and_apply_in_all_locales() {
+    let _locale = super::LocaleGuard::acquire();
     use std::path::Path;
     use yukines_desktop::i18n;
     use yukines_desktop::native_ui::win32::{dialog::measure_spec, measure_text_width};

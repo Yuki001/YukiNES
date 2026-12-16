@@ -386,7 +386,8 @@ fn fds_quickdisk_qd_auto_insert_and_loading_state() {
     assert_eq!(parsed.sides.len(), 2);
 
     // Load through Emulator via temp BIOS path.
-    let tmp = std::env::temp_dir().join("yukines_test_qd_bios.rom");
+    let dir = yukines_tests::TempDirGuard::new("qd_bios");
+    let tmp = dir.join("bios.rom");
     std::fs::write(&tmp, &bios).unwrap();
 
     let mut emu = Emulator::new();
@@ -394,7 +395,6 @@ fn fds_quickdisk_qd_auto_insert_and_loading_state() {
     emu.config.load_battery_from_disk = false;
     emu.config.auto_save_battery = false;
     emu.load_rom_from_bytes(&qd, "demo.qd").unwrap();
-    let _ = std::fs::remove_file(&tmp);
 
     assert!(emu.is_fds());
     assert_eq!(emu.fds_info().map(|(n, c, _, _)| (n, c)), Some((2, 0)));

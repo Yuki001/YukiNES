@@ -21,19 +21,9 @@ use yukines_desktop::native_ui::layout::{
 };
 use yukines_desktop::native_ui::sdl_input::{GamepadState, DEFAULT_GAMEPAD_BINDING};
 use yukines_desktop::native_ui::{DialogModel, DialogValue};
+use yukines_tests::TempDirGuard;
 
 const DPIS: [u32; 3] = [96, 144, 192];
-
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "yukines-m4-{name}-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
-}
 
 fn write_rom(dir: &Path) -> PathBuf {
     let path = dir.join("sample.nes");
@@ -84,8 +74,8 @@ fn dialog_model_key_capture_state() {
 
 #[test]
 fn settings_has_six_tabs_and_all_items() {
-    let dir = temp_dir("settings-spec");
-    let state = SettingsState::new(&Config::default(), false, None, &dir);
+    let dir = TempDirGuard::new("m4-settings-spec");
+    let state = SettingsState::new(&Config::default(), false, None, dir.path());
     let spec = state.spec();
     assert_eq!(spec.tabs.len(), 6);
     assert_eq!(
@@ -117,8 +107,8 @@ fn settings_has_six_tabs_and_all_items() {
 
 #[test]
 fn settings_dirty_apply_edit_cancel() {
-    let dir = temp_dir("settings-rollback");
-    let mut state = SettingsState::new(&Config::default(), false, None, &dir);
+    let dir = TempDirGuard::new("m4-settings-rollback");
+    let mut state = SettingsState::new(&Config::default(), false, None, dir.path());
     assert!(!state.model.is_dirty());
 
     assert!(!state.config.flag("PauseInBackground", false));
@@ -146,8 +136,8 @@ fn settings_dirty_apply_edit_cancel() {
 
 #[test]
 fn settings_fixed_aspect_locked() {
-    let dir = temp_dir("settings-aspect");
-    let mut state = SettingsState::new(&Config::default(), true, None, &dir);
+    let dir = TempDirGuard::new("m4-settings-aspect");
+    let mut state = SettingsState::new(&Config::default(), true, None, dir.path());
     state.apply_value(settings::ids::ASPECT, DialogValue::Index(2));
     state.apply().expect("apply");
     assert_eq!(state.config.int("AspectRatio", 0), 0);
@@ -203,9 +193,9 @@ fn input_dialog_tabs_capture_and_rollback() {
 
 #[test]
 fn gamepad_capture_persists_through_input_and_parent_settings() {
-    let dir = temp_dir("input-gamepad");
+    let dir = TempDirGuard::new("m4-input-gamepad");
     let config = Config::default();
-    let mut settings = SettingsState::new_with_devices(&config, false, None, dir, Vec::new());
+    let mut settings = SettingsState::new_with_devices(&config, false, None, dir.path(), Vec::new());
     settings.apply_value(settings::ids::PAUSE_BACKGROUND, DialogValue::Bool(true));
     let mut input = InputState::new(&config, "sample.nes");
     let pad = GamepadState {
@@ -320,8 +310,8 @@ fn cheats_support_all_code_formats() {
 
 #[test]
 fn cheats_add_edit_toggle_delete_and_cht_roundtrip() {
-    let dir = temp_dir("cheats");
-    let rom = write_rom(&dir);
+    let dir = TempDirGuard::new("m4-cheats");
+    let rom = write_rom(dir.path());
     let mut state = CheatsState::new(Some(&rom));
     assert!(state.cheats.is_empty());
 
@@ -365,7 +355,7 @@ fn cheats_add_edit_toggle_delete_and_cht_roundtrip() {
 fn finder_three_scans_freeze_only_the_selected_cpu_byte() {
     use yukines_desktop::app_session::AppSession;
     use yukines_desktop::ui::cheat_finder::{self, Filter};
-    let dir = temp_dir("finder");
+    let dir = TempDirGuard::new("m4-finder");
     let rom = dir.join("finder.nes");
     let mut bytes = synthetic_ines();
     // Continuously copy CPU $42 and WRAM $6042 to $20 and $21 respectively.
@@ -376,7 +366,7 @@ fn finder_three_scans_freeze_only_the_selected_cpu_byte() {
     bytes[16..16 + code.len()].copy_from_slice(&code);
     bytes[16 + 0x3ffc..16 + 0x3ffe].copy_from_slice(&[0, 0x80]);
     std::fs::write(&rom, bytes).unwrap();
-    let mut app = AppSession::with_save_dir(dir.clone());
+    let mut app = AppSession::with_save_dir(dir.path().to_owned());
     let open = |app: &mut AppSession| {
         app.open(rom.clone(), &Default::default(), Default::default(),
             palette_preset(0).unwrap(), false).unwrap();
@@ -447,8 +437,8 @@ fn finder_filters_validate_input_and_preserve_empty_results() {
 
 #[test]
 fn community_import_appends_and_invalid_files_leave_list_intact() {
-    let dir = temp_dir("community");
-    let rom = write_rom(&dir);
+    let dir = TempDirGuard::new("m4-community");
+    let rom = write_rom(dir.path());
     let mut state = CheatsState::new(Some(&rom));
     state.add(ram_cheat(0x42, 1));
     let path = dir.join("import.cht");
@@ -469,8 +459,8 @@ fn cheats_spec_is_consistent_across_dpis() {
     use yukines_desktop::native_ui::win32::dialog::{measure_spec_in_client, MeasuredTab};
     use yukines_desktop::ui::cheat_finder::RESULTS;
 
-    let dir = temp_dir("cheats-spec");
-    let rom = write_rom(&dir);
+    let dir = TempDirGuard::new("m4-cheats-spec");
+    let rom = write_rom(dir.path());
     let mut state = CheatsState::new(Some(&rom));
     state.add(ram_cheat(0x0010, 0x99));
     let spec = state.spec();
@@ -533,7 +523,7 @@ fn palette_live_preview_apply_edit_cancel_restores_pixels() {
 
 #[test]
 fn palette_pal_roundtrip_and_transforms() {
-    let dir = temp_dir("palette");
+    let dir = TempDirGuard::new("m4-palette");
     let mut state = PaletteState::new(palette_preset(0).unwrap_or_default());
     state.apply_value(palette_dialog::ids::GRID, DialogValue::Index(7));
     state.apply_value(palette_dialog::ids::BLUE, DialogValue::Int(0x40));
@@ -651,7 +641,7 @@ fn stereo_spec_lists_all_channels() {
 
 #[test]
 fn header_zip_is_read_only() {
-    let dir = temp_dir("header-zip");
+    let dir = TempDirGuard::new("m4-header-zip");
     let path = dir.join("archive.zip");
     std::fs::write(&path, synthetic_ines()).expect("write zip stand-in");
     let mut state = HeaderState::open(&path, synthetic_ines(), true).expect("open header");
@@ -662,8 +652,8 @@ fn header_zip_is_read_only() {
 
 #[test]
 fn header_first_write_creates_backup_then_preserves_it() {
-    let dir = temp_dir("header-backup");
-    let rom = write_rom(&dir);
+    let dir = TempDirGuard::new("m4-header-backup");
+    let rom = write_rom(dir.path());
     let original = std::fs::read(&rom).expect("read rom");
     let mut state = HeaderState::open(&rom, original.clone(), false).expect("open header");
     assert!(!state.read_only);
@@ -694,8 +684,8 @@ fn header_first_write_creates_backup_then_preserves_it() {
 
 #[test]
 fn header_validation_rejects_impossible_sizes() {
-    let dir = temp_dir("header-validate");
-    let rom = write_rom(&dir);
+    let dir = TempDirGuard::new("m4-header-validate");
+    let rom = write_rom(dir.path());
     let bytes = synthetic_ines();
     let mut state = HeaderState::open(&rom, bytes, false).expect("open header");
     state.apply_value(header_dialog::ids::PRG, DialogValue::Int(200));
@@ -704,8 +694,8 @@ fn header_validation_rejects_impossible_sizes() {
 
 #[test]
 fn header_spec_is_consistent_across_dpis() {
-    let dir = temp_dir("header-spec");
-    let rom = write_rom(&dir);
+    let dir = TempDirGuard::new("m4-header-spec");
+    let rom = write_rom(dir.path());
     let state = HeaderState::open(&rom, synthetic_ines(), true).expect("open header");
     let spec = state.spec();
     for dpi in DPIS {
@@ -765,8 +755,8 @@ fn nsf_track_list_lists_and_selects() {
 
 #[test]
 fn all_windows_zero_clipping_at_all_dpis() {
-    let dir = temp_dir("layout");
-    let specs = preview::all_specs(&dir);
+    let dir = TempDirGuard::new("m4-layout");
+    let specs = preview::all_specs(dir.path());
     assert_eq!(specs.len(), 12, "all top-level windows plus the nested cheat editor");
     for (name, spec) in &specs {
         for dpi in DPIS {
@@ -795,8 +785,8 @@ fn all_windows_zero_clipping_at_all_dpis() {
 
 #[test]
 fn locked_settings_spec_fits_at_all_dpis() {
-    let dir = temp_dir("layout-locked");
-    let spec = preview::settings_spec_locked(&dir);
+    let dir = TempDirGuard::new("m4-layout-locked");
+    let spec = preview::settings_spec_locked(dir.path());
     for dpi in DPIS {
         for tab in validate_spec(&spec, dpi) {
             assert!(tab.ok(), "locked settings at {dpi}: {:?}", tab.problems);
@@ -896,8 +886,8 @@ fn layout_detects_overflow_and_overlap() {
 
 #[test]
 fn every_window_reports_measurable_controls() {
-    let dir = temp_dir("measure");
-    for (name, spec) in preview::all_specs(&dir) {
+    let dir = TempDirGuard::new("m4-measure");
+    for (name, spec) in preview::all_specs(dir.path()) {
         let tabs = yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, 144);
         let controls: usize = tabs.iter().map(|tab| tab.controls.len()).sum();
         let total = controls + spec.footer_buttons.len();
@@ -915,8 +905,8 @@ fn settings_state(dir: &Path) -> SettingsState {
 
 #[test]
 fn settings_audio_tab_has_twelve_channel_mixer() {
-    let dir = temp_dir("settings-audio-spec");
-    let state = settings_state(&dir);
+    let dir = TempDirGuard::new("m4-settings-audio-spec");
+    let state = settings_state(dir.path());
     let spec = state.spec();
     for dpi in DPIS {
         let tabs =
@@ -954,8 +944,8 @@ fn settings_audio_tab_has_twelve_channel_mixer() {
 
 #[test]
 fn nsf_time_defaults_clamp_and_can_be_turned_off_independently() {
-    let dir = temp_dir("nsf-defaults");
-    let mut state = settings_state(&dir);
+    let dir = TempDirGuard::new("m4-nsf-defaults");
+    let mut state = settings_state(dir.path());
     assert_eq!(state.config.live().nsf_playback, yukines_bridge::NsfPlayback::default());
     for (id, value) in [
         (settings::ids::NSF_DURATION, 0),
@@ -975,8 +965,8 @@ fn nsf_time_defaults_clamp_and_can_be_turned_off_independently() {
 
 #[test]
 fn settings_audio_mixer_applies_channels_and_legacy_flags() {
-    let dir = temp_dir("settings-audio-apply");
-    let mut state = settings_state(&dir);
+    let dir = TempDirGuard::new("m4-settings-audio-apply");
+    let mut state = settings_state(dir.path());
     state.apply_value(
         settings::ids::CH_VOLUME_BASE,
         DialogValue::Int(150),
@@ -1022,8 +1012,8 @@ fn settings_audio_mixer_applies_channels_and_legacy_flags() {
 
 #[test]
 fn settings_shortcuts_list_is_tall() {
-    let dir = temp_dir("settings-shortcuts-spec");
-    let state = settings_state(&dir);
+    let dir = TempDirGuard::new("m4-settings-shortcuts-spec");
+    let state = settings_state(dir.path());
     let spec = state.spec();
     for dpi in DPIS {
         let tabs =
@@ -1045,8 +1035,8 @@ fn settings_shortcuts_list_is_tall() {
 
 #[test]
 fn settings_shortcut_actions_stage_and_apply() {
-    let dir = temp_dir("settings-shortcuts-actions");
-    let mut state = settings_state(&dir);
+    let dir = TempDirGuard::new("m4-settings-shortcuts-actions");
+    let mut state = settings_state(dir.path());
     state.model.set_index(settings::ids::SHORTCUT_LIST, 0);
     state.clear_shortcut();
     state.set_shortcut_joystick(4);
@@ -1064,12 +1054,12 @@ fn settings_shortcut_actions_stage_and_apply() {
 
 #[test]
 fn settings_audio_device_combo_has_default_entry() {
-    let dir = temp_dir("settings-devices");
+    let dir = TempDirGuard::new("m4-settings-devices");
     let state = SettingsState::new_with_devices(
         &Config::default(),
         false,
         None,
-        &dir,
+        dir.path(),
         vec!["Speakers".to_string(), "Headphones".to_string()],
     );
     assert_eq!(
@@ -1091,8 +1081,8 @@ fn settings_audio_device_combo_has_default_entry() {
 
 #[test]
 fn settings_video_has_screen_effect_preset() {
-    let dir = temp_dir("settings-shader");
-    let mut state = settings_state(&dir);
+    let dir = TempDirGuard::new("m4-settings-shader");
+    let mut state = settings_state(dir.path());
     assert_eq!(state.shader_items()[0], "None");
     assert_eq!(state.shader_items()[1], "Scanline");
     assert_eq!(state.shader_items()[2], "Scanline (Diffusion)");
@@ -1129,8 +1119,8 @@ fn settings_video_has_screen_effect_preset() {
 
 #[test]
 fn settings_shortcuts_show_default_keys_until_cleared() {
-    let dir = temp_dir("settings-shortcut-defaults");
-    let mut state = settings_state(&dir);
+    let dir = TempDirGuard::new("m4-settings-shortcut-defaults");
+    let mut state = settings_state(dir.path());
     let items = state.shortcut_items();
     assert_eq!(items.len(), 17);
     assert!(items[0].contains("\tP\t"), "{}", items[0]);
@@ -1146,8 +1136,8 @@ fn settings_shortcuts_show_default_keys_until_cleared() {
 
 #[test]
 fn settings_all_six_tabs_fit_without_scrolling_and_use_gpl2() {
-    let dir = temp_dir("settings-redesign-check");
-    let state = settings_state(&dir);
+    let dir = TempDirGuard::new("m4-settings-redesign-check");
+    let state = settings_state(dir.path());
     let spec = state.spec();
     for dpi in DPIS {
         let tabs = yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, dpi);
@@ -1177,8 +1167,8 @@ fn settings_all_six_tabs_fit_without_scrolling_and_use_gpl2() {
 
 #[test]
 fn settings_microphone_lives_on_the_input_tab() {
-    let dir = temp_dir("settings-mic");
-    let state = settings_state(&dir);
+    let dir = TempDirGuard::new("m4-settings-mic");
+    let state = settings_state(dir.path());
     let spec = state.spec();
     let tabs = yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, 96);
     let audio = &tabs[settings::TAB_AUDIO];
@@ -1196,13 +1186,13 @@ fn settings_microphone_lives_on_the_input_tab() {
 #[test]
 fn gun_sight_settings_and_client_pixels_follow_the_visible_game() {
     use yukines_desktop::{osd::Crosshair, video_layout::VideoLayout};
-    let dir = temp_dir("gun-sight");
+    let dir = TempDirGuard::new("m4-gun-sight");
     let mut cfg = Config::default();
     assert_eq!(cfg.crosshair_style(), 0);
     cfg.set("LightGunCrosshair", 99);
     assert_eq!(cfg.crosshair_style(), 0);
     for style in [1, 2, 0] {
-        let mut state = SettingsState::new_with_devices(&cfg, false, None, &dir, Vec::new());
+        let mut state = SettingsState::new_with_devices(&cfg, false, None, dir.path(), Vec::new());
         assert_eq!(state.model.index_at(settings::ids::CROSSHAIR, 0), cfg.crosshair_style() as usize);
         state.apply_value(settings::ids::CROSSHAIR, DialogValue::Index(style));
         state.apply().unwrap();
@@ -1230,13 +1220,13 @@ fn gun_sight_settings_and_client_pixels_follow_the_visible_game() {
 
 #[test]
 fn sprite_limit_modes_keep_the_legacy_boolean_and_round_trip_settings() {
-    let dir = temp_dir("sprite-limit");
+    let dir = TempDirGuard::new("m4-sprite-limit");
     let mut cfg = Config::default();
     assert_eq!(cfg.sprite_limit(), 0);
     cfg.set("UnlimitedSprites", true);
     assert_eq!(cfg.sprite_limit(), 2);
     for (mode, extra, adaptive) in [(1, true, true), (0, false, false), (2, true, false)] {
-        let mut state = SettingsState::new_with_devices(&cfg, false, None, &dir, Vec::new());
+        let mut state = SettingsState::new_with_devices(&cfg, false, None, dir.path(), Vec::new());
         let id = settings::ids::UNLIMITED_SPRITES;
         assert_eq!(state.model.index_at(id, 99), cfg.sprite_limit());
         state.apply_value(id, DialogValue::Index(mode));
@@ -1246,5 +1236,4 @@ fn sprite_limit_modes_keep_the_legacy_boolean_and_round_trip_settings() {
         let live = cfg.live();
         assert_eq!((live.unlimited_sprites, live.adaptive_sprite_limit), (extra, adaptive));
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
