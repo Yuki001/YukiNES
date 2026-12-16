@@ -70,6 +70,7 @@ pub struct MediaStatus {
     pub expansion_device: Option<ExpansionDevice>,
     pub snes_ports: [bool; 2],
     pub has_mouse: bool,
+    pub has_light_gun: bool,
     pub has_data_recorder: bool,
     pub tape_status: TapeStatus,
     pub tape_has_destination: bool,
@@ -364,6 +365,7 @@ impl AppSession {
         self.media.expansion_device = self.host.expansion_device();
         self.media.snes_ports = self.host.snes_ports();
         self.media.has_mouse = self.host.has_mouse();
+        self.media.has_light_gun = self.host.has_light_gun();
         self.media.has_data_recorder = self.host.has_tape();
         self.media.tape_status = self.host.tape_status();
         self.media.tape_has_destination = self.tape_destination.is_some();

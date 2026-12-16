@@ -152,6 +152,7 @@ pub mod ids {
     pub const PALETTE_EDITOR: u16 = 1121;
     pub const OSD_FPS: u16 = 1122;
     pub const OSD_INPUT: u16 = 1123;
+    pub const CROSSHAIR: u16 = 1137;
     pub const UNLIMITED_SPRITES: u16 = 1124;
     pub const OVERCLOCK: u16 = 1125;
     pub const RECORD_RESOLUTION: u16 = 1126;
@@ -627,6 +628,7 @@ impl SettingsState {
         model.define_text(ids::PALETTE_FILE, config.text("PaletteFile", ""));
         model.define_bool(ids::OSD_FPS, flag("ShowFpsOsd", false));
         model.define_bool(ids::OSD_INPUT, flag("ShowInputOsd", false));
+        model.define_index(ids::CROSSHAIR, config.crosshair_style() as usize);
         model.define_bool(ids::UNLIMITED_SPRITES, flag("UnlimitedSprites", false));
         model.define_index(
             ids::OVERCLOCK,
@@ -1572,6 +1574,20 @@ impl SettingsState {
                         ),
                         labels.row_w(
                             LABEL_COLUMN_SM_DIP,
+                            &t("settings.video.crosshair"),
+                            DialogControlSpec::combo(
+                                ids::CROSSHAIR,
+                                vec![
+                                    t("option.crosshair.off"),
+                                    t("option.crosshair.cross"),
+                                    t("option.crosshair.dot"),
+                                ],
+                                m.index_at(ids::CROSSHAIR, 0),
+                                170,
+                            ),
+                        ),
+                        labels.row_w(
+                            LABEL_COLUMN_SM_DIP,
                             &t("settings.video.avi_resolution"),
                             DialogControlSpec::combo(
                                 ids::RECORD_RESOLUTION,
@@ -2403,6 +2419,7 @@ impl SettingsState {
         config.set("PaletteFile", m.text_at(ids::PALETTE_FILE).to_string());
         config.set("ShowFpsOsd", m.bool_at(ids::OSD_FPS, false));
         config.set("ShowInputOsd", m.bool_at(ids::OSD_INPUT, false));
+        config.set("LightGunCrosshair", m.index_at(ids::CROSSHAIR, 0).min(2));
         config.set(
             "UnlimitedSprites",
             m.bool_at(ids::UNLIMITED_SPRITES, false),

@@ -386,11 +386,15 @@ pub fn run(start: Startup) -> Result<(), String> {
                 |skin| has_foreground(skin.artwork_hwnd()),
             )
         };
+        let mut aim = None;
         if !focused {
             app.router.clear();
         } else if let Some(target) = app.view.target_hwnd() {
             if let Some(((x, y), down)) = pointer_client(target) {
                 app.router.pointer = app.view.pointer(x, y);
+                if media.has_light_gun && !media.movie_playing {
+                    aim = osd::Crosshair::at(app.store.values.crosshair_style(), &app.view.layout, x, y);
+                }
                 app.router.click &= down;
             }
         }
@@ -404,6 +408,12 @@ pub fn run(start: Startup) -> Result<(), String> {
             && app.worker.pause.load()
                 & (pause_bits::MENU | pause_bits::MODAL | pause_bits::SIZEMOVE)
                 == 0;
+        let crosshair = aim.filter(|_| gameplay_focus);
+        let aim_changed = app.view.crosshair != crosshair;
+        app.view.crosshair = crosshair;
+        yukines_native_ui::win32::platform::set_game_cursor_hidden(
+            app.view.target_hwnd().filter(|_| crosshair.is_some()),
+        );
         let (mut input, actions) = app.router.update(
             &app.store.values,
             pads,
@@ -438,7 +448,7 @@ pub fn run(start: Startup) -> Result<(), String> {
         if let Err(error) = app.update_overlay() {
             app.status = error;
         }
-        if let Err(error) = app.present(false) {
+        if let Err(error) = app.present(aim_changed) {
             app.status = error;
         }
         app.update_status();

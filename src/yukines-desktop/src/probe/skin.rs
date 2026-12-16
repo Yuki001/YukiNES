@@ -868,6 +868,21 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
     );
     save_rgba_png(&out_dir.join("osd_overlay.png"), ow, oh, &osd_rgba)?;
 
+    let (x, y) = (ow / 2, oh / 2);
+    for (style, name) in [(1, "cross"), (2, "dot")] {
+        view.crosshair = osd::Crosshair::at(style, &view.layout, x as i32, y as i32);
+        view.present_frame(None)?;
+        let (_, _, presented) = view.display().probe_presentation()?;
+        let lit = |dx| green_at(&presented, ow as usize, oh as usize, (x + dx) as usize, y as usize) > 200;
+        report.check(
+            lit(0u32) && lit(7) == (style == 1) && !lit(20),
+            format!("GPU {name} sight is centered on the cursor"),
+        );
+        report.check(view.capture()?.2 == osd_rgba, format!("{name} stays out of screenshots"));
+        save_rgba_png(&out_dir.join(format!("sight_{name}.png")), ow, oh, &presented)?;
+    }
+    view.crosshair = None;
+
     // The P1/P2 rows must be complete: their tail (TA* St* Se*) has to be painted well into the
     // right half of the layer, and nothing may touch the last column.
     let row_band = lh as usize / 24 + 4;
@@ -959,6 +974,16 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
     view.present_frame(Some(&black))?;
     let (w2, h2, half_opacity) = view.capture()?;
     let opacity_half = view.last_present_opacity();
+    view.crosshair = osd::Crosshair::at(2, &view.layout, (w2 / 2) as i32, (h2 / 2) as i32);
+    view.present_frame(None)?;
+    let (_, _, skin_aim) = view.display().probe_presentation()?;
+    let aim_green = skin_aim[(((h2 / 2) * w2 + w2 / 2) * 4 + 1) as usize];
+    report.check(
+        (i32::from(aim_green) - (242.0 * opacity_half).round() as i32).abs() <= 2
+            && view.capture()?.2 == half_opacity,
+        "skin sight uses the viewport opacity once and is absent from capture",
+    );
+    view.crosshair = None;
     let premultiplied = view.premultiplied();
     let host_alpha = view
         .skin

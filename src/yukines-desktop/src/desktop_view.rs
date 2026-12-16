@@ -30,6 +30,7 @@ pub struct DesktopView {
     config: Config,
     stretch: bool,
     last_revision: Option<u64>,
+    pub crosshair: Option<yukines_desktop::osd::Crosshair>,
     video_epoch: u64,
     video_sequence: u64,
     pub counters: DisplayCounts,
@@ -60,6 +61,7 @@ impl DesktopView {
             config: Config::default(),
             stretch: false,
             last_revision: None,
+            crosshair: None,
             video_epoch: 0,
             video_sequence: 0,
             counters: DisplayCounts::default(),
@@ -567,6 +569,7 @@ impl DesktopView {
             &mut self.counters,
             opacity,
             self.premultiplied,
+            self.crosshair,
         )?;
         if presented {
             self.last_present_opacity = opacity;

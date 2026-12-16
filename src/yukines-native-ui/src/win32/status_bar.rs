@@ -59,6 +59,8 @@ unsafe extern "system" fn game_child_wndproc(
             0
         }
         WM_ERASEBKGND => 1,
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_SETCURSOR
+            if super::platform::game_cursor_hidden(hwnd as isize) => 1,
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const ChildMouseState;
             if !ptr.is_null() {

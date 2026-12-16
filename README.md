@@ -129,7 +129,7 @@ Optional command-line flags:
 | Open Settings | `F12` |
 | NSF Previous / Next Track | `←` / `→` (while playing NSF) |
 
-> All controller bindings and shortcuts can be customized in `Options > Input Settings` or via `F12`. When a Zapper or Arkanoid paddle is connected, use your mouse to aim/move and fire.
+> All controller bindings and shortcuts can be customized in `Options > Input Settings` or via `F12`. When a Zapper or Arkanoid paddle is connected, use your mouse to aim/move and fire. For light guns, choose **Off**, **Crosshair** or **Dot** in `F12 > Video > Gun sight`. The sight is off by default and stays out of screenshots and recordings.
 
 #### Optional BIOS Setup
 

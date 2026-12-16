@@ -506,6 +506,8 @@ unsafe extern "system" fn skin_vp_wndproc(
             }
             0
         }
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_SETCURSOR
+            if super::platform::game_cursor_hidden(hwnd as isize) => 1,
         WM_MOUSEMOVE | WM_LBUTTONUP | WM_LBUTTONDOWN => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SkinVpState;
             if let Some(state) = ptr.as_ref() {

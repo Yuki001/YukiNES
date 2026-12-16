@@ -588,6 +588,13 @@ impl Config {
         }
     }
 
+    pub fn crosshair_style(&self) -> u32 {
+        match self.int("LightGunCrosshair", 0) {
+            style @ 1..=2 => style as u32,
+            _ => 0,
+        }
+    }
+
     pub fn live(&self) -> LiveConfig {
         use yukines_bridge::{ControllerMode, Vt03PaletteStyle, Vt369SoundMode};
         LiveConfig {

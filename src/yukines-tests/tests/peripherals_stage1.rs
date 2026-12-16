@@ -326,3 +326,29 @@ fn datach_host_transfer_survives_save_and_restore_during_barcode_delivery() {
         }
     }
 }
+
+#[test]
+fn light_gun_status_follows_wiring_and_explicit_pad_override() {
+    use yukines_bridge::{BootConfig, PortDevice};
+    let mut host = HostSession::new();
+    assert!(!host.has_light_gun());
+    for (device, gun) in [(7, true), (8, true), (9, true), (10, true), (0x2f, true),
+                          (0x10, false), (0x17, false), (0, false)] {
+        host.load_bytes(&rom(0, device), "aim.nes").unwrap();
+        assert_eq!(host.has_light_gun(), gun, "device {device:#04x}");
+    }
+    host.set_boot_config(BootConfig {
+        port2_device: PortDevice::NesController,
+        ..BootConfig::default()
+    });
+    host.load_bytes(&rom(0, 8), "aim.nes").unwrap();
+    assert!(!host.has_light_gun());
+    host.set_boot_config(BootConfig {
+        port1_device: PortDevice::Zapper,
+        ..BootConfig::default()
+    });
+    host.load_bytes(&rom(0, 0), "aim.nes").unwrap();
+    assert!(host.has_light_gun());
+    host.unload();
+    assert!(!host.has_light_gun());
+}

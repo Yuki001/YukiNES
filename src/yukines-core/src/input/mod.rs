@@ -466,6 +466,15 @@ impl InputPorts {
         })
     }
 
+    /// Whether the primary pointer drives a connected light sensor.
+    pub fn has_light_gun(&self) -> bool {
+        self.zapper.is_some()
+            || self.vs_zapper.is_some()
+            || self.header_zappers.iter().any(Option::is_some)
+            || self.bandai_hyper_shot.is_some()
+            || self.expansion.city_patrolman.is_some()
+    }
+
     pub fn has_mouse(&self) -> bool {
         self.vt_mouse.is_some()
             || self.um_mouse.is_some()

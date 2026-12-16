@@ -210,6 +210,41 @@ pub fn show_notice(owner: isize, title: &str, message: &str) {
     };
 }
 
+thread_local! {
+    static AIM_WINDOW: std::cell::Cell<Option<isize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Only replace the game child cursor. Menus, dialogs and other applications
+/// retain their own cursors, with no changes to the system ShowCursor count.
+pub fn set_game_cursor_hidden(target: Option<isize>) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, LoadCursorW, SetCursor, WindowFromPoint, IDC_ARROW,
+    };
+    let previous = AIM_WINDOW.replace(target);
+    if previous == target {
+        return;
+    }
+    let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    unsafe {
+        if GetCursorPos(&mut pt) != 0 && Some(WindowFromPoint(pt) as isize) == target.or(previous) {
+            let arrow = if target.is_none() {
+                LoadCursorW(std::ptr::null_mut(), IDC_ARROW)
+            } else {
+                std::ptr::null_mut()
+            };
+            SetCursor(arrow);
+        }
+    }
+}
+
+pub(super) fn game_cursor_hidden(hwnd: isize) -> bool {
+    if AIM_WINDOW.get() == Some(hwnd) {
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetCursor(std::ptr::null_mut()) };
+        return true;
+    }
+    false
+}
+
 pub fn pointer_client(hwnd: isize) -> Option<((i32, i32), bool)> {
     use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};

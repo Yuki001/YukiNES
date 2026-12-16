@@ -129,7 +129,7 @@ yukines-desktop-gl.exe "path/to/game.nes"
 | 打开设置对话框 | `F12` |
 | NSF 切换上一首 / 下一首 | `←` / `→`（播放 NSF 时） |
 
-> 全部手柄按键与快捷键均可在 `Options > Input Settings` 或 `F12` 设置中修改。连接 Zapper 光枪或 Arkanoid 桨时，使用鼠标进行瞄准/移动与点击。
+> 全部手柄按键与快捷键均可在 `Options > Input Settings` 或 `F12` 设置中修改。连接 Zapper 光枪或 Arkanoid 桨时，使用鼠标进行瞄准/移动与点击。在「F12 → 视频 → 光枪准星」中可选关闭（默认）、十字或圆点。准星只在连接光枪时显示，不会出现在截图或录像中。
 
 #### BIOS 配置（可选）
 

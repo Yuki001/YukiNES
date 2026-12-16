@@ -142,3 +142,21 @@ pub fn layout_pixels(state: &OsdState, width: i32, height: i32) -> OsdLayout {
     }
     out
 }
+
+/// Client pixels are already in the final (rotated, flipped and letterboxed)
+/// viewport. Keeping them here also distinguishes the two VS monitors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Crosshair {
+    pub style: u32,
+    pub x: u16,
+    pub y: u16,
+}
+
+impl Crosshair {
+    pub fn at(style: u32, layout: &crate::video_layout::VideoLayout, x: i32, y: i32) -> Option<Self> {
+        if !matches!(style, 1 | 2) || layout.client_to_nes(x, y).is_none() {
+            return None;
+        }
+        Some(Self { style, x: x.try_into().ok()?, y: y.try_into().ok()? })
+    }
+}

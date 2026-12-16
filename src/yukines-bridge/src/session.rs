@@ -223,6 +223,10 @@ impl HostSession {
         self.emu.machine.as_ref().map_or([false; 2], |core| core.bus.input.snes_ports())
     }
 
+    pub fn has_light_gun(&self) -> bool {
+        self.emu.machine.as_ref().is_some_and(|core| core.bus.input.has_light_gun())
+    }
+
     pub fn has_mouse(&self) -> bool {
         self.emu.machine.as_ref().is_some_and(|core| core.bus.input.has_mouse())
     }

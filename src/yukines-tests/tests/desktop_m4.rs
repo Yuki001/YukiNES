@@ -1171,3 +1171,38 @@ fn settings_microphone_lives_on_the_input_tab() {
         "microphone checkbox missing from the Input tab"
     );
 }
+
+#[test]
+fn gun_sight_settings_and_client_pixels_follow_the_visible_game() {
+    use yukines_desktop::{osd::Crosshair, video_layout::VideoLayout};
+    let dir = temp_dir("gun-sight");
+    let mut cfg = Config::default();
+    assert_eq!(cfg.crosshair_style(), 0);
+    cfg.set("LightGunCrosshair", 99);
+    assert_eq!(cfg.crosshair_style(), 0);
+    for style in [1, 2, 0] {
+        let mut state = SettingsState::new_with_devices(&cfg, false, None, &dir, Vec::new());
+        assert_eq!(state.model.index_at(settings::ids::CROSSHAIR, 0), cfg.crosshair_style() as usize);
+        state.apply_value(settings::ids::CROSSHAIR, DialogValue::Index(style));
+        state.apply().unwrap();
+        cfg = state.config;
+        assert_eq!(cfg.crosshair_style(), style as u32);
+    }
+    for (w, h) in [(256, 240), (512, 480), (512, 240), (476, 220)] {
+        for r in 0..4 {
+            for flip in [false, true] {
+                let layout = VideoLayout::compute(1920, 1080, w, h, 8.0 / 7.0, r, flip, false);
+                let rect = layout.output_rect;
+                for (x, y) in [(rect.x, rect.y), (rect.x + rect.w - 1, rect.y + rect.h - 1)] {
+                    assert!(Crosshair::at(0, &layout, x, y).is_none());
+                    for style in [1, 2] {
+                        let sight = Crosshair::at(style, &layout, x, y).unwrap();
+                        assert_eq!((sight.style, sight.x, sight.y), (style, x as u16, y as u16));
+                    }
+                }
+                assert!(Crosshair::at(1, &layout, rect.x - 1, rect.y).is_none());
+                assert!(Crosshair::at(2, &layout, rect.x, rect.y + rect.h).is_none());
+            }
+        }
+    }
+}

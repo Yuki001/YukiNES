@@ -118,13 +118,6 @@ pub struct DisplayCounts {
     pub present_returns: u64,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct PresentUniform {
-    opacity: f32,
-    premultiplied: u32,
-}
-
 impl LiveDisplay {
     pub fn new(context: &PresentContext) -> Result<Self, String> {
         let gpu = FrameGpu::on_device(context.device.clone(), context.queue.clone())?;
@@ -650,6 +643,7 @@ impl LiveDisplay {
         counts: &mut DisplayCounts,
         viewport_opacity: f32,
         premultiplied: bool,
+        crosshair: Option<yukines_desktop::osd::Crosshair>,
     ) -> Result<bool, String> {
         self.slang.gpu.check_device()?;
         if let Some(error) = self.slang.gpu.take_owner_error() {
@@ -761,56 +755,63 @@ impl LiveDisplay {
             && self.encode_osd_layer_pass(&mut encoder)?;
         self.capture_composite = osd_on_layer;
 
-        let present_uniform = PresentUniform {
-            opacity: viewport_opacity.clamp(0.0, 1.0),
-            premultiplied: u32::from(premultiplied),
-        };
-        self.gpu.queue.write_buffer(
-            &self.present_uniform,
-            0,
-            &[
-                &present_uniform.opacity.to_le_bytes()[..],
-                &present_uniform.premultiplied.to_le_bytes()[..],
-                &0u32.to_le_bytes()[..],
-                &0u32.to_le_bytes()[..],
-            ]
-            .concat(),
-        );
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("desktop presentation"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                timestamp_writes: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.present_pipe);
-            let present_bg = if osd_on_layer {
-                &self
-                    .overlay_gpu
-                    .as_ref()
-                    .expect("overlay_gpu")
-                    .present_bind_composite
-            } else {
-                &self.present_bind
-            };
-            pass.set_bind_group(0, present_bg, &[]);
-            pass.draw(0..3, 0..1);
+        // The sight is drawn only on the swap chain, downstream of all capture paths.
+        let mut params = [0u8; 16];
+        params[0..4].copy_from_slice(&viewport_opacity.clamp(0.0, 1.0).to_le_bytes());
+        params[4..8].copy_from_slice(&u32::from(premultiplied).to_le_bytes());
+        if let Some(aim) = crosshair.filter(|_| !nsf) {
+            params[8..12].copy_from_slice(&aim.style.to_le_bytes());
+            params[12..14].copy_from_slice(&aim.x.to_le_bytes());
+            params[14..16].copy_from_slice(&aim.y.to_le_bytes());
         }
+        self.gpu.queue.write_buffer(&self.present_uniform, 0, &params);
+        self.encode_presentation(&mut encoder, &view);
         self.gpu.queue.submit(Some(encoder.finish()));
         counts.submissions += 1;
         self.gpu.queue.present(frame);
         counts.present_returns += 1;
         Ok(true)
+    }
+
+    fn encode_presentation(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("desktop presentation"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.present_pipe);
+        let present_bg = if self.capture_composite {
+            &self
+                .overlay_gpu
+                .as_ref()
+                .expect("overlay_gpu")
+                .present_bind_composite
+        } else {
+            &self.present_bind
+        };
+        pass.set_bind_group(0, present_bg, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// Probe the final pass without requiring COPY_SRC support on the swap chain.
+    pub(crate) fn probe_presentation(&self) -> Result<(u32, u32, Vec<u8>), String> {
+        let (w, h) = (self.layer_w, self.layer_h);
+        let (tex, view) = create_layer_texture(&self.gpu.device, w, h, self.layer_format);
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        self.encode_presentation(&mut encoder, &view);
+        self.gpu.queue.submit(Some(encoder.finish()));
+        self.gpu.read_texture_rgba(&tex, w, h, self.layer_format)
     }
 
     fn upload_frame(
