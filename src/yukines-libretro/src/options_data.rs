@@ -169,17 +169,42 @@ pub const OPTIONS: &[OptionSpec] = &[
         default_value: c"auto",
     },
     OptionSpec {
+        key: c"yukines_overclock_before_nmi",
+        category_key: c"system",
+        desc: text(
+            c"Overclock (Extra Scanlines Before NMI)",
+            c"超频（NMI 前额外扫描线）",
+            c"オーバークロック（NMI 前の追加走査線）",
+        ),
+        info: text(
+            c"Insert extra idle CPU scanlines before VBlank/NMI to eliminate in-game logic slowdown without changing audio pitch or tempo.",
+            c"在 VBlank/NMI 前插入额外 CPU 扫描线以消除游戏逻辑拖慢，同时保持音频音高与节拍不变。",
+            c"VBlank/NMI の前に追加の CPU 走査線を挿入し、音程やテンポを変えずにゲームの処理落ちを軽減します。",
+        ),
+        values: &[
+            val(c"0", c"Disabled", c"关闭", c"無効"),
+            val(c"16", c"+16 lines", c"+16 行", c"+16 ライン"),
+            val(c"32", c"+32 lines", c"+32 行", c"+32 ライン"),
+            val(c"50", c"+50 lines", c"+50 行", c"+50 ライン"),
+            val(c"64", c"+64 lines", c"+64 行", c"+64 ライン"),
+            val(c"100", c"+100 lines", c"+100 行", c"+100 ライン"),
+            val(c"200", c"+200 lines", c"+200 行", c"+200 ライン"),
+            val(c"400", c"+400 lines", c"+400 行", c"+400 ライン"),
+        ],
+        default_value: c"0",
+    },
+    OptionSpec {
         key: c"yukines_overclock",
         category_key: c"system",
         desc: text(
-            c"Overclock (Extra VBlank Lines)",
-            c"超频（额外消隐行）",
-            c"オーバークロック（追加 VBlank 行）",
+            c"Overclock (Extra VBlank Lines After NMI)",
+            c"超频（NMI 后额外消隐行）",
+            c"オーバークロック（NMI 後の追加 VBlank 行）",
         ),
         info: text(
-            c"Add extra post-VBlank CPU scanlines to reduce in-game slowdown while keeping per-frame audio output pacing matched to the host sample rate.",
-            c"增加额外消隐后 CPU 扫描线以减轻游戏掉帧卡顿，并保持每帧音频输出采样节奏稳定。",
-            c"追加の VBlank 後 CPU 走査線を挿入して処理落ちを軽減し、フレーム当たりの音声出力レートを一定に保ちます。",
+            c"Add extra post-NMI VBlank CPU scanlines to extend VRAM update time while keeping per-frame audio output pacing matched to the host sample rate.",
+            c"在 NMI 后增加额外消隐期 CPU 扫描线以延长 VRAM 更新窗口，并保持每帧音频输出采样节奏稳定。",
+            c"NMI 後に追加の VBlank 走査線を挿入して VRAM 更新時間を確保し、フレーム当たりの音声出力レートを一定に保ちます。",
         ),
         values: &[
             val(c"0", c"Disabled", c"关闭", c"無効"),

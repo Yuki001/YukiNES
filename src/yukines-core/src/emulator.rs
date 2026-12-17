@@ -1311,6 +1311,7 @@ impl Emulator {
             w.write_bytes(FDS_AUTO_STATE_TAG);
             core.bus.cart.mapper.save_fds_auto_state(&mut w);
         }
+        core.bus.ppu.save_overclock_latch(&mut w);
         if !kind.is_vt() {
             core.bus.ppu.save_bus_decay(&mut w);
             core.save_vs_peer(&mut w);
@@ -1467,6 +1468,7 @@ impl Emulator {
         } else {
             core.bus.cart.mapper.fds_reset_auto_insert_runtime();
         }
+        core.bus.ppu.load_overclock_latch(&mut r)?;
         if let Some(mut vt_state) = vt_state {
             core.bus.ram[0x800..].copy_from_slice(vt_state.high_ram);
             if let (Some(old), Some(new)) = (&mut core.bus.vt_regs, &mut vt_state.regs) {

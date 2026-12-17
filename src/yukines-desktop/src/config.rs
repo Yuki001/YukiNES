@@ -697,6 +697,7 @@ impl Config {
             hide_sprites: self.flag("HideSprites", false),
             unlimited_sprites: self.flag("UnlimitedSprites", false),
             adaptive_sprite_limit: self.flag("AdaptiveSpriteLimit", false),
+            overclock_before_nmi: self.int("OverclockBeforeNmi", 0).clamp(0, 1000),
             overclock_extra_lines: self.int("OverclockScanlines", 0).clamp(0, 1000),
             fds_write_protected: self.flag("FdsWriteProtected", false),
             fds_auto_insert_disk: self.flag("FdsAutoInsertDisk", false),
@@ -738,6 +739,7 @@ impl Config {
             profile.apply(&mut result);
         }
         if let Some(fields) = profile.and_then(|profile| profile.video.as_ref()) {
+            result.set("OverclockBeforeNmi", fields.overclock_before_nmi);
             result.set("OverclockScanlines", fields.overclock);
             result.set("OverscanCrop", fields.crop);
             if let Some(mode) = fields.sprite_limit {
@@ -778,6 +780,8 @@ impl Config {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct GameVideo {
+    #[serde(default)]
+    overclock_before_nmi: i32,
     overclock: i32,
     crop: bool,
     edges: [i32; 4],
@@ -791,6 +795,7 @@ impl GameVideo {
 
     pub(crate) fn capture(config: &Config) -> Self {
         Self {
+            overclock_before_nmi: config.int("OverclockBeforeNmi", 0),
             overclock: config.int("OverclockScanlines", 0),
             crop: config.flag("OverscanCrop", false),
             edges: Self::EDGES.map(|key| config.int(key, 8)),
@@ -809,6 +814,7 @@ impl GameVideo {
             _ => return None,
         };
         Some(Self {
+            overclock_before_nmi: 0,
             overclock: fields[0].parse().ok()?,
             crop: fields[1] == "1",
             edges: [

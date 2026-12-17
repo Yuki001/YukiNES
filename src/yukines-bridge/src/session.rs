@@ -144,6 +144,7 @@ impl HostSession {
             player.playback = cfg.nsf_playback;
             player.header.metadata.apply_mix(&mut volumes);
         }
+        let is_nsf = self.emu.is_nsf();
         let bus = self.emu.bus_mut();
         bus.apu.set_sample_rate(cfg.sample_rate);
         bus.apu.stereo = cfg.stereo;
@@ -169,7 +170,16 @@ impl HostSession {
         bus.ppu.hide_sprites = cfg.hide_sprites;
         bus.ppu.unlimited_sprites = cfg.unlimited_sprites;
         bus.ppu.adaptive_sprite_limit = cfg.adaptive_sprite_limit;
-        bus.ppu.overclock_extra_lines = cfg.overclock_extra_lines;
+        let (before_nmi, after_nmi) = if is_nsf {
+            (0, 0)
+        } else {
+            (
+                cfg.overclock_before_nmi.clamp(0, 1000),
+                cfg.overclock_extra_lines.clamp(0, 1000),
+            )
+        };
+        bus.ppu.overclock_before_nmi = before_nmi;
+        bus.ppu.overclock_extra_lines = after_nmi;
         bus.ppu.set_palette(self.palette);
         bus.cart
             .mapper

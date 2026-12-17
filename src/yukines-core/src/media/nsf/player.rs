@@ -170,6 +170,8 @@ impl NsfPlayer {
     }
 
     pub fn step_frame(&mut self, core: &mut MachineCore) {
+        core.bus.ppu.overclock_before_nmi = 0;
+        core.bus.ppu.overclock_extra_lines = 0;
         if !self.initialized {
             self.init_song(core);
         }

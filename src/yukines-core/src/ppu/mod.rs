@@ -218,9 +218,16 @@ pub struct Ppu {
     /// Machine region/timing.
     pub machine: Machine,
 
-    /// PPU overclock: extra idle vblank scanlines inserted before the
-    /// Pre-render line.
+    /// PPU overclock: extra idle scanlines inserted before VBlank / NMI
+    /// (reduces in-game CPU slowdown without altering audio pitch).
+    pub overclock_before_nmi: i32,
+    /// PPU overclock: extra idle vblank scanlines inserted after NMI, before
+    /// the pre-render line.
     pub overclock_extra_lines: i32,
+    /// Latched `(before_nmi, after_nmi)` for the current frame once scanline
+    /// execution crosses line 240, preventing mid-frame VBlank/pre-render skips
+    /// or duplicate/missed NMI when settings change dynamically.
+    active_overclock: Option<(i32, i32)>,
 
     /// `/NMI` output pin state (owned here, sampled by the CPU).
     pub nmi_asserted: bool,
@@ -333,7 +340,9 @@ impl Ppu {
             ext_count: 0,
             ext_scanline: -1,
             machine,
+            overclock_before_nmi: 0,
             overclock_extra_lines: 0,
+            active_overclock: None,
             nmi_asserted: false,
             bg_fetch: false,
             sprite_fetch: false,
@@ -388,19 +397,53 @@ impl Ppu {
         self.show_bg || self.show_sprites
     }
 
-    /// Pre-render scanline: 261 NTSC, 311 PAL/Dendy (+overclock).
+    /// Maximum supported extra overclock scanlines per phase.
+    pub const MAX_OVERCLOCK_LINES: i32 = 1000;
+
     #[inline]
-    pub fn pre_render_scanline(&self) -> i32 {
-        (if self.machine == Machine::Ntsc { 261 } else { 311 }) + self.overclock_extra_lines
+    fn base_vblank_scanline(&self) -> i32 {
+        if self.machine == Machine::Dendy {
+            291
+        } else {
+            241
+        }
     }
 
-    /// True while inside extra post-VBlank overclock scanlines.
+    #[inline]
+    fn base_pre_render_scanline(&self) -> i32 {
+        if self.machine == Machine::Ntsc {
+            261
+        } else {
+            311
+        }
+    }
+
+    #[inline]
+    fn effective_overclock(&self) -> (i32, i32) {
+        self.active_overclock.unwrap_or((
+            self.overclock_before_nmi.clamp(0, Self::MAX_OVERCLOCK_LINES),
+            self.overclock_extra_lines.clamp(0, Self::MAX_OVERCLOCK_LINES),
+        ))
+    }
+
+    /// Pre-render scanline: 261 NTSC, 311 PAL/Dendy (+ BeforeNmi + AfterNmi overclock).
+    #[inline]
+    pub fn pre_render_scanline(&self) -> i32 {
+        let (before, after) = self.effective_overclock();
+        self.base_pre_render_scanline() + before + after
+    }
+
+    /// True while inside extra overclock scanlines (either before NMI or after NMI).
     #[inline]
     pub fn is_overclock_scanline(&self) -> bool {
-        let base_pre = if self.machine == Machine::Ntsc { 261 } else { 311 };
-        self.overclock_extra_lines > 0
-            && self.scanline >= base_pre
-            && self.scanline < base_pre + self.overclock_extra_lines
+        let (before, after) = self.effective_overclock();
+        let base_vbl = self.base_vblank_scanline();
+        let in_before =
+            before > 0 && self.scanline >= base_vbl && self.scanline < base_vbl + before;
+        let after_start = self.base_pre_render_scanline() + before;
+        let in_after =
+            after > 0 && self.scanline >= after_start && self.scanline < after_start + after;
+        in_before || in_after
     }
 
     /// True on the pre-render scanline.
@@ -409,14 +452,11 @@ impl Ppu {
         self.scanline == self.pre_render_scanline()
     }
 
-    /// Vblank NMI scanline: 241 NTSC/PAL, 291 Dendy.
+    /// Vblank NMI scanline: 241 NTSC/PAL, 291 Dendy (+ BeforeNmi overclock).
     #[inline]
-    pub(crate) fn vblank_scanline(&self) -> i32 {
-        if self.machine == Machine::Dendy {
-            291
-        } else {
-            241
-        }
+    pub fn vblank_scanline(&self) -> i32 {
+        let (before, _) = self.effective_overclock();
+        self.base_vblank_scanline() + before
     }
 
     #[inline]
@@ -458,6 +498,7 @@ impl Ppu {
         self.apply_mask(0);
         self.scanline = 0;
         self.dot = 0;
+        self.active_overclock = None;
         self.odd_frame = false;
         self.skip_at_frame_end = false;
         self.frame_complete = false;
@@ -577,8 +618,14 @@ impl Ppu {
                     self.vt369_finish_frame();
                 }
                 self.addr_bus = self.v & 0x3FFF;
-            } else if self.scanline == self.pre_render_scanline() + 1 {
+            } else if self.scanline == 241 {
+                self.active_overclock = Some((
+                    self.overclock_before_nmi.clamp(0, Self::MAX_OVERCLOCK_LINES),
+                    self.overclock_extra_lines.clamp(0, Self::MAX_OVERCLOCK_LINES),
+                ));
+            } else if self.scanline > self.pre_render_scanline() {
                 self.scanline = 0;
+                self.active_overclock = None;
                 // A program may enable sprites on just one line per frame.
                 self.ext_scanline = -1;
                 if let Some(shutter) = &mut self.shutter {
@@ -1567,7 +1614,14 @@ impl Ppu {
         // `(uint)((byte)Scanline - y)` in the reference: the subtraction happens in
         // int, so a sprite far below the scanline (e.g. the 0xFF empty-slot fill)
         // becomes a huge unsigned value instead of wrapping into range.
-        let diff = (i32::from(self.scanline as u8) - i32::from(y)) as u32;
+        // On the pre-render line, use the stock hardware line number so extra
+        // overclock scanlines never shift the 8-bit sprite Y subtractor.
+        let effective_line = if self.is_pre_render_line() {
+            self.base_pre_render_scanline()
+        } else {
+            self.scanline
+        };
+        let diff = (i32::from(effective_line as u8) - i32::from(y)) as u32;
         let diff_y_flip = if (attrib & 0x80) != 0 { !diff } else { diff };
 
         if self.sprite_size8 {
@@ -2307,6 +2361,24 @@ impl Ppu {
         self.frame_count.saturating_sub(1).max(0)
     }
 
+    pub(crate) fn save_overclock_latch(&self, w: &mut StateWriter) {
+        if self.scanline > 240 {
+            let (before, after) = self.effective_overclock();
+            w.write_bytes(b"PPOC");
+            w.write_u16(before as u16);
+            w.write_u16(after as u16);
+        }
+    }
+
+    pub(crate) fn load_overclock_latch(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
+        if r.consume_prefix(b"PPOC") {
+            let before = i32::from(r.read_u16()?).clamp(0, Self::MAX_OVERCLOCK_LINES);
+            let after = i32::from(r.read_u16()?).clamp(0, Self::MAX_OVERCLOCK_LINES);
+            self.active_overclock = Some((before, after));
+        }
+        Ok(())
+    }
+
     pub(crate) fn save_bus_decay(&self, w: &mut StateWriter) {
         let default = self.default_bus_stamp();
         if self.open_bus_stamp.iter().enumerate().any(|(bit, stamp)| {
@@ -2493,6 +2565,23 @@ impl Ppu {
         self.ext_scanline = -1; // unlimited-sprites cache is per-scanline
         self.composite_phase = 0;
         self.prev_composite_phase = 0;
+        if self.scanline <= 240 {
+            self.active_overclock = None;
+        } else {
+            // Legacy snapshots without a PPOC trailer predate BeforeNmi, so their
+            // in-flight frame always used before = 0 (overridden if PPOC follows).
+            let before = 0;
+            let mut after = self.overclock_extra_lines.clamp(0, Self::MAX_OVERCLOCK_LINES);
+            let base_pre = self.base_pre_render_scanline();
+            if self.scanline > base_pre + after {
+                // Restoring a legacy state captured inside higher-overclock scanlines
+                // onto a lower-overclock host: schedule a full pre-render line
+                // on the next scanline so VBL/sprite flags and scroll state
+                // reset cleanly before adopting the new overclock on line 0.
+                after = (self.scanline + 1) - base_pre;
+            }
+            self.active_overclock = Some((before, after));
+        }
         Ok(())
     }
 }

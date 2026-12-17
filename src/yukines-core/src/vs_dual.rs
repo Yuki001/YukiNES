@@ -141,6 +141,7 @@ impl MachineCore {
         self.bus.ppu.hide_sprites = main.ppu.hide_sprites;
         self.bus.ppu.unlimited_sprites = main.ppu.unlimited_sprites;
         self.bus.ppu.adaptive_sprite_limit = main.ppu.adaptive_sprite_limit;
+        self.bus.ppu.overclock_before_nmi = main.ppu.overclock_before_nmi;
         self.bus.ppu.overclock_extra_lines = main.ppu.overclock_extra_lines;
     }
 
@@ -211,6 +212,7 @@ impl MachineCore {
             peer.save_state(w);
             peer.bus.cart.save_state(w);
             peer.bus.ppu.save_bus_decay(w);
+            peer.bus.ppu.save_overclock_latch(w);
             // The other PPU may still be drawing a scanline. Odd-frame
             // skips on one CRT let the two beams drift relative to each other.
             for &pixel in peer.bus.ppu.framebuffer.iter() {
@@ -242,6 +244,7 @@ impl MachineCore {
         }
         peer.bus.cart.load_state(r, version)?;
         peer.bus.ppu.load_bus_decay(r)?;
+        peer.bus.ppu.load_overclock_latch(r)?;
         for pixel in peer.bus.ppu.framebuffer.iter_mut() {
             *pixel = r.read_u32()?;
         }

@@ -484,3 +484,32 @@ fn epsm_per_game_gain_survives_reopen_without_changing_global_gain() {
     open(&mut app, &rom, &global);
     assert_eq!(app.host.live_config().epsm_volume, 90);
 }
+
+#[test]
+fn overclock_before_nmi_persists_in_per_game_profile_without_changing_global() {
+    let dir = yukines_tests::TempDirGuard::new("oc-before-nmi-profile");
+    let rom = dir.join("oc.nes");
+    fs::write(&rom, nes_image()).unwrap();
+    let mut app = AppSession::with_save_dir(dir.join("Save"));
+    let mut global = Config::default();
+    global.set("OverclockBeforeNmi", 16);
+    global.set("OverclockScanlines", 8);
+    open(&mut app, &rom, &global);
+    assert_eq!(app.host.live_config().overclock_before_nmi, 16);
+    assert_eq!(app.host.live_config().overclock_extra_lines, 8);
+
+    let mut local = global.clone();
+    local.set("OverclockBeforeNmi", 100);
+    local.set("OverclockScanlines", 32);
+    app.media.update_game_profile(&local, true).unwrap();
+    open(&mut app, &rom, &global);
+    assert_eq!(app.host.live_config().overclock_before_nmi, 100);
+    assert_eq!(app.host.live_config().overclock_extra_lines, 32);
+    assert_eq!(global.live().overclock_before_nmi, 16);
+    assert_eq!(global.live().overclock_extra_lines, 8);
+
+    app.media.update_game_profile(&global, false).unwrap();
+    open(&mut app, &rom, &global);
+    assert_eq!(app.host.live_config().overclock_before_nmi, 16);
+    assert_eq!(app.host.live_config().overclock_extra_lines, 8);
+}

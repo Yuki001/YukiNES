@@ -22,7 +22,7 @@ pub const FILTER_NAMES: [&str; 4] = ["None", "Scale2x", "hq2x", "xBRZ"];
 pub const ASPECT_NAMES: [&str; 4] = ["1:1 (square)", "8:7 (NTSC)", "5:4", "11:8"];
 pub const ROTATION_DEGREES: [i64; 4] = [0, 90, 180, 270];
 pub const FF_SPEEDS: [i64; 9] = [0, 2, 3, 4, 5, 6, 8, 10, 16];
-pub const OVERCLOCK_LINES: [i64; 7] = [0, 8, 16, 24, 32, 48, 64];
+pub const OVERCLOCK_LINES: [i64; 10] = [0, 8, 16, 24, 32, 48, 64, 100, 200, 400];
 pub const SAMPLE_RATES: [i64; 6] = [11025, 22050, 44100, 48000, 96000, 192000];
 pub const BUFFER_LABELS: [&str; 4] = [
     "Low (25 ms)",
@@ -166,6 +166,7 @@ pub mod ids {
     pub const CROSSHAIR: u16 = 1137;
     pub const UNLIMITED_SPRITES: u16 = 1124;
     pub const OVERCLOCK: u16 = 1125;
+    pub const OVERCLOCK_BEFORE_NMI: u16 = 1138;
     pub const RECORD_RESOLUTION: u16 = 1126;
     pub const RECORD_CODEC: u16 = 1129;
     pub const HIDE_BACKGROUND: u16 = 1127;
@@ -696,6 +697,10 @@ impl SettingsState {
         model.define_bool(ids::OSD_INPUT, flag("ShowInputOsd", false));
         model.define_index(ids::CROSSHAIR, config.crosshair_style() as usize);
         model.define_index(ids::UNLIMITED_SPRITES, config.sprite_limit());
+        model.define_index(
+            ids::OVERCLOCK_BEFORE_NMI,
+            nearest_index(&OVERCLOCK_LINES, int("OverclockBeforeNmi", 0)),
+        );
         model.define_index(
             ids::OVERCLOCK,
             nearest_index(&OVERCLOCK_LINES, int("OverclockScanlines", 0)),
@@ -1720,6 +1725,26 @@ impl SettingsState {
                         ),
                         labels.row_w(
                             LABEL_COLUMN_DIP,
+                            &t("settings.video.overclock_before_nmi"),
+                            DialogControlSpec::combo(
+                                ids::OVERCLOCK_BEFORE_NMI,
+                                OVERCLOCK_LINES
+                                    .iter()
+                                    .map(|lines| {
+                                        if *lines == 0 {
+                                            t("common.off")
+                                        } else {
+                                            let count = lines.to_string();
+                                            tf("settings.video.overclock_lines", &[("lines", &count)])
+                                        }
+                                    })
+                                    .collect(),
+                                m.index_at(ids::OVERCLOCK_BEFORE_NMI, 0),
+                                140,
+                            ),
+                        ),
+                        labels.row_w(
+                            LABEL_COLUMN_DIP,
                             &t("settings.video.overclock"),
                             DialogControlSpec::combo(
                                 ids::OVERCLOCK,
@@ -1738,20 +1763,13 @@ impl SettingsState {
                                 140,
                             ),
                         ),
+                        check_row(
+                            ids::HIDE_BACKGROUND,
+                            t("settings.video.hide_bg"),
+                            ids::HIDE_SPRITES,
+                            t("settings.video.hide_sprites"),
+                        ),
                     ],
-                ),
-            ),
-            DialogLayoutSpec::group(
-                GROUP_BASE + 16,
-                t("settings.video.group_debug"),
-                DialogLayoutSpec::vstack(
-                    6,
-                    vec![check_row(
-                        ids::HIDE_BACKGROUND,
-                        t("settings.video.hide_bg"),
-                        ids::HIDE_SPRITES,
-                        t("settings.video.hide_sprites"),
-                    )],
                 ),
             ),
         ];
@@ -2587,6 +2605,12 @@ impl SettingsState {
         config.set("ShowInputOsd", m.bool_at(ids::OSD_INPUT, false));
         config.set("LightGunCrosshair", m.index_at(ids::CROSSHAIR, 0).min(2));
         config.set_sprite_limit(m.index_at(ids::UNLIMITED_SPRITES, 0));
+        config.set(
+            "OverclockBeforeNmi",
+            OVERCLOCK_LINES[m
+                .index_at(ids::OVERCLOCK_BEFORE_NMI, 0)
+                .min(OVERCLOCK_LINES.len() - 1)] as i32,
+        );
         config.set(
             "OverclockScanlines",
             OVERCLOCK_LINES[m.index_at(ids::OVERCLOCK, 0).min(OVERCLOCK_LINES.len() - 1)] as i32,

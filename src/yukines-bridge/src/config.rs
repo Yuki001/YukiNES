@@ -172,6 +172,7 @@ pub struct LiveConfig {
     pub unlimited_sprites: bool,
     /// When sprite expansion is enabled, preserve lines that look like masks.
     pub adaptive_sprite_limit: bool,
+    pub overclock_before_nmi: i32,
     pub overclock_extra_lines: i32,
     pub fds_write_protected: bool,
     pub fds_auto_insert_disk: bool,
@@ -215,6 +216,7 @@ impl Default for LiveConfig {
             hide_sprites: false,
             unlimited_sprites: false,
             adaptive_sprite_limit: false,
+            overclock_before_nmi: 0,
             overclock_extra_lines: 0,
             fds_write_protected: false,
             fds_auto_insert_disk: false,

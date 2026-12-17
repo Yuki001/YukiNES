@@ -9,7 +9,7 @@ use yukines_tests::synthetic_rom::{build, Spec};
 #[path = "libretro_smoke/rollback.rs"]
 mod rollback;
 
-const OPTION_COUNT: usize = 38;
+const OPTION_COUNT: usize = 39;
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 struct TestSessionGuard<'a> {
@@ -3134,4 +3134,154 @@ fn automatic_port_two_snes_mouse_reaches_game_via_frontend_pointer() {
     let packet = sample.iter().fold(0u32, |acc, &bit| (acc << 1) | u32::from(bit));
     assert_eq!(packet, 0x0041_0017); // primary button, X = 23
     retro_unload_game();
+}
+
+#[test]
+fn libretro_overclock_before_nmi_option_keeps_audio_pacing() {
+    static AUDIO_FRAMES: AtomicUsize = AtomicUsize::new(0);
+    static MODE: AtomicU32 = AtomicU32::new(0); // 0=off, 1=before+200, 2=after+200
+
+    unsafe extern "C" fn env_oc_mode(cmd: u32, data: *mut c_void) -> bool {
+        match cmd {
+            RETRO_ENVIRONMENT_GET_VARIABLE => {
+                if data.is_null() {
+                    return false;
+                }
+                let var = unsafe { &mut *data.cast::<retro_variable>() };
+                if var.key.is_null() {
+                    return false;
+                }
+                let mode = MODE.load(Ordering::Relaxed);
+                match unsafe { CStr::from_ptr(var.key) }.to_bytes() {
+                    b"yukines_overclock_before_nmi" if mode == 1 => {
+                        var.value = c"200".as_ptr();
+                        true
+                    }
+                    b"yukines_overclock" if mode == 2 => {
+                        var.value = c"200".as_ptr();
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            _ => environment(cmd, data),
+        }
+    }
+    unsafe extern "C" fn count_audio(_data: *const i16, frames: usize) -> usize {
+        AUDIO_FRAMES.fetch_add(frames, Ordering::Relaxed);
+        frames
+    }
+
+    // Synthetic NROM program:
+    //   Enables rendering ($2001 = $1E) with a solid sprite 0 at (Y=8, X=8) over
+    //   a solid BG tile so Sprite 0 Hit clears on pre-render and fires at line 9.
+    //   After each NMI, waits for Sprite 0 Hit to clear then set (skipping VBlank
+    //   and any AfterNmi lines), clears $03, runs ~30,720 cycles (> lines 9..241
+    //   = ~26,370 cycles), and sets $03 = 1.
+    //   NMI checks $03: if non-zero (finished BEFORE NMI arrived), increments $00
+    //   (on-time count), then increments $01 (total NMIs) and sets $02.
+    let mut rom = build(Spec {
+        prg_banks16k: 2,
+        chr_banks8k: 1,
+        ..Default::default()
+    });
+    // Fill tile 0 and tile 1 with opaque pixels so BG + Sprite 0 collide cleanly.
+    rom[16 + 0x8000..16 + 0x8000 + 32].fill(0xFF);
+    let reset: &[u8] = &[
+        0x78, // SEI
+        0xA9, 0x00, 0x85, 0x00, 0x85, 0x01, 0x85, 0x02, 0x85, 0x03,
+        // OAM[0..4] = (Y=8, tile=0, attr=0, X=8)
+        0xA9, 0x00, 0x8D, 0x03, 0x20,
+        0xA9, 0x08, 0x8D, 0x04, 0x20,
+        0xA9, 0x00, 0x8D, 0x04, 0x20,
+        0xA9, 0x00, 0x8D, 0x04, 0x20,
+        0xA9, 0x08, 0x8D, 0x04, 0x20,
+        // Enable BG + sprites ($1E) and NMI ($80)
+        0xA9, 0x1E, 0x8D, 0x01, 0x20,
+        0xA9, 0x80, 0x8D, 0x00, 0x20,
+        // frame_loop: ($802E) wait for NMI flag $02 != 0
+        0xA5, 0x02, 0xF0, 0xFC,
+        0xA9, 0x00, 0x85, 0x02,
+        // wait_s0_clear: wait until pre-render clears Sprite 0 Hit ($2002 bit 6 == 0)
+        0x2C, 0x02, 0x20, 0x70, 0xFB,
+        // wait_s0_set: wait until Sprite 0 Hit fires at scanline ~9 ($2002 bit 6 == 1)
+        0x2C, 0x02, 0x20, 0x50, 0xFB,
+        // Clear completion flag and run heavy work (~30,720 cycles > lines 9..241).
+        0xA9, 0x00, 0x85, 0x03,
+        0xA2, 0x18, 0xA0, 0x00,
+        0x88, 0xD0, 0xFD, 0xCA, 0xD0, 0xFA,
+        0xA9, 0x01, 0x85, 0x03, // finished before NMI!
+        0x4C, 0x2E, 0x80, // JMP frame_loop
+    ];
+    let nmi: &[u8] = &[
+        0xA5, 0x03, // LDA $03
+        0xF0, 0x02, // BEQ missed (+2 -> skips INC $00)
+        0xE6, 0x00, // INC $00 (on-time count)
+        // missed:
+        0xA9, 0x00, 0x85, 0x03, // STA $03 (clear)
+        0xE6, 0x01, // INC $01 (NMI count)
+        0xE6, 0x02, // INC $02 (wake main loop)
+        0x40, // RTI
+    ];
+    rom[16..16 + reset.len()].copy_from_slice(reset);
+    rom[16 + 0x60..16 + 0x60 + nmi.len()].copy_from_slice(nmi);
+    rom[16 + 0x7FFA..16 + 0x7FFC].copy_from_slice(&[0x60, 0x80]);
+    rom[16 + 0x7FFC..16 + 0x7FFE].copy_from_slice(&[0x00, 0x80]);
+
+    let run_mode = |mode: u32| -> (u8, u8, usize) {
+        let _guard = TestSessionGuard::acquire();
+        MODE.store(mode, Ordering::Relaxed);
+        AUDIO_FRAMES.store(0, Ordering::Relaxed);
+        retro_set_environment(Some(env_oc_mode));
+        retro_set_video_refresh(Some(video));
+        retro_set_audio_sample_batch(Some(count_audio));
+        retro_set_input_poll(Some(input_poll));
+        retro_set_input_state(Some(input_state));
+        retro_init();
+
+        let info = retro_game_info {
+            path: c"oc_before_nmi.nes".as_ptr(),
+            data: rom.as_ptr().cast(),
+            size: rom.len(),
+            meta: std::ptr::null(),
+        };
+        assert!(retro_load_game(&info));
+        for _ in 0..4 {
+            retro_run();
+        }
+        AUDIO_FRAMES.store(0, Ordering::Relaxed);
+        for _ in 0..10 {
+            retro_run();
+        }
+        let ram = retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM).cast::<u8>();
+        let on_time = unsafe { *ram };
+        let nmis = unsafe { *ram.add(1) };
+        let frames = AUDIO_FRAMES.load(Ordering::Relaxed);
+        retro_unload_game();
+        (on_time, nmis, frames)
+    };
+
+    let (off_done, off_nmis, off_audio) = run_mode(0);
+    let (before_done, before_nmis, before_audio) = run_mode(1);
+    let (after_done, after_nmis, after_audio) = run_mode(2);
+
+    assert!(off_nmis >= 12 && before_nmis >= 12 && after_nmis >= 12);
+    assert!(
+        off_done * 2 <= off_nmis,
+        "stock NTSC should slow to <= half rate: done={off_done}, nmis={off_nmis}"
+    );
+    assert!(
+        after_done * 2 <= after_nmis,
+        "AfterNmi-only should still slow to <= half rate: done={after_done}, nmis={after_nmis}"
+    );
+    assert!(
+        before_done + 2 >= before_nmis,
+        "BeforeNmi +200 must finish before NMI each frame: done={before_done}, nmis={before_nmis}"
+    );
+    for (label, frames) in [("off", off_audio), ("before", before_audio), ("after", after_audio)] {
+        assert!(
+            (7950..=8070).contains(&frames),
+            "mode {label}: expected ~8008 audio frames over 10 NTSC frames, got {frames}"
+        );
+    }
 }

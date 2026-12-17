@@ -368,6 +368,7 @@ pub fn sync_option_display(
 pub struct CoreOptions {
     // System
     pub region: String,
+    pub overclock_before_nmi: i32,
     pub overclock: i32,
     pub game_genie: bool,
     pub fds_write_protect: bool,
@@ -414,6 +415,7 @@ impl Default for CoreOptions {
     fn default() -> Self {
         Self {
             region: "auto".to_string(),
+            overclock_before_nmi: 0,
             overclock: 0,
             game_genie: false,
             fds_write_protect: false,
@@ -469,6 +471,9 @@ impl CoreOptions {
             };
             match spec.key.to_bytes() {
                 b"yukines_region" => options.region = value,
+                b"yukines_overclock_before_nmi" => {
+                    options.overclock_before_nmi = value.parse().unwrap_or(0);
+                }
                 b"yukines_overclock" => options.overclock = value.parse().unwrap_or(0),
                 b"yukines_game_genie" => options.game_genie = value == "enabled",
                 b"yukines_fds_write_protect" => options.fds_write_protect = value == "enabled",
@@ -586,6 +591,7 @@ impl CoreOptions {
             }
         }
 
+        options.overclock_before_nmi = options.overclock_before_nmi.clamp(0, 1000);
         options.overclock = options.overclock.clamp(0, 1000);
         options.overscan_top = options.overscan_top.min(16);
         options.overscan_bottom = options.overscan_bottom.min(16);

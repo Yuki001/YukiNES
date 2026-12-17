@@ -122,6 +122,7 @@ impl LibretroCore {
 
         let mut live = self.session.live_config().clone();
         live.sample_rate = DEFAULT_SAMPLE_RATE;
+        live.overclock_before_nmi = self.options.overclock_before_nmi;
         live.overclock_extra_lines = self.options.overclock;
         live.fds_write_protected = self.options.fds_write_protect;
         live.fds_auto_insert_disk = self.options.fds_auto_insert;

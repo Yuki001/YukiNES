@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 const VIDEO_KEYS: &[&str] = &[
+    "OverclockBeforeNmi",
     "OverclockScanlines",
     "OverscanCrop",
     "OverscanTop",
