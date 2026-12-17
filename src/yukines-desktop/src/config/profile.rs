@@ -32,6 +32,7 @@ const GAME_KEYS: &[&str] = &[
     "EqBassDb",
     "EqMidDb",
     "EqTrebleDb",
+    "EpsmEnabled",
     "EpsmVolume",
     "ChannelVolumes",
     "ChannelEnabled",
@@ -111,7 +112,7 @@ impl GameProfile {
             );
             settings.set("ChannelEnabled", live.channel_enabled);
             settings.set("ChannelPans", live.channel_pans.map(|v| v.clamp(-100, 100)));
-            settings.set("EpsmVolume", live.epsm_volume.clamp(0, 200));
+            settings.set("EpsmVolume", settings.epsm_volume());
             for (key, value) in [
                 ("ColorBrightness", live.color_settings.brightness),
                 ("ColorContrast", live.color_settings.contrast),

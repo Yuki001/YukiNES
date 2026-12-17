@@ -717,7 +717,7 @@ fn layout_checks(report: &mut Report, out_dir: &Path, work: &Path) {
                 page_h: 0,
             });
         let mut missing = Vec::new();
-        for channel in 0..12u16 {
+        for channel in 0..=settings::EPSM_CHANNEL as u16 {
             for (id, kind) in [
                 (settings::ids::CH_ENABLE_BASE + channel, "check"),
                 (settings::ids::CH_VOLUME_BASE + channel, "trackbar"),
@@ -1190,7 +1190,7 @@ fn window_checks(report: &mut Report, out_dir: &Path, work: &Path) {
             dialog.select_tab(settings::TAB_AUDIO);
             pump_messages(Some(dialog.hwnd()));
             let values = dialog.read_values();
-            let missing: Vec<u16> = (0..12u16)
+            let missing: Vec<u16> = (0..=settings::EPSM_CHANNEL as u16)
                 .flat_map(|channel| {
                     [
                         settings::ids::CH_ENABLE_BASE + channel,

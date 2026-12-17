@@ -498,6 +498,10 @@ impl Config {
         serde_json::from_value(self.value(name).clone()).unwrap_or_default()
     }
 
+    pub(crate) fn epsm_enabled(&self) -> bool {
+        self.flag("EnableExpansionAudio", true) && self.flag("EpsmEnabled", true)
+    }
+
     pub(crate) fn epsm_volume(&self) -> i32 {
         self.value("EpsmVolume").as_i64().unwrap_or(100).clamp(0, 200) as i32
     }
@@ -697,15 +701,16 @@ impl Config {
         enabled
     }
 
-    pub(crate) fn set_mixer(&mut self, enabled: [bool; 12], volumes: [i32; 12]) {
+    pub(crate) fn set_mixer(&mut self, enabled: [bool; 12], volumes: [i32; 12], epsm_enabled: bool) {
         self.set("ChannelEnabled", enabled);
         self.set("ChannelVolumes", volumes);
+        self.set("EpsmEnabled", epsm_enabled);
         self.set("EnablePulse1", enabled[0]);
         self.set("EnablePulse2", enabled[1]);
         self.set("EnableTriangle", enabled[2]);
         self.set("EnableNoise", enabled[3]);
         self.set("EnableDmc", enabled[4]);
-        self.set("EnableExpansionAudio", enabled[5..].iter().any(|on| *on));
+        self.set("EnableExpansionAudio", epsm_enabled || enabled[5..].contains(&true));
     }
 
     pub fn live(&self) -> LiveConfig {
@@ -726,7 +731,7 @@ impl Config {
             enable_noise: self.flag("EnableNoise", true),
             enable_dmc: self.flag("EnableDmc", true),
             enable_expansion: self.flag("EnableExpansionAudio", true),
-            epsm_volume: self.epsm_volume(),
+            epsm_volume: if self.epsm_enabled() { self.epsm_volume() } else { 0 },
             nsf_playback: yukines_bridge::NsfPlayback {
                 duration_ms: self.int("NsfDurationSecs", 180).clamp(0, 3600) as u32 * 1000,
                 fade_ms: self.int("NsfFadeSecs", 5).clamp(0, 60) as u32 * 1000,

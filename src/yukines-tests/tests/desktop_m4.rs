@@ -715,6 +715,23 @@ fn palette_editor_preserves_512_color_emphasis_banks_across_rgb_and_hex_edits() 
     assert_eq!(exported, expected);
 }
 
+fn assert_epsm_aligned(
+    tab: &yukines_desktop::native_ui::win32::dialog::MeasuredTab,
+    study_box: (u16, u16),
+    epsm: (u16, u16),
+) {
+    for (reference, id, kind) in [
+        (study_box.0, epsm.0, "check"),
+        (study_box.1, epsm.1, "trackbar"),
+    ] {
+        let find = |id| tab.controls.iter().find(|c| c.id == id && c.kind == kind).unwrap().rect;
+        let above = find(reference);
+        let row = find(id);
+        assert_eq!((row.x, row.w, row.h), (above.x, above.w, above.h));
+        assert!(row.y >= above.y + above.h);
+    }
+}
+
 #[test]
 fn stereo_spec_lists_all_channels() {
     let state = StereoState::new(&Config::default());
@@ -723,8 +740,12 @@ fn stereo_spec_lists_all_channels() {
         for tab in validate_spec(&spec, dpi) {
             assert!(tab.ok(), "stereo at {dpi}: {:?}", tab.problems);
             let measured = &yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, dpi)[0];
-            assert!(measured.controls.iter().any(|control|
-                control.id == stereo_dialog::ids::EPSM_VOLUME && control.kind == "trackbar"));
+            let study = CHANNEL_BASE + 11 * stereo_dialog::CHANNEL_STRIDE;
+            assert_epsm_aligned(
+                measured,
+                (study, study + 1),
+                (stereo_dialog::ids::EPSM_ENABLE, stereo_dialog::ids::EPSM_VOLUME),
+            );
             for channel in 0..12 {
                 let base = CHANNEL_BASE + channel as u16 * stereo_dialog::CHANNEL_STRIDE;
                 assert!(measured.controls.iter().any(|control| control.id == base));
@@ -994,7 +1015,7 @@ fn every_window_reports_measurable_controls() {
 }
 
 // ---------------------------------------------------------------------------
-// Settings: 12-channel audio mixer + shortcuts list
+// Settings: audio mixer + shortcuts list
 // ---------------------------------------------------------------------------
 
 fn settings_state(dir: &Path) -> SettingsState {
@@ -1010,8 +1031,11 @@ fn settings_audio_tab_has_twelve_channel_mixer() {
         let tabs =
             yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, dpi);
         let audio = &tabs[settings::TAB_AUDIO];
-        assert!(audio.controls.iter().any(|control|
-            control.id == settings::ids::EPSM_VOLUME && control.kind == "trackbar"));
+        assert_epsm_aligned(
+            audio,
+            (settings::ids::CH_ENABLE_BASE + 11, settings::ids::CH_VOLUME_BASE + 11),
+            (settings::ids::EPSM_ENABLE, settings::ids::EPSM_VOLUME),
+        );
         for channel in 0..12u16 {
             let enable = settings::ids::CH_ENABLE_BASE + channel;
             let volume = settings::ids::CH_VOLUME_BASE + channel;
@@ -1081,6 +1105,10 @@ fn settings_audio_mixer_applies_channels_and_legacy_flags() {
             DialogValue::Bool(false),
         );
     }
+    state.apply().expect("EPSM only");
+    assert!(state.config.live().enable_expansion);
+    assert_eq!(state.config.live().epsm_volume, 100);
+    state.apply_value(settings::ids::EPSM_ENABLE, DialogValue::Bool(false));
     state.apply().expect("apply audio");
     let volumes: [i32; 12] = state.config.decode("ChannelVolumes");
     let enabled: [bool; 12] = state.config.decode("ChannelEnabled");
@@ -1094,10 +1122,12 @@ fn settings_audio_mixer_applies_channels_and_legacy_flags() {
         "every expansion channel disabled => legacy flag off"
     );
 
+    state.enable_all_channels();
     state.disable_all_channels();
     state.apply().expect("apply disable-all");
     let enabled: [bool; 12] = state.config.decode("ChannelEnabled");
     assert!(enabled.iter().all(|on| !on));
+    assert_eq!(state.config.live().epsm_volume, 0);
     assert!(!state.config.flag("EnablePulse1", true));
 
     state.enable_all_channels();
@@ -1108,6 +1138,7 @@ fn settings_audio_mixer_applies_channels_and_legacy_flags() {
     assert!(enabled.iter().all(|on| *on));
     assert_eq!(volumes, [100; 12]);
     assert!(state.config.flag("EnableExpansionAudio", true));
+    assert_eq!(state.config.live().epsm_volume, 100);
 }
 
 #[test]

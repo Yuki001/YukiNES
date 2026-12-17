@@ -463,6 +463,14 @@ fn epsm_config_and_dialog_baselines_keep_native_stereo_separate() {
     stereo.apply_preset(3);
     stereo.apply().unwrap();
     assert_eq!(stereo.config.live().epsm_volume, 0);
+    settings.adopt_child_config(&stereo.config);
+    assert!(!settings.model.bool_at(ids::EPSM_ENABLE, true));
+    assert_eq!(settings.model.int_at(ids::EPSM_VOLUME, -1), 42);
+    settings.apply_value(ids::EPSM_ENABLE, DialogValue::Bool(true));
+    settings.apply().unwrap();
+    assert_eq!(settings.config.live().epsm_volume, 42);
+    assert!(settings.config.live().enable_expansion);
+    assert_eq!(settings.config.live().channel_enabled, [false; 12]);
 }
 
 #[test]
@@ -479,6 +487,14 @@ fn epsm_per_game_gain_survives_reopen_without_changing_global_gain() {
     app.media.update_game_profile(&local, true).unwrap();
     open(&mut app, &rom, &global);
     assert_eq!(app.host.live_config().epsm_volume, 143);
+    let mut edited = app.media.effective(&global, None);
+    edited.set("EpsmEnabled", false);
+    global = app.media.commit_settings(edited, &global).unwrap();
+    open(&mut app, &rom, &global);
+    assert_eq!(app.host.live_config().epsm_volume, 0);
+    let mut restored = app.media.effective(&global, None);
+    restored.set("EpsmEnabled", true);
+    assert_eq!(restored.live().epsm_volume, 143);
     assert_eq!(global.live().epsm_volume, 90);
     app.media.update_game_profile(&global, false).unwrap();
     open(&mut app, &rom, &global);

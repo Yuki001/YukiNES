@@ -5,7 +5,7 @@
 use crate::config::Config;
 use crate::i18n::t;
 use crate::ui::dialogs::{single_page, SessionAction};
-use crate::ui::settings::audio_channel_label;
+use crate::ui::settings::{audio_channel_label, EPSM_CHANNEL};
 use yukines_native_ui::{
     DialogControlSpec, DialogLayoutSpec, DialogModel, DialogSpec, DialogValue,
 };
@@ -44,6 +44,7 @@ pub mod ids {
     pub const HINT: u16 = 5104;
     pub const MASTER: u16 = 5105;
     pub const EPSM_VOLUME: u16 = 5106;
+    pub const EPSM_ENABLE: u16 = 5107;
 }
 
 pub const PRESETS: [&str; 4] = ["Default", "Wide stereo", "Mono", "Muted"];
@@ -84,6 +85,7 @@ impl StereoState {
         model.define_int(ids::DELAY, i64::from(config.int("StereoDelayMs", 0)));
         model.define_index(ids::PRESET, 0);
         model.define_int(ids::MASTER, 100);
+        model.define_bool(ids::EPSM_ENABLE, config.epsm_enabled());
         model.define_int(ids::EPSM_VOLUME, i64::from(config.epsm_volume()));
         Self {
             config: config.clone(),
@@ -108,37 +110,37 @@ impl StereoState {
 
     pub fn spec(&self) -> DialogSpec {
         let channel_row = |channel: usize| {
-            let base = CHANNEL_BASE + channel as u16 * CHANNEL_STRIDE;
+            // EPSM already produces stereo. Leave the pan column empty.
+            let (enable, volume, pan) = if channel == EPSM_CHANNEL {
+                (ids::EPSM_ENABLE, ids::EPSM_VOLUME, DialogLayoutSpec::spacer())
+            } else {
+                let base = CHANNEL_BASE + channel as u16 * CHANNEL_STRIDE;
+                let pan = DialogControlSpec::trackbar(base + 2, self.channel_pan(channel), -100, 100)
+                    .with_width(CHANNEL_SLIDER_DIP);
+                (base, base + 1, DialogLayoutSpec::Control(pan))
+            };
             DialogLayoutSpec::hstack(
                 6,
                 vec![
                     DialogLayoutSpec::Control(
                         DialogControlSpec::check(
-                            base,
+                            enable,
                             format!("{channel:02} {}", audio_channel_label(channel)),
-                            self.model.bool_at(base, true),
+                            self.model.bool_at(enable, true),
                         )
                         .fixed()
                         .with_width(CHANNEL_LABEL_DIP),
                     ),
                     DialogLayoutSpec::Control(
                         DialogControlSpec::trackbar(
-                            base + 1,
-                            self.model.int_at(base + 1, 100),
+                            volume,
+                            self.model.int_at(volume, 100),
                             0,
                             200,
                         )
                         .with_width(CHANNEL_SLIDER_DIP),
                     ),
-                    DialogLayoutSpec::Control(
-                        DialogControlSpec::trackbar(
-                            base + 2,
-                            self.model.int_at(base + 2, 0),
-                            -100,
-                            100,
-                        )
-                        .with_width(CHANNEL_SLIDER_DIP),
-                    ),
+                    pan,
                 ],
             )
         };
@@ -147,8 +149,7 @@ impl StereoState {
             t("stereo.group_builtin"),
             DialogLayoutSpec::vstack(6, (0..5).map(channel_row).collect()),
         );
-        let mut rows: Vec<_> = (5..12).map(channel_row).collect();
-        rows.push(super::settings::epsm_row(9103, ids::EPSM_VOLUME, &self.model, CHANNEL_LABEL_DIP));
+        let rows = (5..=EPSM_CHANNEL).map(channel_row).collect();
         let expansion = DialogLayoutSpec::group(
             GROUP_EXPANSION,
             t("stereo.group_expansion"),
@@ -249,7 +250,7 @@ impl StereoState {
             }
         }
         if preset == 3 {
-            self.model.set_int(ids::EPSM_VOLUME, 0);
+            self.model.set_bool(ids::EPSM_ENABLE, false);
         }
         self.model.set_bool(ids::ENABLE, preset == 1);
     }
@@ -262,6 +263,7 @@ impl StereoState {
             self.model
                 .set_int(base + 2, if channel == 0 { -50 } else if channel == 1 { 50 } else { 0 });
         }
+        self.model.set_bool(ids::EPSM_ENABLE, true);
         self.model.set_int(ids::EPSM_VOLUME, 100);
         self.model.set_int(ids::DELAY, 0);
         self.model.set_bool(ids::ENABLE, false);
@@ -279,7 +281,7 @@ impl StereoState {
             pans[channel] = self.model.int_at(base + 2, 0).clamp(-100, 100) as i32;
         }
         let mut config = self.config.clone();
-        config.set_mixer(enabled, volumes);
+        config.set_mixer(enabled, volumes, self.model.bool_at(ids::EPSM_ENABLE, true));
         config.set("EpsmVolume", self.model.int_at(ids::EPSM_VOLUME, 100).clamp(0, 200));
         config.set("ChannelPans", pans);
         config.set("AudioStereo", self.model.bool_at(ids::ENABLE, false));
