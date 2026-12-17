@@ -99,6 +99,14 @@ impl HostSession {
     }
 
     pub fn set_live_config(&mut self, config: LiveConfig) -> EmuResult<()> {
+        self.set_live_config_with_video(config, true)
+    }
+
+    pub fn set_live_config_with_video(
+        &mut self,
+        config: LiveConfig,
+        render_video: bool,
+    ) -> EmuResult<()> {
         if config.sample_rate <= 0 {
             return Err(EmuError::Unsupported(
                 "Audio sample rate must be positive.".to_string(),
@@ -116,7 +124,7 @@ impl HostSession {
         }
         self.live_cfg = config;
         self.apply_vt_config();
-        self.apply_live_state();
+        self.apply_live_state_with_video(render_video);
         Ok(())
     }
 
@@ -136,6 +144,10 @@ impl HostSession {
     }
 
     pub fn apply_live_state(&mut self) {
+        self.apply_live_state_with_video(true);
+    }
+
+    fn apply_live_state_with_video(&mut self, render_video: bool) {
         if !self.emu.is_loaded() {
             return;
         }
@@ -190,18 +202,24 @@ impl HostSession {
         let color_settings = cfg.color_settings.clamped();
         let palette = self.palette;
         self.emu.set_fds_auto_insert(auto_insert);
-        self.emu.set_palette(palette);
-        self.emu.set_color_settings(color_settings);
-        self.emu.set_composite_video(composite_mode, composite_merge);
+        self.emu.set_palette_with_render(palette, render_video);
+        self.emu
+            .set_color_settings_with_render(color_settings, render_video);
+        self.emu
+            .set_composite_video_with_render(composite_mode, composite_merge, render_video);
         // Any live display/config change invalidates a cached speculative frame so
         // paused viewers immediately see the updated video output.
         self.run_ahead_valid = false;
     }
 
     pub fn reconnect_devices(&mut self) {
+        self.reconnect_devices_with_video(true);
+    }
+
+    pub fn reconnect_devices_with_video(&mut self, render_video: bool) {
         self.apply_boot_config();
         self.emu.reconnect_devices();
-        self.apply_live_state();
+        self.apply_live_state_with_video(render_video);
     }
 
     /// Configured controller mode with the loaded cartridge's adapter applied.
@@ -237,6 +255,28 @@ impl HostSession {
             core.bus.cart.data.input_device,
             self.boot_cfg.expansion_device,
         )
+    }
+
+    pub fn ports_match_config(&self) -> bool {
+        let Some(core) = self.emu.machine.as_ref() else {
+            return true;
+        };
+        let input = &core.bus.input;
+        let device = core.bus.cart.data.input_device;
+        let actual_snes = input.snes_ports();
+        let configured = [
+            self.boot_cfg.port1_device.as_core_name(),
+            self.boot_cfg.port2_device.as_core_name(),
+        ];
+        for (i, &name) in configured.iter().enumerate() {
+            let want_snes = name == "SnesController"
+                || name == "VirtualBoyController"
+                || (name == "StandardPad" && device == 0x2b);
+            if actual_snes[i] != want_snes {
+                return false;
+            }
+        }
+        true
     }
 
     pub fn snes_ports(&self) -> [bool; 2] {
@@ -364,9 +404,13 @@ impl HostSession {
     }
 
     pub fn step_frame(&mut self) -> EmuResult<()> {
+        self.step_frame_with_video(true)
+    }
+
+    pub fn step_frame_with_video(&mut self, render_composite: bool) -> EmuResult<()> {
         self.require_loaded()?;
         self.run_ahead_valid = false;
-        self.emu.step_frame();
+        self.emu.step_frame_with_video(render_composite);
         Ok(())
     }
 
@@ -561,9 +605,33 @@ impl HostSession {
     }
 
     pub fn set_palette(&mut self, palette: Palette) {
+        self.set_palette_with_render(palette, true);
+    }
+
+    pub fn set_palette_with_render(&mut self, palette: Palette, render_video: bool) {
         self.palette = palette;
         self.run_ahead_valid = false;
-        self.emu.set_palette(palette);
+        self.emu.set_palette_with_render(palette, render_video);
+    }
+
+    pub fn composite_phases(&self) -> (u8, u8) {
+        self.emu.composite_phases()
+    }
+
+    pub fn set_composite_phases(&mut self, phase: u8, prev_phase: u8) {
+        self.emu.set_composite_phases(phase, prev_phase);
+    }
+
+    pub fn save_audio_mixer_state(&self) -> Vec<u8> {
+        self.emu.save_audio_mixer_state()
+    }
+
+    pub fn validate_audio_mixer_state(data: &[u8]) -> bool {
+        yukines_core::Emulator::validate_audio_mixer_state(data)
+    }
+
+    pub fn load_audio_mixer_state(&mut self, data: &[u8]) -> bool {
+        self.emu.load_audio_mixer_state(data)
     }
 
     pub fn supports_composite(&self) -> bool {

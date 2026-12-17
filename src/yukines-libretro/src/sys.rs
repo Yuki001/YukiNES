@@ -6,6 +6,7 @@ pub const RETRO_API_VERSION: u32 = 1;
 pub const RETRO_ENVIRONMENT_EXPERIMENTAL: u32 = 0x10000;
 pub const RETRO_ENVIRONMENT_SET_ROTATION: u32 = 1;
 pub const RETRO_ENVIRONMENT_GET_CAN_DUPE: u32 = 3;
+pub const RETRO_ENVIRONMENT_SET_MESSAGE: u32 = 6;
 pub const RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY: u32 = 9;
 pub const RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: u32 = 10;
 pub const RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS: u32 = 11;
@@ -20,11 +21,14 @@ pub const RETRO_ENVIRONMENT_SET_MEMORY_MAPS: u32 = 36 | RETRO_ENVIRONMENT_EXPERI
 pub const RETRO_ENVIRONMENT_SET_GEOMETRY: u32 = 37;
 pub const RETRO_ENVIRONMENT_GET_LANGUAGE: u32 = 39;
 pub const RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS: u32 = 42 | RETRO_ENVIRONMENT_EXPERIMENTAL;
+pub const RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE: u32 = 47 | RETRO_ENVIRONMENT_EXPERIMENTAL;
 pub const RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION: u32 = 52;
 pub const RETRO_ENVIRONMENT_SET_CORE_OPTIONS: u32 = 53;
 pub const RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL: u32 = 54;
 pub const RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY: u32 = 55;
 pub const RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE: u32 = 58;
+pub const RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION: u32 = 59;
+pub const RETRO_ENVIRONMENT_SET_MESSAGE_EXT: u32 = 60;
 pub const RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2: u32 = 67;
 pub const RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL: u32 = 68;
 pub const RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK: u32 = 69;
@@ -63,12 +67,33 @@ pub struct retro_memory_map {
 }
 
 
+pub const RETRO_LOG_DEBUG: u32 = 0;
+pub const RETRO_LOG_INFO: u32 = 1;
+pub const RETRO_LOG_WARN: u32 = 2;
+pub const RETRO_LOG_ERROR: u32 = 3;
+
+pub const RETRO_MESSAGE_TARGET_ALL: u32 = 0;
+pub const RETRO_MESSAGE_TARGET_OSD: u32 = 1;
+pub const RETRO_MESSAGE_TARGET_LOG: u32 = 2;
+
+pub const RETRO_MESSAGE_TYPE_NOTIFICATION: u32 = 0;
+pub const RETRO_MESSAGE_TYPE_NOTIFICATION_ALT: u32 = 1;
+pub const RETRO_MESSAGE_TYPE_STATUS: u32 = 2;
+pub const RETRO_MESSAGE_TYPE_PROGRESS: u32 = 3;
+
 pub const RETRO_DEVICE_NONE: u32 = 0;
 pub const RETRO_DEVICE_JOYPAD: u32 = 1;
 pub const RETRO_DEVICE_MOUSE: u32 = 2;
 pub const RETRO_DEVICE_KEYBOARD: u32 = 3;
 pub const RETRO_DEVICE_LIGHTGUN: u32 = 4;
 pub const RETRO_DEVICE_POINTER: u32 = 6;
+
+pub const fn retro_device_subclass(base: u32, id: u32) -> u32 {
+    ((id + 1) << 8) | base
+}
+
+pub const RETRO_DEVICE_SNES_JOYPAD: u32 = retro_device_subclass(RETRO_DEVICE_JOYPAD, 0);
+
 pub const RETRO_DEVICE_ID_JOYPAD_B: u32 = 0;
 pub const RETRO_DEVICE_ID_JOYPAD_Y: u32 = 1;
 pub const RETRO_DEVICE_ID_JOYPAD_SELECT: u32 = 2;
@@ -82,6 +107,7 @@ pub const RETRO_DEVICE_ID_JOYPAD_X: u32 = 9;
 pub const RETRO_DEVICE_ID_JOYPAD_L: u32 = 10;
 pub const RETRO_DEVICE_ID_JOYPAD_R: u32 = 11;
 pub const RETRO_DEVICE_ID_JOYPAD_L2: u32 = 12;
+pub const RETRO_DEVICE_ID_JOYPAD_R2: u32 = 13;
 pub const RETRO_DEVICE_ID_JOYPAD_L3: u32 = 14;
 pub const RETRO_DEVICE_ID_JOYPAD_R3: u32 = 15;
 pub const RETRO_DEVICE_ID_LIGHTGUN_TRIGGER: u32 = 2;
@@ -99,6 +125,32 @@ pub type retro_audio_sample_t = Option<unsafe extern "C" fn(i16, i16)>;
 pub type retro_audio_sample_batch_t = Option<unsafe extern "C" fn(*const i16, usize) -> usize>;
 pub type retro_input_poll_t = Option<unsafe extern "C" fn()>;
 pub type retro_input_state_t = Option<unsafe extern "C" fn(u32, u32, u32, u32) -> i16>;
+pub type retro_log_printf_t = Option<unsafe extern "C" fn(u32, *const c_char, ...)>;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct retro_log_callback {
+    pub log: retro_log_printf_t,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct retro_message {
+    pub msg: *const c_char,
+    pub frames: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct retro_message_ext {
+    pub msg: *const c_char,
+    pub duration: u32,
+    pub priority: u32,
+    pub level: u32,
+    pub target: u32,
+    pub msg_type: u32,
+    pub progress: i8,
+}
 
 #[repr(C)]
 pub struct retro_game_info {

@@ -1727,6 +1727,110 @@ impl Apu {
         Ok(())
     }
 
+    pub(crate) fn save_mixer_history(&self) -> Vec<u8> {
+        let mut w = StateWriter::new();
+        w.write_f64(self.accum);
+        w.write_i32(self.accum_count);
+        for value in [self.acc_p0, self.acc_p1, self.acc_t, self.acc_n, self.acc_d] {
+            w.write_f32(value);
+        }
+        for values in [self.high_pass_input, self.high_pass_output] {
+            for value in values {
+                w.write_f64(value);
+            }
+        }
+        for initialized in self.high_pass_initialized {
+            w.write_bool(initialized);
+        }
+        w.write_f64(self.dmc_offset);
+        w.write_u32(self.delay_pos as u32);
+        w.write_u32(self.delay_line.len() as u32);
+        for sample in &self.delay_line {
+            w.write_i16(*sample);
+        }
+        w.into_bytes()
+    }
+
+    pub(crate) fn validate_mixer_history(data: &[u8]) -> bool {
+        let mut r = StateReader::new(data);
+        let Ok(accum) = r.read_f64() else { return false };
+        let Ok(accum_count) = r.read_i32() else { return false };
+        if !accum.is_finite() || !(0..=4096).contains(&accum_count) {
+            return false;
+        }
+        for _ in 0..5 {
+            let Ok(v) = r.read_f32() else { return false };
+            if !v.is_finite() {
+                return false;
+            }
+        }
+        for _ in 0..4 {
+            let Ok(v) = r.read_f64() else { return false };
+            if !v.is_finite() {
+                return false;
+            }
+        }
+        for _ in 0..2 {
+            if r.read_bool().is_err() {
+                return false;
+            }
+        }
+        let Ok(dmc_offset) = r.read_f64() else { return false };
+        if !dmc_offset.is_finite() || !(-127.0..=127.0).contains(&dmc_offset) {
+            return false;
+        }
+        let Ok(pos) = r.read_u32() else { return false };
+        let Ok(len) = r.read_u32() else { return false };
+        let pos = pos as usize;
+        let len = len as usize;
+        len <= 48_000 && pos < len.max(1) && r.remaining() == len * 2
+    }
+
+    pub(crate) fn load_mixer_history(&mut self, data: &[u8]) -> bool {
+        if !Self::validate_mixer_history(data) {
+            return false;
+        }
+        let mut r = StateReader::new(data);
+        let Ok(accum) = r.read_f64() else { return false };
+        let Ok(accum_count) = r.read_i32() else { return false };
+        let Ok(acc_p0) = r.read_f32() else { return false };
+        let Ok(acc_p1) = r.read_f32() else { return false };
+        let Ok(acc_t) = r.read_f32() else { return false };
+        let Ok(acc_n) = r.read_f32() else { return false };
+        let Ok(acc_d) = r.read_f32() else { return false };
+        let Ok(hp_in0) = r.read_f64() else { return false };
+        let Ok(hp_in1) = r.read_f64() else { return false };
+        let Ok(hp_out0) = r.read_f64() else { return false };
+        let Ok(hp_out1) = r.read_f64() else { return false };
+        let Ok(hp_init0) = r.read_bool() else { return false };
+        let Ok(hp_init1) = r.read_bool() else { return false };
+        let Ok(dmc_offset) = r.read_f64() else { return false };
+        let Ok(pos) = r.read_u32() else { return false };
+        let Ok(len) = r.read_u32() else { return false };
+        let len = len as usize;
+        let mut delay_line = Vec::with_capacity(len);
+        for _ in 0..len {
+            let Ok(sample) = r.read_i16() else { return false };
+            delay_line.push(sample);
+        }
+        self.accum = accum;
+        self.accum_count = accum_count;
+        self.acc_p0 = acc_p0;
+        self.acc_p1 = acc_p1;
+        self.acc_t = acc_t;
+        self.acc_n = acc_n;
+        self.acc_d = acc_d;
+        self.high_pass_input = [hp_in0, hp_in1];
+        self.high_pass_output = [hp_out0, hp_out1];
+        self.high_pass_initialized = [hp_init0, hp_init1];
+        self.dmc_offset = dmc_offset;
+        self.delay_pos = pos as usize;
+        self.delay_line = delay_line;
+        self.write_pos = 0;
+        self.available = 0;
+        true
+    }
+
     /// Serializes the APU state in canonical save-state order.
     pub fn save_state(&self, w: &mut StateWriter) {
         w.write_bool(self.frame_irq);

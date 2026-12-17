@@ -331,16 +331,73 @@ impl Emulator {
         self.composite_active = true;
     }
 
+    /// Returns `(composite_phase, prev_composite_phase)` for the active PPU.
+    pub fn composite_phases(&self) -> (u8, u8) {
+        self.machine.as_ref().map_or((0, 0), |core| {
+            (core.bus.ppu.composite_phase, core.bus.ppu.prev_composite_phase)
+        })
+    }
+
+    /// Restores `(composite_phase, prev_composite_phase)` after loading a snapshot.
+    pub fn set_composite_phases(&mut self, phase: u8, prev_phase: u8) {
+        if let Some(core) = self.machine.as_mut() {
+            core.bus.ppu.composite_phase = phase % 12;
+            core.bus.ppu.prev_composite_phase = prev_phase % 12;
+        }
+    }
+
+    /// Serializes host-local APU resampler, high-pass, DMC pop-reduction, and
+    /// stereo delay history for rollback frontends.
+    pub fn save_audio_mixer_state(&self) -> Vec<u8> {
+        let Some(core) = self.machine.as_ref() else {
+            return Vec::new();
+        };
+        core.bus.apu.save_mixer_history()
+    }
+
+    /// Validates an opaque buffer previously produced by [`Emulator::save_audio_mixer_state`].
+    pub fn validate_audio_mixer_state(data: &[u8]) -> bool {
+        crate::apu::Apu::validate_mixer_history(data)
+    }
+
+    /// Restores host-local APU resampler, high-pass, and stereo delay history.
+    pub fn load_audio_mixer_state(&mut self, data: &[u8]) -> bool {
+        let Some(core) = self.machine.as_mut() else {
+            return false;
+        };
+        core.bus.apu.load_mixer_history(data)
+    }
+
     /// Updates the composite video simulation settings and refreshes the current frame.
     pub fn set_composite_video(&mut self, mode: CompositeVideoMode, merge_fields: bool) {
+        self.set_composite_video_with_render(mode, merge_fields, true);
+    }
+
+    /// Updates composite video settings, optionally deferring waveform decoding
+    /// until the next visible frame when the frontend disables video output.
+    pub fn set_composite_video_with_render(
+        &mut self,
+        mode: CompositeVideoMode,
+        merge_fields: bool,
+        render: bool,
+    ) {
         self.config.composite_mode = mode;
         self.config.composite_merge_fields = merge_fields;
-        self.refresh_composite_frame();
+        if render {
+            self.refresh_composite_frame();
+        } else if !self.can_use_composite() {
+            self.composite_active = false;
+        }
     }
 
     /// Applies a host palette to the active PPU (and VS peer) and refreshes the
     /// current visible frame so paused viewers update immediately.
     pub fn set_palette(&mut self, palette: Palette) {
+        self.set_palette_with_render(palette, true);
+    }
+
+    /// Applies a host palette, optionally deferring visible-frame recoloring.
+    pub fn set_palette_with_render(&mut self, palette: Palette, render: bool) {
         let Some(core) = self.machine.as_mut() else {
             return;
         };
@@ -354,7 +411,7 @@ impl Emulator {
         if let Some(peer) = core.vs_peer.as_deref_mut() {
             peer.bus.ppu.set_palette(palette);
         }
-        if changed {
+        if changed && render {
             self.refresh_visible_frame();
         }
     }
@@ -362,6 +419,12 @@ impl Emulator {
     /// Applies picture-color and composite-signal tuning parameters and
     /// immediately refreshes the visible frame (RGB, VS Dual, or Composite).
     pub fn set_color_settings(&mut self, settings: VideoColorSettings) {
+        self.set_color_settings_with_render(settings, true);
+    }
+
+    /// Applies picture-color and composite-signal tuning parameters, optionally
+    /// deferring visible-frame recoloring and composite re-decoding.
+    pub fn set_color_settings_with_render(&mut self, settings: VideoColorSettings, render: bool) {
         let clamped = settings.clamped();
         let config_changed = self.config.color_settings != clamped;
         self.config.color_settings = clamped;
@@ -373,7 +436,7 @@ impl Emulator {
         if let Some(peer) = core.vs_peer.as_deref_mut() {
             peer.bus.ppu.set_color_settings(clamped);
         }
-        if config_changed || ppu_changed {
+        if (config_changed || ppu_changed) && render {
             self.refresh_visible_frame();
         }
     }
@@ -1634,6 +1697,12 @@ impl Emulator {
 
     /// Runs until the PPU completes a frame.
     pub fn step_frame(&mut self) {
+        self.step_frame_with_video(true);
+    }
+
+    /// Runs until the PPU completes a frame, optionally skipping composite
+    /// signal decoding when video presentation is disabled by the frontend.
+    pub fn step_frame_with_video(&mut self, render_composite: bool) {
         if self.bus().playchoice_frames == Some(0) {
             return;
         }
@@ -1666,7 +1735,9 @@ impl Emulator {
             self.vs_service_frames -= 1;
             self.core_mut().bus.input.vs_service = self.vs_service_frames > 0;
         }
-        self.refresh_composite_frame();
+        if render_composite {
+            self.refresh_composite_frame();
+        }
     }
 
     /// Runs `frames` speculative frames ahead using the current input state,

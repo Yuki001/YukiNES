@@ -25,7 +25,7 @@ use yukines_bridge::config::BatteryMode;
 use yukines_bridge::HostSession;
 use yukines_core::rom::{Cheat, GameGenie, ProActionRocky};
 
-use crate::core::LibretroCore;
+use crate::core::{format_nsf_osd, LibretroCore};
 use crate::sys::*;
 
 static CORE: Mutex<Option<LibretroCore>> = Mutex::new(None);
@@ -68,18 +68,25 @@ pub(crate) fn lock_core() -> MutexGuard<'static, Option<LibretroCore>> {
 }
 
 pub(crate) fn with_core<T>(default: T, operation: impl FnOnce(&mut LibretroCore) -> T) -> T {
-    let result = {
+    let (result, pending_events) = {
         let mut guard = lock_core();
         let _held = CoreHeldGuard::enter();
         if guard.is_none() {
             *guard = Some(LibretroCore::default());
         }
         match guard.as_mut() {
-            Some(core) => operation(core),
-            None => default,
+            Some(core) => {
+                let value = operation(core);
+                let pending = core.take_pending_events();
+                (value, pending)
+            }
+            None => (default, None),
         }
     };
     if !core_is_held_on_current_thread() {
+        if let Some(events) = pending_events {
+            events.dispatch();
+        }
         options::drain_pending_display();
     }
     result
@@ -113,7 +120,29 @@ pub extern "C" fn retro_get_system_info(info: *mut retro_system_info) {
 #[no_mangle]
 pub extern "C" fn retro_set_environment(callback: retro_environment_t) {
     retro_guard!((), {
-        with_core((), |core| core.callbacks.environment = callback);
+        let mut log_cb = retro_log_callback::default();
+        let mut msg_ver: u32 = 0;
+        if let Some(environment) = callback {
+            unsafe {
+                if !environment(
+                    RETRO_ENVIRONMENT_GET_LOG_INTERFACE,
+                    (&mut log_cb as *mut retro_log_callback).cast::<c_void>(),
+                ) {
+                    log_cb.log = None;
+                }
+                if !environment(
+                    RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION,
+                    (&mut msg_ver as *mut u32).cast::<c_void>(),
+                ) {
+                    msg_ver = 0;
+                }
+            }
+        }
+        with_core((), |core| {
+            core.callbacks.environment = callback;
+            core.callbacks.log = log_cb.log;
+            core.callbacks.message_interface_version = msg_ver;
+        });
         options::set_display_environment(callback);
         if let Some(environment) = callback {
             let mut no_game = false;
@@ -172,7 +201,7 @@ unsafe impl<const N: usize> Sync for SyncControllerDescriptions<N> {}
 struct SyncControllerInfo<const N: usize>([retro_controller_info; N]);
 unsafe impl<const N: usize> Sync for SyncControllerInfo<N> {}
 
-static PORTS_12: SyncControllerDescriptions<4> = SyncControllerDescriptions([
+static PORTS_12: SyncControllerDescriptions<5> = SyncControllerDescriptions([
     retro_controller_description {
         desc: c"Auto".as_ptr(),
         id: RETRO_DEVICE_NONE,
@@ -180,6 +209,10 @@ static PORTS_12: SyncControllerDescriptions<4> = SyncControllerDescriptions([
     retro_controller_description {
         desc: c"NES Joypad".as_ptr(),
         id: RETRO_DEVICE_JOYPAD,
+    },
+    retro_controller_description {
+        desc: c"SNES Joypad".as_ptr(),
+        id: RETRO_DEVICE_SNES_JOYPAD,
     },
     retro_controller_description {
         desc: c"Zapper (Lightgun)".as_ptr(),
@@ -291,6 +324,7 @@ pub extern "C" fn retro_set_controller_port_device(port: u32, device: u32) {
                 core.apply_options();
                 if core.loaded {
                     core.session.reconnect_devices();
+                    core.queue_input_descriptors();
                 }
             }
         });
@@ -365,6 +399,9 @@ pub extern "C" fn retro_load_game(info: *const retro_game_info) -> bool {
             let loaded = if floppy {
                 let dir = &core.session.boot_config().bios.system_dir;
                 if dir.is_empty() {
+                    core.queue_error(
+                        "Floppy boot requires a system directory with SB2000.BIN or YUXING.BIN.",
+                    );
                     return false;
                 }
                 let dir = std::path::Path::new(dir);
@@ -375,15 +412,22 @@ pub extern "C" fn retro_load_game(info: *const retro_game_info) -> bool {
                 };
                 let name = if yuxing { "YUXING.BIN" } else { "SB2000.BIN" };
                 let Ok(bios) = std::fs::read(dir.join(name)) else {
+                    core.queue_error(format!("Missing {name} in system directory."));
                     return false;
                 };
                 if !yuxing && bios.len() != 512 * 1024 {
+                    core.queue_error(format!(
+                        "{name} must be 524288 bytes (got {} bytes).",
+                        bios.len()
+                    ));
                     return false;
                 }
                 let Some(slot) = (unsafe { disk::FloppySlot::read(info, Some(path)) }) else {
+                    core.queue_error("Unable to read floppy disk image.");
                     return false;
                 };
-                if core.session.load_bytes(&bios, name).is_err() {
+                if let Err(err) = core.session.load_bytes(&bios, name) {
+                    core.queue_error(err.to_string());
                     return false;
                 }
                 let expected = if yuxing { 169 } else { 602 };
@@ -391,6 +435,7 @@ pub extern "C" fn retro_load_game(info: *const retro_game_info) -> bool {
                     || core.session.mount_floppy(&slot.image, disk::write_protected(core)).is_err()
                 {
                     core.session.unload();
+                    core.queue_error(format!("Invalid {name} firmware or floppy image."));
                     return false;
                 }
                 core.floppies.push(slot);
@@ -401,15 +446,20 @@ pub extern "C" fn retro_load_game(info: *const retro_game_info) -> bool {
             } else if !path.is_empty() {
                 core.session.load_file(&path)
             } else {
+                core.queue_error("No game data or path provided.");
                 return false;
             };
-            if loaded.is_err() {
+            if let Err(err) = loaded {
+                core.queue_error(err.to_string());
                 return false;
             }
             core.loaded = true;
             core.initialize_after_load();
             core.publish_display_context(true);
-            set_input_descriptors(core.callbacks.environment);
+            core.queue_input_descriptors();
+            if let Some(nsf) = core.session.nsf_info() {
+                core.queue_info(format_nsf_osd(&nsf));
+            }
             true
         });
         if loaded {
@@ -426,48 +476,6 @@ pub extern "C" fn retro_load_game(info: *const retro_game_info) -> bool {
         }
         loaded
     })
-}
-
-fn set_input_descriptors(environment: retro_environment_t) {
-    let names: &[(&[u8], u32)] = &[
-        (b"B\0", RETRO_DEVICE_ID_JOYPAD_B),
-        (b"Y (Turbo B)\0", RETRO_DEVICE_ID_JOYPAD_Y),
-        (b"Select\0", RETRO_DEVICE_ID_JOYPAD_SELECT),
-        (b"Start\0", RETRO_DEVICE_ID_JOYPAD_START),
-        (b"Up\0", RETRO_DEVICE_ID_JOYPAD_UP),
-        (b"Down\0", RETRO_DEVICE_ID_JOYPAD_DOWN),
-        (b"Left\0", RETRO_DEVICE_ID_JOYPAD_LEFT),
-        (b"Right\0", RETRO_DEVICE_ID_JOYPAD_RIGHT),
-        (b"A\0", RETRO_DEVICE_ID_JOYPAD_A),
-        (b"X (Turbo A)\0", RETRO_DEVICE_ID_JOYPAD_X),
-    ];
-    let mut descriptors = Vec::with_capacity(41);
-    for port in 0..4u32 {
-        for (name, id) in names {
-            descriptors.push(retro_input_descriptor {
-                port,
-                device: RETRO_DEVICE_JOYPAD,
-                index: 0,
-                id: *id,
-                description: name.as_ptr().cast::<c_char>(),
-            });
-        }
-    }
-    descriptors.push(retro_input_descriptor {
-        port: 0,
-        device: 0,
-        index: 0,
-        id: 0,
-        description: std::ptr::null(),
-    });
-    if let Some(environment) = environment {
-        unsafe {
-            environment(
-                RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS,
-                descriptors.as_mut_ptr().cast::<c_void>(),
-            );
-        }
-    }
 }
 
 #[no_mangle]
@@ -507,6 +515,7 @@ pub extern "C" fn retro_reset() {
             if core.loaded {
                 let _ = core.session.soft_reset();
                 core.filter_state = [0.0; 2];
+                core.nsf_shortcuts = 0;
                 core.refresh_banked_ram();
             }
         });
@@ -516,10 +525,30 @@ pub extern "C" fn retro_reset() {
 #[no_mangle]
 pub extern "C" fn retro_run() {
     retro_guard!((), {
+        let env_opt = with_core(None, |core| {
+            core.loaded.then_some(core.callbacks.environment).flatten()
+        });
+        let mut av_enable: i32 = 0x3;
+        if let Some(environment) = env_opt {
+            unsafe {
+                let mut raw: i32 = 0x3;
+                if environment(
+                    RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE,
+                    (&mut raw as *mut i32).cast::<c_void>(),
+                ) {
+                    av_enable = raw;
+                }
+            }
+        }
+        let video_enabled = (av_enable & 1) != 0;
+        let audio_enabled = (av_enable & 2) != 0;
+        let hard_disable_audio = (av_enable & 8) != 0;
+
         with_core((), |core| {
             if !core.loaded {
                 return;
             }
+
             let mut options_updated = false;
             if let Some(environment) = core.callbacks.environment {
                 unsafe {
@@ -532,79 +561,84 @@ pub extern "C" fn retro_run() {
             let dirty_from_display = options::take_dirty_from_display();
             if options_updated || dirty_from_display {
                 core.options = options::CoreOptions::read(core.callbacks.environment);
-                core.apply_options();
+                core.apply_options_with_video(video_enabled);
                 core.publish_display_context(false);
             }
 
             core.sync_sram_from_frontend();
             let frame_input = input::poll(core);
-            if core.session.apply_input(&frame_input).is_err() || core.session.step_frame().is_err()
+            if core.session.apply_input(&frame_input).is_err()
+                || core.session.step_frame_with_video(video_enabled).is_err()
             {
                 return;
             }
             core.update_sram_shadow();
             core.refresh_banked_ram();
 
-            let mut geometry = core.geometry();
-            if geometry != core.reported_geometry {
-                core.reported_geometry = geometry;
-                if let Some(environment) = core.callbacks.environment {
-                    unsafe {
-                        environment(
-                            RETRO_ENVIRONMENT_SET_GEOMETRY,
-                            (&mut geometry as *mut retro_game_geometry).cast::<c_void>(),
-                        );
+            if video_enabled {
+                let mut geometry = core.geometry();
+                if geometry != core.reported_geometry {
+                    core.reported_geometry = geometry;
+                    if let Some(environment) = core.callbacks.environment {
+                        unsafe {
+                            environment(
+                                RETRO_ENVIRONMENT_SET_GEOMETRY,
+                                (&mut geometry as *mut retro_game_geometry).cast::<c_void>(),
+                            );
+                        }
                     }
                 }
-            }
-            if let Some(video) = core.callbacks.video {
-                if let Ok(frame) = core.session.frame_view() {
-                    let (left, _right, top, _bottom) =
-                        core.overscan_edges(frame.width, frame.height);
-                    let stride = frame.pitch_pixels as usize;
-                    let width = geometry.base_width as usize;
-                    let height = geometry.base_height as usize;
-                    let offset = top as usize * stride + left as usize;
-                    let required_span = height.saturating_mul(stride);
-                    // A single contiguous crop leaves the inner monitor borders
-                    // intact. Pack both visible spans when horizontal margins apply.
-                    let split = core.session.is_vs_dual() && width < frame.width as usize;
-                    let (pointer, pitch_bytes) =
-                        if !split && offset.saturating_add(required_span) <= frame.pixels.len() {
-                            (
-                                frame.pixels[offset..].as_ptr(),
-                                stride * std::mem::size_of::<u32>(),
-                            )
-                        } else {
-                            core.video_scratch.clear();
-                            core.video_scratch.reserve(width * height);
-                            let screens = if split { 2 } else { 1 };
-                            let span = width / screens;
-                            for row in 0..height {
-                                let start = (top as usize + row) * stride + left as usize / screens;
-                                for side in 0..screens {
-                                    let base = start + side * (frame.width as usize / screens);
-                                    core.video_scratch.extend_from_slice(
-                                        &frame.pixels[base..base + span],
-                                    );
+                if let Some(video) = core.callbacks.video {
+                    if let Ok(frame) = core.session.frame_view() {
+                        let (left, _right, top, _bottom) =
+                            core.overscan_edges(frame.width, frame.height);
+                        let stride = frame.pitch_pixels as usize;
+                        let width = geometry.base_width as usize;
+                        let height = geometry.base_height as usize;
+                        let offset = top as usize * stride + left as usize;
+                        let required_span = height.saturating_mul(stride);
+                        // A single contiguous crop leaves the inner monitor borders
+                        // intact. Pack both visible spans when horizontal margins apply.
+                        let split = core.session.is_vs_dual() && width < frame.width as usize;
+                        let (pointer, pitch_bytes) =
+                            if !split && offset.saturating_add(required_span) <= frame.pixels.len()
+                            {
+                                (
+                                    frame.pixels[offset..].as_ptr(),
+                                    stride * std::mem::size_of::<u32>(),
+                                )
+                            } else {
+                                core.video_scratch.clear();
+                                core.video_scratch.reserve(width * height);
+                                let screens = if split { 2 } else { 1 };
+                                let span = width / screens;
+                                for row in 0..height {
+                                    let start =
+                                        (top as usize + row) * stride + left as usize / screens;
+                                    for side in 0..screens {
+                                        let base = start + side * (frame.width as usize / screens);
+                                        core.video_scratch.extend_from_slice(
+                                            &frame.pixels[base..base + span],
+                                        );
+                                    }
                                 }
-                            }
-                            (
-                                core.video_scratch.as_ptr(),
-                                width * std::mem::size_of::<u32>(),
-                            )
-                        };
-                    unsafe {
-                        video(
-                            pointer.cast::<c_void>(),
-                            geometry.base_width,
-                            geometry.base_height,
-                            pitch_bytes,
-                        );
+                                (
+                                    core.video_scratch.as_ptr(),
+                                    width * std::mem::size_of::<u32>(),
+                                )
+                            };
+                        unsafe {
+                            video(
+                                pointer.cast::<c_void>(),
+                                geometry.base_width,
+                                geometry.base_height,
+                                pitch_bytes,
+                            );
+                        }
                     }
                 }
             }
-            core.output_audio();
+            core.output_audio(audio_enabled, hard_disable_audio);
         });
     });
 }
@@ -669,6 +703,7 @@ pub extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
             }
             let state = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) };
             disk::cache_floppy(core);
+            let prev_snes = core.session.snes_ports();
             let ok = core.read_state(state);
             if ok {
                 // A frontend may persist SAVE_RAM immediately after a state
@@ -676,10 +711,13 @@ pub extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
                 core.update_sram_shadow();
                 core.refresh_banked_ram();
                 disk::sync_after_load_state(core);
-                if !core.session.expansion_matches_config() {
+                if !core.session.expansion_matches_config() || !core.session.ports_match_config() {
                     core.session.reconnect_devices();
                 }
                 core.applied_expansion = Some(core.session.boot_config().expansion_device);
+                if core.session.snes_ports() != prev_snes {
+                    core.queue_input_descriptors();
+                }
             }
             ok
         })

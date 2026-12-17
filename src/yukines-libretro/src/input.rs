@@ -1,7 +1,18 @@
-use yukines_bridge::{ExpansionDevice, FrameInput, PointerInput};
+use yukines_bridge::{ExpansionDevice, FrameInput, MediaKind, PointerInput};
 
-use crate::core::LibretroCore;
+use crate::core::{format_fds_side, format_nsf_osd, LibretroCore};
 use crate::sys::*;
+
+pub fn is_snes_port(core: &LibretroCore, port: usize) -> bool {
+    if port >= 2 {
+        return false;
+    }
+    if core.loaded {
+        core.session.snes_ports()[port]
+    } else {
+        core.ports[port] == RETRO_DEVICE_SNES_JOYPAD
+    }
+}
 
 pub fn poll(core: &mut LibretroCore) -> FrameInput {
     let callbacks = core.callbacks;
@@ -19,8 +30,22 @@ pub fn poll(core: &mut LibretroCore) -> FrameInput {
         input.mouse_left = mouse(2) != 0;
         input.mouse_right = mouse(3) != 0;
     }
+    let is_nsf = core.session.media_kind() == MediaKind::Nsf;
+    if is_nsf {
+        handle_nsf_shortcuts(core, callbacks.input_state);
+        core.frame_counter = core.frame_counter.wrapping_add(1);
+        return input;
+    }
+
     for port in 0..4u32 {
-        input.pad[port as usize] = joypad(core, port);
+        let idx = port as usize;
+        if is_snes_port(core, idx) {
+            let (pad, extra) = snes_joypad(core, port);
+            input.pad[idx] = pad;
+            input.snes_extra[idx] = extra;
+        } else {
+            input.pad[idx] = joypad(core, port);
+        }
     }
 
     let primary_port = if core.session.has_dual_pointers() {
@@ -50,11 +75,16 @@ pub fn poll(core: &mut LibretroCore) -> FrameInput {
         }
     }
 
+    let p1_snes = is_snes_port(core, 0);
     input.mic_active = pressed(callbacks.input_state, 0, RETRO_DEVICE_ID_JOYPAD_L3);
-    if pressed(callbacks.input_state, 0, RETRO_DEVICE_ID_JOYPAD_R3) {
+    if !p1_snes && pressed(callbacks.input_state, 0, RETRO_DEVICE_ID_JOYPAD_R3) {
         input.pad[0] |= 0x04;
     }
-    handle_fds_shortcuts(core, callbacks.input_state);
+    if !p1_snes {
+        handle_media_shortcuts(core, callbacks.input_state);
+    } else {
+        core.fds_shortcuts = 0;
+    }
     core.frame_counter = core.frame_counter.wrapping_add(1);
     input
 }
@@ -192,47 +222,172 @@ fn joypad(core: &LibretroCore, port: u32) -> u8 {
     buttons
 }
 
-fn handle_fds_shortcuts(core: &mut LibretroCore, input: retro_input_state_t) {
+fn snes_joypad(core: &LibretroCore, port: u32) -> (u8, u8) {
+    let input = core.callbacks.input_state;
+    let mut buttons = 0u8;
+    // SNES low byte shift order: B, Y, Select, Start, Up, Down, Left, Right.
+    for (retro_id, bit) in [
+        (RETRO_DEVICE_ID_JOYPAD_B, 0x01),
+        (RETRO_DEVICE_ID_JOYPAD_Y, 0x02),
+        (RETRO_DEVICE_ID_JOYPAD_SELECT, 0x04),
+        (RETRO_DEVICE_ID_JOYPAD_START, 0x08),
+        (RETRO_DEVICE_ID_JOYPAD_UP, 0x10),
+        (RETRO_DEVICE_ID_JOYPAD_DOWN, 0x20),
+        (RETRO_DEVICE_ID_JOYPAD_LEFT, 0x40),
+        (RETRO_DEVICE_ID_JOYPAD_RIGHT, 0x80),
+    ] {
+        if pressed(input, port, retro_id) {
+            buttons |= bit;
+        }
+    }
+    if !core.options.allow_opposite_directions {
+        for mask in [0x30u8, 0xC0u8] {
+            if buttons & mask == mask {
+                buttons &= !mask;
+            }
+        }
+    }
+    // SNES high nibble shift order: A, X, L, R.
+    let mut extra = 0u8;
+    for (retro_id, bit) in [
+        (RETRO_DEVICE_ID_JOYPAD_A, 0x01),
+        (RETRO_DEVICE_ID_JOYPAD_X, 0x02),
+        (RETRO_DEVICE_ID_JOYPAD_L, 0x04),
+        (RETRO_DEVICE_ID_JOYPAD_R, 0x08),
+    ] {
+        if pressed(input, port, retro_id) {
+            extra |= bit;
+        }
+    }
+    (buttons, extra)
+}
+
+fn handle_nsf_shortcuts(core: &mut LibretroCore, input: retro_input_state_t) {
     let mut current = 0u8;
-    if pressed(input, 0, RETRO_DEVICE_ID_JOYPAD_L) {
+    if pressed(input, 0, RETRO_DEVICE_ID_JOYPAD_L) || pressed(input, 0, RETRO_DEVICE_ID_JOYPAD_LEFT)
+    {
         current |= 1;
     }
-    if pressed(input, 0, RETRO_DEVICE_ID_JOYPAD_R) {
+    if pressed(input, 0, RETRO_DEVICE_ID_JOYPAD_R)
+        || pressed(input, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT)
+    {
         current |= 2;
     }
-    if pressed(input, 0, RETRO_DEVICE_ID_JOYPAD_L2) {
+    if pressed(input, 0, RETRO_DEVICE_ID_JOYPAD_START) {
         current |= 4;
+    }
+    let newly_pressed = current & !core.nsf_shortcuts;
+    core.nsf_shortcuts = current;
+    if newly_pressed == 0 {
+        return;
+    }
+    let Some(info) = core.session.nsf_info() else {
+        return;
+    };
+    let total = info.total_songs.max(1);
+    let target = if newly_pressed & 4 != 0 {
+        info.current_song
+    } else if newly_pressed & 2 != 0 {
+        if info.current_song >= total {
+            1
+        } else {
+            info.current_song + 1
+        }
+    } else if newly_pressed & 1 != 0 {
+        if info.current_song <= 1 {
+            total
+        } else {
+            info.current_song - 1
+        }
+    } else {
+        return;
+    };
+    if core.session.nsf_select_song(target).is_ok() {
+        if let Some(updated) = core.session.nsf_info() {
+            core.queue_info(format_nsf_osd(&updated));
+        }
+    }
+}
+
+fn handle_media_shortcuts(core: &mut LibretroCore, input: retro_input_state_t) {
+    let mut current = 0u8;
+    let is_fds = core.session.fds_status().is_some();
+    let is_vs = core.session.is_vs_system();
+    let is_pc10 = core.session.playchoice_seconds().is_some();
+    if is_fds {
+        if pressed(input, 0, RETRO_DEVICE_ID_JOYPAD_L) {
+            current |= 1;
+        }
+        if pressed(input, 0, RETRO_DEVICE_ID_JOYPAD_R) {
+            current |= 2;
+        }
+        if pressed(input, 0, RETRO_DEVICE_ID_JOYPAD_L2) {
+            current |= 4;
+        }
+    } else if is_vs || is_pc10 {
+        if pressed(input, 0, RETRO_DEVICE_ID_JOYPAD_L) {
+            current |= 8;
+        }
+        if pressed(input, 0, RETRO_DEVICE_ID_JOYPAD_R) {
+            current |= 16;
+        }
+        if pressed(input, 0, RETRO_DEVICE_ID_JOYPAD_R2) {
+            current |= 32;
+        }
     }
     let newly_pressed = current & !core.fds_shortcuts;
     core.fds_shortcuts = current;
-    let Some(status) = core.session.fds_status() else {
+    if newly_pressed == 0 {
         return;
-    };
-    let active_side = if status.pending_side >= 0 {
-        status.pending_side as usize
-    } else {
-        status.current_side.max(0) as usize
-    };
-    if newly_pressed & 1 != 0 {
-        let side = (active_side + 1) % status.side_count.max(1);
-        if core.session.fds_change_disk(side as i32).is_ok() {
-            core.selected_disk = Some(side as u32);
-            core.disk_ejected = false;
-        }
     }
-    if newly_pressed & 2 != 0 {
-        let side = (active_side + status.side_count.saturating_sub(1)) % status.side_count.max(1);
-        if core.session.fds_change_disk(side as i32).is_ok() {
-            core.selected_disk = Some(side as u32);
-            core.disk_ejected = false;
+
+    if let Some(status) = core.session.fds_status() {
+        let active_side = if status.pending_side >= 0 {
+            status.pending_side as usize
+        } else {
+            status.current_side.max(0) as usize
+        };
+        if newly_pressed & 1 != 0 {
+            let side = (active_side + 1) % status.side_count.max(1);
+            if core.session.fds_change_disk(side as i32).is_ok() {
+                core.selected_disk = Some(side as u32);
+                core.disk_ejected = false;
+                core.queue_info(format_fds_side(side));
+            }
         }
-    }
-    if newly_pressed & 4 != 0 {
-        let ejected = crate::disk::is_ejected(core);
-        if ejected && core.selected_disk.is_none() {
-            core.selected_disk = Some(0);
+        if newly_pressed & 2 != 0 {
+            let side =
+                (active_side + status.side_count.saturating_sub(1)) % status.side_count.max(1);
+            if core.session.fds_change_disk(side as i32).is_ok() {
+                core.selected_disk = Some(side as u32);
+                core.disk_ejected = false;
+                core.queue_info(format_fds_side(side));
+            }
         }
-        let _ = crate::disk::apply_eject_state(core, !ejected);
+        if newly_pressed & 4 != 0 {
+            let ejected = crate::disk::is_ejected(core);
+            if ejected && core.selected_disk.is_none() {
+                core.selected_disk = Some(0);
+            }
+            if crate::disk::apply_eject_state(core, !ejected) {
+                let msg = if !ejected {
+                    "FDS: Disk Ejected".to_string()
+                } else {
+                    format_fds_side(core.selected_disk.unwrap_or(0) as usize)
+                };
+                core.queue_info(msg);
+            }
+        }
+    } else if is_vs || is_pc10 {
+        if newly_pressed & 8 != 0 {
+            core.session.insert_vs_coin(0);
+        }
+        if newly_pressed & 16 != 0 && is_vs {
+            core.session.insert_vs_coin(1);
+        }
+        if newly_pressed & 32 != 0 && is_vs {
+            core.session.press_vs_service_button();
+        }
     }
 }
 

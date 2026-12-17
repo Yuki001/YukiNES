@@ -158,7 +158,7 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
             }
             let ptr = data.cast::<retro_input_descriptor>();
             let mut count = 0usize;
-            while count <= 40 {
+            while count <= 64 {
                 let entry = unsafe { &*ptr.add(count) };
                 if entry.description.is_null() {
                     break;
@@ -307,12 +307,17 @@ unsafe extern "C" fn input_state(_port: u32, _device: u32, _index: u32, _id: u32
 #[test]
 fn libretro_abi_constants_and_struct_layouts_match_official_header() {
     assert_eq!(1, RETRO_PIXEL_FORMAT_XRGB8888);
+    assert_eq!(6, RETRO_ENVIRONMENT_SET_MESSAGE);
     assert_eq!(16, RETRO_ENVIRONMENT_SET_VARIABLES);
+    assert_eq!(27, RETRO_ENVIRONMENT_GET_LOG_INTERFACE);
     assert_eq!(39, RETRO_ENVIRONMENT_GET_LANGUAGE);
+    assert_eq!(47 | 0x10000, RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE);
     assert_eq!(52, RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION);
     assert_eq!(53, RETRO_ENVIRONMENT_SET_CORE_OPTIONS);
     assert_eq!(54, RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL);
     assert_eq!(55, RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY);
+    assert_eq!(59, RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION);
+    assert_eq!(60, RETRO_ENVIRONMENT_SET_MESSAGE_EXT);
     assert_eq!(67, RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2);
     assert_eq!(68, RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL);
     assert_eq!(
@@ -326,11 +331,23 @@ fn libretro_abi_constants_and_struct_layouts_match_official_header() {
     assert_eq!(1, RETRO_LANGUAGE_JAPANESE);
     assert_eq!(12, RETRO_LANGUAGE_CHINESE_SIMPLIFIED);
 
+    assert_eq!(13, RETRO_DEVICE_ID_JOYPAD_R2);
+    assert_eq!(0x101, RETRO_DEVICE_SNES_JOYPAD);
     assert_eq!(2, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER);
     assert_eq!(13, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X);
     assert_eq!(14, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y);
     assert_eq!(15, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN);
     assert_eq!(16, RETRO_DEVICE_ID_LIGHTGUN_RELOAD);
+
+    assert_eq!(
+        std::mem::size_of::<*const c_void>(),
+        std::mem::size_of::<retro_log_callback>()
+    );
+    assert_eq!(
+        std::mem::size_of::<*const c_char>() * 2,
+        std::mem::size_of::<retro_message>()
+    );
+    assert!(std::mem::size_of::<retro_message_ext>() >= std::mem::size_of::<*const c_char>() + 21);
 
     assert_eq!(128, RETRO_NUM_CORE_OPTION_VALUES_MAX);
     assert_eq!(
@@ -403,7 +420,7 @@ fn mock_frontend_drives_complete_lifecycle() {
     // Read controller descriptions *after* retro_set_environment has returned.
     let port0_ptr = SAVED_PORT0_TYPES.load(Ordering::Relaxed);
     assert!(!port0_ptr.is_null());
-    assert_eq!(4, SAVED_PORT0_COUNT.load(Ordering::Relaxed));
+    assert_eq!(5, SAVED_PORT0_COUNT.load(Ordering::Relaxed));
     let first_desc = unsafe { CStr::from_ptr((*port0_ptr).desc) }
         .to_str()
         .unwrap();
@@ -441,7 +458,7 @@ fn mock_frontend_drives_complete_lifecycle() {
     assert!(retro_load_game(&info));
     assert!(!DISK_EXT_SEEN.load(Ordering::Relaxed));
     assert_eq!(1, PIXEL_FORMAT_SEEN.load(Ordering::Relaxed));
-    assert_eq!(40, INPUT_DESCRIPTOR_COUNT.load(Ordering::Relaxed));
+    assert_eq!(42, INPUT_DESCRIPTOR_COUNT.load(Ordering::Relaxed));
 
     let mut av = retro_system_av_info::default();
     retro_get_system_av_info(&mut av);
@@ -3506,4 +3523,759 @@ fn custom_512_color_pal_and_color_composite_options_work_and_hide_dynamically() 
     }
     retro_unload_game();
     DIR_PTR.store(std::ptr::null_mut(), Ordering::Relaxed);
+}
+
+#[test]
+fn audio_video_enable_skips_callbacks_and_preserves_determinism() {
+    use std::sync::atomic::AtomicI32;
+
+    static AV_FLAGS: AtomicI32 = AtomicI32::new(3);
+    static VAR_DIRTY: AtomicBool = AtomicBool::new(false);
+    static BRIGHTNESS_HIGH: AtomicBool = AtomicBool::new(false);
+    static EXPANSION_LIGHTGUN: AtomicBool = AtomicBool::new(false);
+    static REENTRANT_AV_OK: AtomicUsize = AtomicUsize::new(0);
+    static VID_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static AUD_FRAMES: AtomicUsize = AtomicUsize::new(0);
+    static LAST_FRAME: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+    static LAST_AUDIO: Mutex<Vec<i16>> = Mutex::new(Vec::new());
+
+    unsafe extern "C" fn env_av(command: u32, data: *mut c_void) -> bool {
+        match command {
+            RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE => {
+                // Re-enter the core from inside GET_AUDIO_VIDEO_ENABLE to verify CORE is unlocked.
+                let mut av = retro_system_av_info::default();
+                retro_get_system_av_info(&mut av);
+                let _ = retro_serialize_size();
+                REENTRANT_AV_OK.fetch_add(1, Ordering::Relaxed);
+                if !data.is_null() {
+                    unsafe { *data.cast::<i32>() = AV_FLAGS.load(Ordering::Relaxed) };
+                }
+                true
+            }
+            RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE => {
+                if !data.is_null() {
+                    unsafe { *data.cast::<bool>() = VAR_DIRTY.swap(false, Ordering::Relaxed) };
+                }
+                true
+            }
+            RETRO_ENVIRONMENT_GET_VARIABLE => {
+                let variable = unsafe { &mut *data.cast::<retro_variable>() };
+                let key = unsafe { CStr::from_ptr(variable.key) };
+                variable.value = match key.to_bytes() {
+                    b"yukines_composite_video" => c"ntsc_composite".as_ptr(),
+                    b"yukines_audio_profile" => c"rf".as_ptr(),
+                    b"yukines_audio_stereo" => c"enabled".as_ptr(),
+                    b"yukines_stereo_delay_ms" => c"30".as_ptr(),
+                    b"yukines_reduce_dmc_popping" => c"enabled".as_ptr(),
+                    b"yukines_expansion_device" => {
+                        if EXPANSION_LIGHTGUN.load(Ordering::Relaxed) {
+                            c"city_patrolman".as_ptr()
+                        } else {
+                            c"none".as_ptr()
+                        }
+                    }
+                    b"yukines_overscan_top" | b"yukines_overscan_bottom" => c"0".as_ptr(),
+                    b"yukines_color_brightness" => {
+                        if BRIGHTNESS_HIGH.load(Ordering::Relaxed) {
+                            c"40".as_ptr()
+                        } else {
+                            c"0".as_ptr()
+                        }
+                    }
+                    _ => return false,
+                };
+                true
+            }
+            _ => unsafe { environment(command, data) },
+        }
+    }
+
+    unsafe extern "C" fn vid_capture(data: *const c_void, width: u32, height: u32, pitch: usize) {
+        VID_CALLS.fetch_add(1, Ordering::Relaxed);
+        if !data.is_null() && width > 0 && height > 0 {
+            let mut buf = LAST_FRAME.lock().unwrap();
+            buf.clear();
+            let stride = pitch / std::mem::size_of::<u32>();
+            for y in 0..height as usize {
+                let row = unsafe { std::slice::from_raw_parts(data.cast::<u32>().add(y * stride), width as usize) };
+                buf.extend_from_slice(row);
+            }
+        }
+    }
+
+    unsafe extern "C" fn aud_count(data: *const i16, frames: usize) -> usize {
+        AUD_FRAMES.fetch_add(frames, Ordering::Relaxed);
+        if !data.is_null() && frames > 0 {
+            let slice = unsafe { std::slice::from_raw_parts(data, frames * 2) };
+            LAST_AUDIO.lock().unwrap().extend_from_slice(slice);
+        }
+        frames
+    }
+
+    // ROM sets a visible non-black background palette, enables rendering + NMI + pulse 1 sound
+    // so both NTSC composite phase and audio filter_state evolve across frames.
+    let mut rom = build(Spec {
+        prg_banks16k: 2,
+        ..Default::default()
+    });
+    let reset: &[u8] = &[
+        0xA9, 0x3F, 0x8D, 0x06, 0x20, // PPUADDR = $3F00
+        0xA9, 0x00, 0x8D, 0x06, 0x20,
+        0xA9, 0x16, 0x8D, 0x07, 0x20, // backdrop color = $16 (vivid red for chroma phase sensitivity)
+        0xA9, 0x0A, 0x8D, 0x01, 0x20, // PPUMASK: show background
+        0xA9, 0x01, 0x8D, 0x15, 0x40, // enable pulse 1
+        0xA9, 0xBF, 0x8D, 0x00, 0x40,
+        0xA9, 0x80, 0x8D, 0x02, 0x40,
+        0xA9, 0x08, 0x8D, 0x03, 0x40,
+        0xA9, 0x80, 0x8D, 0x00, 0x20, // enable NMI
+        0x4C, 0x2D, 0x80,
+    ];
+    // NMI increments $00 and alternates $4011 between 0x00 and 0x7E so dmc_offset evolves too.
+    let nmi: &[u8] = &[
+        0xE6, 0x00, // INC $00
+        0xA5, 0x00, // LDA $00
+        0x29, 0x01, // AND #$01
+        0xF0, 0x02, // BEQ +2
+        0xA9, 0x7E, // LDA #$7E
+        0x8D, 0x11, 0x40, // STA $4011
+        0x40, // RTI
+    ];
+    rom[16..16 + reset.len()].copy_from_slice(reset);
+    rom[16 + 0x40..16 + 0x40 + nmi.len()].copy_from_slice(nmi);
+    rom[16 + 0x7FFA..16 + 0x7FFC].copy_from_slice(&[0x40, 0x80]);
+    rom[16 + 0x7FFC..16 + 0x7FFE].copy_from_slice(&[0x00, 0x80]);
+
+    let _guard = TestSessionGuard::acquire();
+    AV_FLAGS.store(3, Ordering::Relaxed);
+    VAR_DIRTY.store(false, Ordering::Relaxed);
+    BRIGHTNESS_HIGH.store(false, Ordering::Relaxed);
+    EXPANSION_LIGHTGUN.store(false, Ordering::Relaxed);
+    REENTRANT_AV_OK.store(0, Ordering::Relaxed);
+    VID_CALLS.store(0, Ordering::Relaxed);
+    AUD_FRAMES.store(0, Ordering::Relaxed);
+    LAST_FRAME.lock().unwrap().clear();
+    LAST_AUDIO.lock().unwrap().clear();
+
+    retro_set_environment(Some(env_av));
+    retro_set_video_refresh(Some(vid_capture));
+    retro_set_audio_sample_batch(Some(aud_count));
+    retro_set_input_poll(Some(input_poll));
+    retro_set_input_state(Some(input_state));
+    retro_init();
+
+    let info = retro_game_info {
+        path: c"av_enable.nes".as_ptr(),
+        data: rom.as_ptr().cast(),
+        size: rom.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&info));
+
+    // Advance 3 frames with AV enabled (filling the 30 ms stereo delay line & composite phase)
+    // and capture rollback anchor snapshot S.
+    for _ in 0..3 {
+        retro_run();
+    }
+    assert!(REENTRANT_AV_OK.load(Ordering::Relaxed) >= 3);
+    let state_len = retro_serialize_size();
+    let mut snap_frame3 = vec![0u8; state_len];
+    assert!(retro_serialize(snap_frame3.as_mut_ptr().cast(), state_len));
+    // YLRSTATE is a 28-byte trailer at the end of the serialized buffer; byte 11 packs phases.
+    let phase_byte_idx = state_len - 28 + 11;
+    assert_ne!(
+        snap_frame3[phase_byte_idx], 0,
+        "YLRSTATE tail[11] must persist packed composite subcarrier phases"
+    );
+
+    // Reference path: frame 4 (first audible frame after S) through frame 6 with AV enabled.
+    LAST_AUDIO.lock().unwrap().clear();
+    retro_run();
+    let ref_frame4_audio = LAST_AUDIO.lock().unwrap().clone();
+    assert!(!ref_frame4_audio.is_empty());
+    assert!(
+        ref_frame4_audio.chunks_exact(2).any(|lr| lr[0] != lr[1]),
+        "30 ms stereo delay must produce distinct L/R samples"
+    );
+    retro_run();
+    LAST_AUDIO.lock().unwrap().clear();
+    retro_run();
+    let ram_len = retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
+    let read_ram = || {
+        unsafe {
+            std::slice::from_raw_parts(retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM).cast::<u8>(), ram_len)
+        }
+        .to_vec()
+    };
+    let ref_ram = read_ram();
+    let ref_frame = LAST_FRAME.lock().unwrap().clone();
+    let ref_audio = LAST_AUDIO.lock().unwrap().clone();
+    let mut ref_state = vec![0u8; state_len];
+    assert!(retro_serialize(ref_state.as_mut_ptr().cast(), state_len));
+    assert_eq!(ref_frame.len(), 512 * 240);
+    assert!(!ref_audio.is_empty());
+
+    // Immediate first-frame rollback check: live delay line & HPF history have diverged by 3 frames;
+    // restoring S and immediately presenting frame 4 must produce bit-exact stereo-delayed PCM!
+    assert!(retro_unserialize(snap_frame3.as_ptr().cast(), snap_frame3.len()));
+    LAST_AUDIO.lock().unwrap().clear();
+    AV_FLAGS.store(3, Ordering::Relaxed);
+    retro_run();
+    let rb_frame4_audio = LAST_AUDIO.lock().unwrap().clone();
+    assert_eq!(
+        rb_frame4_audio, ref_frame4_audio,
+        "First audible stereo-delayed frame immediately after rollback must match bit-for-bit"
+    );
+
+    // Rollback + Run-Ahead replay: unserialize S again, run frames 4..5 with AV=0 (no callbacks),
+    // then frame 6 with AV=3 -> must match reference bit-for-bit!
+    assert!(retro_unserialize(snap_frame3.as_ptr().cast(), snap_frame3.len()));
+    VID_CALLS.store(0, Ordering::Relaxed);
+    AUD_FRAMES.store(0, Ordering::Relaxed);
+    LAST_FRAME.lock().unwrap().clear();
+    LAST_AUDIO.lock().unwrap().clear();
+
+    AV_FLAGS.store(0, Ordering::Relaxed);
+    retro_run();
+    retro_run();
+    assert_eq!(VID_CALLS.load(Ordering::Relaxed), 0);
+    assert_eq!(AUD_FRAMES.load(Ordering::Relaxed), 0);
+
+    AV_FLAGS.store(3, Ordering::Relaxed);
+    retro_run();
+    assert_eq!(VID_CALLS.load(Ordering::Relaxed), 1);
+    assert!(AUD_FRAMES.load(Ordering::Relaxed) > 600);
+
+    let rb_ram = read_ram();
+    let rb_frame = LAST_FRAME.lock().unwrap().clone();
+    let rb_audio = LAST_AUDIO.lock().unwrap().clone();
+    let mut rb_state = vec![0u8; state_len];
+    assert!(retro_serialize(rb_state.as_mut_ptr().cast(), state_len));
+
+    assert_eq!(rb_ram, ref_ram, "RAM must match bit-for-bit after rollback + AV=0 replay");
+    assert_eq!(
+        rb_frame, ref_frame,
+        "NTSC composite frame 6 must match bit-for-bit after rollback (including subcarrier phase)"
+    );
+    assert_eq!(
+        rb_audio, ref_audio,
+        "Audio PCM on frame 6 must match bit-for-bit after rollback + AV=0 replay"
+    );
+    assert_eq!(
+        rb_state, ref_state,
+        "Serialized state must match bit-for-bit after rollback + AV=0 replay"
+    );
+
+    // Verify independent video-only (1), audio-only (2), and hard-disable-audio (8) bits, plus
+    // option & expansion changes while video is disabled deferring composite redraw until video resumes.
+    VID_CALLS.store(0, Ordering::Relaxed);
+    AUD_FRAMES.store(0, Ordering::Relaxed);
+    AV_FLAGS.store(1, Ordering::Relaxed);
+    retro_run();
+    assert_eq!(VID_CALLS.load(Ordering::Relaxed), 1);
+    assert_eq!(AUD_FRAMES.load(Ordering::Relaxed), 0);
+
+    VID_CALLS.store(0, Ordering::Relaxed);
+    AUD_FRAMES.store(0, Ordering::Relaxed);
+    AV_FLAGS.store(2, Ordering::Relaxed);
+    retro_run();
+    assert_eq!(VID_CALLS.load(Ordering::Relaxed), 0);
+    assert!(AUD_FRAMES.load(Ordering::Relaxed) > 600);
+
+    VID_CALLS.store(0, Ordering::Relaxed);
+    AUD_FRAMES.store(0, Ordering::Relaxed);
+    BRIGHTNESS_HIGH.store(true, Ordering::Relaxed);
+    EXPANSION_LIGHTGUN.store(true, Ordering::Relaxed);
+    VAR_DIRTY.store(true, Ordering::Relaxed);
+    AV_FLAGS.store(8, Ordering::Relaxed); // hard_disable_audio + video=0 + audio=0
+    retro_run();
+    assert_eq!(VID_CALLS.load(Ordering::Relaxed), 0);
+    assert_eq!(AUD_FRAMES.load(Ordering::Relaxed), 0);
+
+    AV_FLAGS.store(1, Ordering::Relaxed);
+    retro_run();
+    assert_eq!(VID_CALLS.load(Ordering::Relaxed), 1);
+    assert_ne!(
+        *LAST_FRAME.lock().unwrap(),
+        ref_frame,
+        "Brightness/expansion changes applied during video-disabled frame must take effect once video resumes"
+    );
+
+    // Legacy YLRSTATE compatibility (tail[11] == 0) must load; out-of-range nibbles and
+    // malformed AMIX blocks (e.g. accum_count == i32::MAX) must reject cleanly.
+    let mut legacy_snap = snap_frame3.clone();
+    legacy_snap[phase_byte_idx] = 0x00;
+    assert!(retro_unserialize(legacy_snap.as_ptr().cast(), legacy_snap.len()));
+
+    let mut bad_amix_snap = snap_frame3.clone();
+    let state_payload_len =
+        u32::from_le_bytes(bad_amix_snap[state_len - 28..state_len - 24].try_into().unwrap()) as usize;
+    assert_eq!(&bad_amix_snap[state_payload_len..state_payload_len + 4], b"AMIX");
+    // Corrupt accum_count (at AMIX payload offset +8, right after f64 accum) to i32::MAX.
+    bad_amix_snap[state_payload_len + 8 + 8..state_payload_len + 8 + 12]
+        .copy_from_slice(&i32::MAX.to_le_bytes());
+    assert!(
+        !retro_unserialize(bad_amix_snap.as_ptr().cast(), bad_amix_snap.len()),
+        "malformed AMIX accum_count must be rejected"
+    );
+
+    let mut bad_phase_snap = snap_frame3;
+    bad_phase_snap[phase_byte_idx] = 0xDD; // nibbles 13 > 12 are invalid
+    assert!(!retro_unserialize(bad_phase_snap.as_ptr().cast(), bad_phase_snap.len()));
+
+    retro_unload_game();
+}
+
+#[test]
+fn log_interface_and_message_ext_with_legacy_fallback_report_bios_errors() {
+    static LOG_QUERIED: AtomicBool = AtomicBool::new(false);
+    static MSG_VER_FAIL: AtomicBool = AtomicBool::new(false);
+    static MSG_VER: AtomicU32 = AtomicU32::new(1);
+    static EXT_MSGS: Mutex<Vec<(u32, String)>> = Mutex::new(Vec::new());
+    static LEGACY_MSGS: Mutex<Vec<(u32, String)>> = Mutex::new(Vec::new());
+    static REENTRANT_OK: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn env_msg(command: u32, data: *mut c_void) -> bool {
+        match command {
+            RETRO_ENVIRONMENT_GET_LOG_INTERFACE => {
+                LOG_QUERIED.store(!data.is_null(), Ordering::Relaxed);
+                // Return false to verify the core never dereferences an unpopulated log callback.
+                false
+            }
+            RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION => {
+                if !data.is_null() {
+                    // Always write MSG_VER even when returning false, proving a `false` return
+                    // forces version 0 fallback instead of trusting the output buffer.
+                    unsafe { *data.cast::<u32>() = MSG_VER.load(Ordering::Relaxed) };
+                }
+                !MSG_VER_FAIL.load(Ordering::Relaxed)
+            }
+            RETRO_ENVIRONMENT_SET_MESSAGE_EXT => {
+                // Re-enter the core from inside the frontend callback: would deadlock if CORE
+                // mutex were still held during event dispatch.
+                let mut av = retro_system_av_info::default();
+                retro_get_system_av_info(&mut av);
+                let _ = retro_serialize_size();
+                REENTRANT_OK.fetch_add(1, Ordering::Relaxed);
+                if !data.is_null() {
+                    let m = unsafe { &*data.cast::<retro_message_ext>() };
+                    if !m.msg.is_null() {
+                        let text = unsafe { CStr::from_ptr(m.msg) }.to_string_lossy().into_owned();
+                        EXT_MSGS.lock().unwrap().push((m.level, text));
+                    }
+                }
+                true
+            }
+            RETRO_ENVIRONMENT_SET_MESSAGE => {
+                let mut av = retro_system_av_info::default();
+                retro_get_system_av_info(&mut av);
+                REENTRANT_OK.fetch_add(1, Ordering::Relaxed);
+                if !data.is_null() {
+                    let m = unsafe { &*data.cast::<retro_message>() };
+                    if !m.msg.is_null() {
+                        let text = unsafe { CStr::from_ptr(m.msg) }.to_string_lossy().into_owned();
+                        LEGACY_MSGS.lock().unwrap().push((m.frames, text));
+                    }
+                }
+                true
+            }
+            _ => unsafe { environment(command, data) },
+        }
+    }
+
+    // Minimal valid FDS image (requires missing disksys.rom BIOS).
+    let mut fds = vec![0u8; 16 + 65_500];
+    fds[0..4].copy_from_slice(b"FDS\x1a");
+    fds[4] = 1;
+
+    // 1. Modern frontend (message interface v1): queries log interface and delivers SET_MESSAGE_EXT
+    //    outside the CORE lock (verified via re-entrant core API calls inside the callback).
+    {
+        let _guard = TestSessionGuard::acquire();
+        LOG_QUERIED.store(false, Ordering::Relaxed);
+        MSG_VER_FAIL.store(false, Ordering::Relaxed);
+        MSG_VER.store(1, Ordering::Relaxed);
+        REENTRANT_OK.store(0, Ordering::Relaxed);
+        EXT_MSGS.lock().unwrap().clear();
+        LEGACY_MSGS.lock().unwrap().clear();
+
+        retro_set_environment(Some(env_msg));
+        retro_init();
+        assert!(
+            LOG_QUERIED.load(Ordering::Relaxed),
+            "retro_set_environment must query RETRO_ENVIRONMENT_GET_LOG_INTERFACE"
+        );
+        let info = retro_game_info {
+            path: c"missing_bios.fds".as_ptr(),
+            data: fds.as_ptr().cast(),
+            size: fds.len(),
+            meta: std::ptr::null(),
+        };
+        assert!(!retro_load_game(&info));
+
+        let ext = EXT_MSGS.lock().unwrap();
+        assert!(
+            ext.iter().any(|(lvl, msg)| *lvl == RETRO_LOG_ERROR && msg.to_lowercase().contains("fds")),
+            "expected FDS BIOS error in SET_MESSAGE_EXT, got {ext:?}"
+        );
+        assert!(LEGACY_MSGS.lock().unwrap().is_empty());
+        assert!(REENTRANT_OK.load(Ordering::Relaxed) >= 1);
+    }
+
+    // 2. Frontend returning `false` from GET_MESSAGE_INTERFACE_VERSION (even after writing 1 to
+    //    the output pointer) must fall back cleanly to legacy SET_MESSAGE.
+    {
+        let _guard = TestSessionGuard::acquire();
+        MSG_VER_FAIL.store(true, Ordering::Relaxed);
+        MSG_VER.store(1, Ordering::Relaxed);
+        REENTRANT_OK.store(0, Ordering::Relaxed);
+        EXT_MSGS.lock().unwrap().clear();
+        LEGACY_MSGS.lock().unwrap().clear();
+
+        retro_set_environment(Some(env_msg));
+        retro_init();
+        let info = retro_game_info {
+            path: c"missing_bios.fds".as_ptr(),
+            data: fds.as_ptr().cast(),
+            size: fds.len(),
+            meta: std::ptr::null(),
+        };
+        assert!(!retro_load_game(&info));
+
+        assert!(EXT_MSGS.lock().unwrap().is_empty());
+        let legacy = LEGACY_MSGS.lock().unwrap();
+        assert!(
+            legacy.iter().any(|(frames, msg)| *frames >= 60 && msg.to_lowercase().contains("fds")),
+            "expected fallback SET_MESSAGE for missing FDS BIOS, got {legacy:?}"
+        );
+        assert!(REENTRANT_OK.load(Ordering::Relaxed) >= 1);
+    }
+}
+
+#[test]
+fn dynamic_input_descriptors_and_nsf_vs_snes_controls() {
+    static BUTTON_MASK: AtomicU32 = AtomicU32::new(0);
+    static DESCS: Mutex<Vec<(u32, u32, String)>> = Mutex::new(Vec::new());
+    static OSD_MSGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static REENTRANT_DESC_OK: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn env_dyn(command: u32, data: *mut c_void) -> bool {
+        match command {
+            RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS => {
+                // Re-enter core from inside descriptor callback to verify CORE lock is released.
+                let _ = retro_serialize_size();
+                REENTRANT_DESC_OK.fetch_add(1, Ordering::Relaxed);
+                let mut list = DESCS.lock().unwrap();
+                list.clear();
+                if !data.is_null() {
+                    let mut ptr = data.cast::<retro_input_descriptor>();
+                    loop {
+                        let d = unsafe { &*ptr };
+                        if d.description.is_null() {
+                            break;
+                        }
+                        let text = unsafe { CStr::from_ptr(d.description) }
+                            .to_string_lossy()
+                            .into_owned();
+                        list.push((d.port, d.id, text));
+                        ptr = unsafe { ptr.add(1) };
+                    }
+                }
+                true
+            }
+            RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION => {
+                if !data.is_null() {
+                    unsafe { *data.cast::<u32>() = 1 };
+                }
+                true
+            }
+            RETRO_ENVIRONMENT_SET_MESSAGE_EXT => {
+                if !data.is_null() {
+                    let m = unsafe { &*data.cast::<retro_message_ext>() };
+                    if !m.msg.is_null() {
+                        OSD_MSGS
+                            .lock()
+                            .unwrap()
+                            .push(unsafe { CStr::from_ptr(m.msg) }.to_string_lossy().into_owned());
+                    }
+                }
+                true
+            }
+            _ => unsafe { environment(command, data) },
+        }
+    }
+
+    unsafe extern "C" fn state_dyn(port: u32, device: u32, _index: u32, id: u32) -> i16 {
+        if port == 0 && device == RETRO_DEVICE_JOYPAD && id < 16 {
+            i16::from((BUTTON_MASK.load(Ordering::Relaxed) & (1u32 << id)) != 0)
+        } else {
+            0
+        }
+    }
+
+    // --- 1. NSF dynamic descriptors + track switching via RetroPad + OSD ---
+    {
+        let _guard = TestSessionGuard::acquire();
+        BUTTON_MASK.store(0, Ordering::Relaxed);
+        DESCS.lock().unwrap().clear();
+        OSD_MSGS.lock().unwrap().clear();
+        REENTRANT_DESC_OK.store(0, Ordering::Relaxed);
+
+        retro_set_environment(Some(env_dyn));
+        retro_set_video_refresh(Some(video));
+        retro_set_audio_sample_batch(Some(audio_batch));
+        retro_set_input_poll(Some(input_poll));
+        retro_set_input_state(Some(state_dyn));
+        retro_init();
+
+        // Build minimal 3-song NSF with title "TestTune".
+        let mut nsf = [0u8; 128 + 16];
+        nsf[0..5].copy_from_slice(b"NESM\x1a");
+        nsf[5] = 1; // version
+        nsf[6] = 3; // total songs
+        nsf[7] = 1; // starting song
+        nsf[8..10].copy_from_slice(&0x8000u16.to_le_bytes()); // load
+        nsf[10..12].copy_from_slice(&0x8000u16.to_le_bytes()); // init
+        nsf[12..14].copy_from_slice(&0x8000u16.to_le_bytes()); // play
+        nsf[14..22].copy_from_slice(b"TestTune");
+        nsf[0x6E..0x70].copy_from_slice(&16666u16.to_le_bytes());
+        nsf[128] = 0x60; // RTS
+
+        let info = retro_game_info {
+            path: c"tracks.nsf".as_ptr(),
+            data: nsf.as_ptr().cast(),
+            size: nsf.len(),
+            meta: std::ptr::null(),
+        };
+        assert!(retro_load_game(&info));
+        assert!(REENTRANT_DESC_OK.load(Ordering::Relaxed) >= 1);
+        {
+            let descs = DESCS.lock().unwrap();
+            assert!(descs.iter().any(|(_, id, s)| *id == RETRO_DEVICE_ID_JOYPAD_R && s == "Next Track"));
+            assert!(descs.iter().any(|(_, id, s)| *id == RETRO_DEVICE_ID_JOYPAD_L && s == "Previous Track"));
+            assert!(descs.iter().any(|(_, id, s)| *id == RETRO_DEVICE_ID_JOYPAD_START && s == "Restart Track"));
+        }
+        assert_eq!(OSD_MSGS.lock().unwrap().last().map(String::as_str), Some("[1/3] TestTune"));
+
+        // Press R -> track 2
+        BUTTON_MASK.store(1 << RETRO_DEVICE_ID_JOYPAD_R, Ordering::Relaxed);
+        retro_run();
+        assert_eq!(OSD_MSGS.lock().unwrap().last().map(String::as_str), Some("[2/3] TestTune"));
+        // Holding R does not repeat.
+        let count_after_r = OSD_MSGS.lock().unwrap().len();
+        retro_run();
+        assert_eq!(OSD_MSGS.lock().unwrap().len(), count_after_r);
+
+        // Release, then press L twice -> 1 then wrap to 3
+        BUTTON_MASK.store(0, Ordering::Relaxed);
+        retro_run();
+        BUTTON_MASK.store(1 << RETRO_DEVICE_ID_JOYPAD_L, Ordering::Relaxed);
+        retro_run();
+        assert_eq!(OSD_MSGS.lock().unwrap().last().map(String::as_str), Some("[1/3] TestTune"));
+        BUTTON_MASK.store(0, Ordering::Relaxed);
+        retro_run();
+        BUTTON_MASK.store(1 << RETRO_DEVICE_ID_JOYPAD_L, Ordering::Relaxed);
+        retro_run();
+        assert_eq!(OSD_MSGS.lock().unwrap().last().map(String::as_str), Some("[3/3] TestTune"));
+
+        retro_unload_game();
+    }
+
+    // --- 2. VS System descriptors + Coin 1 (L), Coin 2 (R), Service (R2) ---
+    {
+        let _guard = TestSessionGuard::acquire();
+        BUTTON_MASK.store(0, Ordering::Relaxed);
+        DESCS.lock().unwrap().clear();
+
+        retro_set_environment(Some(env_dyn));
+        retro_set_video_refresh(Some(video));
+        retro_set_audio_sample_batch(Some(audio_batch));
+        retro_set_input_poll(Some(input_poll));
+        retro_set_input_state(Some(state_dyn));
+        retro_init();
+
+        // VS System ROM (console_type=1) continuously samples $4016 into RAM $10 (OR-accumulated).
+        let mut rom = build(Spec {
+            prg_banks16k: 2,
+            nes2: true,
+            ..Default::default()
+        });
+        rom[7] |= 0x01; // VS System
+        let code: &[u8] = &[
+            0xAD, 0x16, 0x40, // LDA $4016
+            0x05, 0x10, // ORA $10
+            0x85, 0x10, // STA $10
+            0x4C, 0x00, 0x80,
+        ];
+        rom[16..16 + code.len()].copy_from_slice(code);
+        rom[16 + 32768 - 4..16 + 32768 - 2].copy_from_slice(&[0x00, 0x80]);
+
+        let info = retro_game_info {
+            path: c"vs_coins.nes".as_ptr(),
+            data: rom.as_ptr().cast(),
+            size: rom.len(),
+            meta: std::ptr::null(),
+        };
+        assert!(retro_load_game(&info));
+        {
+            let descs = DESCS.lock().unwrap();
+            assert!(descs.iter().any(|(p, id, s)| *p == 0 && *id == RETRO_DEVICE_ID_JOYPAD_L && s == "Insert Coin 1"));
+            assert!(descs.iter().any(|(p, id, s)| *p == 0 && *id == RETRO_DEVICE_ID_JOYPAD_R && s == "Insert Coin 2"));
+            assert!(descs.iter().any(|(p, id, s)| *p == 0 && *id == RETRO_DEVICE_ID_JOYPAD_R2 && s == "VS Service Button"));
+        }
+        retro_run();
+        let ram = retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM).cast::<u8>();
+        assert_eq!(unsafe { *ram.add(0x10) } & 0x64, 0);
+
+        // Press L (coin1 = bit 5 = 0x20), R (coin2 = bit 6 = 0x40), R2 (service = bit 2 = 0x04).
+        BUTTON_MASK.store(
+            (1 << RETRO_DEVICE_ID_JOYPAD_L)
+                | (1 << RETRO_DEVICE_ID_JOYPAD_R)
+                | (1 << RETRO_DEVICE_ID_JOYPAD_R2),
+            Ordering::Relaxed,
+        );
+        retro_run();
+        assert_eq!(
+            unsafe { *ram.add(0x10) } & 0x64,
+            0x64,
+            "VS coin1 (0x20), coin2 (0x40), and service (0x04) must reach $4016"
+        );
+        retro_unload_game();
+    }
+
+    // --- 3. SNES 16-bit Joypad subclass, NES 2.0 0x2B override, and unserialize port reconciliation ---
+    {
+        let _guard = TestSessionGuard::acquire();
+        BUTTON_MASK.store(0, Ordering::Relaxed);
+        DESCS.lock().unwrap().clear();
+
+        retro_set_environment(Some(env_dyn));
+        retro_set_video_refresh(Some(video));
+        retro_set_audio_sample_batch(Some(audio_batch));
+        retro_set_input_poll(Some(input_poll));
+        retro_set_input_state(Some(state_dyn));
+        retro_init();
+
+        // NES 2.0 ROM with default expansion 0x2B (SNES controllers): latches $4016, shifts 16
+        // bits into scratch RAM[$22..$23], then publishes atomically to RAM[$20..$21].
+        let mut rom = build(Spec {
+            prg_banks16k: 2,
+            nes2: true,
+            ..Default::default()
+        });
+        rom[15] = 0x2B; // NES 2.0 default expansion: SNES controllers
+        let code: &[u8] = &[
+            // loop:
+            0xA9, 0x01, 0x8D, 0x16, 0x40, // strobe 1
+            0xA9, 0x00, 0x8D, 0x16, 0x40, // strobe 0
+            0xA2, 0x08, // LDX #8 (low byte)
+            // lo_loop:
+            0xAD, 0x16, 0x40, // LDA $4016
+            0x4A, // LSR A -> carry
+            0x66, 0x22, // ROR $22
+            0xCA, 0xD0, 0xF7, // DEX; BNE lo_loop (-9 bytes)
+            0xA2, 0x08, // LDX #8 (high byte)
+            // hi_loop:
+            0xAD, 0x16, 0x40, // LDA $4016
+            0x4A, // LSR A -> carry
+            0x66, 0x23, // ROR $23
+            0xCA, 0xD0, 0xF7, // DEX; BNE hi_loop (-9 bytes)
+            0xA5, 0x22, 0x85, 0x20, // LDA $22; STA $20
+            0xA5, 0x23, 0x85, 0x21, // LDA $23; STA $21
+            0x4C, 0x00, 0x80, // JMP loop
+        ];
+        rom[16..16 + code.len()].copy_from_slice(code);
+        rom[16 + 32768 - 4..16 + 32768 - 2].copy_from_slice(&[0x00, 0x80]);
+
+        let info = retro_game_info {
+            path: c"snes_pad.nes".as_ptr(),
+            data: rom.as_ptr().cast(),
+            size: rom.len(),
+            meta: std::ptr::null(),
+        };
+        assert!(retro_load_game(&info));
+
+        // Initially on Auto (RETRO_DEVICE_NONE): NES 2.0 0x2B auto-detects SNES descriptors.
+        {
+            let descs = DESCS.lock().unwrap();
+            assert!(descs.iter().any(|(p, id, s)| *p == 0 && *id == RETRO_DEVICE_ID_JOYPAD_X && s == "X"));
+            assert!(descs.iter().any(|(p, id, s)| *p == 0 && *id == RETRO_DEVICE_ID_JOYPAD_L && s == "L"));
+        }
+
+        // Explicitly override Port 0 to standard NES Joypad -> must override NES 2.0 0x2B auto-SNES!
+        retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
+        {
+            let descs = DESCS.lock().unwrap();
+            assert!(
+                descs
+                    .iter()
+                    .any(|(p, id, s)| *p == 0 && *id == RETRO_DEVICE_ID_JOYPAD_X && s == "X (Turbo A)"),
+                "explicit RETRO_DEVICE_JOYPAD must override NES 2.0 0x2B auto-SNES"
+            );
+        }
+        // Save a state while Port 0 is NES Joypad.
+        let state_len = retro_serialize_size();
+        let mut nes_state = vec![0u8; state_len];
+        assert!(retro_serialize(nes_state.as_mut_ptr().cast(), state_len));
+
+        // Switch Port 0 to explicit SNES Joypad subclass -> descriptors refresh & 16-bit bits work.
+        retro_set_controller_port_device(0, RETRO_DEVICE_SNES_JOYPAD);
+        {
+            let descs = DESCS.lock().unwrap();
+            assert!(descs.iter().any(|(p, id, s)| *p == 0 && *id == RETRO_DEVICE_ID_JOYPAD_X && s == "X"));
+            assert!(descs.iter().any(|(p, id, s)| *p == 0 && *id == RETRO_DEVICE_ID_JOYPAD_Y && s == "Y"));
+            assert!(descs.iter().any(|(p, id, s)| *p == 0 && *id == RETRO_DEVICE_ID_JOYPAD_L && s == "L"));
+            assert!(descs.iter().any(|(p, id, s)| *p == 0 && *id == RETRO_DEVICE_ID_JOYPAD_R && s == "R"));
+        }
+        // Hold B (bit 0), Y (bit 1), A (bit 8), X (bit 9), L (bit 10), R (bit 11).
+        BUTTON_MASK.store(
+            (1 << RETRO_DEVICE_ID_JOYPAD_B)
+                | (1 << RETRO_DEVICE_ID_JOYPAD_Y)
+                | (1 << RETRO_DEVICE_ID_JOYPAD_A)
+                | (1 << RETRO_DEVICE_ID_JOYPAD_X)
+                | (1 << RETRO_DEVICE_ID_JOYPAD_L)
+                | (1 << RETRO_DEVICE_ID_JOYPAD_R),
+            Ordering::Relaxed,
+        );
+        retro_run();
+        let ram = retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM).cast::<u8>();
+        assert_eq!(unsafe { *ram.add(0x20) }, 0x03, "SNES low byte B|Y should be 0x03");
+        assert_eq!(unsafe { *ram.add(0x21) }, 0x0F, "SNES high byte A|X|L|R should be 0x0F");
+
+        // Save state while Port 0 is SNES, then restore the earlier NES state while Port 0 is
+        // still configured as SNES -> retro_unserialize must reconcile ports so SNES stays active!
+        let mut snes_state = vec![0u8; state_len];
+        assert!(retro_serialize(snes_state.as_mut_ptr().cast(), state_len));
+        assert!(retro_unserialize(nes_state.as_ptr().cast(), nes_state.len()));
+        {
+            let descs = DESCS.lock().unwrap();
+            assert!(
+                descs.iter().any(|(p, id, s)| *p == 0 && *id == RETRO_DEVICE_ID_JOYPAD_X && s == "X"),
+                "unserializing a NES-pad state while Port 0 is configured as SNES must keep SNES active"
+            );
+        }
+        retro_run();
+        assert_eq!(unsafe { *ram.add(0x20) }, 0x03);
+        assert_eq!(unsafe { *ram.add(0x21) }, 0x0F);
+
+        // Conversely: switch Port 0 back to NES Joypad, then unserialize the SNES state ->
+        // Port 0 must remain NES Joypad (high 8 bits read 0xFF from standard NES pad, not 0x0F).
+        retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
+        assert!(retro_unserialize(snes_state.as_ptr().cast(), snes_state.len()));
+        {
+            let descs = DESCS.lock().unwrap();
+            assert!(
+                descs
+                    .iter()
+                    .any(|(p, id, s)| *p == 0 && *id == RETRO_DEVICE_ID_JOYPAD_X && s == "X (Turbo A)"),
+                "unserializing a SNES-pad state while Port 0 is configured as NES must keep NES active"
+            );
+        }
+        retro_run();
+        assert_eq!(
+            unsafe { *ram.add(0x21) },
+            0xFF,
+            "standard NES controller shifts 1s after bit 8, proving Port 0 stayed NES after unserialize"
+        );
+        retro_unload_game();
+    }
 }
