@@ -23,41 +23,51 @@ pub fn read_vt369_bios(
         })
 }
 
-/// Preset order is shared by desktop selectors and the Libretro palette option.
-/// Keep the six original IDs stable for existing callers.
-pub const PALETTE_64_COUNT: usize = 6;
+/// Number of ordinary 64-color palettes preceding the monochrome presets.
+pub const PALETTE_64_COUNT: usize = 8;
 
 pub struct PalettePreset {
+    // Stable public ID, independent of the selector order.
+    id: u32,
     pub name: &'static str,
     pub load: fn() -> Palette,
 }
 
 impl PalettePreset {
-    const fn new(name: &'static str, load: fn() -> Palette) -> Self {
-        Self { name, load }
+    const fn new(id: u32, name: &'static str, load: fn() -> Palette) -> Self {
+        Self { id, name, load }
     }
 }
 
 pub const PALETTE_PRESETS: &[PalettePreset] = &[
-    PalettePreset::new("Default", Palette::default),
-    PalettePreset::new("Sony CXA2025AS", || Palette::from_colors(palette::SONY_CXA2025)),
-    PalettePreset::new("Firebrandx Nostalgia (FBX)", || Palette::from_colors(palette::FBX_NOSTALGIA)),
-    PalettePreset::new("Firebrandx YUV", || Palette::from_colors(palette::FBX_YUV)),
-    PalettePreset::new("Monochrome", || Palette::default().monochrome()),
-    PalettePreset::new("Green", || Palette::default().green()),
-    PalettePreset::new("2C02 Default", || Palette::from_full_colors(pally::P2C02_DEFAULT)),
-    PalettePreset::new("2C02G-J", || Palette::from_full_colors(pally::P2C02G_J)),
-    PalettePreset::new("2C02G-U", || Palette::from_full_colors(pally::P2C02G_U)),
-    PalettePreset::new("2C07-PAL", || Palette::from_full_colors(pally::P2C07_PAL)),
-    PalettePreset::new("2C03-RGB", || Palette::from_full_colors(pally::P2C03_RGB)),
-    PalettePreset::new("2C02G NTSC", || Palette::from_full_colors(pally::P2C02G_NTSC)),
-    PalettePreset::new("Pally 2C07 (PAL)", || Palette::from_full_colors(pally::PALLY_2C07_PAL)),
-    PalettePreset::new("Persune-Neutral", || Palette::from_full_colors(pally::PERSUNE_NEUTRAL)),
-    PalettePreset::new("2C05-99", || Palette::from_full_colors(pally::P2C05_99)),
+    PalettePreset::new(0, "Default", Palette::default),
+    PalettePreset::new(1, "Sony CXA2025AS", || Palette::from_colors(palette::SONY_CXA2025)),
+    PalettePreset::new(2, "Firebrandx Nostalgia (FBX)", || Palette::from_colors(palette::FBX_NOSTALGIA)),
+    PalettePreset::new(3, "Firebrandx YUV", || Palette::from_colors(palette::FBX_YUV)),
+    PalettePreset::new(15, "FirebrandX Smooth V2", || Palette::from_colors(palette::FBX_SMOOTH_V2)),
+    PalettePreset::new(16, "Wavebeam", || Palette::from_colors(palette::WAVEBEAM)),
+    PalettePreset::new(17, "Royaltea (PVM-2530)", || Palette::from_colors(palette::ROYALTEA)),
+    PalettePreset::new(18, "Arcade RGB PPU", || Palette::from_colors(palette::ARCADE_RGB)),
+    PalettePreset::new(4, "Monochrome", || Palette::from_colors(palette::MONOCHROME)),
+    PalettePreset::new(5, "Green", || Palette::from_colors(palette::GREEN)),
+    PalettePreset::new(6, "2C02 Default", || Palette::from_full_colors(pally::P2C02_DEFAULT)),
+    PalettePreset::new(7, "2C02G-J", || Palette::from_full_colors(pally::P2C02G_J)),
+    PalettePreset::new(8, "2C02G-U", || Palette::from_full_colors(pally::P2C02G_U)),
+    PalettePreset::new(9, "2C07-PAL", || Palette::from_full_colors(pally::P2C07_PAL)),
+    PalettePreset::new(10, "2C03-RGB", || Palette::from_full_colors(pally::P2C03_RGB)),
+    PalettePreset::new(11, "2C02G NTSC", || Palette::from_full_colors(pally::P2C02G_NTSC)),
+    PalettePreset::new(12, "Pally 2C07 (PAL)", || Palette::from_full_colors(pally::PALLY_2C07_PAL)),
+    PalettePreset::new(13, "Persune-Neutral", || Palette::from_full_colors(pally::PERSUNE_NEUTRAL)),
+    PalettePreset::new(14, "2C05-99", || Palette::from_full_colors(pally::P2C05_99)),
 ];
 
 pub fn palette_preset(id: u32) -> Option<Palette> {
-    PALETTE_PRESETS.get(id as usize).map(|preset| (preset.load)())
+    PALETTE_PRESETS.iter().find(|preset| preset.id == id).map(|preset| (preset.load)())
+}
+
+/// Loads a preset by its position in the shared desktop and Libretro list.
+pub fn palette_at(index: usize) -> Option<Palette> {
+    PALETTE_PRESETS.get(index).map(|preset| (preset.load)())
 }
 
 pub fn palette_from_pal(data: &[u8]) -> EmuResult<Palette> {

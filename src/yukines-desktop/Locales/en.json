@@ -409,6 +409,7 @@
   "option.expansion.um6578": "UM6578 PS/2 Keyboard + Serial Mouse",
   "option.expansion.um6578_mouse": "UM6578 PS/2 Mouse",
   "option.expansion.yuxing": "Yuxing Keyboard",
+  "option.palette.arcade_rgb": "Arcade RGB PPU",
   "option.palette.default": "Default",
   "option.palette.fbx_nostalgia": "Firebrandx Nostalgia (FBX)",
   "option.palette.fbx_yuv": "Firebrandx YUV",

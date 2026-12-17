@@ -409,6 +409,7 @@
   "option.expansion.um6578": "UM6578 PS/2 键盘与串口鼠标",
   "option.expansion.um6578_mouse": "UM6578 PS/2 鼠标",
   "option.expansion.yuxing": "裕兴键盘",
+  "option.palette.arcade_rgb": "街机 RGB PPU",
   "option.palette.default": "默认",
   "option.palette.fbx_nostalgia": "Firebrandx Nostalgia (FBX)",
   "option.palette.fbx_yuv": "Firebrandx YUV",

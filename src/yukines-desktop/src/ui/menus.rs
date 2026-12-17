@@ -105,7 +105,7 @@ pub mod ids {
     pub const PALETTE_64: u16 = 1418;
     pub const PALETTE_512: u16 = 1419;
     pub const PALETTE_SPECIAL: u16 = 1469;
-    pub const PALETTE_ITEM: u16 = 1450;
+    pub const PALETTE_ITEM: u16 = ASPECT_ITEM_END + 1;
     pub const PALETTE_ITEM_END: u16 = PALETTE_ITEM + super::PALETTE_PRESETS.len() as u16 - 1;
     pub const PALETTE_FROM_FILE: u16 = 1466;
     pub const PALETTE_EDITOR: u16 = 1467;
@@ -601,6 +601,7 @@ pub fn palette_display_label(canonical: &str) -> String {
         "Sony CXA2025AS" => t("option.palette.sony"),
         "Firebrandx Nostalgia (FBX)" => t("option.palette.fbx_nostalgia"),
         "Firebrandx YUV" => t("option.palette.fbx_yuv"),
+        "Arcade RGB PPU" => t("option.palette.arcade_rgb"),
         "Monochrome" => t("option.palette.monochrome"),
         "Green" => t("option.palette.green"),
         "2C02G-J" => "NESdev 2C02G (Japan)".to_string(),

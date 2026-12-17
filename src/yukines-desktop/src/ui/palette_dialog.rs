@@ -10,7 +10,7 @@ use crate::i18n::{t, tf};
 use crate::ui::dialogs::{single_page, SessionAction};
 use crate::ui::menus::palette_display_label;
 use std::path::Path;
-use yukines_bridge::tools::{palette_from_pal, palette_preset, Palette, PALETTE_PRESETS};
+use yukines_bridge::tools::{palette_at, palette_from_pal, Palette, PALETTE_PRESETS};
 use yukines_native_ui::{
     DialogControlSpec, DialogLayoutSpec, DialogModel, DialogSpec, DialogValue,
 };
@@ -219,8 +219,8 @@ impl PaletteState {
             }
             ids::PRESET => {
                 self.model.set(id, value);
-                let preset = self.model.index_at(ids::PRESET, 0) as u32;
-                if let Some(palette) = palette_preset(preset) {
+                let index = self.model.index_at(ids::PRESET, 0);
+                if let Some(palette) = palette_at(index) {
                     self.working = palette;
                     self.select(self.selected());
                     return vec![SessionAction::SetPalette(self.working)];

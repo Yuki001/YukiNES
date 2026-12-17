@@ -1392,7 +1392,7 @@ fn builtin_palette_names_and_emphasis_survive_settings_and_editor() {
     let mut editor = PaletteState::new(Default::default());
     for (i, (name, label, crc)) in expected.into_iter().enumerate() {
         assert_eq!(yukines_desktop::ui::menus::palette_display_label(name), label);
-        let index = i + 6;
+        let index = i + 10;
         config.set("PaletteName", name);
         let mut state = SettingsState::new_with_devices(&config, false, None, dir.path(), Vec::new());
         assert_eq!(state.model.index_at(settings::ids::PALETTE, 0), index);
@@ -1400,10 +1400,42 @@ fn builtin_palette_names_and_emphasis_survive_settings_and_editor() {
         assert_eq!(state.config.text("PaletteName", ""), name);
         let palette = state.palette_now().unwrap();
         assert!(palette.has_full_emphasis());
+        assert_eq!(palette_preset((i + 6) as u32), Some(palette));
         assert_eq!(crc32(&[&palette.to_pal_bytes()]), crc, "{name}");
         editor.apply_value(palette_dialog::ids::PRESET, DialogValue::Index(index));
         assert_eq!(editor.working, palette);
         assert_eq!(PaletteState::new(palette).model.index_at(palette_dialog::ids::PRESET, 0), index);
     }
-    assert!(palette_preset(15).is_none());
+    assert!(palette_preset(19).is_none());
+}
+
+#[test]
+fn new_64_color_presets_keep_original_ids_and_export_rgb_triplets() {
+    use yukines_core::rom::patcher::crc32;
+
+    let expected = [
+        ("FirebrandX Smooth V2", 0x7FEABFBD),
+        ("Wavebeam", 0xB6906508),
+        ("Royaltea (PVM-2530)", 0x69DAEC27),
+        ("Arcade RGB PPU", 0x725A0412),
+    ];
+    let dir = TempDirGuard::new("master-palettes");
+    let mut state = SettingsState::new_with_devices(&Config::default(), false, None, dir.path(), Vec::new());
+    let mut editor = PaletteState::new(Default::default());
+    for (i, (name, checksum)) in expected.into_iter().enumerate() {
+        let index = i + 4;
+        state.apply_value(settings::ids::PALETTE, DialogValue::Index(index));
+        state.apply().unwrap();
+        assert_eq!(state.config.text("PaletteName", ""), name);
+        let palette = state.palette_now().unwrap();
+        assert_eq!(palette_preset((15 + i) as u32), Some(palette));
+        let bytes = palette.to_pal_bytes();
+        assert_eq!(bytes.len(), 192);
+        assert_eq!(crc32(&[&bytes]), checksum, "{name}");
+        editor.apply_value(palette_dialog::ids::PRESET, DialogValue::Index(index));
+        assert_eq!(editor.working, palette);
+    }
+    // These presets retain their own colors even if the default palette changes.
+    assert_eq!(crc32(&[&palette_preset(4).unwrap().to_pal_bytes()]), 0x7EC7D8EF);
+    assert_eq!(crc32(&[&palette_preset(5).unwrap().to_pal_bytes()]), 0x509042EC);
 }

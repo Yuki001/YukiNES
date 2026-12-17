@@ -3431,6 +3431,10 @@ fn custom_512_color_pal_and_color_composite_options_work_and_hide_dynamically() 
 
     // Switch the single palette option live and sample the first emphasized bank.
     let presets = [
+        (c"fbx_smooth_v2", 0x6A4F4F),
+        (c"wavebeam", 0x6B5050),
+        (c"royaltea", 0x5A484B),
+        (c"arcade_rgb", 0x6D5151),
         (c"2c02_default", 0x63463E),
         (c"2c02g_j", 0x644740),
         (c"2c02g_u", 0x593A32),

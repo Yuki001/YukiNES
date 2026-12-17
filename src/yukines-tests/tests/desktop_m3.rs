@@ -202,7 +202,7 @@ fn palette_menu_groups_presets_and_refreshes_one_selection() {
     use yukines_bridge::tools::PALETTE_PRESETS;
 
     for popup in [false, true] {
-        for selected in ["Default", "Green", "Pally 2C07 (PAL)", "2C05-99", "From File"] {
+        for selected in ["Default", "Arcade RGB PPU", "Green", "Pally 2C07 (PAL)", "2C05-99", "From File"] {
             let snapshot = MenuSnapshot {
                 palette: selected.to_string(),
                 ..MenuSnapshot::default()
@@ -211,9 +211,9 @@ fn palette_menu_groups_presets_and_refreshes_one_selection() {
             let parent = find_submenu(&spec.items, ids::PALETTE).unwrap();
             let states = menus::menu_item_state(&snapshot);
             for (slot, group, indices) in [
-                (0, ids::PALETTE_64, 0..4),
-                (1, ids::PALETTE_512, 6..15),
-                (2, ids::PALETTE_SPECIAL, 4..6),
+                (0, ids::PALETTE_64, 0..8),
+                (1, ids::PALETTE_512, 10..19),
+                (2, ids::PALETTE_SPECIAL, 8..10),
             ] {
                 let MenuItemSpec::Submenu { id, items, .. } = &parent[slot] else {
                     panic!("missing palette group {group}");

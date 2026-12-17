@@ -409,6 +409,7 @@
   "option.expansion.um6578": "UM6578 PS/2 キーボードとシリアルマウス",
   "option.expansion.um6578_mouse": "UM6578 PS/2 マウス",
   "option.expansion.yuxing": "裕興キーボード",
+  "option.palette.arcade_rgb": "アーケード RGB PPU",
   "option.palette.default": "デフォルト",
   "option.palette.fbx_nostalgia": "Firebrandx Nostalgia (FBX)",
   "option.palette.fbx_yuv": "Firebrandx YUV",

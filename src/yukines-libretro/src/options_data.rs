@@ -71,7 +71,7 @@ const fn named(value: &'static CStr, label: &'static CStr) -> ValueSpec {
     val(value, label, label, label)
 }
 
-// Preset indices match the bridge. The final entry loads a user file.
+// Display order matches PALETTE_PRESETS. The final entry loads a user file.
 pub const PALETTE_VALUES: &[ValueSpec] = &[
     val(c"default", c"Default", c"默认", c"標準"),
     val(c"sony_cxa2025", c"Sony CXA2025AS", c"Sony CXA2025AS", c"Sony CXA2025AS"),
@@ -82,6 +82,10 @@ pub const PALETTE_VALUES: &[ValueSpec] = &[
         c"Firebrandx Nostalgia",
     ),
     val(c"fbx_yuv", c"Firebrandx YUV", c"Firebrandx YUV", c"Firebrandx YUV"),
+    named(c"fbx_smooth_v2", c"FirebrandX Smooth V2"),
+    named(c"wavebeam", c"Wavebeam"),
+    named(c"royaltea", c"Royaltea (PVM-2530)"),
+    val(c"arcade_rgb", c"Arcade RGB PPU", c"街机 RGB PPU", c"アーケード RGB PPU"),
     val(c"monochrome", c"Monochrome", c"黑白单色", c"モノクロ"),
     val(c"green", c"Green Phosphor", c"绿色荧光屏", c"グリーンモニター"),
     named(c"2c02_default", c"2C02 Default"),
