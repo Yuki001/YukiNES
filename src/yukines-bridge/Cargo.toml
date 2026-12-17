@@ -7,4 +7,6 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 yukines-core = { path = "../yukines-core" }

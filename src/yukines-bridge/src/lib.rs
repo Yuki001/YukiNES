@@ -5,6 +5,8 @@ pub mod audio_profile;
 pub mod config;
 pub mod input;
 pub mod media;
+pub mod movie;
+pub mod trace;
 pub mod session;
 pub mod tools;
 

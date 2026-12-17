@@ -6,6 +6,7 @@ pub mod fds;
 pub mod game_genie;
 pub mod header_db;
 pub mod loader;
+pub mod md5;
 pub mod patcher;
 pub mod plug_through;
 pub mod sha256;

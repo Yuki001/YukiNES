@@ -31,6 +31,8 @@
   "movie.empty": "录像中没有输入帧。",
   "movie.power": "FM2 需要固定的初始内存并关闭上电对齐。其他设置请使用 YMV 录像。",
   "movie.invalid": "录像文件无效或损坏。",
+  "movie.checksum_invalid": "FM2 的 ROM 校验值格式无效。",
+  "movie.unverified": "FM2 未提供校验值，无法确认 ROM 是否匹配。",
   "movie.mismatch": "请核对 ROM、制式和手柄模式。",
   "movie.unsupported": "不支持该录像或设备。FM2 需要文本格式和标准手柄。",
   "barcode.generate": "生成随机条码",

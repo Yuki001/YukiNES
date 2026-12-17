@@ -28,6 +28,7 @@ pub struct CartInfo {
     pub machine_kind: Machine,
     pub media_kind: MediaKind,
     pub rom_crc32: u32,
+    pub fm2_rom_md5: Option<[u8; 16]>,
     pub rom_path: String,
 }
 

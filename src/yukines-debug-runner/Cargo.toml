@@ -8,4 +8,5 @@ license.workspace = true
 publish = false
 
 [dependencies]
+yukines-bridge = { path = "../yukines-bridge" }
 yukines-core = { path = "../yukines-core" }

@@ -105,6 +105,7 @@ pub struct CartData {
     pub vs_hardware_type: u8,
     /// CRC32 of the concatenated PRG+CHR ROM payload.
     pub rom_crc32: u32,
+    pub fm2_rom_md5: Option<[u8; 16]>,
     pub mirroring: Mirroring,
     pub mapper_number: u16,
     pub submapper: u8,
@@ -156,6 +157,7 @@ impl Default for CartData {
             vs_ppu_model: 0,
             vs_hardware_type: 0,
             rom_crc32: 0,
+            fm2_rom_md5: None,
             mirroring: Mirroring::Horizontal,
             mapper_number: 0,
             submapper: 0,

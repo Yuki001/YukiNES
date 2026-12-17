@@ -429,7 +429,8 @@ impl Probe<'_> {
         use yukines_desktop::ui::history_dialog as viewer;
         let path = self.dir.join("recorded.ymv");
         let record = path.clone();
-        self.app.worker.call(move |engine| engine.start_movie(record, true, false))?;
+        require(self.app.worker.call(move |engine| engine.start_movie(record, true, false))?.is_none(),
+            "unexpected YMV warning")?;
         let mut frames = Vec::new();
         for index in 0..8 {
             if index == 2 {
@@ -438,7 +439,8 @@ impl Probe<'_> {
             frames.push(self.step()?);
         }
         self.app.command(ids::MOVIE_STOP)?;
-        self.app.worker.call(move |engine| engine.start_movie(path, false, false))?;
+        require(self.app.worker.call(move |engine| engine.start_movie(path, false, false))?.is_none(),
+            "unexpected YMV warning")?;
         for original in &frames {
             require(self.step()?.pixels == original.pixels, "movie playback differed from recording")?;
         }

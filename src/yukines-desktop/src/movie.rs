@@ -1,152 +1,81 @@
 //! Movies record resolved input at the real frame boundary. YMV starts at
 //! an embedded machine state. Text FM2 starts at power-on.
 use crate::{config::atomic_write, i18n::t};
-use sha2::{Digest, Sha256};
 use std::{fmt::Write, path::Path};
-use yukines_bridge::{FrameInput, HostSession, KeyboardState, MediaKind, PointerInput, PortDevice};
-
-const MAGIC: &[u8] = b"YUKIMOV\x01";
-const MAX_FILE: usize = 128 << 20;
-const BUTTONS: &[u8] = b"RLDUTSBA";
+use yukines_bridge::movie::{Header, MovieError, Ymv, MAGIC, MAX_FILE};
+pub use yukines_bridge::movie::{Inputs, Sample};
+use yukines_bridge::{FrameInput, HostSession, MediaKind, PortDevice};
 
 fn invalid() -> String {
     t("movie.invalid")
 }
-fn take<const N: usize>(src: &mut &[u8]) -> Result<[u8; N], String> {
-    let (value, rest) = src.split_first_chunk::<N>().ok_or_else(invalid)?;
-    *src = rest;
-    Ok(*value)
-}
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub struct Sample {
-    pub input: FrameInput,
-    pub command: u8,
-}
-
-impl Sample {
-    pub fn prepare(self, host: &mut HostSession) -> Result<(), String> {
-        match self.command {
-            1 => host.soft_reset(),
-            2 => host.reset(),
-            0 => Ok(()),
-            _ => return Err(invalid()),
-        }
-        .map_err(|e| e.to_string())
-    }
-
-    fn encode(self, out: &mut Vec<u8>) {
-        let f = self.input;
-        let extra = FrameInput { pad: [0; 4], ..f } != FrameInput::default();
-        out.push(self.command | (u8::from(extra) << 7));
-        out.extend(f.pad);
-        if !extra {
-            return;
-        }
-        out.extend(f.snes_extra);
-        out.extend(f.keyboard.bits().to_le_bytes());
-        out.extend(f.family_trainer_bits.to_le_bytes());
-        out.push(
-            u8::from(f.mic_active)
-                | (u8::from(f.mouse_left) << 1)
-                | (u8::from(f.mouse_right) << 2)
-                | (u8::from(f.pointer_trigger) << 3)
-                | (u8::from(f.pointer2.trigger) << 4),
-        );
-        for n in [
-            f.mouse_dx,
-            f.mouse_dy,
-            f.pointer_x,
-            f.pointer_y,
-            f.pointer2.x,
-            f.pointer2.y,
-        ] {
-            out.extend(n.to_le_bytes());
-        }
-    }
-
-    fn decode(src: &mut &[u8]) -> Result<Self, String> {
-        let [tag] = take(src)?;
-        let command = tag & 127;
-        if command > 2 {
-            return Err(invalid());
-        }
-        let mut f = FrameInput {
-            pad: take(src)?,
-            ..Default::default()
-        };
-        if tag & 128 != 0 {
-            f.snes_extra = take(src)?;
-            f.keyboard = KeyboardState::from_bits(u128::from_le_bytes(take(src)?));
-            f.family_trainer_bits = u16::from_le_bytes(take(src)?);
-            let [flags] = take(src)?;
-            if flags > 31 {
-                return Err(invalid());
-            }
-            f.mic_active = flags & 1 != 0;
-            f.mouse_left = flags & 2 != 0;
-            f.mouse_right = flags & 4 != 0;
-            f.pointer_trigger = flags & 8 != 0;
-            let mut number = || take(src).map(i32::from_le_bytes);
-            f.mouse_dx = number()?;
-            f.mouse_dy = number()?;
-            f.pointer_x = number()?;
-            f.pointer_y = number()?;
-            f.pointer2 = PointerInput {
-                x: number()?,
-                y: number()?,
-                trigger: flags & 16 != 0,
-            };
-        }
-        Ok(Self { input: f, command })
+pub fn localized(error: MovieError) -> String {
+    match error {
+        MovieError::Invalid => invalid(),
+        MovieError::Mismatch => t("movie.mismatch"),
+        MovieError::Unsupported => t("movie.unsupported"),
+        MovieError::Empty => t("movie.empty"),
+        MovieError::StateIncompatible(message) | MovieError::Runtime(message) => message,
     }
 }
 
-/// Variable-size records, indexed for frame-accurate seeking and rerecording.
-#[derive(Default)]
-pub struct Inputs {
-    offsets: Vec<u32>,
-    data: Vec<u8>,
-}
+const BUTTONS: &[u8] = b"RLDUTSBA";
+const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-impl Inputs {
-    pub fn len(&self) -> usize {
-        self.offsets.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.offsets.is_empty()
-    }
-    pub fn push(&mut self, sample: Sample) {
-        self.offsets.push(self.data.len() as u32);
-        sample.encode(&mut self.data);
-    }
-    pub fn at(&self, index: usize) -> Option<Sample> {
-        let offset = *self.offsets.get(index)? as usize;
-        Sample::decode(&mut &self.data[offset..]).ok()
-    }
-    pub fn truncate(&mut self, count: usize) {
-        if let Some(&offset) = self.offsets.get(count) {
-            self.data.truncate(offset as usize);
-            self.offsets.truncate(count);
+pub fn checksum(md5: [u8; 16]) -> String {
+    let mut out = String::from("base64:");
+    for chunk in md5.chunks(3) {
+        let mut bytes = [0; 4];
+        bytes[1..=chunk.len()].copy_from_slice(chunk);
+        let n = u32::from_be_bytes(bytes);
+        for i in 0..=chunk.len() {
+            out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
         }
     }
-    pub(crate) fn bytes(&self) -> usize {
-        self.data.capacity() + 4 * self.offsets.capacity()
+    out.push_str("==");
+    out
+}
+
+pub fn parse_checksum(value: &str) -> Option<[u8; 16]> {
+    let encoded = value.strip_prefix("base64:")?.strip_suffix("==")?;
+    if encoded.len() != 22 {
+        return None;
     }
+    let mut output = [0; 16];
+    let mut bits = 0u16;
+    let mut count = 0;
+    let mut dst = output.iter_mut();
+    for ch in encoded.bytes() {
+        bits = (bits << 6) | ALPHABET.iter().position(|&v| v == ch)? as u16;
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            *dst.next()? = (bits >> count) as u8;
+        }
+    }
+    (bits & 15 == 0).then_some(output)
 }
 
 pub struct Movie {
     initial: Vec<u8>,
-    crc: u32,
-    region: u8,
-    mode: u8,
-    devices: [u8; 4],
+    header: Header,
+    md5: Option<[u8; 16]>,
+    unverified: bool,
     name: String,
     pub frames: Inputs,
 }
 
 impl Movie {
     pub fn new(host: &HostSession, fm2: bool) -> Result<Self, String> {
+        let movie = Self::from_host(host, fm2)?;
+        if fm2 && movie.md5.is_none() {
+            return Err(t("movie.unsupported"));
+        }
+        Ok(movie)
+    }
+
+    fn from_host(host: &HostSession, fm2: bool) -> Result<Self, String> {
         let cart = host.cart_info().ok_or_else(invalid)?;
         if fm2
             && (host.media_kind() != MediaKind::Cartridge
@@ -174,11 +103,6 @@ impl Movie {
         {
             return Err(t("movie.power"));
         }
-        let region = match cart.machine_kind {
-            yukines_bridge::Machine::Pal => 1,
-            yukines_bridge::Machine::Dendy => 2,
-            _ => 0,
-        };
         let name = Path::new(&cart.rom_path)
             .file_stem()
             .unwrap_or_default()
@@ -190,18 +114,20 @@ impl Movie {
             } else {
                 host.save_replay().map_err(|e| e.to_string())?
             },
-            crc: cart.rom_crc32,
-            region,
-            mode: host.controller_mode() as u8,
-            devices: [
-                host.boot_config().port1_device as u8,
-                host.boot_config().port2_device as u8,
-                host.boot_config().expansion_device as u8,
-                cart.input_device,
-            ],
+            header: Header::from_host(host).map_err(localized)?,
+            md5: cart.fm2_rom_md5,
+            unverified: false,
             name,
             frames: Inputs::default(),
         })
+    }
+
+    pub fn unverified(&self) -> bool {
+        self.unverified
+    }
+
+    pub fn warning(&self) -> Option<String> {
+        self.unverified().then(|| t("movie.unverified"))
     }
 
     pub fn is_fm2(&self) -> bool {
@@ -209,7 +135,13 @@ impl Movie {
     }
 
     pub fn start(&self, host: &mut HostSession) -> Result<(), String> {
+        if Header::from_host(host).map_err(localized)? != self.header {
+            return Err(t("movie.mismatch"));
+        }
         if self.is_fm2() {
+            if self.md5 != host.cart_info().and_then(|cart| cart.fm2_rom_md5) {
+                return Err(t("movie.mismatch"));
+            }
             return host.reset().map_err(|e| e.to_string());
         }
         let backup = host.save_replay().map_err(|e| e.to_string())?;
@@ -232,8 +164,8 @@ impl Movie {
         if self.is_fm2() {
             let mut out = format!(
                 "version 3\nemuVersion 0\nrerecordCount 0\npalFlag {}\nromFilename {}\n\
-                 comment YukiNES CRC32 {:08X}\nfourscore 0\nport0 1\nport1 1\nport2 0\nbinary 0\n",
-                self.region, self.name, self.crc
+                 romChecksum {}\ncomment YukiNES CRC32 {:08X}\nfourscore 0\nport0 1\nport1 1\nport2 0\nbinary 0\n",
+                self.header.region, self.name, checksum(self.md5.ok_or_else(|| t("movie.unsupported"))?), self.header.crc
             );
             for i in 0..self.frames.len() {
                 let sample = self.frames.at(i).ok_or_else(invalid)?;
@@ -252,15 +184,7 @@ impl Movie {
             }
             return Ok(out.into_bytes());
         }
-        let mut bytes = MAGIC.to_vec();
-        bytes.extend(self.crc.to_le_bytes());
-        bytes.extend([self.region, self.mode]);
-        bytes.extend(self.devices);
-        bytes.extend((self.initial.len() as u32).to_le_bytes());
-        bytes.extend(&self.initial);
-        bytes.extend(&self.frames.data);
-        bytes.extend(Sha256::digest(&bytes));
-        Ok(bytes)
+        Ok(Ymv::encode_parts(self.header, &self.initial, &self.frames))
     }
 
     pub fn read(host: &HostSession, path: &Path) -> Result<Self, String> {
@@ -276,37 +200,22 @@ impl Movie {
         if data.len() > MAX_FILE {
             return Err(invalid());
         }
-        let mut movie = Self::new(host, !data.starts_with(MAGIC))?;
-        if movie.is_fm2() {
-            movie.parse_fm2(std::str::from_utf8(data).map_err(|_| invalid())?)?;
-        } else {
-            let (body, hash) = data
-                .split_at_checked(data.len().saturating_sub(32))
-                .ok_or_else(invalid)?;
-            if Sha256::digest(body)[..] != *hash {
-                return Err(invalid());
-            }
-            let mut src = body.strip_prefix(MAGIC).ok_or_else(invalid)?;
-            if u32::from_le_bytes(take(&mut src)?) != movie.crc
-                || take::<2>(&mut src)? != [movie.region, movie.mode]
-                || take::<4>(&mut src)? != movie.devices
-            {
+        if data.starts_with(MAGIC) {
+            let ymv = Ymv::decode(data).map_err(localized)?;
+            if ymv.header != Header::from_host(host).map_err(localized)? {
                 return Err(t("movie.mismatch"));
             }
-            let len = u32::from_le_bytes(take(&mut src)?) as usize;
-            if len == 0 {
-                return Err(invalid());
-            }
-            movie.initial = src.split_off(..len).ok_or_else(invalid)?.to_vec();
-            movie.frames.data = src.to_vec();
-            while !src.is_empty() {
-                movie
-                    .frames
-                    .offsets
-                    .push((movie.frames.data.len() - src.len()) as u32);
-                Sample::decode(&mut src)?;
-            }
+            return Ok(Self {
+                header: ymv.header,
+                initial: ymv.initial,
+                frames: ymv.frames,
+                name: String::new(),
+                md5: None,
+                unverified: false,
+            });
         }
+        let mut movie = Self::from_host(host, true)?;
+        movie.parse_fm2(std::str::from_utf8(data).map_err(|_| invalid())?)?;
         if movie.frames.is_empty() {
             return Err(t("movie.empty"));
         }
@@ -314,6 +223,7 @@ impl Movie {
     }
 
     fn parse_fm2(&mut self, text: &str) -> Result<(), String> {
+        self.unverified = true;
         let mut version = false;
         let mut pal = 0;
         let mut ports = [true, true];
@@ -360,7 +270,7 @@ impl Movie {
             if !self.frames.is_empty() {
                 return Err(invalid());
             }
-            let (key, value) = line.split_once(char::is_whitespace).ok_or_else(invalid)?;
+            let (key, value) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
             let value = value.trim();
             match key {
                 "version" => version = value == "3",
@@ -371,19 +281,27 @@ impl Movie {
                 "binary" | "fourscore" | "port2" | "FDS" | "NewPPU" if value == "0" => {}
                 "binary" | "fourscore" | "port0" | "port1" | "port2" | "savestate" | "FDS"
                 | "saveram" => return Err(t("movie.unsupported")),
-                "comment"
-                    if value.starts_with("YukiNES CRC32 ")
-                        && value != format!("YukiNES CRC32 {:08X}", self.crc) =>
-                {
-                    return Err(t("movie.mismatch"))
+                "romChecksum" => {
+                    let hash = parse_checksum(value).ok_or_else(|| t("movie.checksum_invalid"))?;
+                    if Some(hash) != self.md5 {
+                        return Err(t("movie.mismatch"));
+                    }
+                    self.unverified = false;
                 }
+                "comment" if value.starts_with("YukiNES CRC32 ") => {
+                    if value != format!("YukiNES CRC32 {:08X}", self.header.crc) {
+                        return Err(t("movie.mismatch"));
+                    }
+                    self.unverified = false;
+                }
+                _ if value.is_empty() && key != "romFilename" => return Err(invalid()),
                 _ => {}
             }
         }
         if !version {
             return Err(invalid());
         }
-        if pal != self.region {
+        if pal != self.header.region {
             return Err(t("movie.mismatch"));
         }
         Ok(())

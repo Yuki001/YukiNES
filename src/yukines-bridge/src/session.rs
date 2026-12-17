@@ -405,6 +405,11 @@ impl HostSession {
         Ok(self.emu.framebuffer())
     }
 
+    pub fn cpu(&self) -> EmuResult<&yukines_core::cpu::Cpu6502> {
+        self.require_loaded()?;
+        Ok(self.emu.cpu())
+    }
+
     pub fn frame_count(&self) -> i64 {
         if self.emu.is_loaded() {
             self.emu.frame_count()
@@ -591,6 +596,7 @@ impl HostSession {
             machine_kind: machine.bus.machine,
             media_kind: self.media_kind(),
             rom_crc32: data.rom_crc32,
+            fm2_rom_md5: data.fm2_rom_md5,
             rom_path: data.rom_path.clone(),
         })
     }

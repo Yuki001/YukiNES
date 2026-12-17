@@ -308,3 +308,89 @@ fn nes20db_lookup_and_bad_dump_nrom_chr_ram() {
     assert!(header_db::lookup_header(0x0000_0000).is_none());
     assert!(parse_ines(&vec![0xEA; 24 * 1024], "unknown.nes").is_err());
 }
+
+#[test]
+fn rfc1321_md5_vectors() {
+    use yukines_core::rom::md5::digest;
+    for (message, expected) in [
+        ("", "d41d8cd98f00b204e9800998ecf8427e"),
+        ("a", "0cc175b9c0f1b6a831c399e269772661"),
+        ("abc", "900150983cd24fb0d6963f7d28e17f72"),
+        ("message digest", "f96b697d7cb7938d525a2f31aaf161d0"),
+        (
+            "abcdefghijklmnopqrstuvwxyz",
+            "c3fcd3d76192e4007dfb496cca67e13b",
+        ),
+        (
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+            "d174ab98d277d9f5a5611c2c9f419d9f",
+        ),
+        (
+            "12345678901234567890123456789012345678901234567890123456789012345678901234567890",
+            "57edf4a22be3c955ac49da2e2107b67a",
+        ),
+    ] {
+        assert_eq!(
+            format!(
+                "{:032x}",
+                u128::from_be_bytes(digest(&[(message.as_bytes(), 0)]))
+            ),
+            expected
+        );
+    }
+}
+
+#[test]
+fn fm2_image_geometry_and_patch_identity() {
+    fn check(rom: &[u8], expected: u128) {
+        assert_eq!(
+            parse_ines(rom, "test.nes").unwrap().fm2_rom_md5,
+            Some(expected.to_be_bytes())
+        );
+    }
+    let mut rom = nrom_image();
+    rom[16..32784].fill(0x31);
+    rom[32784..].fill(0x42);
+    check(&rom, 0x337d0d51544c01ad74cde396f557fafa);
+    let patched =
+        yukines_core::rom::patcher::apply_ips(&rom, b"PATCH\x00\x00\x10\x00\x010EOF").unwrap();
+    check(&patched, 0xa7dd1541fd8b2c3af3c0c6efd0c2508b);
+    let mut trainer = rom.clone();
+    trainer[6] = 4;
+    trainer.splice(16..16, [0x76; 512]);
+    check(&trainer, 0x337d0d51544c01ad74cde396f557fafa);
+    rom[5] = 0;
+    check(&rom, 0x3e03cfdc5504d0e78ab45ef8fc3e63d1);
+    rom[4] = 3;
+    rom[5] = 3;
+    rom.truncate(16);
+    rom.extend([0x31; 49152]);
+    rom.extend([0x42; 24576]);
+    check(&rom, 0x098677baeeaf3b668b35dde892970ef9);
+    rom[7] = 8;
+    check(&rom, 0x098677baeeaf3b668b35dde892970ef9);
+    rom[4] = (14 << 2) | 1;
+    rom[5] = (13 << 2) | 1;
+    rom[9] = 0xff;
+    rom[14] = 1;
+    rom.extend(b"misc");
+    check(&rom, 0x608560d41aa538cbe296ab86023baaae);
+    rom[4] = 31 << 2;
+    assert!(parse_ines(&rom, "huge.nes").is_err());
+    let mut short = nrom_image();
+    short.truncate(16 + 32768 + 7);
+    check(&short, 0x43cacc6dc5806bb6a458ece054360d3a);
+    short.truncate(16 + 7);
+    check(&short, 0x658fc5eb150c0253b89e5942f273d696);
+    short[4] = 0;
+    short[5] = 0;
+    check(&short, 0x9cd8924502dc6df5d912d453bf31c39d);
+    let unif = build_unif("NES-MMC3 ", 0, true);
+    assert_eq!(
+        unif::parse(&unif, "test.unf")
+            .unwrap()
+            .into_cart_data()
+            .fm2_rom_md5,
+        None
+    );
+}

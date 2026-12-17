@@ -108,17 +108,52 @@ pub fn parse_ines(data: &[u8], path: &str) -> EmuResult<CartData> {
     }
 
     let payload = &data[16..];
-    let is_nes2 = (data[7] & 0x0C) == 0x08;
-    if !is_nes2 {
-        let payload_crc = patcher::crc32(&[payload]);
-        if let Some(db_header) = header_db::lookup_header(payload_crc) {
-            return parse_ines_parts(&db_header, payload, path);
-        }
+    // FM2 uses the image header before database corrections or board mutations.
+    let header = data.first_chunk::<16>().unwrap();
+    let nes2 = header[7] & 0x0c == 8;
+    let corrected = if nes2 {
+        None
+    } else {
+        header_db::lookup_header(patcher::crc32(&[payload]))
+    };
+    let mut cart = parse_ines_parts(corrected.as_ref().unwrap_or(header), payload, path)?;
+    let (mut prg, chr) = rom_sizes(header, nes2)?;
+    if !nes2 && prg == 0 {
+        prg = 256 << 14;
     }
+    let rounded = |n: usize| {
+        if n == 0 {
+            Ok(0)
+        } else {
+            n.checked_next_power_of_two()
+                .ok_or_else(|| EmuError::invalid_rom("ROM too large"))
+        }
+    };
+    let vrom = if nes2 && header[9] & 0xf0 == 0xf0 {
+        chr
+    } else {
+        rounded(chr)?
+    };
+    let offset = if header[6] & 4 != 0 { 512 } else { 0 };
+    let bytes = payload.get(offset..).unwrap_or_default();
+    let (program, rest) = bytes.split_at(prg.min(bytes.len()));
+    let graphics = &rest[..chr.min(rest.len())];
+    cart.fm2_rom_md5 = Some(super::md5::digest(&[
+        (program, rounded(prg)? - program.len()),
+        (graphics, vrom - graphics.len()),
+    ]));
+    Ok(cart)
+}
 
-    let mut header = [0u8; 16];
-    header.copy_from_slice(&data[0..16]);
-    parse_ines_parts(&header, payload, path)
+fn rom_sizes(header: &[u8; 16], nes2: bool) -> EmuResult<(usize, usize)> {
+    let high = if nes2 { header[9] as usize } else { 0 };
+    let prg = decode_rom_size(header[4], high & 15, 16384)?;
+    let chr = decode_rom_size(header[5], high >> 4, 8192)?;
+    // Bound both allocation and padding work for exponent-encoded sizes.
+    if prg > 128 << 20 || chr > 128 << 20 {
+        return Err(EmuError::invalid_rom("ROM too large"));
+    }
+    Ok((prg, chr))
 }
 
 fn headerless_payload_matches(header: &[u8; 16], payload_len: usize) -> EmuResult<bool> {
@@ -138,8 +173,6 @@ fn headerless_payload_matches(header: &[u8; 16], payload_len: usize) -> EmuResul
 }
 
 fn parse_ines_parts(header: &[u8; 16], payload: &[u8], path: &str) -> EmuResult<CartData> {
-    let prg_banks = header[4] as usize;
-    let chr_banks = header[5] as usize;
     let flags6 = header[6];
     let flags7 = header[7];
 
@@ -178,16 +211,7 @@ fn parse_ines_parts(header: &[u8; 16], payload: &[u8], path: &str) -> EmuResult<
         mirroring = Mirroring::SingleLow;
     }
 
-    let prg_size = if nes2 {
-        decode_rom_size(header[4], (header[9] & 0x0F) as usize, 16384)?
-    } else {
-        prg_banks * 16384
-    };
-    let chr_size = if nes2 {
-        decode_rom_size(header[5], (header[9] >> 4) as usize, 8192)?
-    } else {
-        chr_banks * 8192
-    };
+    let (prg_size, chr_size) = rom_sizes(header, nes2)?;
 
     let chr_ram_size = if nes2 {
         decode_ram_size((header[11] & 0x0F) as usize) + decode_ram_size((header[11] >> 4) as usize)

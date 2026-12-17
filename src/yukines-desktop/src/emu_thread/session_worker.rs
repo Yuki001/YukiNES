@@ -280,7 +280,7 @@ impl Engine {
         Ok(())
     }
 
-    pub fn start_movie(&mut self, path: PathBuf, record: bool, fm2: bool) -> Result<(), String> {
+    pub fn start_movie(&mut self, path: PathBuf, record: bool, fm2: bool) -> Result<Option<String>, String> {
         if self.movie.is_some()
             || self.app.host.tape_status() != TapeStatus::Stopped
             || self.app.media.song.is_some()
@@ -296,6 +296,7 @@ impl Engine {
             movie.start(&mut self.app.host)?;
             self.reset_runtime_state(VideoUpdate::Discontinuity)?;
         }
+        let warning = movie.warning();
         self.movie = Some(if record {
             MovieMode::Record(path, movie)
         } else {
@@ -303,7 +304,7 @@ impl Engine {
         });
         self.app.media.movie_recording = record;
         self.app.media.movie_playing = !record;
-        Ok(())
+        Ok(warning)
     }
 
     pub fn takeover(&mut self, position: usize, held: bool) -> Result<(), String> {
@@ -500,7 +501,7 @@ impl Engine {
         if let Some(MovieMode::Play(movie, index)) = &self.movie {
             let sample = movie.frames.at(*index).ok_or_else(|| t("movie.invalid"))?;
             if sample.command != 0 {
-                sample.prepare(host)?;
+                sample.prepare(host).map_err(yukines_desktop::movie::localized)?;
                 self.history.clear();
             }
             frame_input = sample.input;

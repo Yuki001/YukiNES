@@ -15,6 +15,25 @@ const K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
+pub fn digest(data: &[u8]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(data);
+    hash.finish()
+}
+
+/// Native pixels have a fixed little-endian wire order on every host.
+pub fn frame_digest(pixels: &[u32]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 4096];
+    for row in pixels.chunks(1024) {
+        for (dst, pixel) in buffer.chunks_exact_mut(4).zip(row) {
+            dst.copy_from_slice(&pixel.to_le_bytes());
+        }
+        hash.update(&buffer[..row.len() * 4]);
+    }
+    hash.finish()
+}
+
 /// Streaming SHA-256 hasher.
 #[derive(Clone, Debug)]
 pub struct Sha256 {

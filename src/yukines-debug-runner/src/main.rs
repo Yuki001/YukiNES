@@ -1,10 +1,12 @@
-//! Headless ROM runner, aligned with `tools/YukiNES.DebugRunner/Program.cs`.
+//! Headless ROM runner and YMV replay with optional JSONL trace comparison.
 //!
 //! Reports the blargg `$6000` result, the nametable console text and can dump
 //! the framebuffer to a BMP file.
 //!
 //! ```text
-//! Yukines-debug-runner <rom> [maxFrames] [bmpOut]
+//! yukines-debug-runner <rom> [maxFrames] [bmpOut]
+//! yukines-debug-runner <rom> --movie <file.ymv> [--auto-patch]
+//!     [--write-trace <out.jsonl>] [--compare-trace <baseline.jsonl>]
 //! ```
 //!
 //! Named arguments:
@@ -29,6 +31,8 @@ const NTSC_FPS: f64 = 60.0988;
 fn usage() -> ! {
     eprintln!(
         "usage: yukines-debug-runner <rom> [maxFrames=2000] [bmpOut]\n\
+         \x20      yukines-debug-runner <rom> --movie <file.ymv> [--auto-patch]\n\
+         \x20          [--write-trace <out.jsonl>] [--compare-trace <baseline.jsonl>]\n\
          \x20      optional: --input \"A:5.5,Right:3.0\" --seconds N --ac-results\n\
          \x20                --studybox <cassette> --fds-bios <disksys.rom>\n\
          \x20                --studybox-bios <bios.nes>\n\
@@ -131,13 +135,125 @@ fn write_wav_header(file: &mut std::fs::File, sample_rate: i32) -> std::io::Resu
     Ok(())
 }
 
+fn movie_run(args: &[String]) -> std::io::Result<i32> {
+    use std::fs::File;
+    use std::io::{BufRead, BufReader, BufWriter, Read};
+    use yukines_bridge::movie::{MovieError, MAX_FILE};
+    use yukines_bridge::trace::{replay, Outcome};
+
+    let mut movie = None;
+    let mut output = None;
+    let mut baseline = None;
+    let mut auto_patch = false;
+    let mut flags = args[1..].iter();
+    while let Some(flag) = flags.next() {
+        let slot = match flag.as_str() {
+            "--movie" => &mut movie,
+            "--write-trace" => &mut output,
+            "--compare-trace" => &mut baseline,
+            "--auto-patch" if !auto_patch => {
+                auto_patch = true;
+                continue;
+            }
+            _ => usage(),
+        };
+        let path = flags
+            .next()
+            .filter(|s| !s.starts_with("--") && !s.is_empty())
+            .unwrap_or_else(|| usage());
+        if slot.replace(path).is_some() {
+            usage();
+        }
+    }
+    let path = movie.unwrap_or_else(|| usage());
+    let mut data = Vec::new();
+    File::open(path)?
+        .take(MAX_FILE as u64 + 1)
+        .read_to_end(&mut data)?;
+    let mut reader = baseline.map(File::open).transpose()?.map(BufReader::new);
+    let mut writer: Box<dyn Write> = if let Some(dest) = output {
+        if let Ok(target) = std::fs::canonicalize(dest) {
+            for source in [&args[0], path].into_iter().chain(baseline) {
+                if target == std::fs::canonicalize(source)? {
+                    usage();
+                }
+            }
+        }
+        Box::new(BufWriter::new(File::create(dest)?))
+    } else {
+        Box::new(std::io::sink())
+    };
+    let result = replay(
+        &args[0],
+        &data,
+        auto_patch,
+        &mut writer,
+        reader.as_mut().map(|r| r as &mut dyn BufRead),
+    );
+    let report = match result {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("YMV replay: {error:?}");
+            return Ok(match error {
+                MovieError::Mismatch => 4,
+                MovieError::StateIncompatible(_) => 3,
+                _ => 2,
+            });
+        }
+    };
+    if let Some(note) = report.version_note {
+        eprintln!("{note}");
+    }
+    Ok(match report.outcome {
+        Outcome::Match { frames } => {
+            println!(
+                "{}: {frames} frames",
+                if baseline.is_some() {
+                    "Match"
+                } else {
+                    "Replayed"
+                }
+            );
+            0
+        }
+        Outcome::Divergence {
+            index,
+            fields,
+            expected,
+            actual,
+        } => {
+            eprintln!(
+                "Divergence index={index} fields={}\nbaseline: {expected:?}\nactual: {actual:?}",
+                fields.join(",")
+            );
+            1
+        }
+        Outcome::ConfigMismatch(reason) => {
+            eprintln!("ConfigMismatch: {reason}");
+            4
+        }
+        Outcome::StateIncompatible(reason) => {
+            eprintln!("StateIncompatible: {reason}");
+            3
+        }
+    })
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         usage();
     }
 
+    if args[0].starts_with("--") { usage(); }
+    if args.iter().any(|s| matches!(s.as_str(), "--movie" | "--write-trace" | "--compare-trace")) {
+        std::process::exit(movie_run(&args).unwrap_or_else(|e| {
+            eprintln!("YMV replay: {e}");
+            2
+        }));
+    }
     let rom = args[0].clone();
+    let mut auto_patch = false;
     let mut max_frames: i64 = 2000;
     let mut bmp_out: Option<String> = None;
     let mut first_named = 1usize;
@@ -169,6 +285,7 @@ fn main() {
     let mut i = first_named;
     while i < args.len() {
         match args[i].as_str() {
+            "--auto-patch" => auto_patch = true,
             "--input" if i + 1 < args.len() => {
                 i += 1;
                 input_events.extend(parse_input(&args[i]));
@@ -210,7 +327,7 @@ fn main() {
     let mut emu = Emulator::new();
     emu.config.fds_bios_path = fds_bios_arg.clone().unwrap_or_default();
     emu.config.study_box_bios_path = studybox_bios_arg.clone().unwrap_or_default();
-    emu.config.auto_patch = false;
+    emu.config.auto_patch = auto_patch;
     if let Err(err) = emu.load_rom(&rom) {
         eprintln!("yukines-debug-runner: {err}");
         std::process::exit(1);

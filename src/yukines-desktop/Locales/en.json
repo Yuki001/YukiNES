@@ -31,6 +31,8 @@
   "movie.empty": "The movie contains no frames.",
   "movie.power": "FM2 requires fixed initial RAM and power-on alignment set to Off. Use YMV for other settings.",
   "movie.invalid": "Invalid or damaged movie file.",
+  "movie.checksum_invalid": "Invalid FM2 ROM checksum.",
+  "movie.unverified": "FM2 has no ROM checksum. The ROM could not be verified.",
   "movie.mismatch": "Check the ROM, region and controller mode.",
   "movie.unsupported": "Unsupported movie or device. FM2 requires text format and standard pads.",
   "barcode.generate": "Generate Random Barcode",

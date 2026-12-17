@@ -124,9 +124,9 @@ impl Desktop {
             _ => ("movie.play", "movie.files", "*.ymv;*.fm2"),
         };
         if let Some(path) = self.pick(&t(title), &t(label), pattern, record)? {
-            self.worker
-                .call(move |engine| engine.start_movie(path, record, fm2))?;
-            self.status.clear();
+            self.status = self.worker
+                .call(move |engine| engine.start_movie(path, record, fm2))?
+                .unwrap_or_default();
             if !record {
                 self.worker.pause.clear_bits(pause_bits::USER);
             }

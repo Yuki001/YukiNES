@@ -279,3 +279,106 @@ fn timeline_selection_and_settings_are_frame_exact() {
     assert_eq!(state.config.int("HistorySeconds", 0), 1800);
     assert_eq!(state.config.int("HistoryMemoryMiB", 0), 32);
 }
+
+#[test]
+fn fm2_rfc4648_checksum_encoding_is_canonical() {
+    use yukines_desktop::movie::{checksum, parse_checksum};
+    for (raw, encoded) in [
+        ([0; 16], "base64:AAAAAAAAAAAAAAAAAAAAAA=="),
+        ([255; 16], "base64://///////////////////w=="),
+        (*b"foobarfoobarfoob", "base64:Zm9vYmFyZm9vYmFyZm9vYg=="),
+        ([0xfb; 16], "base64:+/v7+/v7+/v7+/v7+/v7+w=="),
+    ] {
+        assert_eq!(checksum(raw), encoded);
+        assert_eq!(parse_checksum(encoded), Some(raw));
+    }
+}
+
+#[test]
+fn fm2_verifies_both_headers_before_power_on() {
+    use yukines_desktop::i18n::t;
+    let mut host = machine("games/ny2011.nes");
+    step(&mut host, FrameInput::default());
+    let live = host.save_replay().unwrap();
+    let mut movie = Movie::new(&host, true).unwrap();
+    movie.frames.push(Sample::default());
+    let text = String::from_utf8(movie.encode().unwrap()).unwrap();
+    let crc = format!(
+        "comment YukiNES CRC32 {:08X}",
+        host.cart_info().unwrap().rom_crc32
+    );
+    let md5 = text
+        .lines()
+        .find(|s| s.starts_with("romChecksum base64:"))
+        .unwrap();
+    assert!(text.contains(&format!("romFilename ny2011\n{md5}\n{crc}\n")));
+    let make =
+        |headers: &str| format!("version 3\nromFilename\n{headers}\n|0|........|........||\n");
+    assert!(!Movie::decode(&host, text.as_bytes()).unwrap().unverified());
+    for header in [md5, &crc, &format!("{md5}\n{md5}")] {
+        let verified = Movie::decode(&host, make(header).as_bytes()).unwrap();
+        assert!(!verified.unverified());
+        assert_eq!(verified.warning(), None);
+    }
+    let unchecked = Movie::decode(&host, make("").as_bytes()).unwrap();
+    assert!(unchecked.unverified());
+    assert_eq!(unchecked.warning(), Some(t("movie.unverified")));
+    let wrong = "romChecksum base64:AAAAAAAAAAAAAAAAAAAAAA==";
+    let bad_crc = "comment YukiNES CRC32 00000000";
+    for header in [
+        wrong,
+        bad_crc,
+        &format!("{md5}\n{bad_crc}"),
+        &format!("{md5}\n{wrong}"),
+        &format!("{crc}\n{wrong}"),
+    ] {
+        let result = Movie::decode(&host, make(header).as_bytes()).and_then(|m| m.start(&mut host));
+        assert_eq!(result, Err(t("movie.mismatch")));
+    }
+    for value in [
+        "",
+        "hex:AAAAAAAAAAAAAAAAAAAAAA==",
+        "base64:AAA=",
+        "base64:!AAAAAAAAAAAAAAAAAAAAA==",
+        "base64:AAAAAAAAAAAAAAAAAAAAAA=",
+        "base64:AAAAAAAAAAAAAAAAAAAAAA=A",
+        "base64:AAAAAAAAAAAAAAAAAAAAAB==",
+        "base64:AAAAAAAAAAAAAAAAAAAA-A==",
+        "base64:AAAAAAAAAAAAAAAAAAAAAA===",
+    ] {
+        let header = format!("{crc}\nromChecksum {value}");
+        let result = Movie::decode(&host, make(header.trim_end()).as_bytes())
+            .and_then(|m| m.start(&mut host));
+        assert_eq!(result, Err(t("movie.checksum_invalid")));
+    }
+    assert!(host.save_replay().unwrap() == live);
+}
+
+#[test]
+fn fm2_unif_without_standard_identity_and_changed_host() {
+    use yukines_desktop::i18n::t;
+    let mut unif = vec![0; 32];
+    unif[..4].copy_from_slice(b"UNIF");
+    unif.extend(b"MAPR\x09\x00\x00\x00NES-MMC3 ");
+    for id in [b"PRG0", b"PRG1"] {
+        unif.extend(id);
+        unif.extend(16384u32.to_le_bytes());
+        unif.extend([0; 16384]);
+    }
+    let mut host = HostSession::new();
+    host.set_battery_mode(BatteryMode::HostManaged);
+    host.load_bytes(&unif, "game.unf").unwrap();
+    assert_eq!(Movie::new(&host, true).err(), Some(t("movie.unsupported")));
+    let external =
+        b"version 3\nromChecksum base64:AAAAAAAAAAAAAAAAAAAAAA==\n|0|........|........||\n";
+    assert_eq!(
+        Movie::decode(&host, external).err(),
+        Some(t("movie.mismatch"))
+    );
+    let m = Movie::new(&machine("games/ny2011.nes"), true).unwrap();
+    let mut other = machine("AccuracyCoin.nes");
+    step(&mut other, FrameInput::default());
+    let before = other.save_replay().unwrap();
+    assert_eq!(m.start(&mut other), Err(t("movie.mismatch")));
+    assert!(other.save_replay().unwrap() == before);
+}

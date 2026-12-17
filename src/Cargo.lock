@@ -2248,6 +2248,8 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 name = "yukines-bridge"
 version = "0.4.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "yukines-core",
 ]
 
@@ -2265,6 +2267,7 @@ dependencies = [
 name = "yukines-debug-runner"
 version = "0.4.0"
 dependencies = [
+ "yukines-bridge",
  "yukines-core",
 ]
 

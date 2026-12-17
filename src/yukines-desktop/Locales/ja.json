@@ -31,6 +31,8 @@
   "movie.empty": "ムービーにフレームがありません。",
   "movie.power": "FM2 では初期 RAM を固定し、電源投入時の位置調整をオフにしてください。その他の設定では YMV を使用してください。",
   "movie.invalid": "ムービーファイルが無効か破損しています。",
+  "movie.checksum_invalid": "FM2 の ROM チェックサムが不正です。",
+  "movie.unverified": "FM2 にチェックサムがないため、ROM の一致を確認できません。",
   "movie.mismatch": "ROM、リージョン、コントローラー設定を確認してください。",
   "movie.unsupported": "未対応のムービーまたは機器です。FM2 はテキスト形式と標準パッドに対応します。",
   "barcode.generate": "バーコードをランダム生成",
