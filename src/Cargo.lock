@@ -2257,6 +2257,7 @@ dependencies = [
 name = "yukines-core"
 version = "0.4.0"
 dependencies = [
+ "lzma-rust2",
  "serde_json",
  "sha2",
  "xml-rs",

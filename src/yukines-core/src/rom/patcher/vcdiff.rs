@@ -1,7 +1,11 @@
-//! RFC 3284 windows and the four-byte window checksum extension.
+//! RFC 3284 windows, the four-byte window checksum extension, and DJW/LZMA sections.
 use crate::error::{EmuError, EmuResult};
 
+mod secondary;
+use secondary::Secondary;
+
 const MAGIC: &[u8] = &[0xd6, 0xc3, 0xc4, 0];
+/// Maximum decoded target size, and ceiling for any single decompressed delta section.
 const LIMIT: usize = 256 * 1024 * 1024;
 const TABLE_LEN: usize = 6 * 256;
 const ADD: u8 = 1;
@@ -102,17 +106,18 @@ impl Default for Table {
 }
 
 impl Table {
-    fn custom(&self, mut encoded: Reader<'_>) -> EmuResult<Self> {
+    fn custom(&self, mut encoded: Reader<'_>, outer_secondary: Option<u8>) -> EmuResult<Self> {
         let near = usize::from(encoded.byte()?);
         let same = usize::from(encoded.byte()?);
         if near + same > 254 {
             return Err(invalid());
         }
-        // Accept a framed delta or the window alone. Nested tables are forbidden.
+        // Accept a framed delta or the window alone (inheriting the outer compressor).
+        // Nested custom tables are forbidden.
         let secondary = if encoded.0.starts_with(MAGIC) {
             header(&mut encoded, None)?
         } else {
-            None
+            outer_secondary
         };
         let bytes: [u8; TABLE_LEN] = self
             .windows(&self.bytes, encoded, secondary, TABLE_LEN)?
@@ -138,6 +143,7 @@ impl Table {
         limit: usize,
     ) -> EmuResult<Vec<u8>> {
         let mut out = Vec::new();
+        let mut streams = Secondary::new(secondary);
         if input.0.is_empty() {
             return Err(invalid());
         }
@@ -166,18 +172,8 @@ impl Table {
             if compression & !7 != 0 {
                 return Err(invalid());
             }
-            // The file header only declares a codec. Each section opts in separately.
-            if compression != 0 {
-                let id = secondary.ok_or_else(invalid)?;
-                let name = match id {
-                    1 => "DJW",
-                    2 => "LZMA",
-                    16 => "FGK",
-                    _ => "unknown",
-                };
-                return Err(EmuError::invalid_patch(format!(
-                    "Unsupported VCDIFF secondary compressor {id} ({name})."
-                )));
+            if compression != 0 && secondary.is_none() {
+                return Err(invalid());
             }
             let (data_len, inst_len, addr_len) = (delta.int()?, delta.int()?, delta.int()?);
             let checksum = if flags & 4 != 0 {
@@ -185,10 +181,21 @@ impl Table {
             } else {
                 None
             };
-            let mut data = Reader(delta.take(data_len)?);
-            let mut inst = Reader(delta.take(inst_len)?);
-            let mut addr = Reader(delta.take(addr_len)?);
+            let raw_data = delta.take(data_len)?;
+            let raw_inst = delta.take(inst_len)?;
+            let raw_addr = delta.take(addr_len)?;
             delta.finish()?;
+            // Each section opts in independently; LZMA streams persist across windows.
+            // Cap instruction/address sections by the global LIMIT rather than `limit` so
+            // small-target deltas (such as 1,536-byte custom tables) keep full headroom.
+            let data_buf = streams.decode(0, compression & 1 != 0, raw_data, size)?;
+            let inst_cap = size.saturating_mul(10).saturating_add(4096).min(LIMIT);
+            let inst_buf = streams.decode(1, compression & 2 != 0, raw_inst, inst_cap)?;
+            let addr_cap = size.saturating_mul(10).min(LIMIT);
+            let addr_buf = streams.decode(2, compression & 4 != 0, raw_addr, addr_cap)?;
+            let mut data = Reader(&data_buf);
+            let mut inst = Reader(&inst_buf);
+            let mut addr = Reader(&addr_buf);
             let mut cache = Cache::new(self);
             let end = start + size;
             while !inst.0.is_empty() {
@@ -313,7 +320,7 @@ fn header(input: &mut Reader<'_>, table: Option<&mut Table>) -> EmuResult<Option
     };
     if flags & 2 != 0 {
         let table = table.ok_or_else(invalid)?;
-        *table = table.custom(input.block()?)?;
+        *table = table.custom(input.block()?, secondary)?;
     }
     if flags & 4 != 0 {
         input.block()?;
@@ -321,7 +328,7 @@ fn header(input: &mut Reader<'_>, table: Option<&mut Table>) -> EmuResult<Option
     Ok(secondary)
 }
 
-/// Decode an uncompressed VCDIFF stream with a bounded total target size.
+/// Decode a VCDIFF stream (including DJW/LZMA secondary compression) with a bounded target size.
 pub fn apply_vcdiff(rom: &[u8], patch: &[u8]) -> EmuResult<Vec<u8>> {
     let mut input = Reader(patch);
     let mut table = Table::default();
