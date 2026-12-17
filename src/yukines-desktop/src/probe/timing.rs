@@ -2,7 +2,7 @@ use crate::desktop_view::DesktopView;
 use crate::emu_thread::session_worker::{Engine, SessionWorker};
 use yukines_desktop::input::InputState;
 use crate::recording;
-use crate::video::readback::{FilterMode, OffscreenRecorder};
+use crate::video::readback::OffscreenRecorder;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -287,7 +287,6 @@ impl Harness<'_> {
             Some(recording::start(
                 &self.worker,
                 path,
-                FilterMode::None,
                 1,
                 yukines_desktop::avi_recorder::AviCodec::default(),
                 delay,

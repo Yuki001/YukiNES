@@ -45,8 +45,7 @@ YukiNES 通过了 AccuracyCoin（147/147）、`nestest` 及全套 blargg CPU/PPU
 
 ### 视频、着色器与透明桌面皮肤
 - **wgpu 硬件渲染（DirectX 12 / OpenGL）**：原生 Windows 硬件加速渲染，分别提供纯 DX12（`yukines-desktop-dx.exe`）与纯 OpenGL/WGL（`yukines-desktop-gl.exe`）独立构建（含 DX12 低显存/内存调优），支持 1×–6× 整数缩放、窗口自适应与全屏（`Alt+Enter`），支持 1:1 / 8:7 / 5:4 / 11:8 宽高比、0°/90°/180°/270° 旋转与水平翻转、四边独立过扫描裁剪、像素覆盖率锐利缩放或双线性平滑、VSync、背景/精灵图层开关、解除精灵限制（关闭、自适应、无限制）与 PPU 超频扫描线。
-- **GPU 像素滤镜与外置 WGSL 着色器**：内置 **Scale2x**、**hq2x** 与 **精确 IEEE-754 `f64` xBRZ**（CPU 精确分类 + GPU 整数 2× 混合——可在**任意**支持 wgpu 的显卡上运行，不再受 `fp64` 显卡扩展限制）；支持向 `Shaders/` 目录添加自定义单 pass `*.display.wgsl` 屏幕着色器（支持 8 层 `#include` 与无损回退）。
-- **内置与自定义 RetroArch Slang 预设**：DX12 与 OpenGL 两个版本均内置 4 套精简多 pass `.slangp` 预设（`Shaders/slangp/` 下的 `Scanline`、`Scanline (Diffusion)`、`CRT`、`CRT (Diffusion)`），并支持后台异步加载外部 `.slangp` 预设、嵌套 `#reference`、外部 LUT、历史帧、pass 反馈以及原生 `Shader Parameters` 调参窗口。
+- **内置与自定义 RetroArch Slang 预设及外置 WGSL 着色器**：DX12 与 OpenGL 两个版本均内置 7 套 `.slangp` 预设（`Shaders/slangp/` 下的 `Scanline`、`Scanline (Diffusion)`、`CRT`、`CRT (Diffusion)` 以及纯 GPU 像素缩放预设 **Scale2x**、**hq2x**、**xBRZ**），并支持后台异步加载外部 `.slangp` 预设、嵌套 `#reference`、外部 LUT、历史帧、pass 反馈以及原生 `Shader Parameters` 调参窗口；同时仍支持向 `Shaders/` 目录添加自定义单 pass `*.display.wgsl` 着色器（支持 8 层 `#include` 与无损回退）。
 - **调色板系统**：内置 Default、Sony CXA2025AS、Firebrandx Nostalgia / YUV、单色/绿屏等预设，支持导入导出外部 `.pal` 文件及内置 64 色调色板实时编辑与预览。
 - **透明桌面皮肤**：支持无边框透明电视/角色皮肤（内置 `famicom-girl` 与 `snow-girl`），透明空洞支持跨进程点击穿透，GPU 缩放纹理采样，可自由拖动、35%–150% 缩放预设、独立调节皮肤与视口透明度（100% / 80% / 50% / 30%）、每皮肤独立配置与固定 PAR 锁定、全屏无损往返，并支持按 JSON v1 规范制作自定义皮肤。
 
@@ -72,7 +71,7 @@ YukiNES 通过了 AccuracyCoin（147/147）、`nestest` 及全套 blargg CPU/PPU
 - **原生 Win32 界面与多语言支持**：轻量原生顶栏菜单、puNES 式分段状态栏、支持 PerMonitorV2 高 DPI 自适应的 8 个原生业务窗口（6 页设置、按键配置、金手指、调色板编辑器、12 声道立体声设置、iNES / NES 2.0 文件头编辑器、非模态日志、NSF 曲目列表），以及按游戏独立保存的 Per-Game 配置覆盖。界面文本从外置 `Locales/` JSON 资源包读取（内置 **English**、**简体中文**、**日本語**），支持在 `Options > Language` 或 `Settings > General` 中免重启实时切换。
 - **即时存档与回退**：提供 10 个快速存档槽位（另支持任意文件另存/读取）、按住即用的实时回退（Rewind）、快进（按住或切换，2×–16× 或无上限）、逐帧步进与电池 `.sav` 自动保存。
 - **补丁与金手指**：支持 `.ips` / `.ups` / `.bps` 补丁自动或手动应用；支持 **Game Genie**（含原版 Game Genie BIOS 启动透传）、**Pro Action Replay**、RAM 金手指与 `.cht` 金手指文件。
-- **离屏异步录制与截图**：支持 1× 原始与 2× GPU 滤镜 PNG 截图及 AVI 录像、单/双声道连续 WAV 录音。AVI 默认使用内置 ZMBV 无损压缩，可在“设置 > 视频 > AVI 编码”切换到未压缩的 RGB24。AVI 在 3.8 GB 或分辨率变化时自动分卷，窗口最小化或切换全屏/皮肤模式期间录制不中断。
+- **离屏异步录制与截图**：支持当前呈现画面或 1× 原始 PNG 截图、原生分辨率或 2× 最近邻缩放 AVI 录像（独立于屏幕着色器），以及单/双声道连续 WAV 录音。AVI 默认使用内置 ZMBV 无损压缩，可在“设置 > 视频 > AVI 编码”切换到未压缩的 RGB24。AVI 在 3.8 GB 或分辨率变化时自动分卷，窗口最小化或切换全屏/皮肤模式期间录制不中断。
 
 ---
 

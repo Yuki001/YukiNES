@@ -1,6 +1,6 @@
 # xBRZ GPU shader provenance
 
-The xbrz.frag / xbrz.wgsl shader was adapted from **XbrzSharp**
+The `slangp/passes/xbrz.slang` shader implements the xBRZ 2× algorithm adapted from **XbrzSharp**
 (https://github.com/tzinmein/xbrz-sharp), a .NET port of the xBRZ image
 upscaling algorithm.
 

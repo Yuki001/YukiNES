@@ -1,5 +1,5 @@
 use crate::probe::save_rgba_png;
-use crate::video::readback::{DisplayParams, FilterMode, OffscreenGpu};
+use crate::video::readback::{DisplayParams, OffscreenGpu};
 use crate::video::shader_lib::{compile_wgsl_validated, discover_display_presets, read_shader};
 use std::fs;
 use std::path::Path;
@@ -110,7 +110,6 @@ pub fn run_sampling_probe(out_dir: &Path) -> Result<(), String> {
         &quad,
         SRC_W as u32,
         SRC_H as u32,
-        None,
         test_w,
         test_h,
         "display.wgsl",
@@ -130,7 +129,6 @@ pub fn run_sampling_probe(out_dir: &Path) -> Result<(), String> {
         &quad,
         SRC_W as u32,
         SRC_H as u32,
-        None,
         256,
         240,
         "display.wgsl",
@@ -151,7 +149,6 @@ pub fn run_sampling_probe(out_dir: &Path) -> Result<(), String> {
         &quad,
         SRC_W as u32,
         SRC_H as u32,
-        None,
         256,
         240,
         "display.wgsl",
@@ -207,7 +204,6 @@ pub fn run_sampling_probe(out_dir: &Path) -> Result<(), String> {
                         src_frame,
                         SRC_W as u32,
                         SRC_H as u32,
-                        None,
                         w,
                         h,
                         "display.wgsl",
@@ -258,27 +254,7 @@ pub fn run_sampling_probe(out_dir: &Path) -> Result<(), String> {
         "[PASS] PixelSampling 4x4x2x8 analytical per-pixel coverage sweep ({total_checks} renders, max error={max_err}/255 <= 1)\n"
     ));
 
-    // 5. Same frame pre-filtered with xBRZ via DisplayAbiV1 (display.wgsl) matches export filter byte-for-byte
-    let (export_xbrz, _) = gpu.apply_filter_once(&quad, FilterMode::Xbrz)?;
-    let (display_xbrz, dx_fb, _) = gpu.render_display_once(
-        &quad,
-        SRC_W as u32,
-        SRC_H as u32,
-        Some(FilterMode::Xbrz),
-        512,
-        480,
-        "display.wgsl",
-        DisplayParams {
-            output_size: [512.0, 480.0],
-            ..Default::default()
-        },
-    )?;
-    if dx_fb || export_xbrz != display_xbrz {
-        return Err("DisplayAbiV1 xBRZ 1:1 presentation did not match export apply_filter_once byte-for-byte!".to_string());
-    }
-    report.push_str("[PASS] DisplayAbiV1 xBRZ 512x480 display output matches export apply_filter_once byte-for-byte\n");
-
-    // 5b. Temporary DisplayAbiV1 triad/opacity shader verifies viewport_origin invariance & opacity
+    // 5. Temporary DisplayAbiV1 triad/opacity shader verifies viewport_origin invariance & opacity
     let tmp_triad_name = "_m1_tmp_triad.display.wgsl";
     let tmp_triad_path = gpu.shaders_dir.join(tmp_triad_name);
     fs::write(
@@ -325,7 +301,6 @@ struct VsOut {
             &quad,
             SRC_W as u32,
             SRC_H as u32,
-            Some(FilterMode::Xbrz),
             512,
             480,
             tmp_triad_name,
@@ -345,7 +320,6 @@ struct VsOut {
             &quad,
             SRC_W as u32,
             SRC_H as u32,
-            None,
             512,
             480,
             tmp_triad_name,
@@ -360,7 +334,6 @@ struct VsOut {
             &quad,
             SRC_W as u32,
             SRC_H as u32,
-            None,
             512,
             480,
             tmp_triad_name,
@@ -375,7 +348,6 @@ struct VsOut {
             &quad,
             SRC_W as u32,
             SRC_H as u32,
-            None,
             512,
             480,
             tmp_triad_name,
@@ -403,7 +375,6 @@ struct VsOut {
             &quad,
             SRC_W as u32,
             SRC_H as u32,
-            None,
             256,
             240,
             tmp_triad_name,
@@ -485,7 +456,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {{
         &quad,
         SRC_W as u32,
         SRC_H as u32,
-        None,
         512,
         480,
         "_m1_custom_nearest.display.wgsl",
@@ -495,7 +465,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {{
         &quad,
         SRC_W as u32,
         SRC_H as u32,
-        None,
         512,
         480,
         "_m1_custom_linear.display.wgsl",
@@ -546,7 +515,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {{
         &quad,
         SRC_W as u32,
         SRC_H as u32,
-        None,
         256,
         240,
         &configured_preset,
@@ -605,7 +573,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         &quad,
         SRC_W as u32,
         SRC_H as u32,
-        None,
         256,
         240,
         "_m1_multi_sampler.display.wgsl",
@@ -640,8 +607,210 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         report.push_str("[PASS] Multi-sampler DisplayAbiV1 shader rendered directly on DX12\n");
     }
 
+    // 9. Built-in pixel-art .slangp presets (Scale2x, hq2x, xBRZ): real GPU render pixel checks
+    verify_pixel_art_slangp_presets(&gpu.shaders_dir, &mut report)?;
+
     let report_path = out_dir.join("sampling_report.txt");
     fs::write(&report_path, &report).map_err(|e| format!("write {report_path:?}: {e}"))?;
     println!("{report}");
+    Ok(())
+}
+
+fn verify_pixel_art_slangp_presets(shaders_dir: &Path, report: &mut String) -> Result<(), String> {
+    use crate::video::readback::read_rgba8;
+    use crate::video::slang_chain::{FrameStep, LayerBlit, OutputRect, SlangChain, SlangDevice};
+    use crate::video::wgpu_renderer::{frame_texture, PresentContext};
+    use yukines_desktop::config::{resolve_builtin_slangp, HQ2X_SHADER, SCALE2X_SHADER, XBRZ_SHADER};
+
+    const W: usize = 16;
+    const H: usize = 16;
+    let mut src = vec![0u8; W * H * 4];
+    for px in src.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+    let set_px = |buf: &mut [u8], x: usize, y: usize, rgb: [u8; 3]| {
+        let off = (y * W + x) * 4;
+        buf[off] = rgb[0];
+        buf[off + 1] = rgb[1];
+        buf[off + 2] = rgb[2];
+        buf[off + 3] = 255;
+    };
+    let white = [255, 255, 255];
+    let black = [0, 0, 0];
+
+    // Solid boundary corners at (0,0) and (15,15)
+    let tl_col = [200, 40, 20];
+    let br_col = [20, 80, 220];
+    for &(x, y) in &[(0, 0), (1, 0), (0, 1)] {
+        set_px(&mut src, x, y, tl_col);
+    }
+    for &(x, y) in &[(15, 15), (14, 15), (15, 14)] {
+        set_px(&mut src, x, y, br_col);
+    }
+
+    // Pattern A at (3,3): isolated black dot surrounded by white -> hq2x rule 14 (Interp10 = 31)
+    for y in 2..=4 {
+        for x in 2..=4 {
+            set_px(&mut src, x, y, white);
+        }
+    }
+    set_px(&mut src, 3, 3, black);
+
+    // Pattern B at (10,4): top=(10,3) white, left=(9,4) white, all other neighbors black ->
+    // Scale2x TL=255, hq2x rule 15 (similar(d,t) -> 127), xBRZ diagonal blend (~127)
+    set_px(&mut src, 10, 3, white);
+    set_px(&mut src, 9, 4, white);
+
+    // Pattern C at (10,10): top-left/top/top-right/left white, rest black ->
+    // hq2x rule 13 (Interp9 = (2*0 + 3*255 + 3*255)/8 = 191)
+    for &(x, y) in &[(9, 9), (10, 9), (11, 9), (9, 10)] {
+        set_px(&mut src, x, y, white);
+    }
+
+    // Pattern D at (3,10): rs = (1<<3)|(1<<7) = 136 -> hq2x rule 18 (similar(t,r) -> 63)
+    set_px(&mut src, 2, 9, [255, 0, 0]);
+    set_px(&mut src, 3, 9, white);
+    set_px(&mut src, 4, 9, [0, 0, 255]);
+    set_px(&mut src, 2, 10, black);
+    set_px(&mut src, 3, 10, black);
+    set_px(&mut src, 4, 10, white);
+    set_px(&mut src, 2, 11, [0, 255, 0]);
+    set_px(&mut src, 3, 11, [255, 255, 0]);
+    set_px(&mut src, 4, 11, black);
+
+    // Pattern E at (10,14): transpose of D -> rs = (1<<1)|(1<<7) = 130 -> hq2x rule 19 (similar(d,u) -> 63)
+    set_px(&mut src, 9, 13, [255, 0, 0]);
+    set_px(&mut src, 10, 13, black);
+    set_px(&mut src, 11, 13, [0, 255, 0]);
+    set_px(&mut src, 9, 14, white);
+    set_px(&mut src, 10, 14, black);
+    set_px(&mut src, 11, 14, [255, 255, 0]);
+    set_px(&mut src, 9, 15, [0, 0, 255]);
+    set_px(&mut src, 10, 15, white);
+    set_px(&mut src, 11, 15, black);
+
+    let ctx = PresentContext::new(false)?;
+    let slang_gpu = SlangDevice::new(&ctx);
+    let blit = LayerBlit::new(&slang_gpu)?;
+    let (input_tex, _) = frame_texture(
+        &slang_gpu.device,
+        "pixel_art_probe_src",
+        (W as u32, H as u32),
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+    );
+    slang_gpu.queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &input_tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &src,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some((W * 4) as u32),
+            rows_per_image: Some(H as u32),
+        },
+        wgpu::Extent3d {
+            width: W as u32,
+            height: H as u32,
+            depth_or_array_layers: 1,
+        },
+    );
+    let (layer_tex, _) = frame_texture(
+        &slang_gpu.device,
+        "pixel_art_probe_dst",
+        ((W * 2) as u32, (H * 2) as u32),
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    let rect = OutputRect {
+        origin: (0, 0),
+        size: ((W * 2) as u32, (H * 2) as u32),
+    };
+
+    let render_preset = |name: &str| -> Result<Vec<u8>, String> {
+        let path = resolve_builtin_slangp(shaders_dir, name)
+            .ok_or_else(|| format!("unresolved builtin preset {name}"))?;
+        let mut chain = SlangChain::load(&slang_gpu, &path)?;
+        let sub = chain.render(&blit, &input_tex, &layer_tex, rect, FrameStep::Advance(0))?;
+        slang_gpu.wait(Some(sub))?;
+        read_rgba8(
+            &slang_gpu.device,
+            &slang_gpu.queue,
+            &layer_tex,
+            (W * 2) as u32,
+            (H * 2) as u32,
+            None,
+        )
+    };
+    let px = |buf: &[u8], x: usize, y: usize| -> [u8; 3] {
+        let off = (y * (W * 2) + x) * 4;
+        [buf[off], buf[off + 1], buf[off + 2]]
+    };
+
+    // 1. Scale2x
+    let s2x = render_preset(SCALE2X_SHADER)?;
+    if px(&s2x, 0, 0) != tl_col || px(&s2x, 31, 31) != br_col {
+        return Err(format!("Scale2x boundary mismatch: tl={:?} br={:?}", px(&s2x, 0, 0), px(&s2x, 31, 31)));
+    }
+    if px(&s2x, 6, 6) != black || px(&s2x, 7, 7) != black {
+        return Err(format!("Scale2x isolated dot should remain black, got {:?}", px(&s2x, 6, 6)));
+    }
+    if px(&s2x, 20, 8) != white || px(&s2x, 21, 8) != black || px(&s2x, 20, 9) != black || px(&s2x, 21, 9) != black {
+        return Err(format!(
+            "Scale2x diagonal corner mismatch: TL={:?} TR={:?} BL={:?} BR={:?}",
+            px(&s2x, 20, 8), px(&s2x, 21, 8), px(&s2x, 20, 9), px(&s2x, 21, 9)
+        ));
+    }
+
+    // 2. hq2x (verifies fixed secondary neighbor comparisons: rules 13, 14, 15, 18, 19)
+    let hq = render_preset(HQ2X_SHADER)?;
+    if px(&hq, 0, 0) != tl_col || px(&hq, 31, 31) != br_col {
+        return Err(format!("hq2x boundary mismatch: tl={:?} br={:?}", px(&hq, 0, 0), px(&hq, 31, 31)));
+    }
+    for &(qx, qy) in &[(6, 6), (7, 6), (6, 7), (7, 7)] {
+        if px(&hq, qx, qy) != [31, 31, 31] {
+            return Err(format!("hq2x rule 14 (Interp10) mismatch at ({qx},{qy}): {:?}", px(&hq, qx, qy)));
+        }
+    }
+    if px(&hq, 20, 8) != [127, 127, 127] {
+        return Err(format!("hq2x rule 15 (similar(d,t)) mismatch at (20,8): {:?}", px(&hq, 20, 8)));
+    }
+    if px(&hq, 20, 20) != [191, 191, 191] {
+        return Err(format!("hq2x rule 13 (Interp9) mismatch at (20,20): {:?}", px(&hq, 20, 20)));
+    }
+    if px(&hq, 6, 20) != [63, 63, 63] {
+        return Err(format!("hq2x rule 18 (similar(t,r)) mismatch at (6,20): {:?}", px(&hq, 6, 20)));
+    }
+    if px(&hq, 20, 28) != [63, 63, 63] {
+        return Err(format!("hq2x rule 19 (similar(d,u)) mismatch at (20,28): {:?}", px(&hq, 20, 28)));
+    }
+
+    // 3. xBRZ (verifies boundary clamping, shape-1 21/100 4-way dot rounding, and diagonal smoothing)
+    let xb = render_preset(XBRZ_SHADER)?;
+    if px(&xb, 0, 0) != tl_col || px(&xb, 31, 31) != br_col {
+        return Err(format!("xBRZ boundary mismatch: tl={:?} br={:?}", px(&xb, 0, 0), px(&xb, 31, 31)));
+    }
+    for &(qx, qy) in &[(6, 6), (7, 6), (6, 7), (7, 7)] {
+        if px(&xb, qx, qy) != [53, 53, 53] {
+            return Err(format!(
+                "xBRZ isolated dot shape-1 (21/100) 4-way symmetry mismatch at ({qx},{qy}): {:?}",
+                px(&xb, qx, qy)
+            ));
+        }
+    }
+    let diag = px(&xb, 20, 8);
+    if diag != [127, 127, 127] || px(&xb, 21, 9) != black {
+        return Err(format!(
+            "xBRZ diagonal blend mismatch at (20,8)={diag:?}, (21,9)={:?}",
+            px(&xb, 21, 9)
+        ));
+    }
+
+    report.push_str(&format!(
+        "[PASS] Built-in pixel-art .slangp presets rendered and verified pixel-accurately on {:?} (Scale2x, hq2x rules 13/14/15/18/19, xBRZ diagonal blend={:?})\n",
+        crate::video::wgpu_renderer::active_gpu_backend(),
+        diag
+    ));
     Ok(())
 }

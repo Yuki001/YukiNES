@@ -1,6 +1,6 @@
 use crate::emu_thread::session_worker::SessionWorker;
 use crate::video::live_display::{DisplayCounts, LiveDisplay, Overlay};
-use crate::video::readback::{DisplayParams, FilterMode};
+use crate::video::readback::DisplayParams;
 use crate::video::slang_chain::FrameStep;
 use crate::video::slang_display::SlangNotice;
 use crate::video::wgpu_renderer::{ActiveSurface, PresentContext};
@@ -34,7 +34,6 @@ pub struct DesktopView {
     video_epoch: u64,
     video_sequence: u64,
     pub counters: DisplayCounts,
-    filter: FilterMode,
     opacity: f32,
     premultiplied: bool,
     plan: Option<CanvasPlan>,
@@ -65,7 +64,6 @@ impl DesktopView {
             video_epoch: 0,
             video_sequence: 0,
             counters: DisplayCounts::default(),
-            filter: FilterMode::None,
             opacity: 1.0,
             premultiplied: false,
             plan: None,
@@ -331,7 +329,6 @@ impl DesktopView {
         self.config = cfg.clone();
         self.stretch = stretch;
         self.update_layout();
-        self.filter = filter(cfg);
         self.last_revision = None;
         self.shader_parameter_config(cfg, dir);
         self.display.shader(cfg.effective_shader(None), dir)
@@ -563,7 +560,6 @@ impl DesktopView {
             surface,
             &self.layout,
             self.params,
-            self.filter,
             frame,
             step,
             seed,
@@ -585,14 +581,5 @@ impl DesktopView {
 
     pub fn display(&self) -> &LiveDisplay {
         &self.display
-    }
-}
-
-pub fn filter(cfg: &Config) -> FilterMode {
-    match cfg.int("FilterMode", 0) {
-        1 => FilterMode::Scale2x,
-        2 => FilterMode::Hq2x,
-        3 => FilterMode::Xbrz,
-        _ => FilterMode::None,
     }
 }

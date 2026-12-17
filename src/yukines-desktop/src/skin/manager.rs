@@ -7,8 +7,8 @@
 
 use std::path::{Component, Path, PathBuf};
 use yukines_desktop::config::{
-    Config, ShaderSource, CRT_DIFFUSION_SHADER, CRT_SHADER, SCANLINE_DIFFUSION_SHADER,
-    SCANLINE_SHADER,
+    Config, ShaderSource, CRT_DIFFUSION_SHADER, CRT_SHADER, HQ2X_SHADER, SCALE2X_SHADER,
+    SCANLINE_DIFFUSION_SHADER, SCANLINE_SHADER, XBRZ_SHADER,
 };
 use yukines_desktop::ui::menus::SkinEntry;
 
@@ -26,6 +26,9 @@ pub fn default_shader(name: Option<&str>) -> ShaderSource {
         Some("crt-diffusion") => ShaderSource::built_in(CRT_DIFFUSION_SHADER),
         Some("scanline") => ShaderSource::built_in(SCANLINE_SHADER),
         Some("scanline-diffusion") => ShaderSource::built_in(SCANLINE_DIFFUSION_SHADER),
+        Some("scale2x") => ShaderSource::built_in(SCALE2X_SHADER),
+        Some("hq2x") => ShaderSource::built_in(HQ2X_SHADER),
+        Some("xbrz") => ShaderSource::built_in(XBRZ_SHADER),
         Some("none") => ShaderSource::None,
         _ => ShaderSource::Inherit,
     }

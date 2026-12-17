@@ -94,8 +94,6 @@ pub mod ids {
     pub const SCALE_ITEM: u16 = 1420;
     pub const FULLSCREEN: u16 = 1401;
     pub const ALWAYS_ON_TOP: u16 = 1417;
-    pub const FILTER: u16 = 1402;
-    pub const FILTER_ITEM: u16 = 1430;
     pub const COMPOSITE: u16 = 1416;
     pub const COMPOSITE_ITEM: u16 = 1434;
     pub const COMPOSITE_ITEM_END: u16 = COMPOSITE_ITEM + 4;
@@ -150,7 +148,6 @@ pub mod ids {
     pub const FDS_SIDE_END: u16 = FDS_SIDE + 7;
     pub const SLOT_ITEM_END: u16 = SLOT_ITEM + 9;
     pub const SCALE_ITEM_END: u16 = SCALE_ITEM + 5;
-    pub const FILTER_ITEM_END: u16 = FILTER_ITEM + 3;
     pub const ASPECT_ITEM_END: u16 = ASPECT_ITEM + 3;
     pub const PALETTE_ITEM_END: u16 = PALETTE_ITEM + 5;
     pub const SHADER_ITEM_END: u16 = SHADER_ITEM + 11;
@@ -217,8 +214,6 @@ pub struct MenuSnapshot {
     pub scale: i32,
     pub fullscreen: bool,
     pub always_on_top: bool,
-    pub filter: i32,
-    pub filter_xbrz_available: bool,
     pub composite_mode: String,
     pub composite_merge_fields: bool,
     pub aspect: i32,
@@ -603,15 +598,6 @@ fn aspect_label(index: i32) -> String {
     }
 }
 
-fn filter_label(index: i32) -> String {
-    match index {
-        1 => "Scale2x".to_string(),
-        2 => "hq2x".to_string(),
-        3 => "xBRZ".to_string(),
-        _ => t("common.none"),
-    }
-}
-
 pub fn palette_display_label(canonical: &str) -> String {
     match canonical {
         "Default" => t("option.palette.default"),
@@ -759,20 +745,6 @@ fn view_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
             true,
         ),
         SEPARATOR,
-        submenu(
-            ids::FILTER,
-            t("menu.options.filter"),
-            (0..4i32)
-                .map(|value| {
-                    radio(
-                        ids::FILTER_ITEM + value as u16,
-                        filter_label(value),
-                        snapshot.filter == value,
-                        value != 3 || snapshot.filter_xbrz_available,
-                    )
-                })
-                .collect(),
-        ),
         submenu(
             ids::COMPOSITE,
             t("menu.options.composite"),
@@ -1146,12 +1118,6 @@ pub fn fixed_states(snapshot: &MenuSnapshot) -> Vec<(u16, String, Option<bool>, 
         ));
     }
     for value in 0..4i32 {
-        out.push((
-            ids::FILTER_ITEM + value as u16,
-            filter_label(value),
-            Some(snapshot.filter == value),
-            value != 3 || snapshot.filter_xbrz_available,
-        ));
         // A fixed skin PAR disables every Aspect Ratio entry (§5.4).
         out.push((
             ids::ASPECT_ITEM + value as u16,

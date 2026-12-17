@@ -4,7 +4,7 @@ use crate::app_session::{palette, MediaStatus, PreparedMedia, MEDIA_FILTER};
 pub(crate) mod slang_probe;
 #[path = "history_window.rs"]
 mod history_window;
-use crate::desktop_view::{filter, DesktopView};
+use crate::desktop_view::DesktopView;
 use crate::emu_thread::session_worker::{Engine, SessionWorker};
 use crate::recording;
 use crate::video::live_display::{Overlay, OverlayMode, SpectrumBars};
@@ -633,7 +633,6 @@ fn fill_config_snapshot(
     let _ = sample_rate;
     snapshot.scale = cfg.int("Scale", 3).clamp(1, 6);
     snapshot.always_on_top = cfg.always_on_top();
-    snapshot.filter = cfg.int("FilterMode", 0).clamp(0, 3);
     snapshot.composite_mode = cfg.text("CompositeVideo", "Off").to_string();
     snapshot.composite_merge_fields = cfg.flag("CompositeMergeFields", false);
     snapshot.show_fps = cfg.flag("ShowFpsOsd", false);
@@ -2574,16 +2573,6 @@ impl Desktop {
                 self.store.values.set("AlwaysOnTop", enabled);
                 self.save_preferences();
             }
-            ids::FILTER_ITEM..=ids::FILTER_ITEM_END => {
-                let mode = i32::from(id - ids::FILTER_ITEM);
-                if let Some(skin) = self.skin_id() {
-                    manager::set_skin_override(&mut self.store.values, &skin, "FilterMode", mode);
-                } else {
-                    self.store.values.set("FilterMode", mode);
-                }
-                self.save_preferences();
-                self.apply_video();
-            }
             ids::COMPOSITE_ITEM..=ids::COMPOSITE_ITEM_END => {
                 let mode = ids::COMPOSITE_MODES[(id - ids::COMPOSITE_ITEM) as usize];
                 self.store.values.set("CompositeVideo", mode);
@@ -3493,7 +3482,6 @@ impl Desktop {
         snapshot.recording_avi = self.recorder.is_some();
         snapshot.recording_wav = self.wav;
         snapshot.fullscreen = self.fullscreen;
-        snapshot.filter_xbrz_available = true;
         let fixed = self
             .skin
             .as_ref()
@@ -3687,7 +3675,7 @@ impl Desktop {
     fn start_avi(&mut self, path: PathBuf) -> Result<(), String> {
         let cfg = self.effective(&self.media());
         self.recorder = Some(recording::start(
-            &self.worker, path, filter(&cfg),
+            &self.worker, path,
             cfg.int("RecordResolution", 1).clamp(1, 2) as u32,
             yukines_desktop::avi_recorder::AviCodec::from_config(&cfg),
             Duration::ZERO,

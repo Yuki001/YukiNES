@@ -647,27 +647,27 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
     // ---------------------------------------------------------------- override precedence / fixed PAR
     let mut cfg = Config::default();
     cfg.set("AspectRatio", 1);
-    cfg.set("FilterMode", 2);
+    cfg.set("Opacity", 0.8);
     cfg.set("Scale", 3);
     manager::set_skin_override(&mut cfg, "famicom-girl", "Scale", 1.25);
-    manager::set_skin_override(&mut cfg, "famicom-girl", "FilterMode", 1);
+    manager::set_skin_override(&mut cfg, "famicom-girl", "Opacity", 0.5);
     let with_skin = manager::resolve(&cfg, None, Some(("famicom-girl", Some(2))));
     let without_skin = manager::resolve(&cfg, None, None);
     let other_skin = manager::resolve(&cfg, None, Some(("snow-girl", None)));
     report.check(
         with_skin.number("Scale", 0.0) == 1.25
-            && with_skin.int("FilterMode", 0) == 1
+            && with_skin.number("Opacity", 0.0) == 0.5
             && with_skin.int("AspectRatio", 0) == 2,
         "per-skin override + fixed PAR win for the active skin",
     );
     report.check(
         without_skin.number("Scale", 0.0) == 3.0
-            && without_skin.int("FilterMode", 0) == 2
+            && without_skin.number("Opacity", 0.0) == 0.8
             && without_skin.int("AspectRatio", 0) == 1,
         "global preferences are never polluted by per-skin overrides",
     );
     report.check(
-        other_skin.value("Scale").is_null() && other_skin.int("FilterMode", 0) == 2,
+        other_skin.value("Scale").is_null() && other_skin.number("Opacity", 0.0) == 0.8,
         "switching skins uses the new skin's scale and restores unrelated global defaults",
     );
     let mut cleared = cfg.clone();
@@ -675,7 +675,7 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
     let cleared_values = manager::resolve(&cleared, None, Some(("famicom-girl", Some(2))));
     report.check(
         cleared_values.value("Scale").is_null()
-            && cleared_values.int("FilterMode", 0) == 2
+            && cleared_values.number("Opacity", 0.0) == 0.8
             && cleared.number("Scale", 0.0) == 3.0,
         "Use skin defaults restores the skin's own scale without changing the window scale",
     );
@@ -730,7 +730,7 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         ids::RECORD_AVI,
         ids::SCALE_ITEM,
         ids::ALWAYS_ON_TOP,
-        ids::FILTER_ITEM,
+        ids::COMPOSITE_ITEM,
         ids::ASPECT_ITEM,
         ids::PALETTE_ITEM,
         ids::SHADER_ITEM,
@@ -762,7 +762,7 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         ids::VS_SYSTEM,
         ids::DATA_RECORDER,
         ids::SCALE,
-        ids::FILTER,
+        ids::COMPOSITE,
         ids::ASPECT,
         ids::PALETTE,
         ids::SHADER,
@@ -824,8 +824,7 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         osd_rect.h as u32,
         false,
     )?;
-    let mut osd_cfg = Config::default();
-    osd_cfg.set("FilterMode", 0);
+    let osd_cfg = Config::default();
     view.settings(&osd_cfg, false)?;
     let (lw, lh) = view.target_size();
     report.check(
@@ -926,12 +925,33 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         format!("controller rows are complete and unclipped (rightmost pixel x={rightmost} of {ow})"),
     );
 
-    // 2x filters must never be downscaled by the OSD: the same OSD rasterization is composited on
-    // top of the 512x480 filtered layer, so the OSD pixel footprint is unchanged.
-    let mut filtered_cfg = Config::default();
-    filtered_cfg.set("FilterMode", 1);
-    view.settings(&filtered_cfg, false)?;
-    view.present_frame(Some(&black))?;
+    // Built-in pixel-art .slangp presets must never alter OSD pixel size: the same OSD
+    // rasterization is composited on top of the viewport layer. Wait until async Slang
+    // loading completes so we actually verify the rendered Scale2x preset.
+    let scale2x_source =
+        yukines_desktop::config::ShaderSource::built_in(yukines_desktop::config::SCALE2X_SHADER);
+    let mut scaled_cfg = Config::default();
+    scaled_cfg.set_shader_source(None, &scale2x_source);
+    view.settings(&scaled_cfg, false)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut scale2x_active = false;
+    while std::time::Instant::now() < deadline {
+        view.present_frame(Some(&black))?;
+        if let Some(crate::video::slang_display::SlangNotice::Failed(error)) =
+            view.take_shader_notice()
+        {
+            return Err(format!("Scale2x slangp load failed: {error}"));
+        }
+        if view.display().active_shader() == scale2x_source {
+            scale2x_active = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    report.check(
+        scale2x_active,
+        "Scale2x slangp preset activated asynchronously before OSD capture",
+    );
     let (fw, fh, filtered_rgba) = view.capture()?;
     let mut filtered_green = 0;
     for y in 0..40 {
@@ -944,7 +964,7 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
     report.check(
         fw == ow && (i64::from(filtered_green) - i64::from(green_pixels)).abs() <= 2,
         format!(
-            "OSD keeps its pixel size with a 2x filter ({green_pixels} -> {filtered_green} green px)"
+            "OSD keeps its pixel size with Scale2x slangp preset ({green_pixels} -> {filtered_green} green px)"
         ),
     );
     view.settings(&osd_cfg, false)?;

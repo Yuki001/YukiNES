@@ -124,14 +124,14 @@ fn settings_dirty_apply_edit_cancel() {
 
     // Further edit + Cancel must return to the last applied snapshot.
     state.apply_value(settings::ids::PAUSE_BACKGROUND, DialogValue::Bool(false));
-    state.apply_value(settings::ids::FILTER, DialogValue::Index(3));
+    state.apply_value(settings::ids::COMPOSITE_VIDEO, DialogValue::Index(2));
     assert!(state.model.is_dirty());
     state.cancel();
     assert!(!state.model.is_dirty());
     assert!(state.model.bool_at(settings::ids::PAUSE_BACKGROUND, false));
-    assert_eq!(state.model.index_at(settings::ids::FILTER, 0), 0);
+    assert_eq!(state.model.index_at(settings::ids::COMPOSITE_VIDEO, 0), 0);
     assert!(state.config.flag("PauseInBackground", false));
-    assert_eq!(state.config.int("FilterMode", 0), 0);
+    assert_eq!(state.config.text("CompositeVideo", "Off"), "Off");
 }
 
 #[test]

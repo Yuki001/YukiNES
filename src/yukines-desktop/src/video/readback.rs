@@ -2,13 +2,12 @@ use crate::output::avi_recorder::{
     AviCodec, AviVolumeMeta, CompanionWavContinuity, SplitAviRecorder,
 };
 use crate::video::shader_lib::{
-    compile_wgsl_validated, load_display_shader_with_fallback, locate_shaders_dir, read_shader,
+    load_display_shader_with_fallback, locate_shaders_dir,
 };
 use crate::video::wgpu_renderer::{
     block_on, capture_device_errors, configure_instance_desc, device_limits_for,
     device_memory_hints, frame_texture,
 };
-use crate::video::xbrz_cpu::{XbrzClassifier, XbrzClassifyStats};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
@@ -16,24 +15,6 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use yukines_desktop::video_frame::NES_SIZE;
 use yukines_native_ui::{pause_bits, PauseWakeHandle};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FilterMode {
-    None,
-    Scale2x,
-    Hq2x,
-    Xbrz,
-}
-
-impl FilterMode {
-    fn for_source(self, size: (u32, u32)) -> Self {
-        if self == Self::Xbrz && size != NES_SIZE {
-            Self::Scale2x
-        } else {
-            self
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy)]
 pub struct DisplayParams {
@@ -107,7 +88,6 @@ enum DiskMsg {
 pub struct AviStreamConfig {
     pub codec: AviCodec,
     pub base_path: PathBuf,
-    pub filter: FilterMode,
     pub factor: u32,
     pub source_size: (u32, u32),
     pub fps: u32,
@@ -142,7 +122,7 @@ fn padded_row_bytes(w: u32) -> u32 {
     (raw + (align - 1)) & !(align - 1)
 }
 
-/// Shared offscreen GPU engine (filters from external WGSL + `DisplayAbiV1` render-to-RGBA).
+/// Shared offscreen GPU engine (`DisplayAbiV1` render-to-RGBA and 2× nearest-neighbor AVI scaling).
 pub struct OffscreenGpu(FrameGpu);
 
 impl std::ops::Deref for OffscreenGpu {
@@ -154,42 +134,6 @@ impl std::ops::DerefMut for OffscreenGpu {
     fn deref_mut(&mut self) -> &mut FrameGpu { &mut self.0 }
 }
 
-struct FilterPassGpu {
-    pipe: wgpu::RenderPipeline,
-    bg: wgpu::BindGroup,
-}
-
-fn filter_source_bind(
-    device: &wgpu::Device,
-    pipeline: &wgpu::RenderPipeline,
-    source: &wgpu::TextureView,
-    commands: Option<&wgpu::TextureView>,
-) -> wgpu::BindGroup {
-    let source = wgpu::BindGroupEntry {
-        binding: 0,
-        resource: wgpu::BindingResource::TextureView(source),
-    };
-    let layout = pipeline.get_bind_group_layout(0);
-    let command_entry;
-    let entries = if let Some(commands) = commands {
-        command_entry = [
-            source,
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(commands),
-            },
-        ];
-        &command_entry[..]
-    } else {
-        std::slice::from_ref(&source)
-    };
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("filter source"),
-        layout: &layout,
-        entries,
-    })
-}
-
 pub struct FrameGpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -197,17 +141,12 @@ pub struct FrameGpu {
     src_tex: wgpu::Texture,
     src_view: wgpu::TextureView,
     source_size: (u32, u32),
-    xbrz_cmd: Option<(wgpu::Texture, wgpu::TextureView)>,
     target_2x: Option<(wgpu::Texture, wgpu::TextureView)>,
-    bgl_single_tex: Option<wgpu::BindGroupLayout>,
-    scale2x: Option<FilterPassGpu>,
-    hq2x: Option<FilterPassGpu>,
-    xbrz: Option<FilterPassGpu>,
+    upscale_2x: Option<(wgpu::RenderPipeline, wgpu::Buffer)>,
     display_bgl: wgpu::BindGroupLayout,
     pub(super) display_pl: wgpu::PipelineLayout,
     linear_sampler: wgpu::Sampler,
     nearest_sampler: wgpu::Sampler,
-    pub xbrz_classifier: XbrzClassifier,
 }
 
 impl OffscreenGpu {
@@ -305,76 +244,12 @@ impl FrameGpu {
             src_tex,
             src_view,
             source_size: NES_SIZE,
-            xbrz_cmd: None,
             target_2x: None,
-            bgl_single_tex: None,
-            scale2x: None,
-            hq2x: None,
-            xbrz: None,
+            upscale_2x: None,
             display_bgl,
             display_pl,
             linear_sampler,
             nearest_sampler,
-            xbrz_classifier: XbrzClassifier::new(),
-        })
-    }
-
-    fn mk_filter_pipe(
-        device: &wgpu::Device,
-        label: &str,
-        bgl: &wgpu::BindGroupLayout,
-        module: &wgpu::ShaderModule,
-    ) -> wgpu::RenderPipeline {
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some(label),
-            bind_group_layouts: &[Some(bgl)],
-            immediate_size: 0,
-        });
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(label),
-            layout: Some(&pl),
-            vertex: wgpu::VertexState {
-                module,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        })
-    }
-
-    fn ensure_xbrz_cmd(&mut self) -> &(wgpu::Texture, wgpu::TextureView) {
-        self.xbrz_cmd.get_or_insert_with(|| {
-            let tex = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("m1_xbrz_cmds_r16uint"),
-                size: wgpu::Extent3d {
-                    width: 256,
-                    height: 240,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::R16Uint,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-            (tex, view)
         })
     }
 
@@ -399,23 +274,13 @@ impl FrameGpu {
         self.source_size = size;
         (self.src_tex, self.src_view) = Self::source_texture(&self.device, size);
         self.target_2x = None;
-        for (filter, commands) in [
-            (&mut self.scale2x, None),
-            (&mut self.hq2x, None),
-            (&mut self.xbrz, self.xbrz_cmd.as_ref().map(|(_, view)| view)),
-        ] {
-            if let Some(filter) = filter {
-                filter.bg =
-                    filter_source_bind(&self.device, &filter.pipe, &self.src_view, commands);
-            }
-        }
     }
 
     fn ensure_target_2x(&mut self) {
         self.target_2x.get_or_insert_with(|| {
             frame_texture(
                 &self.device,
-                "2x filtered frame",
+                "2x scaled frame",
                 (self.source_size.0 * 2, self.source_size.1 * 2),
                 wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::COPY_SRC
@@ -424,94 +289,26 @@ impl FrameGpu {
         });
     }
 
-    fn ensure_bgl_single_tex(&mut self) {
-        if self.bgl_single_tex.is_none() {
-            self.bgl_single_tex = Some(self.device.create_bind_group_layout(
-                &wgpu::BindGroupLayoutDescriptor {
-                    label: Some("m1_filter_single_tex_bgl"),
-                    entries: &[wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    }],
-                },
-            ));
+    fn ensure_upscale_2x(&mut self) -> Result<(), String> {
+        if self.upscale_2x.is_some() {
+            return Ok(());
         }
-    }
-
-    fn ensure_filter_pass(&mut self, effective: FilterMode) -> Result<(), String> {
-        match effective {
-            FilterMode::None | FilterMode::Scale2x => {
-                if self.scale2x.is_some() {
-                    return Ok(());
-                }
-                self.ensure_bgl_single_tex();
-                let bgl = self.bgl_single_tex.as_ref().expect("bgl");
-                let wgsl = read_shader(&self.shaders_dir, "scale2x.wgsl")?;
-                let module = compile_wgsl_validated(&self.device, "scale2x.wgsl", &wgsl)?;
-                let pipe = Self::mk_filter_pipe(&self.device, "scale2x_pipe", bgl, &module);
-                let bg = filter_source_bind(&self.device, &pipe, &self.src_view, None);
-                self.scale2x = Some(FilterPassGpu { pipe, bg });
-            }
-            FilterMode::Hq2x => {
-                if self.hq2x.is_some() {
-                    return Ok(());
-                }
-                self.ensure_bgl_single_tex();
-                let bgl = self.bgl_single_tex.as_ref().expect("bgl");
-                let wgsl = read_shader(&self.shaders_dir, "hq2x.wgsl")?;
-                let module = compile_wgsl_validated(&self.device, "hq2x.wgsl", &wgsl)?;
-                let pipe = Self::mk_filter_pipe(&self.device, "hq2x_pipe", bgl, &module);
-                let bg = filter_source_bind(&self.device, &pipe, &self.src_view, None);
-                self.hq2x = Some(FilterPassGpu { pipe, bg });
-            }
-            FilterMode::Xbrz => {
-                if self.xbrz.is_some() {
-                    return Ok(());
-                }
-                self.ensure_xbrz_cmd();
-                let bgl_xbrz = self.device.create_bind_group_layout(
-                    &wgpu::BindGroupLayoutDescriptor {
-                        label: Some("m1_filter_xbrz_bgl"),
-                        entries: &[
-                            wgpu::BindGroupLayoutEntry {
-                                binding: 0,
-                                visibility: wgpu::ShaderStages::FRAGMENT,
-                                ty: wgpu::BindingType::Texture {
-                                    sample_type: wgpu::TextureSampleType::Float {
-                                        filterable: false,
-                                    },
-                                    view_dimension: wgpu::TextureViewDimension::D2,
-                                    multisampled: false,
-                                },
-                                count: None,
-                            },
-                            wgpu::BindGroupLayoutEntry {
-                                binding: 1,
-                                visibility: wgpu::ShaderStages::FRAGMENT,
-                                ty: wgpu::BindingType::Texture {
-                                    sample_type: wgpu::TextureSampleType::Uint,
-                                    view_dimension: wgpu::TextureViewDimension::D2,
-                                    multisampled: false,
-                                },
-                                count: None,
-                            },
-                        ],
-                    },
-                );
-                let wgsl = read_shader(&self.shaders_dir, "xbrz.wgsl")?;
-                let module = compile_wgsl_validated(&self.device, "xbrz.wgsl", &wgsl)?;
-                let pipe = Self::mk_filter_pipe(&self.device, "xbrz_pipe", &bgl_xbrz, &module);
-                let (_, cmd_view) = self.xbrz_cmd.as_ref().expect("xbrz_cmd");
-                let bg = filter_source_bind(&self.device, &pipe, &self.src_view, Some(cmd_view));
-                self.xbrz = Some(FilterPassGpu { pipe, bg });
-            }
-        }
+        let (module, _, _) =
+            load_display_shader_with_fallback(&self.shaders_dir, &self.device, "display.wgsl")?;
+        let pipe = Self::create_display_pipeline_checked(
+            &self.device,
+            &self.display_pl,
+            &module,
+            wgpu::TextureFormat::Rgba8Unorm,
+            "display.wgsl",
+        )?;
+        let uni = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("upscale_2x_uni"),
+            size: 48,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.upscale_2x = Some((pipe, uni));
         Ok(())
     }
 
@@ -561,12 +358,7 @@ impl FrameGpu {
         })
     }
 
-    pub(super) fn upload_source_and_optional_xbrz(
-        &mut self,
-        rgba: &[u8],
-        size: (u32, u32),
-        mode: FilterMode,
-    ) -> Result<Option<XbrzClassifyStats>, String> {
+    pub(super) fn upload_source(&mut self, rgba: &[u8], size: (u32, u32)) -> Result<(), String> {
         let (width, height) = size;
         let limit = self.device.limits().max_texture_dimension_2d;
         if width == 0
@@ -581,40 +373,6 @@ impl FrameGpu {
             ));
         }
         self.resize_source(size);
-        let mut xbrz_stats = None;
-        if mode.for_source(size) == FilterMode::Xbrz {
-            let mut cmds = Vec::with_capacity(256 * 240);
-            let st = self
-                .xbrz_classifier
-                .classify_rgba(rgba, NES_SIZE.0, NES_SIZE.1, &mut cmds)?;
-            xbrz_stats = Some(st);
-            let mut cmd_bytes = Vec::with_capacity(cmds.len() * 2);
-            for c in cmds {
-                cmd_bytes.extend_from_slice(&c.to_le_bytes());
-            }
-            self.ensure_xbrz_cmd();
-            let (cmd_tex, _) = self.xbrz_cmd.as_ref().expect("xbrz_cmd");
-            self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: cmd_tex,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &cmd_bytes,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(256 * 2),
-                    rows_per_image: Some(240),
-                },
-                wgpu::Extent3d {
-                    width: 256,
-                    height: 240,
-                    depth_or_array_layers: 1,
-                },
-            );
-        }
-
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.src_tex,
@@ -634,13 +392,12 @@ impl FrameGpu {
                 depth_or_array_layers: 1,
             },
         );
-        Ok(xbrz_stats)
+        Ok(())
     }
 
-    pub(super) fn encode_filter_pass(
+    pub(super) fn encode_scale_pass(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        mode: FilterMode,
         factor: u32,
     ) -> Result<(&wgpu::Texture, u32, u32), String> {
         let (width, height) = self.source_size;
@@ -650,21 +407,20 @@ impl FrameGpu {
             let limit = self.device.limits().max_texture_dimension_2d;
             if width * 2 > limit || height * 2 > limit {
                 return Err(format!(
-                    "2x filtered frame exceeds the device texture limit: {width}x{height}"
+                    "2x scaled frame exceeds the device texture limit: {width}x{height}"
                 ));
             }
-            let effective = match mode.for_source(self.source_size) {
-                FilterMode::None => FilterMode::Scale2x,
-                other => other,
-            };
             self.ensure_target_2x();
-            self.ensure_filter_pass(effective)?;
-            let (target_2x_tex, target_2x_view) = self.target_2x.as_ref().expect("target_2x");
-            let filter_gpu = match effective {
-                FilterMode::None | FilterMode::Scale2x => self.scale2x.as_ref().expect("scale2x"),
-                FilterMode::Hq2x => self.hq2x.as_ref().expect("hq2x"),
-                FilterMode::Xbrz => self.xbrz.as_ref().expect("xbrz"),
+            self.ensure_upscale_2x()?;
+            let params = DisplayParams {
+                output_size: [(width * 2) as f32, (height * 2) as f32],
+                smooth_sampling: 0,
+                ..Default::default()
             };
+            let (pipe, uni) = self.upscale_2x.as_ref().expect("upscale_2x");
+            self.queue.write_buffer(uni, 0, &params.to_le_bytes());
+            let bg = self.display_bind_group_for(&self.src_view, uni);
+            let (target_2x_tex, target_2x_view) = self.target_2x.as_ref().expect("target_2x");
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("m1_pass_2x"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -681,8 +437,9 @@ impl FrameGpu {
                 timestamp_writes: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&filter_gpu.pipe);
-            pass.set_bind_group(0, &filter_gpu.bg, &[]);
+            pass.set_viewport(0.0, 0.0, (width * 2) as f32, (height * 2) as f32, 0.0, 1.0);
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, &bg, &[]);
             pass.draw(0..3, 0..1);
             Ok((target_2x_tex, width * 2, height * 2))
         }
@@ -762,33 +519,14 @@ pub(crate) fn read_rgba8(
 }
 
 impl FrameGpu {
-    pub fn apply_filter_once(
-        &mut self,
-        rgba_256x240: &[u8],
-        mode: FilterMode,
-    ) -> Result<(Vec<u8>, Option<XbrzClassifyStats>), String> {
-        let stats = self.upload_source_and_optional_xbrz(rgba_256x240, NES_SIZE, mode)?;
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("m1_filter_once"),
-            });
-        let (tex, w, h) = self.encode_filter_pass(&mut enc, mode, 2)?;
-        let tex_clone = tex.clone();
-        self.queue.submit(Some(enc.finish()));
-        let rgba = self.readback_texture_rgba(&tex_clone, w, h)?;
-        Ok((rgba, stats))
-    }
-
-    /// Renders `src_rgba` (`src_w`×`src_h`, or filtered 2× first via `pre_filter`) through
-    /// external `shader_name` (`DisplayAbiV1`) into `dst_w`×`dst_h` RGBA8.
+    /// Renders `src_rgba` (`src_w`×`src_h`) through external `shader_name` (`DisplayAbiV1`)
+    /// into `dst_w`×`dst_h` RGBA8.
     #[allow(clippy::too_many_arguments)]
     pub fn render_display_once(
         &mut self,
         src_rgba: &[u8],
         src_w: u32,
         src_h: u32,
-        pre_filter: Option<FilterMode>,
         dst_w: u32,
         dst_h: u32,
         shader_name: &str,
@@ -826,26 +564,8 @@ impl FrameGpu {
             }
         };
 
-        let src_tex_owned;
-        let bound_view: wgpu::TextureView = if let Some(filter) = pre_filter {
-            if filter != FilterMode::None {
-                self.upload_source_and_optional_xbrz(src_rgba, (src_w, src_h), filter)?;
-                let mut fenc =
-                    self.device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("m1_display_prefilter"),
-                        });
-                self.encode_filter_pass(&mut fenc, filter, 2)?;
-                self.queue.submit(Some(fenc.finish()));
-                self.filtered_view()
-            } else {
-                src_tex_owned = self.upload_custom_rgba_tex(src_rgba, src_w, src_h);
-                src_tex_owned.create_view(&wgpu::TextureViewDescriptor::default())
-            }
-        } else {
-            src_tex_owned = self.upload_custom_rgba_tex(src_rgba, src_w, src_h);
-            src_tex_owned.create_view(&wgpu::TextureViewDescriptor::default())
-        };
+        let src_tex_owned = self.upload_custom_rgba_tex(src_rgba, src_w, src_h);
+        let bound_view = src_tex_owned.create_view(&wgpu::TextureViewDescriptor::default());
 
         let uni = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("m1_disp_uni"),
@@ -968,7 +688,6 @@ impl FrameGpu {
 /// Completely decoupled from Swapchain presentation and unaffected by window mode switches.
 pub struct OffscreenRecorder {
     gpu: OffscreenGpu,
-    filter: FilterMode,
     factor: u32,
     slots: Vec<ReadbackSlot>,
     pending_order: VecDeque<usize>,
@@ -985,11 +704,11 @@ pub struct OffscreenRecorder {
 impl OffscreenRecorder {
     /// M0-compatible in-memory sequence/marker verification recorder.
     pub fn new() -> Result<Self, String> {
-        Self::new_inner(FilterMode::Scale2x, 2, None, None, true, std::time::Duration::ZERO)
+        Self::new_inner(2, None, None, true, std::time::Duration::ZERO)
     }
 
-    /// M1 Split-AVI offscreen recorder with external WGSL filter selection (`1×` / `2×`)
-    /// and failure-triggered immediate producer cancellation.
+    /// Split-AVI offscreen recorder (`1×` / `2×` nearest-neighbor)
+    /// with failure-triggered immediate producer cancellation.
     pub fn new_avi(
         cfg: AviStreamConfig,
         simulated_device_lost_at_seq: Option<u64>,
@@ -1003,16 +722,14 @@ impl OffscreenRecorder {
 
     fn start_avi(cfg: AviStreamConfig, simulated_device_lost_at_seq: Option<u64>, check_markers: bool, disk_delay: std::time::Duration) -> Result<Self, String> {
         let factor = if cfg.factor <= 1 { 1 } else { 2 };
-        let filter = cfg.filter;
         let pw = cfg.pause_wake.clone();
-        Self::new_inner(filter, factor, Some(cfg), simulated_device_lost_at_seq, check_markers, disk_delay).map(|mut r| {
+        Self::new_inner(factor, Some(cfg), simulated_device_lost_at_seq, check_markers, disk_delay).map(|mut r| {
             r.pause_wake = Some(pw);
             r
         })
     }
 
     fn new_inner(
-        filter: FilterMode,
         factor: u32,
         avi_cfg: Option<AviStreamConfig>,
         simulated_device_lost_at_seq: Option<u64>,
@@ -1056,7 +773,6 @@ impl OffscreenRecorder {
 
         Ok(Self {
             gpu,
-            filter,
             factor,
             slots,
             pending_order: VecDeque::new(),
@@ -1124,16 +840,7 @@ impl OffscreenRecorder {
             return Ok(false);
         };
 
-        let upload_mode = if self.factor <= 1 {
-            FilterMode::None
-        } else if self.filter == FilterMode::None {
-            FilterMode::Scale2x
-        } else {
-            self.filter
-        };
-        let _ = self
-            .gpu
-            .upload_source_and_optional_xbrz(rgba, size, upload_mode)?;
+        self.gpu.upload_source(rgba, size)?;
 
         let mut encoder = self
             .gpu
@@ -1141,9 +848,7 @@ impl OffscreenRecorder {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("m1_rec_encoder"),
             });
-        let (tex, w, h) = self
-            .gpu
-            .encode_filter_pass(&mut encoder, self.filter, self.factor)?;
+        let (tex, w, h) = self.gpu.encode_scale_pass(&mut encoder, self.factor)?;
         let tex_copy = tex.clone();
 
         let slot = &mut self.slots[slot_idx];
@@ -1461,13 +1166,6 @@ impl FrameGpu {
 
     pub(super) fn src_texture(&self) -> &wgpu::Texture {
         &self.src_tex
-    }
-
-    pub(super) fn filtered_view(&self) -> wgpu::TextureView {
-        self.target_2x
-            .as_ref()
-            .map(|(_, view)| view.clone())
-            .unwrap_or_else(|| self.src_view.clone())
     }
 
     pub(super) fn nearest(&self) -> &wgpu::Sampler {

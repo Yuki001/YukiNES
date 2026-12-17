@@ -1,13 +1,12 @@
 use crate::emu_thread::session_worker::SessionWorker;
 use crate::output::avi_recorder::{AviCodec, CompanionWavContinuity, DEFAULT_MAX_VOLUME_BYTES};
-use crate::video::readback::{AviStreamConfig, FilterMode, OffscreenRecorder, WrittenSummary};
+use crate::video::readback::{AviStreamConfig, OffscreenRecorder, WrittenSummary};
 use std::path::PathBuf;
 use std::time::Duration;
 
 pub fn start(
     worker: &SessionWorker,
     path: PathBuf,
-    filter: FilterMode,
     factor: u32,
     codec: AviCodec,
     slow_disk: Duration,
@@ -23,7 +22,6 @@ pub fn start(
         AviStreamConfig {
             codec,
             base_path: path,
-            filter,
             factor,
             source_size,
             fps: fps.round() as u32,

@@ -160,7 +160,7 @@ fn menu_has_seven_roots_and_all_required_commands() {
         ids::PER_GAME_CLEAR,
         ids::SCALE_ITEM,
         ids::FULLSCREEN,
-        ids::FILTER_ITEM,
+        ids::COMPOSITE_ITEM,
         ids::ASPECT_ITEM,
         ids::PALETTE_ITEM,
         ids::SHADER_ITEM,
@@ -411,33 +411,33 @@ fn dynamic_submenus_reflect_session_state() {
 fn skin_override_precedence_is_isolated_from_globals() {
     let mut cfg = Config::default();
     cfg.set("AspectRatio", 1);
-    cfg.set("FilterMode", 2);
+    cfg.set("SkinOpacity", 0.8);
     cfg.set("Scale", 3);
     manager::set_skin_override(&mut cfg, "famicom-girl", "Scale", 1.25);
-    manager::set_skin_override(&mut cfg, "famicom-girl", "FilterMode", 1);
+    manager::set_skin_override(&mut cfg, "famicom-girl", "SkinOpacity", 0.6);
     manager::set_skin_override(&mut cfg, "famicom-girl", "Opacity", 0.5);
 
     let active = manager::resolve(&cfg, None, Some(("famicom-girl", Some(2))));
     assert_eq!(active.number("Scale", 0.0), 1.25);
-    assert_eq!(active.int("FilterMode", 0), 1);
+    assert_eq!(active.number("SkinOpacity", 0.0), 0.6);
     assert_eq!(active.number("Opacity", 1.0), 0.5);
     // Fixed skin PAR wins over the per-skin override and over the global default.
     assert_eq!(active.int("AspectRatio", 0), 2);
 
     let bare = manager::resolve(&cfg, None, None);
     assert_eq!(bare.number("Scale", 0.0), 3.0);
-    assert_eq!(bare.int("FilterMode", 0), 2);
+    assert_eq!(bare.number("SkinOpacity", 0.0), 0.8);
     assert_eq!(bare.int("AspectRatio", 0), 1);
 
     let other = manager::resolve(&cfg, None, Some(("snow-girl", None)));
     assert!(other.value("Scale").is_null());
-    assert_eq!(other.int("FilterMode", 0), 2);
+    assert_eq!(other.number("SkinOpacity", 0.0), 0.8);
 
     let mut cleared = cfg.clone();
     manager::clear_skin_overrides(&mut cleared, "famicom-girl");
     let restored = manager::resolve(&cleared, None, Some(("famicom-girl", Some(2))));
     assert!(restored.value("Scale").is_null());
-    assert_eq!(restored.int("FilterMode", 0), 2);
+    assert_eq!(restored.number("SkinOpacity", 0.0), 0.8);
     assert_eq!(cleared.number("Scale", 0.0), 3.0);
 
     assert!(manager::aspect_editable(None));

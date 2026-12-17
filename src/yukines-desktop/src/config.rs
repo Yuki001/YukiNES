@@ -54,11 +54,17 @@ pub const SCANLINE_SHADER: &str = "slangp/scanline.slangp";
 pub const SCANLINE_DIFFUSION_SHADER: &str = "slangp/scanline-diffusion.slangp";
 pub const CRT_SHADER: &str = "slangp/crt.slangp";
 pub const CRT_DIFFUSION_SHADER: &str = "slangp/crt-diffusion.slangp";
-pub const BUILTIN_SLANGP_SHADERS: [&str; 4] = [
+pub const SCALE2X_SHADER: &str = "slangp/scale2x.slangp";
+pub const HQ2X_SHADER: &str = "slangp/hq2x.slangp";
+pub const XBRZ_SHADER: &str = "slangp/xbrz.slangp";
+pub const BUILTIN_SLANGP_SHADERS: [&str; 7] = [
     SCANLINE_SHADER,
     SCANLINE_DIFFUSION_SHADER,
     CRT_SHADER,
     CRT_DIFFUSION_SHADER,
+    SCALE2X_SHADER,
+    HQ2X_SHADER,
+    XBRZ_SHADER,
 ];
 
 pub fn resolve_builtin_slangp(shaders_dir: &Path, name: &str) -> Option<PathBuf> {
@@ -101,6 +107,48 @@ pub fn discover_shader_presets_in(shaders_dir: &Path) -> Vec<String> {
         presets.extend(extras);
     }
     presets
+}
+
+/// Parses, reflects, and compiles a `.slangp` preset to WGSL for every pass.
+/// When `strict_uniformity` is true, derivative-uniformity suppression is disabled
+/// so every shader pass must use explicit LOD sampling in divergent control flow.
+pub fn validate_slangp_to_wgsl(path: &Path, strict_uniformity: bool) -> Result<usize, String> {
+    use librashader::presets::{ShaderFeatures, ShaderPreset, ShaderPresetPack};
+    use librashader::reflect::{
+        naga::Naga, targets::WGSL, CompilePresetTarget, CompileShader, ReflectShader,
+        SpirvCompilation,
+    };
+    use librashader::runtime::wgpu::error::FilterChainError;
+
+    let preset = ShaderPreset::try_parse(
+        path,
+        ShaderFeatures::ORIGINAL_ASPECT_UNIFORMS | ShaderFeatures::FRAMETIME_UNIFORMS,
+    )
+    .map_err(|e| format!("parse {}: {e}", path.display()))?;
+    let pack = ShaderPresetPack::load_from_preset::<FilterChainError>(preset)
+        .map_err(|e| format!("load {}: {e}", path.display()))?;
+    let (passes, semantics) =
+        WGSL::compile_preset_passes::<SpirvCompilation, Naga, FilterChainError>(
+            pack.passes.into_iter(),
+            pack.textures.iter().map(|t| &t.meta),
+        )
+        .map_err(|e| format!("compile {}: {e}", path.display()))?;
+    let count = passes.len();
+    for (index, (_, mut pass)) in passes.into_iter().enumerate() {
+        pass.reflect(index, &semantics)
+            .map_err(|e| format!("reflect {} pass {index}: {e}", path.display()))?;
+        let compiled = pass
+            .compile(librashader::reflect::naga::NagaLoweringOptions {
+                write_pcb_as_ubo: true,
+                sampler_bind_group: 1,
+                suppress_derivative_uniformity: !strict_uniformity,
+            })
+            .map_err(|e| format!("wgsl {} pass {index}: {e}", path.display()))?;
+        if compiled.vertex.is_empty() || compiled.fragment.is_empty() {
+            return Err(format!("empty WGSL output for {} pass {index}", path.display()));
+        }
+    }
+    Ok(count)
 }
 const SHADER_PARAMETER_OVERRIDES: &str = "ShaderParameterOverrides";
 
@@ -774,7 +822,6 @@ impl Config {
                 "Scale",
                 "Opacity",
                 "SkinOpacity",
-                "FilterMode",
                 "AspectRatio",
             ] {
                 if !overrides[name].is_null() {
@@ -850,6 +897,9 @@ fn shader_name(name: &str) -> String {
     };
     match normalized.as_str() {
         "crt.display.wgsl" => CRT_SHADER.into(),
+        "scale2x.wgsl" => SCALE2X_SHADER.into(),
+        "hq2x.wgsl" => HQ2X_SHADER.into(),
+        "xbrz.wgsl" => XBRZ_SHADER.into(),
         _ => normalized,
     }
 }

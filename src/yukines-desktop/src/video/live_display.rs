@@ -1,4 +1,4 @@
-use super::readback::{DisplayParams, FilterMode, FrameGpu};
+use super::readback::{DisplayParams, FrameGpu};
 use super::shader_lib::{compile_wgsl_validated, read_shader};
 use super::slang_chain::{FrameStep, OutputRect};
 use super::slang_display::{SlangDisplay, SlangNotice};
@@ -85,7 +85,6 @@ pub struct LiveDisplay {
     slang: SlangDisplay,
     slang_input: Option<wgpu::Texture>,
     slang_geometry: Option<InputGeometry>,
-    last_filter: Option<FilterMode>,
     source_frame: Option<RgbaFrame>,
     overlay: Option<Overlay>,
     overlay_dirty: bool,
@@ -213,7 +212,6 @@ impl LiveDisplay {
             slang,
             slang_input: None,
             slang_geometry: None,
-            last_filter: None,
             source_frame: None,
             overlay: None,
             overlay_dirty: false,
@@ -636,7 +634,6 @@ impl LiveDisplay {
         active: &ActiveSurface,
         layout: &VideoLayout,
         params: DisplayParams,
-        filter: FilterMode,
         frame_pixels: Option<&RgbaFrame>,
         step: FrameStep,
         seed: FrameStep,
@@ -708,8 +705,7 @@ impl LiveDisplay {
         let try_slang = self.slang.active_path().is_some() || self.slang.has_ready_load();
         if let Some(frame) = frame_pixels {
             self.source_frame = Some(frame.clone());
-            let filter = if try_slang { FilterMode::None } else { filter };
-            self.upload_frame(&mut encoder, filter)?;
+            self.upload_frame()?;
         }
         let nsf = overlay_mode == Some(OverlayMode::Nsf);
         let slang_rendered = if try_slang {
@@ -733,16 +729,10 @@ impl LiveDisplay {
             self.wgsl_source = ShaderSource::None;
         }
         if !slang_rendered {
-            if self.last_filter != Some(filter) {
-                self.upload_frame(&mut encoder, filter)?;
-            }
-            let filtered = filter != FilterMode::None && self.last_filter == Some(filter);
             let source_view = if nsf {
                 let og = self.overlay_gpu.as_ref().expect("NSF overlay GPU");
-                self.encode_overlay_pass(&mut encoder, filtered, og, &og.composed_view, &og.nsf_pipe)?;
+                self.encode_overlay_pass(&mut encoder, og, &og.composed_view, &og.nsf_pipe)?;
                 og.composed_view.clone()
-            } else if filtered {
-                self.gpu.filtered_view()
             } else {
                 self.gpu.src_view()
             };
@@ -814,15 +804,9 @@ impl LiveDisplay {
         self.gpu.read_texture_rgba(&tex, w, h, self.layer_format)
     }
 
-    fn upload_frame(
-        &mut self, encoder: &mut wgpu::CommandEncoder, filter: FilterMode,
-    ) -> Result<(), String> {
+    fn upload_frame(&mut self) -> Result<(), String> {
         let Some(frame) = &self.source_frame else { return Ok(()) };
-        self.gpu.upload_source_and_optional_xbrz(&frame.pixels, frame.size, filter)?;
-        if filter != FilterMode::None {
-            self.gpu.encode_filter_pass(encoder, filter, 2)?;
-        }
-        self.last_filter = Some(filter);
+        self.gpu.upload_source(&frame.pixels, frame.size)?;
         Ok(())
     }
 
@@ -845,7 +829,7 @@ impl LiveDisplay {
             });
             let source = if nsf {
                 let og = self.overlay_gpu.as_ref().expect("NSF overlay GPU");
-                self.encode_overlay_pass(&mut encoder, false, og, &og.composed_view, &og.nsf_pipe)?;
+                self.encode_overlay_pass(&mut encoder, og, &og.composed_view, &og.nsf_pipe)?;
                 og.composed_tex.clone()
             } else {
                 self.gpu.src_texture().clone()
@@ -906,20 +890,15 @@ impl LiveDisplay {
         pass.draw(0..3, 0..1);
     }
 
-    /// Composites the 256x240 NSF overlay over the (optionally filtered) frame.
+    /// Composites the 256x240 NSF overlay over the source frame.
     fn encode_overlay_pass(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        filtered: bool,
         og: &OverlayGpu,
         target: &wgpu::TextureView,
         pipeline: &wgpu::RenderPipeline,
     ) -> Result<(), String> {
-        let source = if filtered {
-            self.gpu.filtered_view()
-        } else {
-            self.gpu.src_view()
-        };
+        let source = self.gpu.src_view();
         let bind = self.overlay_bind(og, &source);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("nsf screen composite pass"),

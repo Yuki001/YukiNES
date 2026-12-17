@@ -89,13 +89,6 @@ fn main() {
             }
         }
     }
-    if args.iter().any(|a| a == "--probe-filters") {
-        if let Err(e) = probe::filters::run_filters_probe(&m1_out_dir) {
-            eprintln!("M1 FILTERS PROBE FAILED: {e}");
-            std::process::exit(1);
-        }
-        return;
-    }
     if args.iter().any(|a| a == "--probe-sampling") {
         if let Err(e) = probe::sampling::run_sampling_probe(&m1_out_dir) {
             eprintln!("M1 SAMPLING PROBE FAILED: {e}");

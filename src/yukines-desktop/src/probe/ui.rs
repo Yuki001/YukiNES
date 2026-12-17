@@ -288,30 +288,32 @@ fn business_checks(report: &mut Report, work: &Path) {
         !state.model.is_dirty(),
         "fresh dialog reports dirty",
     );
-    state.apply_value(settings::ids::FILTER, DialogValue::Index(3));
+    state.apply_value(settings::ids::COMPOSITE_VIDEO, DialogValue::Index(2));
     report.check(
         "settings.dirty_apply_enabled",
-        state.model.is_dirty() && state.model.dirty_controls() == vec![settings::ids::FILTER],
+        state.model.is_dirty() && state.model.dirty_controls() == vec![settings::ids::COMPOSITE_VIDEO],
         format!("{:?}", state.model.dirty_controls()),
     );
     let applied = state.apply();
     report.check(
         "settings.apply_commits",
-        applied.is_ok() && state.config.int("FilterMode", 0) == 3 && !state.model.is_dirty(),
-        format!("{applied:?} / filter={}", state.config.int("FilterMode", 0)),
+        applied.is_ok()
+            && state.config.text("CompositeVideo", "Off") == "NtscComposite"
+            && !state.model.is_dirty(),
+        format!("{applied:?} / composite={}", state.config.text("CompositeVideo", "Off")),
     );
-    state.apply_value(settings::ids::FILTER, DialogValue::Index(1));
+    state.apply_value(settings::ids::COMPOSITE_VIDEO, DialogValue::Index(1));
     state.apply_value(settings::ids::PAUSE_BACKGROUND, DialogValue::Bool(true));
     state.cancel();
     report.check(
         "settings.apply_edit_cancel",
         !state.model.is_dirty()
-            && state.model.index_at(settings::ids::FILTER, 0) == 3
+            && state.model.index_at(settings::ids::COMPOSITE_VIDEO, 0) == 2
             && !state.model.bool_at(settings::ids::PAUSE_BACKGROUND, false)
-            && state.config.int("FilterMode", 0) == 3,
+            && state.config.text("CompositeVideo", "Off") == "NtscComposite",
         format!(
-            "filter={} panes={}",
-            state.model.index_at(settings::ids::FILTER, 0),
+            "composite={} panes={}",
+            state.model.index_at(settings::ids::COMPOSITE_VIDEO, 0),
             state.model.bool_at(settings::ids::PAUSE_BACKGROUND, false)
         ),
     );

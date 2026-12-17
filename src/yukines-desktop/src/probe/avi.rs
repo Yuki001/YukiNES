@@ -4,7 +4,7 @@ use crate::output::avi_recorder::{
 };
 use crate::probe::save_rgba_png;
 use crate::video::readback::{
-    AviStreamConfig, DisplayParams, FilterMode, OffscreenGpu, OffscreenRecorder,
+    AviStreamConfig, DisplayParams, OffscreenGpu, OffscreenRecorder,
 };
 use std::fs;
 use std::path::Path;
@@ -78,7 +78,6 @@ fn verify_with_ffprobe_and_ffmpeg(
 
 fn record_n_frames(
     base_path: &Path,
-    filter: FilterMode,
     factor: u32,
     frame_count: u64,
     max_volume_bytes: u64,
@@ -89,7 +88,6 @@ fn record_n_frames(
         codec,
         source_size: NES_SIZE,
         base_path: base_path.to_path_buf(),
-        filter,
         factor,
         fps: 60,
         max_volume_bytes,
@@ -133,30 +131,22 @@ fn probe_native_resolution(
         .collect();
     let standard_frame = generate_deterministic_frame(1);
     let crop = FrameCrop::from_overscan(hires, [8, 8, 8, 8]);
-    let draw = |gpu: &mut OffscreenGpu, filter| {
-        gpu.render_display_once(
-            &high_frame,
-            hires.0,
-            hires.1,
-            Some(filter),
-            crop.width,
-            crop.height,
-            "display.wgsl",
-            DisplayParams {
-                source_rect: crop.uv(hires),
-                output_size: [crop.width as f32, crop.height as f32],
-                ..Default::default()
-            },
-        )
-        .map(|(rgba, _, _)| rgba)
-    };
-    let scaled = draw(gpu, FilterMode::Scale2x)?;
-    if scaled != draw(gpu, FilterMode::Xbrz)? {
-        return Err("HiRes xBRZ did not fall back to Scale2x".into());
-    }
+    let (scaled, _, _) = gpu.render_display_once(
+        &high_frame,
+        hires.0,
+        hires.1,
+        crop.width,
+        crop.height,
+        "display.wgsl",
+        DisplayParams {
+            source_rect: crop.uv(hires),
+            output_size: [crop.width as f32, crop.height as f32],
+            ..Default::default()
+        },
+    )?;
     let expected_len = (crop.width * crop.height * 4) as usize;
-    if scaled.len() != expected_len || draw(gpu, FilterMode::Hq2x)?.len() != expected_len {
-        return Err("HiRes filtered screenshot dimensions did not match overscan".into());
+    if scaled.len() != expected_len {
+        return Err("HiRes screenshot dimensions did not match overscan".into());
     }
     save_rgba_png(
         &dir.join("hires_overscan.png"),
@@ -171,7 +161,6 @@ fn probe_native_resolution(
             AviStreamConfig {
                 codec,
                 base_path: dir.join(format!("{prefix}dynamic_{factor}x.avi")),
-                filter: FilterMode::Xbrz,
                 factor,
                 source_size: NES_SIZE,
                 fps: 60,
@@ -239,20 +228,15 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
     fs::create_dir_all(&avi_dir).map_err(|e| format!("create avi dir {avi_dir:?}: {e}"))?;
     let mut report = String::new();
 
-    // 1. All 4 filters at 1x and 2x (20 frames each), verifying None@2x == Scale2x@2x pixel equality
-    let filter_cases = [
-        ("none_1x", FilterMode::None, 1u32, 256u32, 240u32),
-        ("none_2x", FilterMode::None, 2u32, 512u32, 480u32),
-        ("scale2x_2x", FilterMode::Scale2x, 2u32, 512u32, 480u32),
-        ("hq2x_2x", FilterMode::Hq2x, 2u32, 512u32, 480u32),
-        ("xbrz_2x", FilterMode::Xbrz, 2u32, 512u32, 480u32),
+    // 1. 1x and 2x AVI (20 frames each), verifying RGB24 and ZMBV match pixel-for-pixel
+    let scale_cases = [
+        ("native_1x", 1u32, 256u32, 240u32),
+        ("scaled_2x", 2u32, 512u32, 480u32),
     ];
 
-    let mut none2x_bytes = Vec::new();
-    let mut scale2x_bytes = Vec::new();
-    for (tag, filter, factor, ew, eh) in filter_cases {
+    for (tag, factor, ew, eh) in scale_cases {
         let p = avi_dir.join(format!("{tag}.avi"));
-        let summary = record_n_frames(&p, filter, factor, 20, DEFAULT_MAX_VOLUME_BYTES, AviCodec::Rgb24)?;
+        let summary = record_n_frames(&p, factor, 20, DEFAULT_MAX_VOLUME_BYTES, AviCodec::Rgb24)?;
         if summary.volumes.len() != 1 || summary.total_frames != 20 {
             return Err(format!("{tag}: unexpected summary {summary:?}"));
         }
@@ -274,7 +258,7 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
         }
         let (ff_meta, raw_rgb) = verify_with_ffprobe_and_ffmpeg(&vol.path, ew, eh, 20)?;
         let compressed = avi_dir.join(format!("zmbv_{tag}.avi"));
-        let z = record_n_frames(&compressed, filter, factor, 20, DEFAULT_MAX_VOLUME_BYTES, AviCodec::Zmbv)?;
+        let z = record_n_frames(&compressed, factor, 20, DEFAULT_MAX_VOLUME_BYTES, AviCodec::Zmbv)?;
         let za = strict_verify_avi_riff(&compressed)?;
         let (meta, compressed_rgb) = verify_with_ffprobe_and_ffmpeg(&compressed, ew, eh, 20)?;
         if z.volumes.len() != 1 || za.codec != AviCodec::Zmbv || !meta.contains("codec_name=zmbv")
@@ -286,11 +270,6 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
             "[PASS] {tag} ZMBV matches RGB24 pixel-for-pixel ({} vs {} bytes)\n",
             za.file_size, vol.file_bytes
         ));
-        if tag == "none_2x" {
-            none2x_bytes = fs::read(&vol.path).map_err(|e| e.to_string())?;
-        } else if tag == "scale2x_2x" {
-            scale2x_bytes = fs::read(&vol.path).map_err(|e| e.to_string())?;
-        }
         report.push_str(&format!(
             "[PASS] {tag} ({ew}x{eh}@{}fps, {}B): strict RIFF (riff={}, hdrl={}, strl={}, strh@140={}, strf={}, idx1={}) + ffprobe ({ff_meta})\n",
             vol.fps,
@@ -303,10 +282,6 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
             audit.idx1_size
         ));
     }
-    if none2x_bytes != scale2x_bytes {
-        return Err("FilterMode::None at 2x AVI output did not match Scale2x@2x byte-for-byte!".to_string());
-    }
-    report.push_str("[PASS] FilterMode::None at 2x matches Scale2x@2x byte-for-byte in exported AVI\n");
 
     // 2. Multi-volume split (>= 3 volumes, >= 2 boundaries), collision avoidance (_part002.avi pre-created -> _part003.avi),
     // and exact boundary stop (no trailing 0-frame empty file).
@@ -316,7 +291,7 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
     fs::write(&pre_existing_part2, sentinel).map_err(|e| e.to_string())?;
 
     // Each 512x480 frame = 737,280 + 8 = 737,288 bytes; cap at 2,000,000 bytes -> 2 frames/vol, so 6 frames -> 3 exact volumes!
-    let split_summary = record_n_frames(&split_base, FilterMode::Xbrz, 2, 6, 2_000_000, AviCodec::Rgb24)?;
+    let split_summary = record_n_frames(&split_base, 2, 6, 2_000_000, AviCodec::Rgb24)?;
     if split_summary.volumes.len() < 3 {
         return Err(format!("Expected >= 3 split volumes, got {}", split_summary.volumes.len()));
     }
@@ -364,7 +339,6 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
         codec: AviCodec::Zmbv,
         source_size: NES_SIZE,
         base_path: fail_disk_base.clone(),
-        filter: FilterMode::Scale2x,
         factor: 2,
         fps: 60,
         max_volume_bytes: DEFAULT_MAX_VOLUME_BYTES,
@@ -410,7 +384,6 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
         codec: AviCodec::Rgb24,
         source_size: NES_SIZE,
         base_path: devlost_base,
-        filter: FilterMode::Xbrz,
         factor: 2,
         fps: 60,
         max_volume_bytes: DEFAULT_MAX_VOLUME_BYTES,
@@ -444,14 +417,13 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
         dl_sum.aborted_first_unwritten_seq
     ));
 
-    // 5. Pause screenshot preserves presented xBRZ + CRT snapshot deterministically while emu stays paused
+    // 5. Pause screenshot preserves presented snapshot deterministically while emu stays paused
     let mut gpu = OffscreenGpu::new()?;
     let paused_frame = generate_deterministic_frame(42);
     let (shot_rgba, _, _) = gpu.render_display_once(
         &paused_frame,
         256,
         240,
-        Some(FilterMode::Xbrz),
         512,
         480,
         "display.wgsl",
@@ -463,7 +435,7 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
     let shot_path = out_dir.join("m1_pause_screenshot.png");
     save_rgba_png(&shot_path, 512, 480, &shot_rgba)?;
     report.push_str(&format!(
-        "[PASS] Pause screenshot saved to {} (512x480 xBRZ+CRT offscreen render while paused)\n",
+        "[PASS] Pause screenshot saved to {} (512x480 offscreen render while paused)\n",
         shot_path.display()
     ));
 

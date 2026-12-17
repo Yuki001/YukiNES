@@ -1,5 +1,9 @@
 use std::path::{Path, PathBuf};
-use yukines_desktop::config::{Config, ConfigStore, ShaderSource, CRT_SHADER, RECENT_PRESET_LIMIT};
+use yukines_desktop::config::{
+    discover_shader_presets_in, resolve_builtin_slangp, validate_slangp_to_wgsl, Config,
+    ConfigStore, ShaderSource, BUILTIN_SLANGP_SHADERS, CRT_SHADER, HQ2X_SHADER,
+    RECENT_PRESET_LIMIT, SCALE2X_SHADER, XBRZ_SHADER,
+};
 use yukines_desktop::native_ui::DialogValue;
 use yukines_desktop::skin::manager;
 use yukines_desktop::ui::menus::{self, ids, MenuSnapshot};
@@ -144,4 +148,37 @@ fn video_settings_stage_preset_changes_and_clear_the_selected_layer_only() {
     dialog.apply().unwrap();
     assert_eq!(dialog.config.skin_shader_source("skin"), ShaderSource::Inherit);
     assert_eq!(dialog.config.shader_source(), global);
+}
+
+#[test]
+fn builtin_pixel_filter_slangp_presets_discover_resolve_and_compile_to_wgsl() {
+    let shaders_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../yukines-desktop/Shaders");
+    let discovered = discover_shader_presets_in(&shaders_dir);
+    for preset in BUILTIN_SLANGP_SHADERS {
+        assert!(
+            discovered.iter().any(|item| item == preset),
+            "builtin preset {preset} missing from discovered list: {discovered:?}"
+        );
+        let path = resolve_builtin_slangp(&shaders_dir, preset).expect("resolve builtin slangp");
+        assert!(path.is_file(), "missing preset file {}", path.display());
+        let strict = matches!(preset, SCALE2X_SHADER | HQ2X_SHADER | XBRZ_SHADER);
+        let pass_count =
+            validate_slangp_to_wgsl(&path, strict).expect("compile builtin slangp to WGSL");
+        assert!(pass_count >= 1, "{preset} produced zero passes");
+    }
+    assert_eq!(
+        manager::default_shader(Some("scale2x")),
+        ShaderSource::BuiltIn(SCALE2X_SHADER.into())
+    );
+    assert_eq!(
+        manager::default_shader(Some("hq2x")),
+        ShaderSource::BuiltIn(HQ2X_SHADER.into())
+    );
+    assert_eq!(
+        manager::default_shader(Some("xbrz")),
+        ShaderSource::BuiltIn(XBRZ_SHADER.into())
+    );
+    assert_eq!(yukines_desktop::ui::settings::shader_label(SCALE2X_SHADER), "Scale2x");
+    assert_eq!(yukines_desktop::ui::settings::shader_label(HQ2X_SHADER), "hq2x");
+    assert_eq!(yukines_desktop::ui::settings::shader_label(XBRZ_SHADER), "xBRZ");
 }

@@ -1,7 +1,6 @@
 use super::{create_desktop, ids, manager, pump_once, recording, ConfigStore, Desktop, ShaderSource, Startup};
 use crate::probe::slang_fixtures as fixtures;
 use crate::video::live_display::OverlayMode;
-use crate::video::readback::{FilterMode, OffscreenGpu};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -51,7 +50,6 @@ fn run_cases(dir: &Path, report: &mut Vec<String>) -> Result<(), String> {
     let mut config = ConfigStore::open(dir.to_owned());
     config.values.set_shader_source(None, &missing);
     config.values.set("EnableAudio", false);
-    config.values.set("FilterMode", 1);
     config.values.set("RecordResolution", 2);
     // check_avi compares uncompressed BGR rows at fixed RIFF offsets.
     config.values.set("RecordCodec", "RGB24");
@@ -209,7 +207,6 @@ impl Probe<'_> {
         write(&file, original)?;
         self.app.stop_avi()?;
         check_avi(&avi, &frames)?;
-        require(self.app.store.values.int("FilterMode", 0) == 1, "the live Slang path changed FilterMode")?;
         report.push("Async supersession, successful and failed hot reload, Slang screenshot, raw PNG and ordered 2× AVI pixels passed.".into());
         Ok(())
     }
@@ -648,18 +645,26 @@ fn check_avi(path: &Path, frames: &[RgbaFrame]) -> Result<(), String> {
     require((audit.width, audit.height) == (512, 480)
         && audit.decoded_chunk_count as usize == frames.len(), "AVI size or recorded frame count changed")?;
     let bytes = fs::read(path).map_err(|error| error.to_string())?;
-    let mut gpu = OffscreenGpu::new()?;
     let frame_bytes = (audit.width * audit.height * 3) as usize;
-    let row_bytes = (audit.width * 4) as usize;
     for (index, frame) in frames.iter().enumerate() {
-        let (expected, _) = gpu.apply_filter_once(&frame.pixels, FilterMode::Scale2x)?;
+        let (src_w, src_h) = (frame.size.0 as usize, frame.size.1 as usize);
+        let mut expected = Vec::with_capacity(frame_bytes);
+        for y in (0..src_h * 2).rev() {
+            let sy = y / 2;
+            for x in 0..src_w * 2 {
+                let sx = x / 2;
+                let off = (sy * src_w + sx) * 4;
+                expected.extend_from_slice(&[
+                    frame.pixels[off + 2],
+                    frame.pixels[off + 1],
+                    frame.pixels[off],
+                ]);
+            }
+        }
         let frame_start = 224 + index * (8 + frame_bytes) + 8;
         let payload = bytes.get(frame_start..frame_start + frame_bytes)
             .ok_or("Expected uncompressed RGB24 frame data")?;
-        let actual = expected.chunks_exact(row_bytes).rev().flat_map(|row| {
-            row.chunks_exact(4).flat_map(|pixel| [pixel[2], pixel[1], pixel[0]])
-        });
-        require(payload.iter().copied().eq(actual), &format!("2× AVI frame {} differs from raw Scale2x", index + 1))?;
+        require(payload == expected.as_slice(), &format!("2× AVI frame {} differs from 2× nearest-neighbor", index + 1))?;
     }
     Ok(())
 }

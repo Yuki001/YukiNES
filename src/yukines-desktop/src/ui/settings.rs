@@ -18,7 +18,6 @@ use yukines_native_ui::{
     DialogControlSpec, DialogLayoutSpec, DialogModel, DialogSpec, DialogTabSpec, DialogValue,
 };
 
-pub const FILTER_NAMES: [&str; 4] = ["None", "Scale2x", "hq2x", "xBRZ"];
 pub const ASPECT_NAMES: [&str; 4] = ["1:1 (square)", "8:7 (NTSC)", "5:4", "11:8"];
 pub const ROTATION_DEGREES: [i64; 4] = [0, 90, 180, 270];
 pub const FF_SPEEDS: [i64; 9] = [0, 2, 3, 4, 5, 6, 8, 10, 16];
@@ -138,7 +137,6 @@ pub mod ids {
     pub const DATA_BROWSE: u16 = 1035;
     pub(super) const DATA_VALUE: u16 = 1040;
 
-    pub const FILTER: u16 = 1101;
     pub const COMPOSITE_VIDEO: u16 = 1135;
     pub const COMPOSITE_MERGE: u16 = 1136;
     pub const SMOOTH: u16 = 1102;
@@ -336,6 +334,9 @@ pub fn shader_label(name: &str) -> String {
         crate::config::SCANLINE_DIFFUSION_SHADER => t("option.shader.scanline_diffusion"),
         CRT_SHADER => t("option.shader.crt"),
         crate::config::CRT_DIFFUSION_SHADER => t("option.shader.crt_diffusion"),
+        crate::config::SCALE2X_SHADER => "Scale2x".to_string(),
+        crate::config::HQ2X_SHADER => "hq2x".to_string(),
+        crate::config::XBRZ_SHADER => "xBRZ".to_string(),
         other => other
             .strip_prefix("slangp/")
             .unwrap_or(other)
@@ -367,15 +368,6 @@ pub fn audio_channel_label(index: usize) -> String {
 
 pub fn shortcut_action_label(action: &str) -> String {
     t(&format!("settings.shortcuts.action.{action}"))
-}
-
-fn filter_labels() -> Vec<String> {
-    vec![
-        t("common.none"),
-        "Scale2x".to_string(),
-        "hq2x".to_string(),
-        "xBRZ".to_string(),
-    ]
 }
 
 fn aspect_labels() -> Vec<String> {
@@ -653,10 +645,6 @@ impl SettingsState {
         model.define_index(ids::LANGUAGE, lang_index);
 
         // --- Video -------------------------------------------------------
-        model.define_index(
-            ids::FILTER,
-            nearest_index(&[0, 1, 2, 3], int("FilterMode", 0)),
-        );
         model.define_index(
             ids::COMPOSITE_VIDEO,
             index_of(
@@ -1424,16 +1412,6 @@ impl SettingsState {
                 DialogLayoutSpec::vstack(
                     6,
                     vec![
-                        labels.row_w(
-                            126,
-                            &t("settings.video.pixel_filter"),
-                            DialogControlSpec::combo(
-                                ids::FILTER,
-                                filter_labels(),
-                                m.index_at(ids::FILTER, 0),
-                                170,
-                            ),
-                        ),
                         labels.row_w(
                             126,
                             &t("settings.video.composite_video"),
@@ -2568,7 +2546,6 @@ impl SettingsState {
             };
             config.set_shader_source(self.shader_skin.as_deref(), &source);
         }
-        config.set("FilterMode", m.index_at(ids::FILTER, 0) as i32);
         let comp_idx = m
             .index_at(ids::COMPOSITE_VIDEO, 0)
             .min(crate::ui::menus::ids::COMPOSITE_MODES.len() - 1);
