@@ -842,8 +842,8 @@ pub fn run_m0_probe(out_dir: &Path) -> Result<(), String> {
         pump_once(&sdl_app, None, &mut events);
         std::thread::sleep(Duration::from_millis(8));
     }
-    sdl_win.set_fullscreen(true)?;
-    normal_host.set_fullscreen(true, &menu_bar);
+    let before_fullscreen = window_rect_screen(parent_hwnd).ok_or("Gate 5 FAIL: no window bounds")?;
+    normal_host.set_window_fullscreen(&sdl_win, true, &menu_bar)?;
     pump_for_ms(&sdl_app, &ui_rx, &mut events, 200);
     let (fs_game, _) = normal_host.sync_layout();
     present_hwnd_ctx.configure_surface(
@@ -891,10 +891,15 @@ pub fn run_m0_probe(out_dir: &Path) -> Result<(), String> {
     }
 
     // Phase 5b: Fullscreen -> Normal
-    sdl_win.set_fullscreen(false)?;
-    normal_host.set_fullscreen(false, &menu_bar);
+    normal_host.set_window_fullscreen(&sdl_win, false, &menu_bar)?;
     pump_for_ms(&sdl_app, &ui_rx, &mut events, 200);
     let (back_game, _) = normal_host.verify_tiling()?;
+    if window_rect_screen(parent_hwnd) != Some(before_fullscreen) || back_game != game_rect {
+        return Err(format!(
+            "Gate 5 FAIL: fullscreen changed window {before_fullscreen:?} to {:?}, game {game_rect:?} to {back_game:?}",
+            window_rect_screen(parent_hwnd)
+        ));
+    }
     present_hwnd_ctx.configure_surface(
         &mut active_surf,
         back_game.w as u32,

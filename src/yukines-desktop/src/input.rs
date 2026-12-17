@@ -82,6 +82,7 @@ impl InputState {
 pub struct InputRouter {
     keys: HashSet<u32>,
     modifiers: u16,
+    fullscreen_requested: bool,
     pub pointer: Option<(u16, u16)>,
     pub click: bool,
     keyboard_connected: bool,
@@ -103,6 +104,16 @@ impl InputRouter {
             if down {
                 self.toggle_keyboard_mode();
             }
+            return;
+        }
+        // Capture the press before Alt can be released in the same pump.
+        // Keep Enter out of the held keys so it cannot also trigger Start.
+        if down
+            && !self.keyboard_passthrough()
+            && modifier_groups(modifiers) == 4
+            && matches!(keyboard_mapping().get(&key), Some(Key::Enter | Key::NumpadEnter))
+        {
+            self.fullscreen_requested = true;
             return;
         }
         if down {
@@ -137,6 +148,7 @@ impl InputRouter {
         self.keyboard_mode = !self.keyboard_mode;
         self.keys.clear();
         self.modifiers = 0;
+        self.fullscreen_requested = false;
         if self.keyboard_passthrough() {
             self.fast_toggle = false;
         }
@@ -150,6 +162,7 @@ impl InputRouter {
     pub fn clear(&mut self) {
         self.keys.clear();
         self.modifiers = 0;
+        self.fullscreen_requested = false;
         self.pointer = None;
         self.click = false;
         self.mouse_buttons = (false, false);
@@ -176,6 +189,9 @@ impl InputRouter {
         let mut active = HashSet::new();
         let mut consumed = HashSet::new();
         let passthrough = self.keyboard_passthrough();
+        if std::mem::take(&mut self.fullscreen_requested) && focused && !passthrough {
+            actions.push("Fullscreen");
+        }
         let peripheral_keys = self.expansion_device.map_or(&[][..], ExpansionDevice::controller_keys);
         let vb_keys = [
             (ports.value("Port1Device").as_str() == Some("VirtualBoyController"))

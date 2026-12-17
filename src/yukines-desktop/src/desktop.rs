@@ -2750,6 +2750,7 @@ impl Desktop {
 
     fn shortcut(&mut self, action: &str) -> Result<(), String> {
         let id = match action {
+            "Fullscreen" => ids::FULLSCREEN,
             "Pause" => ids::PAUSE,
             "SoftReset" => ids::SOFT_RESET,
             "HardReset" => ids::HARD_RESET,
@@ -3148,8 +3149,7 @@ impl Desktop {
 
     fn show_normal(&mut self) -> Result<(), String> {
         self.set_log_owner(self.hwnd);
-        let _ = self.sdl_window.set_fullscreen(false);
-        self.normal.set_fullscreen(false, &self.menu);
+        self.set_host_fullscreen(false)?;
         let (rect, _) = self.normal.sync_layout();
         self.view.normal(
             self.normal.game_hwnd(),
@@ -3241,6 +3241,10 @@ impl Desktop {
         Ok(())
     }
 
+    fn set_host_fullscreen(&mut self, fullscreen: bool) -> Result<(), String> {
+        self.normal.set_window_fullscreen(&self.sdl_window, fullscreen, &self.menu)
+    }
+
     fn toggle_fullscreen(&mut self) -> Result<(), String> {
         self.clear_input();
         let vsync = self.store.values.flag("VideoVSync", false);
@@ -3255,8 +3259,7 @@ impl Desktop {
                 // Skin -> Fullscreen: keep skin state, show the ordinary fullscreen host.
                 self.view.set_skin_visible(false);
                 self.sdl_window.show();
-                let res = self.sdl_window.set_fullscreen(true).and_then(|()| {
-                    self.normal.set_fullscreen(true, &self.menu);
+                let res = self.set_host_fullscreen(true).and_then(|()| {
                     let (rect, _) = self.normal.sync_layout();
                     self.view.attach_normal_surface(
                         self.normal.game_hwnd(),
@@ -3266,8 +3269,7 @@ impl Desktop {
                     )
                 });
                 if let Err(err) = res {
-                    let _ = self.sdl_window.set_fullscreen(false);
-                    self.normal.set_fullscreen(false, &self.menu);
+                    let _ = self.set_host_fullscreen(false);
                     self.sdl_window.hide();
                     self.view.set_skin_visible(true);
                     let rollback = self.view.restore_skin_surface(&skin_cfg);
@@ -3281,8 +3283,7 @@ impl Desktop {
                 self.apply_video();
             } else {
                 // Fullscreen -> Skin: restore the skin host and its own swapchain.
-                let res = self.sdl_window.set_fullscreen(false).and_then(|()| {
-                    self.normal.set_fullscreen(false, &self.menu);
+                let res = self.set_host_fullscreen(false).and_then(|()| {
                     self.sdl_window.hide();
                     self.view.set_skin_visible(true);
                     self.view.restore_skin_surface(&skin_cfg)
@@ -3290,8 +3291,7 @@ impl Desktop {
                 if let Err(err) = res {
                     self.view.set_skin_visible(false);
                     self.sdl_window.show();
-                    let _ = self.sdl_window.set_fullscreen(true);
-                    self.normal.set_fullscreen(true, &self.menu);
+                    let _ = self.set_host_fullscreen(true);
                     let (rect, _) = self.normal.sync_layout();
                     let rollback = self.view.attach_normal_surface(
                         self.normal.game_hwnd(),
@@ -3314,14 +3314,12 @@ impl Desktop {
             return Ok(());
         }
         let target = !self.fullscreen;
-        let res = self.sdl_window.set_fullscreen(target).and_then(|()| {
-            self.normal.set_fullscreen(target, &self.menu);
+        let res = self.set_host_fullscreen(target).and_then(|()| {
             let (rect, _) = self.normal.sync_layout();
             self.view.resize(rect.w as u32, rect.h as u32, vsync)
         });
         if let Err(err) = res {
-            let _ = self.sdl_window.set_fullscreen(self.fullscreen);
-            self.normal.set_fullscreen(self.fullscreen, &self.menu);
+            let _ = self.set_host_fullscreen(self.fullscreen);
             let (rect, _) = self.normal.sync_layout();
             let rollback = self.view.resize(rect.w as u32, rect.h as u32, vsync).or_else(|_| {
                 self.view.attach_normal_surface(

@@ -295,6 +295,28 @@ impl NormalHost {
         }
     }
 
+    pub fn set_window_fullscreen(
+        &mut self,
+        window: &crate::sdl_host::SdlWindow,
+        fullscreen: bool,
+        menu: &MenuBarHost,
+    ) -> Result<(), String> {
+        // SDL measures the attached menu when restoring the window frame.
+        // Attaching it afterwards would shrink the game area on every round trip.
+        if fullscreen {
+            window.set_fullscreen(true)?;
+            self.set_fullscreen(true, menu);
+        } else {
+            self.set_fullscreen(false, menu);
+            if let Err(error) = window.set_fullscreen(false) {
+                self.set_fullscreen(window.is_fullscreen(), menu);
+                return Err(error);
+            }
+            self.sync_layout();
+        }
+        Ok(())
+    }
+
     pub fn set_fullscreen(&mut self, fullscreen: bool, menu: &MenuBarHost) {
         self.fullscreen = fullscreen;
         if fullscreen {

@@ -47,6 +47,53 @@ fn config() -> Config {
 }
 
 #[test]
+fn alt_enter_toggles_once_without_pressing_start() {
+    let cfg = Config::default();
+    let mut router = InputRouter::default();
+    let enter = winforms_key("Enter").unwrap();
+    let alt = winforms_key("LMenu").unwrap();
+    router.key(alt, 0x0100, true);
+    router.key(enter, 0x0100, true);
+    let (input, actions) = poll(&mut router, &cfg, 0);
+    assert_eq!(actions, ["Fullscreen"]);
+    assert_eq!(input.pad[0], 0);
+    assert!(poll(&mut router, &cfg, 0).1.is_empty());
+    router.key(alt, 0, false);
+    assert_eq!(poll(&mut router, &cfg, 0).0.pad[0], 0);
+    router.key(enter, 0, false);
+
+    // Both edges of a quick keypad tap may arrive in the same message pump.
+    let keypad = winforms_key("Separator").unwrap();
+    router.key(keypad, 0x0200, true);
+    router.key(keypad, 0x0200, false);
+    assert_eq!(poll(&mut router, &cfg, 0).1, ["Fullscreen"]);
+    router.key(enter, 0, true);
+    let (input, actions) = poll(&mut router, &cfg, 0);
+    assert!(actions.is_empty());
+    assert_eq!(input.pad[0], 1 << 3);
+}
+
+#[test]
+fn alt_enter_respects_focus_modifiers_and_keyboard_passthrough() {
+    let cfg = Config::default();
+    let enter = winforms_key("Enter").unwrap();
+    let mut router = InputRouter::default();
+    router.key(enter, 0x0100, true);
+    assert!(router.update(&cfg, [None; 4], false).1.is_empty());
+    assert!(poll(&mut router, &cfg, 0).1.is_empty());
+    for modifiers in [0x0101, 0x0140] {
+        router.key(enter, modifiers, true);
+        assert!(poll(&mut router, &cfg, 0).1.is_empty());
+        router.key(enter, modifiers, false);
+    }
+    router.set_keyboard_connected(true);
+    router.key(enter, 0x0100, true);
+    let (input, actions) = poll(&mut router, &cfg, 0);
+    assert!(actions.is_empty());
+    assert!(input.keyboard.contains(yukines_bridge::Key::Enter));
+}
+
+#[test]
 fn legacy_single_button_is_unchanged_and_keyboard_needs_no_modifier() {
     let mut cfg = Config::default();
     cfg.set(
