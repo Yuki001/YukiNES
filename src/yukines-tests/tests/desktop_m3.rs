@@ -198,6 +198,32 @@ fn menu_has_seven_roots_and_all_required_commands() {
 }
 
 #[test]
+fn always_on_top_matches_view_menu_refresh_and_skin_popup() {
+    let label = yukines_desktop::i18n::t("menu.options.always_on_top");
+    for enabled in [false, true] {
+        let snapshot = MenuSnapshot {
+            always_on_top: enabled,
+            ..MenuSnapshot::default()
+        };
+        assert_eq!(
+            menus::menu_item_state(&snapshot)[&ids::ALWAYS_ON_TOP],
+            (label.clone(), Some(enabled), true)
+        );
+        for popup in [false, true] {
+            let spec = menus::build_menu(&snapshot, popup);
+            let view = find_submenu(&spec.items, ids::VIEW_ROOT).unwrap();
+            assert!(view.windows(2).any(|pair| matches!(
+                pair,
+                [
+                    MenuItemSpec::Action { id: ids::FULLSCREEN, .. },
+                    MenuItemSpec::Check { id: ids::ALWAYS_ON_TOP, text, checked, enabled: true },
+                ] if *checked == enabled && *text == label
+            )));
+        }
+    }
+}
+
+#[test]
 fn floppy_menus_follow_machine_changes_and_ejected_disks() {
     use yukines_bridge::DriveUnit::{A, B};
     use yukines_desktop::app_session::AppSession;

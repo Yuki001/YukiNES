@@ -188,6 +188,7 @@ impl DesktopView {
             },
             tx,
         )?;
+        host.set_always_on_top(cfg.always_on_top())?;
         // The host rounds the viewport corners independently, so size the swapchain from the
         // measured client rect rather than the pre-computed plan.
         let vp = host.viewport_rect_client();

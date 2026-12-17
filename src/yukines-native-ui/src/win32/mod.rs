@@ -36,13 +36,14 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_RIGHTUP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetClientRect, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
+    FindWindowW, GetClientRect, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
     PostMessageW, PW_RENDERFULLCONTENT, SC_KEYMENU, SendMessageW, SetCursorPos,
-    SetForegroundWindow, SetWindowPos, WindowFromPoint, HTCAPTION, HTMENU, HWND_NOTOPMOST,
-    HWND_TOP, HWND_TOPMOST, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_CANCELMODE, WM_KEYDOWN,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, WindowFromPoint, GWL_EXSTYLE,
+    GWLP_HWNDPARENT, HTCAPTION, HTMENU, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, WM_CANCELMODE, WM_KEYDOWN,
     WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
-    WM_NCRBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCOMMAND,
+    WM_NCRBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCOMMAND, WS_EX_TOPMOST,
 };
 
 pub fn to_wide_null(s: &str) -> Vec<u16> {
@@ -199,12 +200,38 @@ pub fn current_foreground_hwnd() -> isize {
     unsafe { GetForegroundWindow() as isize }
 }
 
+pub fn is_topmost(hwnd: isize) -> bool {
+    unsafe { GetWindowLongPtrW(hwnd_from_isize(hwnd), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 }
+}
+
+/// Apply in back-to-front order, including owned windows that already inherited
+/// the topmost style but still need to be placed above their owner.
+pub fn set_topmost(hwnd: isize, enabled: bool) -> Result<(), String> {
+    let z = if enabled { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    if unsafe { SetWindowPos(hwnd_from_isize(hwnd), z, 0, 0, 0, 0, flags) } == 0 {
+        return Err(format!("SetWindowPos failed: {}", std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// Transfer a modeless popup before its previous owner is hidden or destroyed.
+pub fn set_popup_owner(hwnd: isize, owner: isize) {
+    unsafe {
+        let popup = hwnd_from_isize(hwnd);
+        SetWindowLongPtrW(popup, GWLP_HWNDPARENT, owner);
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        SetWindowPos(popup, HWND_TOP, 0, 0, 0, 0, flags);
+    }
+}
+
 pub fn bring_to_front(hwnd: isize, topmost: bool) {
+    let temporary = topmost && !is_topmost(hwnd);
     unsafe {
         let h = hwnd_from_isize(hwnd);
-        let z = if topmost { HWND_TOPMOST } else { HWND_TOP };
+        let z = if temporary { HWND_TOPMOST } else { HWND_TOP };
         SetWindowPos(h, z, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-        if topmost {
+        if temporary {
             SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
         SetForegroundWindow(h);

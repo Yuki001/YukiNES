@@ -302,6 +302,7 @@
   "menu.help": "ヘルプ(&H)",
   "menu.help.about": "バージョン情報(&A)...",
   "menu.help.peripheral_guide": "周辺機器の操作ガイド(&P)...",
+  "menu.options.always_on_top": "常に最前面に表示(&T)",
   "menu.options.aspect": "アスペクト比(&A)",
   "menu.options.composite": "コンポジット映像(&C)",
   "menu.options.composite_merge": "フィールド合成（ちらつき軽減）(&M)",

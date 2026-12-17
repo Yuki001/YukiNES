@@ -126,6 +126,25 @@ fn corrupt_local_config_is_preserved_and_can_be_retried() {
 }
 
 #[test]
+fn always_on_top_is_a_global_boolean_across_restarts() {
+    let dir = yukines_tests::TempDirGuard::new("always-on-top");
+    let path = dir.path().join("config.json");
+    assert!(!Config::default().always_on_top());
+    fs::write(&path, br#"{"AlwaysOnTop":"true"}"#).unwrap();
+    let mut store = ConfigStore::open(dir.path().into());
+    assert!(!store.values.always_on_top());
+    for enabled in [true, false] {
+        store.values.set("AlwaysOnTop", enabled);
+        manager::set_skin_override(&mut store.values, "skin", "AlwaysOnTop", !enabled);
+        store.save().unwrap();
+        store = ConfigStore::open(dir.path().into());
+        assert_eq!(store.values.value("AlwaysOnTop").as_bool(), Some(enabled));
+        let skin = store.values.effective(None, Some(("skin", None)));
+        assert_eq!(skin.always_on_top(), enabled);
+    }
+}
+
+#[test]
 fn settings_are_local_to_each_directory() {
     let temp = TempDir::new();
     let previous = temp.0.join("desktop-rust.json");

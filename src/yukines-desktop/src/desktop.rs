@@ -487,6 +487,7 @@ fn create_desktop(
     let hwnd = window
         .win32_hwnd()
         .ok_or("SDL did not expose a Win32 window")?;
+    window.set_always_on_top(store.values.always_on_top())?;
     let (tx, rx) = mpsc::channel();
     let pause = PauseWakeHandle::new();
 
@@ -614,6 +615,7 @@ fn fill_config_snapshot(
     let sample_rate = cfg.int("SampleRate", 48000);
     let _ = sample_rate;
     snapshot.scale = cfg.int("Scale", 3).clamp(1, 6);
+    snapshot.always_on_top = cfg.always_on_top();
     snapshot.filter = cfg.int("FilterMode", 0).clamp(0, 3);
     snapshot.composite_mode = cfg.text("CompositeVideo", "Off").to_string();
     snapshot.composite_merge_fields = cfg.flag("CompositeMergeFields", false);
@@ -843,7 +845,7 @@ impl Desktop {
         let owner = parent
             .and_then(|parent_id| self.native_hwnd(parent_id))
             .unwrap_or_else(|| self.owner());
-        let extra: Vec<isize> = if self.skin.is_some() {
+        let extra: Vec<isize> = if self.skin.is_some() && !self.fullscreen {
             vec![self.hwnd]
         } else {
             Vec::new()
@@ -2476,6 +2478,15 @@ impl Desktop {
                 }
             }
             ids::FULLSCREEN => self.toggle_fullscreen()?,
+            ids::ALWAYS_ON_TOP => {
+                let enabled = !self.store.values.always_on_top();
+                if let Err(error) = self.set_always_on_top(enabled) {
+                    let _ = self.set_always_on_top(!enabled);
+                    return Err(error);
+                }
+                self.store.values.set("AlwaysOnTop", enabled);
+                self.save_preferences();
+            }
             ids::FILTER_ITEM..=ids::FILTER_ITEM_END => {
                 let mode = i32::from(id - ids::FILTER_ITEM);
                 if let Some(skin) = self.skin_id() {
@@ -2703,7 +2714,14 @@ impl Desktop {
         self.view
             .skin
             .as_ref()
+            .filter(|skin| skin.is_visible())
             .map_or(self.hwnd, |skin| skin.artwork_hwnd())
+    }
+
+    fn set_log_owner(&self, owner: isize) {
+        if let Some(log) = self.log_window.and_then(|id| self.native_hwnd(id)) {
+            yukines_native_ui::win32::set_popup_owner(log, owner);
+        }
     }
 
     fn slot(&self) -> u8 {
@@ -2991,6 +3009,10 @@ impl Desktop {
             .as_ref()
             .map(|host| host.artwork_position())
             .unwrap_or((140, 90));
+        // Replacing a skin destroys its HWND and any popup it still owns.
+        if self.view.skin.is_some() {
+            self.set_log_owner(self.hwnd);
+        }
         match self
             .view
             .install_skin(&skin, &cfg, self.tx.clone(), pos)
@@ -3012,6 +3034,7 @@ impl Desktop {
             self.store.values.set("SkinPath", &saved);
             self.save_preferences();
         }
+        self.set_log_owner(self.owner());
         self.sdl_window.hide();
         self.fullscreen = false;
         self.apply_video();
@@ -3019,6 +3042,7 @@ impl Desktop {
     }
 
     fn show_normal(&mut self) -> Result<(), String> {
+        self.set_log_owner(self.hwnd);
         let _ = self.sdl_window.set_fullscreen(false);
         self.normal.set_fullscreen(false, &self.menu);
         let (rect, _) = self.normal.sync_layout();
@@ -3100,6 +3124,18 @@ impl Desktop {
         Ok(())
     }
 
+    fn set_always_on_top(&self, enabled: bool) -> Result<(), String> {
+        // Keep the hidden host ready for fullscreen switches, then stack dialogs last.
+        self.sdl_window.set_always_on_top(enabled)?;
+        if let Some(skin) = &self.view.skin {
+            skin.set_always_on_top(enabled)?;
+        }
+        if let Some(log) = self.log_window.and_then(|id| self.native_hwnd(id)) {
+            yukines_native_ui::win32::set_topmost(log, enabled)?;
+        }
+        Ok(())
+    }
+
     fn toggle_fullscreen(&mut self) -> Result<(), String> {
         self.clear_input();
         let vsync = self.store.values.flag("VideoVSync", false);
@@ -3169,6 +3205,7 @@ impl Desktop {
                 self.fullscreen = false;
                 self.apply_video();
             }
+            self.set_log_owner(self.owner());
             return Ok(());
         }
         let target = !self.fullscreen;
@@ -3196,6 +3233,7 @@ impl Desktop {
             };
         }
         self.fullscreen = target;
+        self.set_log_owner(self.owner());
         self.apply_video();
         Ok(())
     }

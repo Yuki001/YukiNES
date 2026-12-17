@@ -93,6 +93,7 @@ pub mod ids {
     pub const SCALE: u16 = 1400;
     pub const SCALE_ITEM: u16 = 1420;
     pub const FULLSCREEN: u16 = 1401;
+    pub const ALWAYS_ON_TOP: u16 = 1417;
     pub const FILTER: u16 = 1402;
     pub const FILTER_ITEM: u16 = 1430;
     pub const COMPOSITE: u16 = 1416;
@@ -214,6 +215,7 @@ pub struct MenuSnapshot {
     pub movie_active: bool,
     pub scale: i32,
     pub fullscreen: bool,
+    pub always_on_top: bool,
     pub filter: i32,
     pub filter_xbrz_available: bool,
     pub composite_mode: String,
@@ -748,6 +750,12 @@ fn view_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
                 .collect(),
         ),
         action(ids::FULLSCREEN, t("menu.options.fullscreen"), true),
+        check(
+            ids::ALWAYS_ON_TOP,
+            t("menu.options.always_on_top"),
+            snapshot.always_on_top,
+            true,
+        ),
         SEPARATOR,
         submenu(
             ids::FILTER,
@@ -1072,6 +1080,12 @@ pub fn fixed_states(snapshot: &MenuSnapshot) -> Vec<(u16, String, Option<bool>, 
             ids::FULLSCREEN,
             t("menu.options.fullscreen"),
             None,
+            true,
+        ),
+        (
+            ids::ALWAYS_ON_TOP,
+            t("menu.options.always_on_top"),
+            Some(snapshot.always_on_top),
             true,
         ),
         (

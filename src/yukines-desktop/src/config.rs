@@ -431,6 +431,10 @@ impl Config {
         self.value(name).as_bool().unwrap_or(default)
     }
 
+    pub fn always_on_top(&self) -> bool {
+        self.flag("AlwaysOnTop", false)
+    }
+
     pub fn int(&self, name: &str, default: i32) -> i32 {
         self.value(name)
             .as_i64()
@@ -447,6 +451,7 @@ impl Config {
     }
 
     fn normalize(&mut self) {
+        self.set("AlwaysOnTop", self.always_on_top());
         for name in ["JoystickMap", "JoystickMap2"] {
             let mut map = if self.0.contains_key(name) {
                 self.array(name, [-1; 10])

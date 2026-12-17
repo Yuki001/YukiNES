@@ -181,10 +181,12 @@ fn per_game_video_follows_quick_slots_without_a_battery() {
     cfg.set("AdaptiveSpriteLimit", true);
     cfg.set("OverscanTop", 5);
     cfg.set("PaletteName", "Green");
+    cfg.set("AlwaysOnTop", true);
     assert_eq!(app.open_configured(path.clone(), &boot, &cfg, false).unwrap(), None);
     assert!(!saves.exists());
     app.media.update_game_profile(&cfg, true).unwrap();
     assert!(file.is_file());
+    assert!(!fs::read_to_string(&file).unwrap().contains("AlwaysOnTop"));
     assert!(!dir.0.join(file.file_name().unwrap()).exists());
     assert!(cfg.value("PerGameSettings").is_null());
     app.state(None, 3, true).unwrap();
@@ -198,6 +200,7 @@ fn per_game_video_follows_quick_slots_without_a_battery() {
     assert!(app.host.live_config().unlimited_sprites);
     assert!(app.host.live_config().adaptive_sprite_limit);
     let active = app.media.effective(&defaults, Some(("skin", Some(2))));
+    assert!(!active.always_on_top());
     assert!(active.flag("OverscanCrop", false));
     assert_eq!(active.int("OverscanTop", 0), 5);
     assert_eq!(active.int("AspectRatio", 0), 2);

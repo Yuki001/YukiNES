@@ -302,6 +302,7 @@
   "menu.help": "&Help",
   "menu.help.about": "&About...",
   "menu.help.peripheral_guide": "&Peripheral Controls Guide...",
+  "menu.options.always_on_top": "Always On &Top",
   "menu.options.aspect": "&Aspect Ratio",
   "menu.options.composite": "&Composite Video",
   "menu.options.composite_merge": "&Merge Fields (Reduce Flicker)",

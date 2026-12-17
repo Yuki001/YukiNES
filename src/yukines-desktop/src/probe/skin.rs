@@ -18,7 +18,7 @@ use yukines_desktop::ui::menus::{self, ids, MenuSnapshot};
 use yukines_native_ui::sdl_host::{SdlApp, SdlWindow, SdlWindowOptions};
 use yukines_native_ui::win32::menu::MenuBarHost;
 use yukines_native_ui::win32::{
-    bring_to_front, find_window_by_title, place_window_below, send_mouse_click_screen,
+    bring_to_front, find_window_by_title, is_topmost, place_window_below, send_mouse_click_screen,
     set_window_rect_screen, window_from_point_screen, window_rect_screen,
 };
 use yukines_native_ui::win32::skin_host::{probe_caption_drag, SkinHostWindow};
@@ -483,6 +483,7 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
     );
 
     // ---------------------------------------------------------------- 64 batched drags
+    view.skin.as_ref().expect("skin host").set_always_on_top(true)?;
     let mut drag_ok = true;
     for step in 0..64 {
         let x = 120 + ((step * 13) % 120) - 60;
@@ -504,6 +505,19 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
     report.check(drag_ok, "64 drag moves keep artwork + viewport in lockstep");
 
     let host = view.skin.as_ref().expect("skin host");
+    for enabled in [true, false] {
+        if !enabled {
+            host.set_always_on_top(false)?;
+        }
+        let (x, y) = host.viewport_position();
+        // The artwork is opaque at the aperture rim, so the hit also checks Z-order.
+        report.check(
+            is_topmost(host.artwork_hwnd()) == enabled
+                && is_topmost(host.render_surface_hwnd()) == enabled
+                && window_from_point_screen(x, y) == host.render_surface_hwnd(),
+            format!("skin viewport stays above artwork after dragging (topmost={enabled})"),
+        );
+    }
     let (art_x, art_y) = (120, -(vp.y / 2).max(1));
     // Grab below the clipped portion so the pointer stays on screen for the entire drag.
     let grab = (vp.y..ah / 2)
@@ -715,6 +729,7 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         ids::SCREENSHOT_1X,
         ids::RECORD_AVI,
         ids::SCALE_ITEM,
+        ids::ALWAYS_ON_TOP,
         ids::FILTER_ITEM,
         ids::ASPECT_ITEM,
         ids::PALETTE_ITEM,

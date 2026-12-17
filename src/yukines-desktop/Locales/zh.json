@@ -302,6 +302,7 @@
   "menu.help": "帮助(&H)",
   "menu.help.about": "关于(&A)...",
   "menu.help.peripheral_guide": "外设按键说明(&P)...",
+  "menu.options.always_on_top": "窗口置顶(&T)",
   "menu.options.aspect": "宽高比(&A)",
   "menu.options.composite": "复合视频模拟(&C)",
   "menu.options.composite_merge": "合并相邻场相位（减少闪烁）(&M)",

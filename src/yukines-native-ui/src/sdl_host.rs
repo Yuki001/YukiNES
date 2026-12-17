@@ -8,7 +8,8 @@ use sdl3_sys::timer::SDL_DelayPrecise;
 use sdl3_sys::video::{
     SDL_CreateWindow, SDL_DestroyWindow, SDL_GetWindowFlags, SDL_GetWindowID,
     SDL_GetWindowPosition, SDL_GetWindowProperties, SDL_GetWindowSize,
-    SDL_GetWindowSizeInPixels, SDL_HideWindow, SDL_SetWindowFullscreen, SDL_SetWindowPosition,
+    SDL_GetWindowSizeInPixels, SDL_HideWindow, SDL_SetWindowAlwaysOnTop, SDL_SetWindowFullscreen,
+    SDL_SetWindowPosition,
     SDL_SetWindowSize, SDL_ShowWindow, SDL_Window, SDL_WindowFlags,
     SDL_PROP_WINDOW_WIN32_HWND_POINTER, SDL_WINDOW_HIDDEN, SDL_WINDOW_RESIZABLE,
 };
@@ -155,6 +156,21 @@ impl SdlWindow {
         unsafe {
             SDL_HideWindow(self.raw);
         }
+    }
+
+    /// SDL uses its own always-on-top flag when restoring the window from fullscreen.
+    pub fn set_always_on_top(&self, enabled: bool) -> Result<(), String> {
+        if !unsafe { SDL_SetWindowAlwaysOnTop(self.raw, enabled) } {
+            return Err("SDL_SetWindowAlwaysOnTop failed".to_string());
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(hwnd) = self.win32_hwnd() {
+            // SDL skips the native call if the requested flag was already set.
+            if crate::win32::is_topmost(hwnd) != enabled {
+                crate::win32::set_topmost(hwnd, enabled)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn set_fullscreen(&self, fullscreen: bool) -> Result<(), String> {

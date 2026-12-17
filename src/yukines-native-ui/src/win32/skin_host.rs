@@ -725,6 +725,15 @@ impl SkinHostWindow {
         Ok(host)
     }
 
+    /// Keep the viewport above the artwork even when both inherited the same style.
+    pub fn set_always_on_top(&self, enabled: bool) -> Result<(), String> {
+        super::set_topmost(self.artwork_hwnd(), enabled)?;
+        if !self.viewport_hwnd.is_null() {
+            super::set_topmost(self.viewport_hwnd as isize, enabled)?;
+        }
+        Ok(())
+    }
+
     /// Shows/hides both hosts together (fullscreen round-trip and skin suspend).
     pub fn set_visible(&mut self, visible: bool) {
         if self.visible == visible {
