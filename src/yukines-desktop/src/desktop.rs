@@ -1,4 +1,4 @@
-use crate::app_session::{palette, MediaStatus, MEDIA_FILTER};
+use crate::app_session::{palette, MediaStatus, PreparedMedia, MEDIA_FILTER};
 
 #[path = "probe/slang.rs"]
 pub(crate) mod slang_probe;
@@ -24,7 +24,7 @@ use yukines_desktop::skin::manager;
 use yukines_desktop::ui::barcode_dialog::{self, BarcodeState};
 use yukines_desktop::ui::cheat_finder as finder;
 use yukines_desktop::ui::cheats_dialog::{ids as cheat_ids, CheatEditState, CheatsState};
-use yukines_desktop::ui::dialogs::SessionAction;
+use yukines_desktop::ui::dialogs::{PatchPicker, SessionAction, PATCH_SKIP};
 use yukines_desktop::ui::dip_dialog::{self, DipState};
 use yukines_desktop::ui::header_dialog::HeaderState;
 use yukines_desktop::ui::input_dialog::{self, InputState};
@@ -140,6 +140,7 @@ enum BusinessWindow {
     Palette(PaletteState),
     Stereo(StereoState),
     Header(HeaderState),
+    Patch(PatchPicker),
     Barcode(BarcodeState),
     DipSwitches(DipState),
     History(yukines_desktop::ui::history_dialog::Viewer),
@@ -159,6 +160,7 @@ impl BusinessWindow {
             Self::Palette(state) => state.spec(),
             Self::Stereo(state) => state.spec(),
             Self::Header(state) => state.spec(),
+            Self::Patch(state) => state.spec(),
             Self::Barcode(state) => state.spec(),
             Self::History(state) => state.spec(),
             Self::DipSwitches(state) => state.spec(),
@@ -178,6 +180,7 @@ impl BusinessWindow {
             Self::Palette(state) => &state.model,
             Self::Stereo(state) => &state.model,
             Self::Header(state) => &state.model,
+            Self::Patch(state) => &state.model,
             Self::Barcode(state) => &state.model,
             Self::History(state) => &state.model,
             Self::DipSwitches(state) => &state.model,
@@ -205,6 +208,10 @@ impl BusinessWindow {
             Self::Palette(state) => state.apply_value(id, value),
             Self::Stereo(state) => state.apply_value(id, value),
             Self::Header(state) => state.apply_value(id, value),
+            Self::Patch(state) => {
+                state.model.set(id, value);
+                Vec::new()
+            }
             Self::Barcode(state) => {
                 state.model.set(id, value);
                 Vec::new()
@@ -235,6 +242,7 @@ impl BusinessWindow {
             Self::Stereo(state) => state.apply(),
             Self::Header(state) => state.apply(),
             Self::Log(_)
+            | Self::Patch(_)
             | Self::Barcode(_)
             | Self::DipSwitches(_)
             | Self::History(_)
@@ -254,6 +262,7 @@ impl BusinessWindow {
             Self::Stereo(state) => state.cancel(),
             Self::Header(state) => state.cancel(),
             Self::Log(_)
+            | Self::Patch(_)
             | Self::Barcode(_)
             | Self::DipSwitches(_)
             | Self::History(_)
@@ -285,6 +294,7 @@ impl BusinessWindow {
             Self::Palette(_) => "PaletteEditor",
             Self::Stereo(_) => "StereoSetup",
             Self::Header(_) => "HeaderEditor",
+            Self::Patch(_) => "PatchPicker",
             Self::Barcode(_) => "BarcodeReader",
             Self::History(_) => "History",
             Self::DipSwitches(_) => "DipSwitches",
@@ -590,9 +600,7 @@ fn create_desktop(
         }
     }
     let initial = match (start.rom, start.tape) {
-        (Some(rom), tape) => app
-            .open(rom, false)
-            .and_then(|()| tape.map_or(Ok(()), |p| app.insert_tape(p))),
+        (Some(rom), tape) => app.begin_open(rom, false, tape),
         (None, Some(tape)) => app.open(tape, false),
         (None, None) => match app.study_bios_override.clone() {
             Some(bios) => app.open(bios, true),
@@ -1272,6 +1280,11 @@ impl Desktop {
             return Ok(());
         }
         match (name, control) {
+            ("PatchPicker", PATCH_SKIP) => {
+                if let Some(index) = self.window_index(dialog_id) {
+                    return self.finish_picker(index, true, true);
+                }
+            }
             ("History", _) => self.history_button(dialog_id, control)?,
             ("BarcodeReader", barcode_dialog::GENERATE) => {
                 if let Some(BusinessWindow::Barcode(state)) =
@@ -1774,6 +1787,9 @@ impl Desktop {
         let Some(index) = self.window_index(dialog_id) else {
             return Ok(());
         };
+        if matches!(self.dialogs[index].window, BusinessWindow::Patch(_)) {
+            return self.finish_picker(index, accepted, false);
+        }
         if matches!(self.dialogs[index].window, BusinessWindow::ShaderParameters(_)) {
             if accepted && !self.commit_shader_parameters(dialog_id) {
                 return Ok(());
@@ -2116,7 +2132,7 @@ impl Desktop {
                 if let Some(path) = self.pick(
                     &t("dialog.file.apply_patch_title"),
                     &t("dialog.file.apply_patch_label"),
-                    "*.ips;*.ups;*.bps",
+                    "*.ips;*.ups;*.bps;*.xdelta;*.xdelta3;*.vcdiff",
                     false,
                 )? {
                     if !self.can_discard_floppy()? {
@@ -2813,22 +2829,46 @@ impl Desktop {
     }
 
     fn open(&mut self, path: PathBuf, study_bios: bool) -> Result<(), String> {
+        self.begin_open(path, study_bios, None)
+    }
+
+    fn begin_open(&mut self, path: PathBuf, study_bios: bool, tape: Option<PathBuf>) -> Result<(), String> {
+        let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+        let mut boot = self.store.values.effective(Some(&path), None).boot(&self.bios_dir);
+        if let Some(bios) = &self.study_bios_override {
+            boot.bios.study_box_bios_path = bios.to_string_lossy().into_owned();
+        }
+        let prepared = self.worker.call(move |_| PreparedMedia::read(path, &boot, study_bios))?;
+        if prepared.patches().len() > 1 {
+            self.open_window(BusinessWindow::Patch(PatchPicker::new(prepared, tape)), None, false)?;
+            return Ok(());
+        }
+        self.finish_open(prepared, tape)
+    }
+
+    fn finish_picker(&mut self, index: usize, accepted: bool, skip: bool) -> Result<(), String> {
+        let window = self.dialogs.remove(index);
+        let BusinessWindow::Patch(mut picker) = window.window else { unreachable!() };
+        drop(window.native);
+        let tape = picker.tape.take();
+        if let Some(media) = picker.finish(accepted, skip)? {
+            self.finish_open(media, tape)?;
+        }
+        Ok(())
+    }
+
+    fn finish_open(&mut self, prepared: PreparedMedia, tape: Option<PathBuf>) -> Result<(), String> {
         if !self.can_discard_floppy()? {
             return Ok(());
         }
         self.stop_recordings()?;
         self.clear_input();
-        let path = std::path::absolute(path).map_err(|e| e.to_string())?;
-        let media = path.clone();
+        let media = prepared.path().to_owned();
         let config = self.store.values.clone();
-        let mut boot = config.effective(Some(&path), None).boot(&self.bios_dir);
-        if let Some(bios) = &self.study_bios_override {
-            boot.bios.study_box_bios_path = bios.to_string_lossy().into_owned();
-        }
         let warning = self.worker.call(move |engine| {
             let warning = engine
                 .app
-                .open_configured(path, &boot, &config, study_bios)?;
+                .open_prepared(prepared, &config)?;
             let mut live = engine.app.host.live_config().clone();
             let effective = engine.app.media.effective(&config, None);
             engine.configure_audio(&mut live, &effective);
@@ -2853,6 +2893,9 @@ impl Desktop {
         self.save_preferences();
         self.cached_slots_used = self.media().slots_used();
         self.menu_dirty = true;
+        if let Some(path) = tape {
+            self.insert_tape(path)?;
+        }
         Ok(())
     }
 

@@ -2,7 +2,7 @@ pub use yukines_core::ppu::Palette;
 pub use yukines_core::audio::ymf288::read_adpcm_rom as read_epsm_adpcm_rom;
 pub use yukines_core::rom::{Cheat, CheatFile, GameGenie, ProActionRocky};
 
-pub use yukines_core::rom::patcher::try_auto_patch;
+pub use yukines_core::rom::patcher::{apply_patch_by_path, find_auto_patches, patch_format, try_auto_patch};
 
 use yukines_core::error::{EmuError, EmuResult};
 use yukines_core::ppu::palette;
@@ -44,8 +44,9 @@ pub fn apply_patch(format: u32, rom: &[u8], patch: &[u8]) -> EmuResult<Vec<u8>> 
         0 => patcher::apply_ips(rom, patch),
         1 => patcher::apply_ups(rom, patch),
         2 => patcher::apply_bps(rom, patch),
+        3 => patcher::apply_vcdiff(rom, patch),
         _ => Err(EmuError::invalid_patch(
-            "Unknown patch format; expected IPS (0), UPS (1) or BPS (2).",
+            "Unknown patch format; expected IPS (0), UPS (1), BPS (2) or VCDIFF/xdelta3 (3).",
         )),
     }
 }

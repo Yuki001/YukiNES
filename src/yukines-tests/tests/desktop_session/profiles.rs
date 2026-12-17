@@ -419,3 +419,68 @@ fn nested_stereo_changes_survive_profile_edits_and_respect_legacy_mutes() {
         "pending"
     );
 }
+
+#[test]
+fn epsm_config_and_dialog_baselines_keep_native_stereo_separate() {
+    use yukines_desktop::ui::stereo_dialog::{ids::EPSM_VOLUME, StereoState};
+    let dir = yukines_tests::TempDirGuard::new("epsm-mixer");
+    assert_eq!(Config::default().live().epsm_volume, 100);
+    let load = || ConfigStore::open(dir.path().to_owned()).values;
+    assert_eq!(load().int("EpsmVolume", -1), 100);
+    for (value, expected) in [(-1, 0), (201, 200), (76, 76)] {
+        fs::write(
+            dir.join("config.json"),
+            format!(r#"{{"EpsmVolume":{value}}}"#),
+        )
+        .unwrap();
+        assert_eq!(load().int("EpsmVolume", -1), expected);
+    }
+    let config = load();
+    let mut settings = SettingsState::new_with_devices(&config, false, None, dir.path(), vec![]);
+    assert_eq!(settings.model.int_at(ids::EPSM_VOLUME, -1), 76);
+    settings.apply_value(ids::EPSM_VOLUME, DialogValue::Int(175));
+    settings.apply().unwrap();
+    assert_eq!(settings.config.live().epsm_volume, 175);
+    settings.reset_channel_volumes();
+    assert_eq!(settings.model.int_at(ids::EPSM_VOLUME, -1), 100);
+    settings.cancel();
+    assert_eq!(settings.model.int_at(ids::EPSM_VOLUME, -1), 175);
+
+    let mut stereo = StereoState::new(&settings.config);
+    assert_eq!(stereo.model.int_at(EPSM_VOLUME, -1), 175);
+    stereo.apply_value(EPSM_VOLUME, DialogValue::Int(42));
+    stereo.apply().unwrap();
+    stereo.reset();
+    assert_eq!(stereo.model.int_at(EPSM_VOLUME, -1), 100);
+    stereo.cancel();
+    assert_eq!(stereo.model.int_at(EPSM_VOLUME, -1), 42);
+    settings.adopt_child_config(&stereo.config);
+    settings.apply().unwrap();
+    let live = settings.config.live();
+    assert_eq!(live.epsm_volume, 42);
+    assert_eq!(live.channel_volumes, [100; 12]);
+    assert_eq!(live.channel_pans, config.live().channel_pans);
+    stereo.apply_preset(3);
+    stereo.apply().unwrap();
+    assert_eq!(stereo.config.live().epsm_volume, 0);
+}
+
+#[test]
+fn epsm_per_game_gain_survives_reopen_without_changing_global_gain() {
+    let dir = yukines_tests::TempDirGuard::new("epsm-profile");
+    let rom = dir.join("epsm.nes");
+    fs::write(&rom, nes_image()).unwrap();
+    let mut app = AppSession::with_save_dir(dir.join("Save"));
+    let mut global = Config::default();
+    global.set("EpsmVolume", 90);
+    open(&mut app, &rom, &global);
+    let mut local = global.clone();
+    local.set("EpsmVolume", 143);
+    app.media.update_game_profile(&local, true).unwrap();
+    open(&mut app, &rom, &global);
+    assert_eq!(app.host.live_config().epsm_volume, 143);
+    assert_eq!(global.live().epsm_volume, 90);
+    app.media.update_game_profile(&global, false).unwrap();
+    open(&mut app, &rom, &global);
+    assert_eq!(app.host.live_config().epsm_volume, 90);
+}

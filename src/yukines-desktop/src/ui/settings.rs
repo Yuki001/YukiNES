@@ -185,6 +185,7 @@ pub mod ids {
     /// 12-channel mixer: enable checkbox + volume trackbar per channel.
     pub const CH_ENABLE_BASE: u16 = 1600;
     pub const CH_VOLUME_BASE: u16 = 1620;
+    pub const EPSM_VOLUME: u16 = 1632;
     pub const AUDIO_ENABLE_ALL: u16 = 1700;
     pub const AUDIO_DISABLE_ALL: u16 = 1701;
     pub const AUDIO_RESET_VOLUMES: u16 = 1702;
@@ -725,6 +726,7 @@ impl SettingsState {
             ids::BUFFER_FACTOR,
             index_of(&BUFFER_VALUES, &buffer),
         );
+        model.define_int(ids::EPSM_VOLUME, i64::from(config.epsm_volume()));
         let volumes = config.live().channel_volumes;
         let channel_enabled = config.mixer_enabled();
         for channel in 0..12 {
@@ -927,6 +929,7 @@ impl SettingsState {
 
     /// `Reset volumes` in the 12-channel mixer (100% = hardware reference).
     pub fn reset_channel_volumes(&mut self) {
+        self.model.set_int(ids::EPSM_VOLUME, 100);
         for channel in 0..12 {
             self.model
                 .set_int(ids::CH_VOLUME_BASE + channel as u16, 100);
@@ -1900,10 +1903,21 @@ impl SettingsState {
                 DialogLayoutSpec::two_column(
                     18,
                     4,
-                    vec![DialogLayoutSpec::Control(DialogControlSpec::label(
-                        labels.alloc(),
-                        t("settings.audio.builtin_apu"),
-                    ))],
+                    vec![DialogLayoutSpec::hstack(
+                        8,
+                        vec![
+                            DialogLayoutSpec::Control(DialogControlSpec::label(
+                                labels.alloc(),
+                                t("settings.audio.builtin_apu"),
+                            )),
+                            DialogLayoutSpec::Control(
+                                DialogControlSpec::hint(
+                                    ids::AUDIO_VOLUME_HINT,
+                                    t("settings.audio.volume_hint"),
+                                ).fixed(),
+                            ),
+                        ],
+                    )],
                     vec![DialogLayoutSpec::Control(DialogControlSpec::label(
                         labels.alloc(),
                         t("settings.audio.expansion_audio"),
@@ -1930,20 +1944,19 @@ impl SettingsState {
                     t("settings.audio.reset_volumes"),
                     false,
                 )),
-                DialogLayoutSpec::spacer(),
-                DialogLayoutSpec::Control(
-                    DialogControlSpec::hint(
-                        ids::AUDIO_VOLUME_HINT,
-                        t("settings.audio.volume_hint"),
-                    )
-                    .fixed(),
-                ),
             ],
+        );
+        // Align the stereo gain below the expansion sliders, beside the mixer actions.
+        let bottom = DialogLayoutSpec::two_column(
+            18,
+            4,
+            vec![channel_actions],
+            vec![epsm_row(labels.alloc(), ids::EPSM_VOLUME, m, 116)],
         );
         let channels = DialogLayoutSpec::group(
             GROUP_BASE + 23,
             t("settings.audio.group_mixer"),
-            DialogLayoutSpec::vstack(8, vec![mixer, channel_actions]),
+            DialogLayoutSpec::vstack(4, vec![mixer, bottom]),
         );
         DialogLayoutSpec::vstack(10, vec![top, channels])
     }
@@ -2408,6 +2421,9 @@ impl SettingsState {
         let new = config.live();
         let old_enabled = self.config.mixer_enabled();
         let new_enabled = config.mixer_enabled();
+        if old.epsm_volume != new.epsm_volume {
+            self.model.define_int(ids::EPSM_VOLUME, i64::from(new.epsm_volume));
+        }
         if old.stereo != new.stereo {
             self.model.define_bool(ids::STEREO, new.stereo);
         }
@@ -2636,6 +2652,7 @@ impl SettingsState {
                 .clamp(0, 200) as i32;
         }
         config.set_mixer(channel_enabled, channel_volumes);
+        config.set("EpsmVolume", m.int_at(ids::EPSM_VOLUME, 100).clamp(0, 200));
         config.set("SwapDutyCycles", m.bool_at(ids::SWAP_DUTY, false));
         config.set("ReverseDmcBits", m.bool_at(ids::REVERSE_DMC, false));
         config.set("EnableMic", m.bool_at(ids::ENABLE_MIC, false));
@@ -2762,4 +2779,22 @@ fn define_shader_controls(
     };
     model.define_index(ids::PRESENTATION_SHADER, index);
     model.define_text(ids::CUSTOM_SHADER, path);
+}
+
+/// EPSM supplies its own stereo mix, with a single gain for both outputs.
+pub(super) fn epsm_row(label: u16, id: u16, model: &DialogModel, width: i32) -> DialogLayoutSpec {
+    DialogLayoutSpec::hstack(
+        6,
+        vec![
+            DialogLayoutSpec::Control(
+                DialogControlSpec::label(label, t("settings.audio.epsm"))
+                    .fixed()
+                    .with_width(width),
+            ),
+            DialogLayoutSpec::Control(
+                DialogControlSpec::trackbar_suffixed(id, model.int_at(id, 100), 0, 200, "%")
+                    .expanding(),
+            ),
+        ],
+    )
 }

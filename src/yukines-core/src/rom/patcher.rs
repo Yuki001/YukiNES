@@ -1,29 +1,68 @@
-//! Soft-patching: IPS / UPS / BPS codecs plus same-name auto-apply.
-//!
-//! IPS, UPS, and BPS ROM patcher. All three
-//! decoders are pure `std` and validate their inputs, returning [`EmuError`]
-//! instead of panicking on damaged patch files.
+//! Soft patches and deterministic same-stem sidecar discovery.
 
 use crate::error::{EmuError, EmuResult};
+use std::path::{Path, PathBuf};
 
-/// Looks for a same-named `.ips`/`.ups`/`.bps` file next to the ROM and applies
-/// it. Returns the (possibly patched) image.
-pub fn try_auto_patch(rom: &[u8], rom_path: &str) -> EmuResult<Vec<u8>> {
-    let path = std::path::Path::new(rom_path);
-    let base = path.with_extension("");
-    for ext in [".ips", ".ups", ".bps"] {
-        let patch_path = base.with_extension(&ext[1..]);
-        if !patch_path.exists() {
-            continue;
+mod vcdiff;
+pub use vcdiff::apply_vcdiff;
+
+const EXTENSIONS: [&str; 6] = ["ips", "ups", "bps", "xdelta", "xdelta3", "vcdiff"];
+
+fn priority(path: &Path) -> Option<usize> {
+    let ext = path.extension()?.to_str()?;
+    EXTENSIONS.iter().position(|s| s.eq_ignore_ascii_case(ext))
+}
+
+pub fn patch_format(path: &Path) -> Option<u32> {
+    priority(path).map(|i| i.min(3) as u32)
+}
+
+/// Enumerate each directory entry once, retaining dots in the ROM stem.
+pub fn find_auto_patches(path: &Path) -> EmuResult<Vec<PathBuf>> {
+    let Some(stem) = path.file_stem() else {
+        return Ok(Vec::new());
+    };
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let entries = match std::fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        let candidate = entry?.path();
+        if priority(&candidate).is_some()
+            && candidate
+                .file_stem()
+                .is_some_and(|name| name.eq_ignore_ascii_case(stem))
+            && candidate.is_file()
+        {
+            paths.push(candidate);
         }
-        let patch = std::fs::read(&patch_path)?;
-        return match ext {
-            ".ips" => apply_ips(rom, &patch),
-            ".ups" => apply_ups(rom, &patch),
-            _ => apply_bps(rom, &patch),
-        };
     }
-    Ok(rom.to_vec())
+    paths.sort_by(|a, b| priority(a).cmp(&priority(b)).then_with(|| a.cmp(b)));
+    Ok(paths)
+}
+
+pub fn apply_patch_by_path(rom: &[u8], path: &Path) -> EmuResult<Vec<u8>> {
+    let patch = std::fs::read(path)?;
+    match patch_format(path) {
+        Some(0) => apply_ips(rom, &patch),
+        Some(1) => apply_ups(rom, &patch),
+        Some(2) => apply_bps(rom, &patch),
+        Some(3) => apply_vcdiff(rom, &patch),
+        _ => Err(EmuError::invalid_patch("Unknown patch extension.")),
+    }
+}
+
+pub fn try_auto_patch(rom: &[u8], rom_path: &str) -> EmuResult<Vec<u8>> {
+    match find_auto_patches(Path::new(rom_path))?.first() {
+        Some(path) => apply_patch_by_path(rom, path),
+        None => Ok(rom.to_vec()),
+    }
 }
 
 /// Applies an IPS patch (`PATCH` header, records, `EOF`, optional truncate size).

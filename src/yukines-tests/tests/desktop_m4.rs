@@ -627,6 +627,8 @@ fn stereo_spec_lists_all_channels() {
         for tab in validate_spec(&spec, dpi) {
             assert!(tab.ok(), "stereo at {dpi}: {:?}", tab.problems);
             let measured = &yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, dpi)[0];
+            assert!(measured.controls.iter().any(|control|
+                control.id == stereo_dialog::ids::EPSM_VOLUME && control.kind == "trackbar"));
             for channel in 0..12 {
                 let base = CHANNEL_BASE + channel as u16 * stereo_dialog::CHANNEL_STRIDE;
                 assert!(measured.controls.iter().any(|control| control.id == base));
@@ -912,6 +914,8 @@ fn settings_audio_tab_has_twelve_channel_mixer() {
         let tabs =
             yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, dpi);
         let audio = &tabs[settings::TAB_AUDIO];
+        assert!(audio.controls.iter().any(|control|
+            control.id == settings::ids::EPSM_VOLUME && control.kind == "trackbar"));
         for channel in 0..12u16 {
             let enable = settings::ids::CH_ENABLE_BASE + channel;
             let volume = settings::ids::CH_VOLUME_BASE + channel;
@@ -1172,6 +1176,8 @@ fn settings_microphone_lives_on_the_input_tab() {
     let spec = state.spec();
     let tabs = yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, 96);
     let audio = &tabs[settings::TAB_AUDIO];
+    assert!(audio.controls.iter().any(|control|
+        control.id == settings::ids::EPSM_VOLUME && control.kind == "trackbar"));
     assert!(
         audio.controls.iter().all(|control| control.id != settings::ids::ENABLE_MIC),
         "microphone checkbox must not be on the Audio tab"

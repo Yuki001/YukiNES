@@ -46,7 +46,7 @@ pub struct EmulatorConfig {
     pub power_up_alignment: u8,
     /// Machine region: 0 = Auto (from ROM header), 1 = NTSC, 2 = PAL, 3 = Dendy.
     pub region_mode: u8,
-    /// Auto-apply a sidecar `.ips`/`.ups`/`.bps` patch next to the ROM.
+    /// Auto-apply a same-stem sidecar patch next to the ROM.
     pub auto_patch: bool,
     /// Save battery-backed memory during lifecycle transitions.
     pub auto_save_battery: bool,

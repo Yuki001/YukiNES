@@ -450,8 +450,13 @@ impl Config {
         serde_json::from_value(self.value(name).clone()).unwrap_or_default()
     }
 
+    pub(crate) fn epsm_volume(&self) -> i32 {
+        self.value("EpsmVolume").as_i64().unwrap_or(100).clamp(0, 200) as i32
+    }
+
     fn normalize(&mut self) {
         self.set("AlwaysOnTop", self.always_on_top());
+        self.set("EpsmVolume", self.epsm_volume());
         for name in ["JoystickMap", "JoystickMap2"] {
             let mut map = if self.0.contains_key(name) {
                 self.array(name, [-1; 10])
@@ -673,7 +678,7 @@ impl Config {
             enable_noise: self.flag("EnableNoise", true),
             enable_dmc: self.flag("EnableDmc", true),
             enable_expansion: self.flag("EnableExpansionAudio", true),
-            epsm_volume: self.int("EpsmVolume", 100),
+            epsm_volume: self.epsm_volume(),
             nsf_playback: yukines_bridge::NsfPlayback {
                 duration_ms: self.int("NsfDurationSecs", 180).clamp(0, 3600) as u32 * 1000,
                 fade_ms: self.int("NsfFadeSecs", 5).clamp(0, 60) as u32 * 1000,

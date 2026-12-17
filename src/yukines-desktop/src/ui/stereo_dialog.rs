@@ -43,6 +43,7 @@ pub mod ids {
     pub const RESET: u16 = 5103;
     pub const HINT: u16 = 5104;
     pub const MASTER: u16 = 5105;
+    pub const EPSM_VOLUME: u16 = 5106;
 }
 
 pub const PRESETS: [&str; 4] = ["Default", "Wide stereo", "Mono", "Muted"];
@@ -83,6 +84,7 @@ impl StereoState {
         model.define_int(ids::DELAY, i64::from(config.int("StereoDelayMs", 0)));
         model.define_index(ids::PRESET, 0);
         model.define_int(ids::MASTER, 100);
+        model.define_int(ids::EPSM_VOLUME, i64::from(config.epsm_volume()));
         Self {
             config: config.clone(),
             model,
@@ -145,10 +147,12 @@ impl StereoState {
             t("stereo.group_builtin"),
             DialogLayoutSpec::vstack(6, (0..5).map(channel_row).collect()),
         );
+        let mut rows: Vec<_> = (5..12).map(channel_row).collect();
+        rows.push(super::settings::epsm_row(9103, ids::EPSM_VOLUME, &self.model, CHANNEL_LABEL_DIP));
         let expansion = DialogLayoutSpec::group(
             GROUP_EXPANSION,
             t("stereo.group_expansion"),
-            DialogLayoutSpec::vstack(6, (5..12).map(channel_row).collect()),
+            DialogLayoutSpec::vstack(6, rows),
         );
         let top = DialogLayoutSpec::vstack(
             6,
@@ -244,6 +248,9 @@ impl StereoState {
                 self.model.set_bool(base, false);
             }
         }
+        if preset == 3 {
+            self.model.set_int(ids::EPSM_VOLUME, 0);
+        }
         self.model.set_bool(ids::ENABLE, preset == 1);
     }
 
@@ -255,6 +262,7 @@ impl StereoState {
             self.model
                 .set_int(base + 2, if channel == 0 { -50 } else if channel == 1 { 50 } else { 0 });
         }
+        self.model.set_int(ids::EPSM_VOLUME, 100);
         self.model.set_int(ids::DELAY, 0);
         self.model.set_bool(ids::ENABLE, false);
         self.model.set_index(ids::PRESET, 0);
@@ -272,6 +280,7 @@ impl StereoState {
         }
         let mut config = self.config.clone();
         config.set_mixer(enabled, volumes);
+        config.set("EpsmVolume", self.model.int_at(ids::EPSM_VOLUME, 100).clamp(0, 200));
         config.set("ChannelPans", pans);
         config.set("AudioStereo", self.model.bool_at(ids::ENABLE, false));
         config.set(

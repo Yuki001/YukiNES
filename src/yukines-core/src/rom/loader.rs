@@ -404,7 +404,7 @@ pub fn load_fds_with_battery(
 /// Loads a ROM from a file, dispatching on container format.
 ///
 /// UNIF boards go through the native UNIF loader; everything else parses as
-/// iNES/NES 2.0. When `auto_patch` is set, a sidecar `.ips`/`.ups`/`.bps` patch
+/// iNES/NES 2.0. When `auto_patch` is set, a same-stem sidecar patch
 /// next to the ROM is applied first.
 pub fn load(path: &std::path::Path, auto_patch: bool) -> EmuResult<Cartridge> {
     load_with_battery(path, auto_patch, true)

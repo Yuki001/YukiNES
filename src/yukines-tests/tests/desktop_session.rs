@@ -463,3 +463,110 @@ fn wav_disk_writer_keeps_pcm_rate_alignment_and_data_length() {
         assert_eq!(&bytes[44..], expected);
     }
 }
+
+fn xdelta_byte(value: u8) -> Vec<u8> {
+    // COPY the first 32 bytes, ADD a replacement, COPY the remaining 16,367 bytes.
+    vec![
+        0xd6, 0xc3, 0xc4, 0, 0, 1, 0x81, 0x80, 16, 0, 16, 0x81, 0x80, 16, 0, 1, 6, 2, value, 19,
+        32, 2, 19, 0xff, 111, 0, 33,
+    ]
+}
+
+#[test]
+fn manual_xdelta_aliases_always_use_the_original_image() {
+    let dir = yukines_tests::TempDirGuard::new("manual-xdelta");
+    let path = dir.join("original.nes");
+    fs::write(&path, nes_image()).unwrap();
+    let mut app = AppSession::with_save_dir(dir.join("Save"));
+    open_game(&mut app, &path);
+    let original = app.host.cart_info().unwrap().rom_crc32;
+    for ext in ["XDELTA", "xdelta3", "Vcdiff"] {
+        let patch = path.with_extension(ext);
+        fs::write(&patch, xdelta_byte(42)).unwrap();
+        app.patch(&patch).unwrap();
+        assert!(app.media.patched);
+        assert_eq!(app.media.path.as_ref(), Some(&path));
+        let patched = app.host.cart_info().unwrap().rom_crc32;
+        assert_ne!(patched, original);
+        fs::write(&patch, [0xd6]).unwrap();
+        assert!(app.patch(&patch).is_err());
+        assert_eq!(app.host.cart_info().unwrap().rom_crc32, patched);
+        assert_eq!(app.raw_bytes(), nes_image());
+    }
+}
+
+#[test]
+fn sidecar_picker_stages_choose_skip_cancel_and_failure_for_rom_and_zip() {
+    use yukines_desktop::app_session::PreparedMedia;
+    use yukines_desktop::ui::dialogs::{PatchPicker, PATCH_LIST};
+    use yukines_desktop::ui::layout_check::{validate_footer, validate_spec};
+
+    for ext in ["nes", "zip"] {
+        let dir = yukines_tests::TempDirGuard::new("choose-xdelta");
+        let path = dir.join("Game.v2.nes").with_extension(ext);
+        if ext == "zip" {
+            let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+            zip.start_file("inside.nes", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&nes_image()).unwrap();
+            zip.finish().unwrap();
+        } else {
+            fs::write(&path, nes_image()).unwrap();
+        }
+        let boot = BootConfig {
+            auto_patch: true,
+            ..BootConfig::default()
+        };
+        let read = || PreparedMedia::read(path.clone(), &boot, false).unwrap();
+        let cfg = Config::default();
+        let mut app = AppSession::with_save_dir(dir.join("Save"));
+        fs::write(dir.join("Game.ips"), b"wrong stem").unwrap();
+        assert!(read().patches().is_empty());
+        app.open_prepared(read(), &cfg).unwrap();
+        assert!(!app.media.patched);
+        let original = app.host.cart_info().unwrap().rom_crc32;
+
+        fs::write(path.with_extension("ips"), b"PATCH\0\0\x20\0\x01\x12EOF").unwrap();
+        assert_eq!(read().patches().len(), 1);
+        app.open_prepared(read(), &cfg).unwrap();
+        let ips = app.host.cart_info().unwrap().rom_crc32;
+        assert_ne!(ips, original);
+        fs::write(path.with_extension("xdelta"), xdelta_byte(42)).unwrap();
+        assert_eq!(read().patches().len(), 2);
+        assert!(
+            PreparedMedia::read(path.clone(), &BootConfig::default(), false)
+                .unwrap()
+                .patches()
+                .is_empty()
+        );
+        let picker = || {
+            let mut picker = PatchPicker::new(read(), None);
+            picker.model.set_index(PATCH_LIST, 1);
+            picker
+        };
+        let spec = picker().spec();
+        for dpi in [96, 144, 192] {
+            assert!(validate_spec(&spec, dpi).iter().all(|tab| tab.ok()));
+            assert!(validate_footer(&spec, dpi).is_empty());
+        }
+        app.host.direct_save_ram_mut().unwrap()[7] = 99;
+        assert!(picker().finish(false, false).unwrap().is_none());
+        assert_eq!(app.host.direct_save_ram().unwrap()[7], 99);
+        assert_eq!(app.host.cart_info().unwrap().rom_crc32, ips);
+        app.open_prepared(picker().finish(true, false).unwrap().unwrap(), &cfg)
+            .unwrap();
+        let selected = app.host.cart_info().unwrap().rom_crc32;
+        assert_ne!(selected, ips);
+        assert_ne!(selected, original);
+        assert_eq!(app.media.archived, ext == "zip");
+        fs::write(path.with_extension("xdelta"), b"broken").unwrap();
+        assert!(app
+            .open_prepared(picker().finish(true, false).unwrap().unwrap(), &cfg)
+            .is_err());
+        assert_eq!(app.host.cart_info().unwrap().rom_crc32, selected);
+        app.open_prepared(picker().finish(true, true).unwrap().unwrap(), &cfg)
+            .unwrap();
+        assert!(!app.media.patched);
+        assert_eq!(app.host.cart_info().unwrap().rom_crc32, original);
+    }
+}

@@ -186,6 +186,71 @@ impl MediaStatus {
     }
 }
 
+/// Read the payload once, before any changes to the running session.
+pub struct PreparedMedia {
+    path: PathBuf,
+    raw: Vec<u8>,
+    archived: bool,
+    patches: Vec<PathBuf>,
+    selected: Option<usize>,
+    boot: BootConfig,
+}
+
+impl PreparedMedia {
+    pub fn read(
+        path: PathBuf,
+        boot: &BootConfig,
+        require_study_bios: bool,
+    ) -> Result<Self, String> {
+        let (raw, archived) = read_media(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if require_study_bios
+            && tools::InesHeader::parse(&raw)
+                .map(|header| header.mapper)
+                .ok()
+                != Some(186)
+        {
+            return Err("The Study Box BIOS must be an iNES ROM using mapper 186.".into());
+        }
+        let patches = if boot.auto_patch && raw.starts_with(b"NES\x1a") {
+            tools::find_auto_patches(&path).map_err(|e| e.to_string())?
+        } else {
+            Vec::new()
+        };
+        let selected = (!patches.is_empty()).then_some(0);
+        Ok(Self {
+            path,
+            raw,
+            archived,
+            patches,
+            selected,
+            boot: boot.clone(),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn patches(&self) -> &[PathBuf] {
+        &self.patches
+    }
+
+    pub fn select(&mut self, index: Option<usize>) -> Result<(), String> {
+        if index.is_some_and(|i| i >= self.patches.len()) {
+            return Err(crate::i18n::t("dialog.patch.invalid"));
+        }
+        self.selected = index;
+        Ok(())
+    }
+}
+
+fn apply_sidecar(raw: &[u8], patch: &Path) -> Result<Vec<u8>, String> {
+    if tools::patch_format(patch).is_none() {
+        return Err(crate::i18n::t("dialog.patch.invalid"));
+    }
+    tools::apply_patch_by_path(raw, patch).map_err(|e| format!("{}: {e}", patch.display()))
+}
+
 pub struct AppSession {
     pub host: HostSession,
     pub finder: CheatFinder,
@@ -228,7 +293,8 @@ impl AppSession {
         palette: Palette,
         require_study_bios: bool,
     ) -> Result<(), String> {
-        self.open_with(path, boot, &Config::default(), require_study_bios, |_, _| Ok((live, palette)))
+        let prepared = PreparedMedia::read(path, boot, require_study_bios)?;
+        self.open_with(prepared, &Config::default(), |_, _| Ok((live, palette)))
     }
 
     /// Resolve the image-specific settings before starting the machine. A broken
@@ -240,8 +306,16 @@ impl AppSession {
         config: &Config,
         require_study_bios: bool,
     ) -> Result<Option<String>, String> {
+        self.open_prepared(PreparedMedia::read(path, boot, require_study_bios)?, config)
+    }
+
+    pub fn open_prepared(
+        &mut self,
+        prepared: PreparedMedia,
+        config: &Config,
+    ) -> Result<Option<String>, String> {
         let mut warning = None;
-        self.open_with(path, boot, config, require_study_bios, |media, boot| {
+        self.open_with(prepared, config, |media, boot| {
             let rom = media.path.clone().ok_or_else(|| crate::i18n::t("status.err_open_rom"))?;
             warning = media.load_profile(config, &rom).err();
             let effective = media.effective(config, None);
@@ -271,25 +345,12 @@ impl AppSession {
 
     fn open_with(
         &mut self,
-        path: PathBuf,
-        boot: &BootConfig,
+        prepared: PreparedMedia,
         config: &Config,
-        require_study_bios: bool,
         configure: impl FnOnce(&mut MediaStatus, &mut BootConfig) -> Result<(LiveConfig, Palette), String>,
     ) -> Result<(), String> {
-        let (raw, archived) = read_media(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        if require_study_bios
-            && tools::InesHeader::parse(&raw)
-                .map(|header| header.mapper)
-                .ok()
-                != Some(186)
-        {
-            return Err("The Study Box BIOS must be an iNES ROM using mapper 186.".into());
-        }
-        let patched = (boot.auto_patch && raw.starts_with(b"NES\x1a"))
-            .then(|| tools::try_auto_patch(&raw, &path.to_string_lossy()))
-            .transpose()
-            .map_err(|e| e.to_string())?;
+        let PreparedMedia { path, raw, archived, patches, selected, mut boot } = prepared;
+        let patched = selected.map(|index| apply_sidecar(&raw, &patches[index])).transpose()?;
         let save_dir = match &self.save_dir {
             Some(dir) => dir.clone(),
             None => std::env::current_exe()
@@ -304,7 +365,6 @@ impl AppSession {
             patched: patched.as_ref().is_some_and(|data| *data != raw),
             ..MediaStatus::default()
         };
-        let mut boot = boot.clone();
         let (live, palette) = configure(&mut media, &mut boot)?;
         self.install(
             patched.as_deref().unwrap_or(&raw),
@@ -325,20 +385,8 @@ impl AppSession {
             .media
             .path
             .clone()
-            .ok_or("Open a ROM before applying a patch.")?;
-        let format = match patch
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
-            Some("ips") => 0,
-            Some("ups") => 1,
-            Some("bps") => 2,
-            _ => return Err("Choose an IPS, UPS, or BPS patch.".into()),
-        };
-        let data = fs::read(patch).map_err(|e| format!("{}: {e}", patch.display()))?;
-        let patched = tools::apply_patch(format, &self.raw, &data).map_err(|e| e.to_string())?;
+            .ok_or_else(|| crate::i18n::t("status.err_open_rom"))?;
+        let patched = apply_sidecar(&self.raw, patch)?;
         let paths = self.media.paths()?.clone();
         self.install(
             &patched,
