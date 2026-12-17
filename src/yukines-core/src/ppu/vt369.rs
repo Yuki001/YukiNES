@@ -206,8 +206,7 @@ impl Ppu {
             let code = u16::from_le_bytes([lo, video.palette[index | 0x80]]);
             vt369_colors()[usize::from(code & 0x7FFF)]
         } else {
-            self.palette
-                .lookup(lo & self.grayscale_color_mask, self.tint_bits)
+            self.lookup_adjusted(lo & self.grayscale_color_mask, self.tint_bits)
         };
         self.vt369_output(pixel, [[color; 2]; 2]);
     }

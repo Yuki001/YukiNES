@@ -189,9 +189,7 @@ impl PaletteState {
     }
 
     fn set_color(&mut self, index: usize, color: u32) {
-        let mut colors = *self.working.colors();
-        colors[index] = color & 0x00FF_FFFF;
-        self.working.set_colors(colors);
+        self.working.set_base_color(index, color);
         self.select(index);
     }
 
@@ -209,9 +207,7 @@ impl PaletteState {
                 let green = self.model.int_at(ids::GREEN, 0) as u32;
                 let blue = self.model.int_at(ids::BLUE, 0) as u32;
                 let color = (red << 16) | (green << 8) | blue;
-                let mut colors = *self.working.colors();
-                colors[index] = color;
-                self.working.set_colors(colors);
+                self.working.set_base_color(index, color);
                 self.model.set_text(ids::HEX, hex_of(color));
                 vec![SessionAction::SetPalette(self.working)]
             }
@@ -272,7 +268,7 @@ impl PaletteState {
     }
 
     pub fn export(&mut self, path: &Path) -> Result<(), String> {
-        let data = self.working.to_pal_file();
+        let data = self.working.to_pal_bytes();
         crate::config::atomic_write(path, &data).map_err(|error| error.to_string())?;
         let path_s = path.display().to_string();
         self.status = tf("palette.status_exported", &[("path", &path_s)]);

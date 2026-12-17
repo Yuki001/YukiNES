@@ -143,6 +143,8 @@ impl MachineCore {
         self.bus.ppu.adaptive_sprite_limit = main.ppu.adaptive_sprite_limit;
         self.bus.ppu.overclock_before_nmi = main.ppu.overclock_before_nmi;
         self.bus.ppu.overclock_extra_lines = main.ppu.overclock_extra_lines;
+        self.bus.ppu.set_palette(main.ppu.palette);
+        self.bus.ppu.set_color_settings(main.ppu.color_settings());
     }
 
     /// Output the two CRTs side by side. The protection CPU has no display.
@@ -248,6 +250,8 @@ impl MachineCore {
         for pixel in peer.bus.ppu.framebuffer.iter_mut() {
             *pixel = r.read_u32()?;
         }
+        peer.bus.ppu.has_raw_frame = false;
+        peer.bus.ppu.raw_frame_building = false;
         self.refresh_vs_frame();
         Ok(())
     }

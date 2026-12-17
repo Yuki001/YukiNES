@@ -24,6 +24,7 @@ use yukines_desktop::skin::manager;
 use yukines_desktop::ui::barcode_dialog::{self, BarcodeState};
 use yukines_desktop::ui::cheat_finder as finder;
 use yukines_desktop::ui::cheats_dialog::{ids as cheat_ids, CheatEditState, CheatsState};
+use yukines_desktop::ui::color_dialog::{ids as color_ids, ColorTuningState};
 use yukines_desktop::ui::dialogs::{PatchPicker, SessionAction, PATCH_SKIP};
 use yukines_desktop::ui::dip_dialog::{self, DipState};
 use yukines_desktop::ui::header_dialog::HeaderState;
@@ -138,6 +139,7 @@ enum BusinessWindow {
     Cheats(CheatsState),
     CheatEdit(CheatEditState),
     Palette(PaletteState),
+    ColorTuning(ColorTuningState),
     Stereo(StereoState),
     Header(HeaderState),
     Patch(PatchPicker),
@@ -158,6 +160,7 @@ impl BusinessWindow {
             Self::Cheats(state) => state.spec(),
             Self::CheatEdit(state) => state.spec(),
             Self::Palette(state) => state.spec(),
+            Self::ColorTuning(state) => state.spec(),
             Self::Stereo(state) => state.spec(),
             Self::Header(state) => state.spec(),
             Self::Patch(state) => state.spec(),
@@ -178,6 +181,7 @@ impl BusinessWindow {
             Self::Cheats(state) => &state.model,
             Self::CheatEdit(state) => &state.model,
             Self::Palette(state) => &state.model,
+            Self::ColorTuning(state) => &state.model,
             Self::Stereo(state) => &state.model,
             Self::Header(state) => &state.model,
             Self::Patch(state) => &state.model,
@@ -206,6 +210,7 @@ impl BusinessWindow {
             Self::Cheats(state) => state.apply_value(id, value),
             Self::CheatEdit(state) => state.apply_value(id, value),
             Self::Palette(state) => state.apply_value(id, value),
+            Self::ColorTuning(state) => state.apply_value(id, value),
             Self::Stereo(state) => state.apply_value(id, value),
             Self::Header(state) => state.apply_value(id, value),
             Self::Patch(state) => {
@@ -239,6 +244,7 @@ impl BusinessWindow {
             Self::Cheats(state) => state.apply(),
             Self::CheatEdit(state) => state.apply(),
             Self::Palette(state) => state.apply(),
+            Self::ColorTuning(state) => state.apply(),
             Self::Stereo(state) => state.apply(),
             Self::Header(state) => state.apply(),
             Self::Log(_)
@@ -259,6 +265,7 @@ impl BusinessWindow {
             Self::Cheats(state) => state.cancel(),
             Self::CheatEdit(state) => state.cancel(),
             Self::Palette(state) => state.cancel(),
+            Self::ColorTuning(state) => state.cancel(),
             Self::Stereo(state) => state.cancel(),
             Self::Header(state) => state.cancel(),
             Self::Log(_)
@@ -280,6 +287,7 @@ impl BusinessWindow {
         match self {
             Self::Settings(state) => Some(&state.config),
             Self::Input(state) => Some(&state.config),
+            Self::ColorTuning(state) => Some(&state.config),
             Self::Stereo(state) => Some(&state.config),
             _ => None,
         }
@@ -292,6 +300,7 @@ impl BusinessWindow {
             Self::Cheats(_) => "Cheats",
             Self::CheatEdit(_) => "CheatEdit",
             Self::Palette(_) => "PaletteEditor",
+            Self::ColorTuning(_) => "ColorTuning",
             Self::Stereo(_) => "StereoSetup",
             Self::Header(_) => "HeaderEditor",
             Self::Patch(_) => "PatchPicker",
@@ -1069,6 +1078,12 @@ impl Desktop {
         Ok(())
     }
 
+    fn open_color_tuning(&mut self, parent: Option<u32>) -> Result<(), String> {
+        let state = ColorTuningState::new(&self.media().effective(&self.store.values, None));
+        self.open_window(BusinessWindow::ColorTuning(state), parent, false)?;
+        Ok(())
+    }
+
     fn open_stereo(&mut self, parent: Option<u32>) -> Result<(), String> {
         let state = StereoState::new(&self.media().effective(&self.store.values, None));
         self.open_window(BusinessWindow::Stereo(state), parent, false)?;
@@ -1265,14 +1280,29 @@ impl Desktop {
         // `Apply` commits without closing; the dialog stays open and the apply
         // button goes back to disabled until the next edit.
         if control == yukines_native_ui::dialog_ids::APPLY {
-            let actions = match self.window_mut(dialog_id).map(|window| &mut window.window) {
-                Some(window) => window.apply()?,
-                None => return Ok(()),
+            let staged_color = match self.window_of(dialog_id).map(|w| &w.window) {
+                Some(BusinessWindow::ColorTuning(state)) => Some(state.stage_config()),
+                _ => None,
             };
-            if let Some(config) = self.window_of(dialog_id).and_then(|w| w.window.config()) {
-                self.commit_dialog_config(config.clone())?;
-            }
-            if matches!(name, "InputConfig" | "StereoSetup") {
+            let actions = if let Some(staged) = staged_color {
+                // Persist before advancing the rollback baseline so a failed
+                // profile write leaves Cancel able to restore the prior state.
+                self.commit_dialog_config(staged.clone())?;
+                match self.window_mut(dialog_id).map(|window| &mut window.window) {
+                    Some(BusinessWindow::ColorTuning(state)) => state.commit_staged(staged),
+                    _ => return Ok(()),
+                }
+            } else {
+                let actions = match self.window_mut(dialog_id).map(|window| &mut window.window) {
+                    Some(window) => window.apply()?,
+                    None => return Ok(()),
+                };
+                if let Some(config) = self.window_of(dialog_id).and_then(|w| w.window.config()) {
+                    self.commit_dialog_config(config.clone())?;
+                }
+                actions
+            };
+            if matches!(name, "InputConfig" | "ColorTuning" | "StereoSetup") {
                 self.sync_parent_settings(self.window_of(dialog_id).and_then(|window| window.parent))?;
             }
             self.sync_native(dialog_id)?;
@@ -1334,6 +1364,9 @@ impl Desktop {
             ("Settings", settings::ids::OPEN_LOG) => self.open_log()?,
             ("Settings", settings::ids::PALETTE_EDITOR) => {
                 self.open_palette(Some(dialog_id))?
+            }
+            ("Settings", settings::ids::COLOR_TUNING) => {
+                self.open_color_tuning(Some(dialog_id))?
             }
             ("Settings", settings::ids::STEREO_SETUP) => self.open_stereo(Some(dialog_id))?,
             ("Settings", settings::ids::INPUT_CONFIG) => self.open_input(0, Some(dialog_id))?,
@@ -1660,6 +1693,14 @@ impl Desktop {
                     self.sync_native(dialog_id)?;
                 }
             }
+            ("ColorTuning", color_ids::RESET) => {
+                let actions = match self.window_mut(dialog_id).map(|window| &mut window.window) {
+                    Some(BusinessWindow::ColorTuning(state)) => state.reset(),
+                    _ => Vec::new(),
+                };
+                self.sync_native(dialog_id)?;
+                self.run_actions(actions)?;
+            }
             ("StereoSetup", stereo_ids::RESET) => {
                 if let Some(BusinessWindow::Stereo(state)) =
                     self.window_mut(dialog_id).map(|window| &mut window.window)
@@ -1848,11 +1889,20 @@ impl Desktop {
             self.close_dialog(child, false)?;
         }
         let actions = if accepted {
-            let actions = self.dialogs[index].window.apply()?;
-            if let Some(config) = self.dialogs[index].window.config() {
-                self.commit_dialog_config(config.clone())?;
+            if let BusinessWindow::ColorTuning(state) = &self.dialogs[index].window {
+                let staged = state.stage_config();
+                self.commit_dialog_config(staged.clone())?;
+                match &mut self.dialogs[index].window {
+                    BusinessWindow::ColorTuning(state) => state.commit_staged(staged),
+                    _ => Vec::new(),
+                }
+            } else {
+                let actions = self.dialogs[index].window.apply()?;
+                if let Some(config) = self.dialogs[index].window.config() {
+                    self.commit_dialog_config(config.clone())?;
+                }
+                actions
             }
-            actions
         } else {
             self.dialogs[index].window.cancel()
         };
@@ -1871,7 +1921,12 @@ impl Desktop {
             BusinessWindow::CheatEdit(state) => state.index,
             _ => None,
         };
-        if accepted && matches!(window.window, BusinessWindow::Input(_) | BusinessWindow::Stereo(_)) {
+        if accepted
+            && matches!(
+                window.window,
+                BusinessWindow::Input(_) | BusinessWindow::ColorTuning(_) | BusinessWindow::Stereo(_)
+            )
+        {
             self.sync_parent_settings(window.parent)?;
         }
         if let Some(cheat) = cheat {
@@ -1906,6 +1961,21 @@ impl Desktop {
                 SessionAction::SetPalette(palette) => {
                     self.worker.call(move |engine| {
                         engine.app.host.set_palette(palette);
+                        engine.refresh_frame();
+                        Ok(())
+                    })?;
+                    self.apply_video();
+                }
+                SessionAction::SetColorSettings(settings) => {
+                    self.worker.call(move |engine| {
+                        let mut live = engine.app.host.live_config().clone();
+                        live.color_settings = settings;
+                        engine
+                            .app
+                            .host
+                            .set_live_config(live)
+                            .map_err(|e| e.to_string())?;
+                        engine.refresh_frame();
                         Ok(())
                     })?;
                     self.apply_video();
@@ -1931,6 +2001,7 @@ impl Desktop {
                 SessionAction::OpenLog => self.open_log()?,
                 SessionAction::OpenConfigFolder => self.open_config_folder()?,
                 SessionAction::OpenPaletteEditor => self.open_palette(None)?,
+                SessionAction::OpenColorTuning => self.open_color_tuning(None)?,
                 SessionAction::OpenInputConfig(tab) => self.open_input(tab, None)?,
                 SessionAction::OpenSettings(tab) => self.open_settings(tab)?,
                 SessionAction::SelectNsfSong(song) => self.select_nsf_song(song)?,
@@ -2562,6 +2633,7 @@ impl Desktop {
                 }
             }
             ids::PALETTE_EDITOR => self.open_palette(None)?,
+            ids::COLOR_TUNING => self.open_color_tuning(None)?,
             ids::LOAD_SLANG => {
                 if let Some(path) = self.pick(
                     &t("dialog.file.load_slang_title"),

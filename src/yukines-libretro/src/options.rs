@@ -11,13 +11,18 @@ const LEGACY_OVERSCAN_H_KEY: &CStr = c"yukines_overscan_h";
 const LEGACY_OVERSCAN_V_KEY: &CStr = c"yukines_overscan_v";
 const LEGACY_FOURSCORE_KEY: &CStr = c"yukines_fourscore";
 
-const DYNAMIC_KEYS: [&CStr; 15] = [
+const DYNAMIC_KEYS: [&CStr; 20] = [
     c"yukines_game_genie",
     c"yukines_fds_write_protect",
     c"yukines_fds_auto_insert",
     c"yukines_floppy_boot",
     c"yukines_floppy_write_protect",
     c"yukines_composite_merge_fields",
+    c"yukines_composite_sharpness",
+    c"yukines_composite_artifacts",
+    c"yukines_composite_bleed",
+    c"yukines_composite_fringing",
+    c"yukines_composite_resolution",
     c"yukines_stereo_delay_ms",
     c"yukines_epsm_volume",
     c"yukines_clean_n163",
@@ -42,13 +47,20 @@ pub struct AudioDisplay {
     pub n163: bool,
 }
 
+#[derive(Clone, Copy)]
+pub struct CompositeDisplay {
+    pub supported: bool,
+    pub active: bool,
+    pub merge: bool,
+}
+
 struct DisplaySyncState {
     environment: retro_environment_t,
     media: MediaKind,
     console: Option<ConsoleKind>,
     floppy: bool,
     audio: AudioDisplay,
-    composite_merge_fallback: bool,
+    composite: CompositeDisplay,
     last: Option<[bool; DYNAMIC_KEYS.len()]>,
     generation: u64,
     pending_sync: bool,
@@ -66,7 +78,11 @@ impl DisplaySyncState {
             console: None,
             floppy: false,
             audio: AudioDisplay { stereo: false, expansion: true, n163: false },
-            composite_merge_fallback: false,
+            composite: CompositeDisplay {
+                supported: true,
+                active: false,
+                merge: false,
+            },
             last: None,
             generation: 0,
             pending_sync: false,
@@ -117,7 +133,7 @@ pub fn update_display_context(
     console: Option<ConsoleKind>,
     floppy: bool,
     audio: AudioDisplay,
-    composite_merge_fallback: bool,
+    composite: CompositeDisplay,
     reset_cache: bool,
 ) {
     let mut state = DISPLAY_STATE
@@ -128,7 +144,7 @@ pub fn update_display_context(
     state.console = console;
     state.floppy = floppy;
     state.audio = audio;
-    state.composite_merge_fallback = composite_merge_fallback;
+    state.composite = composite;
     state.generation = state.generation.wrapping_add(1);
     state.pending_sync = true;
     if reset_cache {
@@ -219,6 +235,8 @@ pub fn sync_option_display(
             console,
             floppy,
             audio,
+            composite_supported_ctx,
+            composite_active_fallback,
             composite_merge_fallback,
             effective_force,
         ) = {
@@ -239,33 +257,52 @@ pub fn sync_option_display(
                 state.console,
                 state.floppy,
                 state.audio,
-                state.composite_merge_fallback,
+                state.composite.supported,
+                state.composite.active,
+                state.composite.merge,
                 force,
             )
         };
         cur_force = false;
 
-        let (stereo_enabled, composite_merge_enabled, expansion_enabled) = if cur_read_options {
-            if cur_mark_dirty {
-                OPTIONS_DIRTY_FROM_DISPLAY.store(true, Ordering::Release);
-            }
-            let stereo = variable(Some(environment), c"yukines_audio_stereo")
-                .map_or(audio.stereo, |value| value == "enabled");
-            let comp = variable(Some(environment), c"yukines_composite_video").map_or(
-                composite_merge_fallback,
-                |value| matches!(value.as_str(), "auto" | "ntsc_composite" | "pal_composite"),
-            );
-            let expansion = variable(Some(environment), c"yukines_expansion_audio")
-                .map_or(audio.expansion, |value| value != "disabled");
-            (stereo, comp, expansion)
-        } else {
-            (audio.stereo, composite_merge_fallback, audio.expansion)
-        };
+        let (stereo_enabled, composite_active_enabled, composite_merge_enabled, expansion_enabled) =
+            if cur_read_options {
+                if cur_mark_dirty {
+                    OPTIONS_DIRTY_FROM_DISPLAY.store(true, Ordering::Release);
+                }
+                let stereo = variable(Some(environment), c"yukines_audio_stereo")
+                    .map_or(audio.stereo, |value| value == "enabled");
+                let comp_var = variable(Some(environment), c"yukines_composite_video");
+                let comp_active = comp_var.as_deref().map_or(composite_active_fallback, |value| {
+                    matches!(
+                        value,
+                        "auto" | "ntsc_composite" | "ntsc_svideo" | "pal_composite"
+                    )
+                });
+                let comp_merge = comp_var.as_deref().map_or(composite_merge_fallback, |value| {
+                    matches!(value, "auto" | "ntsc_composite" | "pal_composite")
+                });
+                let expansion = variable(Some(environment), c"yukines_expansion_audio")
+                    .map_or(audio.expansion, |value| value != "disabled");
+                (stereo, comp_active, comp_merge, expansion)
+            } else {
+                (
+                    audio.stereo,
+                    composite_active_fallback,
+                    composite_merge_fallback,
+                    audio.expansion,
+                )
+            };
 
-        let composite_merge_visible = !matches!(media, MediaKind::Nsf)
-            && console != Some(ConsoleKind::VsSystem)
-            && !console.is_some_and(ConsoleKind::is_vt)
-            && composite_merge_enabled;
+        let composite_supported = composite_supported_ctx
+            && !matches!(media, MediaKind::Nsf)
+            && !matches!(
+                console,
+                Some(ConsoleKind::VsSystem | ConsoleKind::PlayChoice10)
+            )
+            && !console.is_some_and(ConsoleKind::is_vt);
+        let composite_active_visible = composite_supported && composite_active_enabled;
+        let composite_merge_visible = composite_supported && composite_merge_enabled;
 
         let desired = [
             !matches!(media, MediaKind::Fds | MediaKind::Nsf | MediaKind::StudyBox)
@@ -276,6 +313,11 @@ pub fn sync_option_display(
             floppy || media == MediaKind::None,
             floppy,
             composite_merge_visible,
+            composite_active_visible,
+            composite_merge_visible,
+            composite_active_visible,
+            composite_active_visible,
+            composite_active_visible,
             stereo_enabled,
             expansion_enabled && console == Some(ConsoleKind::Epsm),
             expansion_enabled && audio.n163,
@@ -381,6 +423,7 @@ pub struct CoreOptions {
     pub palette: String,
     pub composite_video: String,
     pub composite_merge_fields: bool,
+    pub color_settings: yukines_bridge::VideoColorSettings,
     pub aspect_ratio: String,
     pub unlimited_sprites: bool,
     pub adaptive_sprite_limit: bool,
@@ -427,6 +470,7 @@ impl Default for CoreOptions {
             palette: "default".to_string(),
             composite_video: "off".to_string(),
             composite_merge_fields: false,
+            color_settings: yukines_bridge::VideoColorSettings::default(),
             aspect_ratio: "4:3".to_string(),
             unlimited_sprites: false,
             adaptive_sprite_limit: false,
@@ -492,6 +536,36 @@ impl CoreOptions {
                 b"yukines_composite_video" => options.composite_video = value,
                 b"yukines_composite_merge_fields" => {
                     options.composite_merge_fields = value == "enabled";
+                }
+                b"yukines_color_brightness" => {
+                    options.color_settings.brightness = value.parse().unwrap_or(0);
+                }
+                b"yukines_color_contrast" => {
+                    options.color_settings.contrast = value.parse().unwrap_or(0);
+                }
+                b"yukines_color_hue" => {
+                    options.color_settings.hue = value.parse().unwrap_or(0);
+                }
+                b"yukines_color_saturation" => {
+                    options.color_settings.saturation = value.parse().unwrap_or(0);
+                }
+                b"yukines_color_gamma" => {
+                    options.color_settings.gamma = value.parse().unwrap_or(0);
+                }
+                b"yukines_composite_sharpness" => {
+                    options.color_settings.sharpness = value.parse().unwrap_or(0);
+                }
+                b"yukines_composite_artifacts" => {
+                    options.color_settings.artifacts = value.parse().unwrap_or(0);
+                }
+                b"yukines_composite_bleed" => {
+                    options.color_settings.bleed = value.parse().unwrap_or(0);
+                }
+                b"yukines_composite_fringing" => {
+                    options.color_settings.fringing = value.parse().unwrap_or(0);
+                }
+                b"yukines_composite_resolution" => {
+                    options.color_settings.resolution = value.parse().unwrap_or(0);
                 }
                 b"yukines_aspect_ratio" => options.aspect_ratio = value,
                 b"yukines_unlimited_sprites" => {
@@ -593,6 +667,7 @@ impl CoreOptions {
 
         options.overclock_before_nmi = options.overclock_before_nmi.clamp(0, 1000);
         options.overclock = options.overclock.clamp(0, 1000);
+        options.color_settings = options.color_settings.clamped();
         options.overscan_top = options.overscan_top.min(16);
         options.overscan_bottom = options.overscan_bottom.min(16);
         options.overscan_left = options.overscan_left.min(16);

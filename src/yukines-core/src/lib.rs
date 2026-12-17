@@ -40,5 +40,8 @@ pub use machine_core::MachineCore;
 pub use rom::Cartridge;
 pub use savestate::{StateReader, StateWriter};
 
-pub use ppu::{CompositeVideoMode, COMPOSITE_HEIGHT, COMPOSITE_WIDTH};
+pub use ppu::{
+    CompositeVideoMode, VideoColorSettings, COMPOSITE_HEIGHT, COMPOSITE_WIDTH, FULL_PALETTE_LEN,
+    FULL_PAL_FILE_LEN,
+};
 pub use vt::Vt369SoundMode;

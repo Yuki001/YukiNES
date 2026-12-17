@@ -106,6 +106,7 @@ pub mod ids {
     pub const PALETTE_ITEM: u16 = 1450;
     pub const PALETTE_FROM_FILE: u16 = 1460;
     pub const PALETTE_EDITOR: u16 = 1461;
+    pub const COLOR_TUNING: u16 = 1462;
     pub const SHADER: u16 = 1405;
     pub const SHADER_ITEM: u16 = 1470;
     pub const LOAD_SLANG: u16 = 1482;
@@ -640,6 +641,7 @@ fn palette_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
     items.push(SEPARATOR);
     items.push(action(ids::PALETTE_FROM_FILE, t("menu.options.palette_from_file"), true));
     items.push(action(ids::PALETTE_EDITOR, t("menu.options.palette_editor"), true));
+    items.push(action(ids::COLOR_TUNING, t("menu.options.color_tuning"), true));
     items
 }
 

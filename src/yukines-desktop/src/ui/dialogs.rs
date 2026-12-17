@@ -3,6 +3,7 @@
 use crate::config::Config;
 use crate::i18n::t;
 use yukines_bridge::tools::{Cheat, Palette};
+use yukines_bridge::VideoColorSettings;
 use yukines_native_ui::{DialogControlSpec, DialogSpec, DialogTabSpec};
 
 /// Side effects a dialog requests from the desktop after a value edit,
@@ -12,6 +13,7 @@ use yukines_native_ui::{DialogControlSpec, DialogSpec, DialogTabSpec};
 #[allow(clippy::large_enum_variant)]
 pub enum SessionAction {
     SetPalette(Palette),
+    SetColorSettings(VideoColorSettings),
     SetCheats(Vec<Cheat>),
     SetLanguage(String),
     ApplyLive,
@@ -21,6 +23,7 @@ pub enum SessionAction {
     OpenLog,
     OpenConfigFolder,
     OpenPaletteEditor,
+    OpenColorTuning,
     OpenInputConfig(usize),
     OpenSettings(usize),
     SelectNsfSong(i32),

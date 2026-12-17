@@ -620,6 +620,102 @@ fn stereo_twelve_channels_apply_and_rollback() {
 }
 
 #[test]
+fn color_tuning_dialog_live_preview_apply_reset_and_rollback() {
+    use yukines_desktop::ui::color_dialog::{ids as cids, ColorTuningState};
+    use yukines_desktop::ui::dialogs::SessionAction;
+
+    let mut state = ColorTuningState::new(&Config::default());
+    let preview = state.apply_value(cids::BRIGHTNESS, DialogValue::Int(30));
+    assert!(matches!(
+        preview.as_slice(),
+        [SessionAction::SetColorSettings(s)] if s.brightness == 30
+    ));
+    state.apply_value(cids::SATURATION, DialogValue::Int(-40));
+    state.apply_value(cids::ARTIFACTS, DialogValue::Int(60));
+    state.apply_value(cids::RESOLUTION, DialogValue::Int(-20));
+    assert!(state.model.is_dirty());
+
+    state.apply().expect("apply color tuning");
+    assert!(!state.model.is_dirty());
+    let live = state.config.live().color_settings;
+    assert_eq!(live.brightness, 30);
+    assert_eq!(live.saturation, -40);
+    assert_eq!(live.artifacts, 60);
+    assert_eq!(live.resolution, -20);
+
+    // Edit after Apply -> failed persistence via stage_config() must NOT advance the
+    // rollback baseline, so Cancel restores the previously committed values.
+    state.apply_value(cids::HUE, DialogValue::Int(75));
+    assert!(state.model.is_dirty());
+    let staged = state.stage_config();
+    assert_eq!(staged.live().color_settings.hue, 75);
+    assert!(state.model.is_dirty(), "staging must not advance applied baseline");
+    assert_eq!(state.config.live().color_settings.hue, 0);
+    let cancelled = state.cancel();
+    assert!(matches!(
+        cancelled.as_slice(),
+        [SessionAction::SetColorSettings(s)] if s.hue == 0 && s.brightness == 30
+    ));
+    assert_eq!(state.current_settings().hue, 0);
+    assert_eq!(state.current_settings().brightness, 30);
+
+    // Reset returns all 10 sliders to neutral 0.
+    let reset = state.reset();
+    assert!(matches!(
+        reset.as_slice(),
+        [SessionAction::SetColorSettings(s)] if s.is_composite_neutral()
+    ));
+    assert!(state.current_settings().is_composite_neutral());
+
+    // Layout check at all DPIs.
+    let spec = state.spec();
+    for dpi in DPIS {
+        for tab in validate_spec(&spec, dpi) {
+            assert!(tab.ok(), "color tuning at {dpi}: {:?}", tab.problems);
+        }
+    }
+}
+
+#[test]
+fn palette_editor_preserves_512_color_emphasis_banks_across_rgb_and_hex_edits() {
+    let dir = TempDirGuard::new("pal512-editor");
+    let src_path = dir.path().join("in512.pal");
+    let dst_path = dir.path().join("out512.pal");
+    let mut raw = vec![0u8; 1536];
+    for i in 0..512usize {
+        raw[i * 3] = ((i * 7 + 13) & 0xFF) as u8;
+        raw[i * 3 + 1] = ((i * 11 + 29) & 0xFF) as u8;
+        raw[i * 3 + 2] = ((i * 17 + 43) & 0xFF) as u8;
+    }
+    std::fs::write(&src_path, &raw).unwrap();
+
+    let mut editor = PaletteState::new(yukines_bridge::tools::Palette::default());
+    editor.import(&src_path).expect("import 1536-byte .pal");
+    assert!(editor.working.has_full_emphasis());
+
+    // Edit swatch 0x05 via RGB sliders.
+    editor.apply_value(palette_dialog::ids::GRID, DialogValue::Index(0x05));
+    editor.apply_value(palette_dialog::ids::RED, DialogValue::Int(0x11));
+    editor.apply_value(palette_dialog::ids::GREEN, DialogValue::Int(0x22));
+    editor.apply_value(palette_dialog::ids::BLUE, DialogValue::Int(0x33));
+    assert!(editor.working.has_full_emphasis());
+
+    // Edit swatch 0x0A via Hex text field.
+    editor.apply_value(palette_dialog::ids::GRID, DialogValue::Index(0x0A));
+    editor.apply_value(palette_dialog::ids::HEX, DialogValue::Text("#445566".to_string()));
+    assert!(editor.working.has_full_emphasis());
+
+    // Export must write 1536 bytes with only swatches 0x05 and 0x0A (bank 0) modified.
+    editor.export(&dst_path).expect("export 1536-byte .pal");
+    let exported = std::fs::read(&dst_path).unwrap();
+    assert_eq!(exported.len(), 1536);
+    let mut expected = raw;
+    expected[0x05 * 3..0x05 * 3 + 3].copy_from_slice(&[0x11, 0x22, 0x33]);
+    expected[0x0A * 3..0x0A * 3 + 3].copy_from_slice(&[0x44, 0x55, 0x66]);
+    assert_eq!(exported, expected);
+}
+
+#[test]
 fn stereo_spec_lists_all_channels() {
     let state = StereoState::new(&Config::default());
     let spec = state.spec();
@@ -759,7 +855,7 @@ fn nsf_track_list_lists_and_selects() {
 fn all_windows_zero_clipping_at_all_dpis() {
     let dir = TempDirGuard::new("m4-layout");
     let specs = preview::all_specs(dir.path());
-    assert_eq!(specs.len(), 12, "all top-level windows plus the nested cheat editor");
+    assert_eq!(specs.len(), 13, "all top-level windows plus the nested cheat editor");
     for (name, spec) in &specs {
         for dpi in DPIS {
             let tabs = validate_spec(spec, dpi);

@@ -20,4 +20,7 @@ pub use yukines_core::mappers::common::floppy::DriveUnit;
 pub use yukines_core::rewind::RewindBuffer;
 pub use yukines_core::rom::ConsoleKind;
 pub use yukines_core::vt::{palette::Vt03PaletteStyle, Vt369SoundMode};
-pub use yukines_core::{CompositeVideoMode, FrameView, Machine, COMPOSITE_HEIGHT, COMPOSITE_WIDTH};
+pub use yukines_core::{
+    CompositeVideoMode, FrameView, Machine, VideoColorSettings, COMPOSITE_HEIGHT, COMPOSITE_WIDTH,
+    FULL_PALETTE_LEN, FULL_PAL_FILE_LEN,
+};

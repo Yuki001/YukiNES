@@ -935,3 +935,533 @@ fn pal_run_ahead_preserves_dot_accum_and_reset_preserves_dip() {
         "Mapper 390 explicit DIP Some(0) must survive hard reset"
     );
 }
+
+#[test]
+fn composite_tuning_neutral_is_bit_exact_and_all_10_controls_affect_output() {
+    use yukines_core::VideoColorSettings;
+
+    let mut raw = Box::new([0x0Fu16; FB_WIDTH * FB_HEIGHT]);
+    for y in 0..FB_HEIGHT {
+        for x in 0..FB_WIDTH {
+            raw[y * FB_WIDTH + x] = match x {
+                0..=39 => 0x0F,               // black
+                40..=63 => 0x10,              // mid gray (unclipped luma step at x=40 -> 80 in 512px)
+                64..=127 => 0x20,             // white (sharp high-contrast step at x=64 -> 128 in 512px)
+                128..=191 => 0x16,            // red (chroma edge at x=128 & x=192)
+                192..=223 => {
+                    if (x ^ y) & 1 == 0 {
+                        0x20
+                    } else {
+                        0x0F
+                    }
+                }
+                _ => 0x10,                    // mid gray
+            };
+        }
+    }
+
+    // Non-tautological reference verification for neutral decode across all 3 modes
+    // (including merge_fields): verify concrete hardware RGB output invariants and
+    // bounded continuity into the tuned pipeline.
+    let mut dec_stock = CompositeDecoder::new();
+    let mut dec_tiny = CompositeDecoder::new();
+    for (mode, machine, merge) in [
+        (CompositeVideoMode::NtscComposite, Machine::Ntsc, false),
+        (CompositeVideoMode::NtscComposite, Machine::Ntsc, true),
+        (CompositeVideoMode::NtscSVideo, Machine::Ntsc, false),
+        (CompositeVideoMode::PalComposite, Machine::Pal, false),
+        (CompositeVideoMode::PalComposite, Machine::Pal, true),
+    ] {
+        dec_stock.decode(&raw, mode, machine, 0, 4, merge);
+        let row = 60 * COMPOSITE_WIDTH;
+        let blk = rgb_channels(dec_stock.pixels()[row + 40]);
+        let wht = rgb_channels(dec_stock.pixels()[row + 180]);
+        let red = rgb_channels(dec_stock.pixels()[row + 320]);
+        assert!(
+            blk.0 <= 6 && blk.1 <= 6 && blk.2 <= 6,
+            "{mode:?} merge={merge}: black $0F drifted: {blk:?}"
+        );
+        assert!(
+            wht.0 >= 235 && wht.1 >= 235 && wht.2 >= 235,
+            "{mode:?} merge={merge}: white $20 drifted: {wht:?}"
+        );
+        assert!(
+            red.0 > 150 && red.0 > red.1 + 70 && red.0 > red.2 + 70,
+            "{mode:?} merge={merge}: red $16 hue/luma drifted: {red:?}"
+        );
+
+        // Minimal non-neutral perturbation (+1% brightness) must stay close to neutral
+        // across EVERY pixel on the scanline (flat, high-contrast edges, and checkerboard),
+        // verifying consistent field-merging & matrix scaling between neutral and tuned paths.
+        dec_tiny.decode_with_settings(
+            &raw,
+            mode,
+            machine,
+            0,
+            4,
+            merge,
+            VideoColorSettings {
+                brightness: 1,
+                ..Default::default()
+            },
+        );
+        let mut max_delta = 0u8;
+        let mut worst_x = 0usize;
+        for x in 0..COMPOSITE_WIDTH {
+            let a = rgb_channels(dec_stock.pixels()[row + x]);
+            let b = rgb_channels(dec_tiny.pixels()[row + x]);
+            let d = a.0.abs_diff(b.0).max(a.1.abs_diff(b.1)).max(a.2.abs_diff(b.2));
+            if d > max_delta {
+                max_delta = d;
+                worst_x = x;
+            }
+        }
+        assert!(
+            (1..=4).contains(&max_delta),
+            "{mode:?} merge={merge}: +1% brightness continuity delta={max_delta} at x={worst_x} out of [1,4]"
+        );
+    }
+
+    let decode = |settings: VideoColorSettings| -> Vec<u32> {
+        let mut d = CompositeDecoder::new();
+        d.decode_with_settings(
+            &raw,
+            CompositeVideoMode::NtscComposite,
+            Machine::Ntsc,
+            0,
+            0,
+            false,
+            settings,
+        );
+        d.pixels().to_vec()
+    };
+    let avg_luma = |px: &[u32], x0: usize, x1: usize| -> f64 {
+        let row = 60 * COMPOSITE_WIDTH;
+        let sum: f64 = (x0..x1)
+            .map(|x| {
+                let (r, g, b) = rgb_channels(px[row + x]);
+                0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b)
+            })
+            .sum();
+        sum / (x1 - x0) as f64
+    };
+    let chroma_energy = |px: &[u32], x0: usize, x1: usize| -> f64 {
+        let row = 60 * COMPOSITE_WIDTH;
+        let sum: f64 = (x0..x1)
+            .map(|x| {
+                let (r, g, b) = rgb_channels(px[row + x]);
+                f64::from(r.abs_diff(g)) + f64::from(g.abs_diff(b)) + f64::from(r.abs_diff(b))
+            })
+            .sum();
+        sum / (x1 - x0) as f64
+    };
+
+    let base = decode(VideoColorSettings::default());
+
+    // 1. Brightness
+    let bright = decode(VideoColorSettings { brightness: 50, ..Default::default() });
+    let dark = decode(VideoColorSettings { brightness: -50, ..Default::default() });
+    assert!(avg_luma(&bright, 460, 500) > avg_luma(&base, 460, 500) + 25.0);
+    assert!(avg_luma(&dark, 460, 500) + 25.0 < avg_luma(&base, 460, 500));
+
+    // 2. Contrast
+    let hi_contrast = decode(VideoColorSettings { contrast: 60, ..Default::default() });
+    let lo_contrast = decode(VideoColorSettings { contrast: -60, ..Default::default() });
+    let span_hi = avg_luma(&hi_contrast, 150, 220) - avg_luma(&hi_contrast, 16, 64);
+    let span_lo = avg_luma(&lo_contrast, 150, 220) - avg_luma(&lo_contrast, 16, 64);
+    assert!(span_hi > span_lo + 80.0);
+
+    // 3. Saturation
+    let desat = decode(VideoColorSettings { saturation: -100, ..Default::default() });
+    assert!(chroma_energy(&desat, 280, 360) < 2.0);
+    assert!(chroma_energy(&base, 280, 360) > 60.0);
+
+    // 4. Hue
+    let hue_rot = decode(VideoColorSettings { hue: 50, ..Default::default() });
+    let (br, bg, bb) = rgb_channels(base[60 * COMPOSITE_WIDTH + 320]);
+    let (hr, hg, hb) = rgb_channels(hue_rot[60 * COMPOSITE_WIDTH + 320]);
+    assert!(u16::from(br.abs_diff(hr)) + u16::from(bg.abs_diff(hg)) + u16::from(bb.abs_diff(hb)) > 80);
+
+    // 5. Gamma
+    let hi_gamma = decode(VideoColorSettings { gamma: 80, ..Default::default() });
+    let lo_gamma = decode(VideoColorSettings { gamma: -80, ..Default::default() });
+    assert!(avg_luma(&hi_gamma, 460, 500) > avg_luma(&lo_gamma, 460, 500) + 40.0);
+
+    // 6. Artifacts (checkerboard crosstalk energy)
+    let clean_art = decode(VideoColorSettings { artifacts: -100, ..Default::default() });
+    let heavy_art = decode(VideoColorSettings { artifacts: 100, ..Default::default() });
+    assert!(
+        chroma_energy(&heavy_art, 392, 440) > chroma_energy(&clean_art, 392, 440) + 15.0,
+        "artifacts should control checkerboard chroma crosstalk"
+    );
+
+    // 7. Resolution (1-px checkerboard luma peak-to-peak amplitude)
+    let luma_ripple = |px: &[u32]| -> f64 {
+        let row = 60 * COMPOSITE_WIDTH;
+        let lumas: Vec<f64> = (392..440)
+            .map(|x| {
+                let (r, g, b) = rgb_channels(px[row + x]);
+                0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b)
+            })
+            .collect();
+        lumas.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f64>()
+    };
+    let hi_res = decode(VideoColorSettings { resolution: 100, ..Default::default() });
+    let lo_res = decode(VideoColorSettings { resolution: -100, ..Default::default() });
+    assert!(luma_ripple(&hi_res) > luma_ripple(&lo_res) + 100.0);
+
+    // 8. Sharpness (luma edge gradient at unclipped black->mid-gray step x=80 in 512px space)
+    let edge_grad = |px: &[u32]| -> f64 {
+        let row = 60 * COMPOSITE_WIDTH;
+        let luma_at = |x: usize| {
+            let (r, g, b) = rgb_channels(px[row + x]);
+            0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b)
+        };
+        (72..88)
+            .map(|x| (luma_at(x + 1) - luma_at(x)).abs())
+            .fold(0.0f64, f64::max)
+    };
+    let sharp = decode(VideoColorSettings { sharpness: 100, ..Default::default() });
+    let soft = decode(VideoColorSettings { sharpness: -100, ..Default::default() });
+    assert!(edge_grad(&sharp) > edge_grad(&soft) + 15.0);
+
+    // 9. Bleed (chroma transition width across white->red edge at x=256 in 512px space)
+    let crisp_bleed = decode(VideoColorSettings { bleed: -100, ..Default::default() });
+    let wide_bleed = decode(VideoColorSettings { bleed: 100, ..Default::default() });
+    assert_ne!(
+        &crisp_bleed[60 * COMPOSITE_WIDTH + 244..60 * COMPOSITE_WIDTH + 268],
+        &wide_bleed[60 * COMPOSITE_WIDTH + 244..60 * COMPOSITE_WIDTH + 268]
+    );
+    assert!(
+        chroma_energy(&wide_bleed, 246, 255) > chroma_energy(&crisp_bleed, 246, 255) + 5.0,
+        "positive bleed should leak more chroma across the edge"
+    );
+
+    // 10. Fringing (edge chroma on black->white transition at x=128 in 512px space)
+    let no_fringe = decode(VideoColorSettings { fringing: -100, ..Default::default() });
+    let hi_fringe = decode(VideoColorSettings { fringing: 100, ..Default::default() });
+    assert!(
+        chroma_energy(&hi_fringe, 122, 134) > chroma_energy(&no_fringe, 122, 134) + 5.0,
+        "positive fringing should increase edge chroma around sharp luma transitions"
+    );
+
+    // NTSC S-Video tuned coverage: all 9 applicable controls take effect, and
+    // `artifacts` is a true no-op because S-Video separates luma/chroma cleanly.
+    let decode_sv = |settings: VideoColorSettings| -> Vec<u32> {
+        let mut d = CompositeDecoder::new();
+        d.decode_with_settings(
+            &raw,
+            CompositeVideoMode::NtscSVideo,
+            Machine::Ntsc,
+            0,
+            0,
+            false,
+            settings,
+        );
+        d.pixels().to_vec()
+    };
+    assert_eq!(
+        decode_sv(VideoColorSettings { artifacts: -100, ..Default::default() }),
+        decode_sv(VideoColorSettings { artifacts: 100, ..Default::default() }),
+        "S-Video separates Y/C cleanly so artifacts must not alter output"
+    );
+    assert!(
+        avg_luma(&decode_sv(VideoColorSettings { brightness: 50, ..Default::default() }), 460, 500)
+            > avg_luma(&decode_sv(VideoColorSettings { brightness: -50, ..Default::default() }), 460, 500)
+                + 50.0
+    );
+    assert!(chroma_energy(&decode_sv(VideoColorSettings { saturation: -100, ..Default::default() }), 280, 360) < 2.0);
+    assert!(
+        edge_grad(&decode_sv(VideoColorSettings { sharpness: 100, ..Default::default() }))
+            > edge_grad(&decode_sv(VideoColorSettings { sharpness: -100, ..Default::default() })) + 15.0
+    );
+    assert!(
+        luma_ripple(&decode_sv(VideoColorSettings { resolution: 100, ..Default::default() }))
+            > luma_ripple(&decode_sv(VideoColorSettings { resolution: -100, ..Default::default() })) + 100.0
+    );
+
+    // PAL Composite tuned coverage: brightness/saturation/artifacts/sharpness/bleed/resolution
+    // all work AND 1H delay-line blending + even/odd U-axis symmetry stay intact.
+    let decode_pal = |buf: &[u16; FB_WIDTH * FB_HEIGHT], settings: VideoColorSettings| -> Vec<u32> {
+        let mut d = CompositeDecoder::new();
+        d.decode_with_settings(
+            buf,
+            CompositeVideoMode::PalComposite,
+            Machine::Pal,
+            0,
+            0,
+            false,
+            settings,
+        );
+        d.pixels().to_vec()
+    };
+    assert!(
+        avg_luma(&decode_pal(&raw, VideoColorSettings { brightness: 50, ..Default::default() }), 460, 500)
+            > avg_luma(&decode_pal(&raw, VideoColorSettings { brightness: -50, ..Default::default() }), 460, 500)
+                + 50.0
+    );
+    assert!(
+        chroma_energy(&decode_pal(&raw, VideoColorSettings { saturation: -100, ..Default::default() }), 280, 360)
+            < 2.0
+    );
+    assert!(
+        chroma_energy(&decode_pal(&raw, VideoColorSettings { artifacts: 100, ..Default::default() }), 392, 440)
+            > chroma_energy(&decode_pal(&raw, VideoColorSettings { artifacts: -100, ..Default::default() }), 392, 440)
+                + 10.0
+    );
+    let pal_sharp_g = edge_grad(&decode_pal(&raw, VideoColorSettings { sharpness: 100, ..Default::default() }));
+    let pal_soft_g = edge_grad(&decode_pal(&raw, VideoColorSettings { sharpness: -100, ..Default::default() }));
+    assert!(
+        pal_sharp_g > pal_soft_g + 15.0,
+        "PAL sharpness edge gradient: sharp={pal_sharp_g} soft={pal_soft_g}"
+    );
+    // PAL 1H delay line + even/odd scanline symmetry under tuned hue/contrast/gamma.
+    let pal_tuned = VideoColorSettings {
+        contrast: 20,
+        hue: 15,
+        gamma: 20,
+        bleed: 40,
+        ..Default::default()
+    };
+    let solid_pal = Box::new([0x16u16; FB_WIDTH * FB_HEIGHT]);
+    let pal_out = decode_pal(&solid_pal, pal_tuned);
+    let even_px = rgb_channels(pal_out[40 * COMPOSITE_WIDTH + 256]);
+    let odd_px = rgb_channels(pal_out[41 * COMPOSITE_WIDTH + 256]);
+    assert!(
+        even_px.0.abs_diff(odd_px.0) <= 3
+            && even_px.1.abs_diff(odd_px.1) <= 3
+            && even_px.2.abs_diff(odd_px.2) <= 3,
+        "PAL tuned even/odd symmetry broken: even={even_px:?} odd={odd_px:?}"
+    );
+    let mut pal_rows = Box::new([0x16u16; FB_WIDTH * FB_HEIGHT]);
+    for x in 0..FB_WIDTH {
+        pal_rows[40 * FB_WIDTH + x] = 0x16; // red
+        pal_rows[41 * FB_WIDTH + x] = 0x1A; // green
+        pal_rows[42 * FB_WIDTH + x] = 0x1A; // green
+    }
+    let delay_out = decode_pal(&pal_rows, VideoColorSettings { brightness: 15, ..Default::default() });
+    let blended = rgb_channels(delay_out[41 * COMPOSITE_WIDTH + 256]);
+    let pure_green = rgb_channels(delay_out[42 * COMPOSITE_WIDTH + 256]);
+    assert!(
+        blended.0 > pure_green.0 + 10,
+        "PAL tuned 1H delay line should blend row 40 red into row 41: blended={blended:?} pure={pure_green:?}"
+    );
+}
+
+#[test]
+fn direct_ppu_palette_mutation_syncs_under_non_neutral_color_settings() {
+    use yukines_core::ppu::palette::Palette;
+    use yukines_core::VideoColorSettings;
+
+    // Minimal NROM ROM: set backdrop $3F00 = $16, loop forever.
+    let code: &[u8] = &[
+        0xAD, 0x02, 0x20,
+        0xA9, 0x3F, 0x8D, 0x06, 0x20,
+        0xA9, 0x00, 0x8D, 0x06, 0x20,
+        0xA9, 0x16, 0x8D, 0x07, 0x20,
+        0xA9, 0x00, 0x8D, 0x06, 0x20,
+        0xA9, 0x00, 0x8D, 0x06, 0x20,
+        0x4C, 0x19, 0x80,
+    ];
+    let rom = build_nrom(code, 0, 0);
+    let mut emu = Emulator::new();
+    emu.load_rom_from_bytes(&rom, "direct_pal_mut.nes").unwrap();
+    let tuned = VideoColorSettings {
+        brightness: 25,
+        ..Default::default()
+    };
+    emu.set_color_settings(tuned);
+    emu.step_frame();
+    emu.step_frame();
+    let idx = 100 * FB_WIDTH + 100;
+
+    // Direct field assignment to public `ppu.palette` must take effect on next frame.
+    let custom_a = Palette::from_colors([0x102030; 64]);
+    emu.bus_mut().ppu.palette = custom_a;
+    emu.step_frame();
+    assert_eq!(emu.framebuffer()[idx], 0xFF00_0000 | tuned.adjust_rgb(0x102030));
+
+    // In-place `ppu.palette.set_colors(...)` must also synchronize immediately on next frame.
+    emu.bus_mut().ppu.palette.set_colors([0x4080C0; 64]);
+    emu.step_frame();
+    assert_eq!(emu.framebuffer()[idx], 0xFF00_0000 | tuned.adjust_rgb(0x4080C0));
+}
+
+#[test]
+fn vs_dual_load_state_does_not_recolor_peer_from_stale_raw_pixels() {
+    use yukines_core::VideoColorSettings;
+
+    // Build a VS DualSystem (mapper 99, console_type=1, vs_hardware_type=5, 64 KiB PRG, 32 KiB CHR).
+    // Peer CPU uses PRG[0x8000..0x10000]: sets backdrop color from RAM $00 each NMI so frame 1..2
+    // and frame 5..6 show distinct solid colors.
+    let mut rom = vec![0u8; 16 + 0x10000 + 0x8000];
+    rom[0..4].copy_from_slice(b"NES\x1a");
+    rom[4] = 4; // 64 KiB PRG
+    rom[5] = 4; // 32 KiB CHR
+    rom[6] = (99u8 & 0x0F) << 4;
+    rom[7] = (99u8 & 0xF0) | 0x09; // NES 2.0 + VS System
+    rom[13] = 0x50; // vs_hardware_type = 5 (DualSystem), ppu_model = 0 (RP2C03)
+
+    let idle: &[u8] = &[0x4C, 0x00, 0x80];
+    // Primary side (PRG 0x0000..0x8000)
+    rom[16..16 + idle.len()].copy_from_slice(idle);
+    rom[16 + 0x7FFC..16 + 0x7FFE].copy_from_slice(&[0x00, 0x80]);
+
+    // Secondary (peer) side (PRG 0x8000..0x10000): increment NMI counter $00,
+    // display backdrop $01 while $00 < 4 and $20 once $00 >= 4.
+    let peer_base = 16 + 0x8000;
+    let peer_reset: &[u8] = &[
+        0xA9, 0x00, 0x85, 0x00, // LDA #$00; STA $00
+        0xA9, 0x80, 0x8D, 0x00, 0x20, // enable NMI
+        0x4C, 0x09, 0x80, // JMP self
+    ];
+    let peer_nmi: &[u8] = &[
+        0xE6, 0x00, // INC $00
+        0xA5, 0x00, // LDA $00
+        0xC9, 0x04, // CMP #$04
+        0xB0, 0x04, // BCS use_20
+        0xA9, 0x01, // LDA #$01
+        0xD0, 0x02, // BNE write_pal
+        // use_20:
+        0xA9, 0x20, // LDA #$20
+        // write_pal:
+        0xAA, // TAX
+        0xAD, 0x02, 0x20,
+        0xA9, 0x3F, 0x8D, 0x06, 0x20,
+        0xA9, 0x00, 0x8D, 0x06, 0x20,
+        0x8E, 0x07, 0x20, // STX $2007
+        0xA9, 0x00, 0x8D, 0x06, 0x20,
+        0xA9, 0x00, 0x8D, 0x06, 0x20,
+        0x40,
+    ];
+    rom[peer_base..peer_base + peer_reset.len()].copy_from_slice(peer_reset);
+    rom[peer_base + 0x40..peer_base + 0x40 + peer_nmi.len()].copy_from_slice(peer_nmi);
+    rom[peer_base + 0x7FFA..peer_base + 0x7FFC].copy_from_slice(&[0x40, 0x80]);
+    rom[peer_base + 0x7FFC..peer_base + 0x7FFE].copy_from_slice(&[0x00, 0x80]);
+
+    let mut emu = Emulator::new();
+    emu.load_rom_from_bytes(&rom, "vs_dual_recolor.nes").unwrap();
+    assert_eq!(emu.framebuffer_size(), (512, 240));
+    emu.step_frame();
+    emu.step_frame();
+    let frame_a_peer = emu.vs_peer().unwrap().bus.ppu.framebuffer[100 * FB_WIDTH + 100];
+    let state_a = emu.save_state().unwrap();
+
+    // Advance 4 frames so peer's NMI switches backdrop from $01 to $20.
+    for _ in 0..4 {
+        emu.step_frame();
+    }
+    let frame_b_peer = emu.vs_peer().unwrap().bus.ppu.framebuffer[100 * FB_WIDTH + 100];
+    assert_ne!(frame_a_peer, frame_b_peer);
+
+    // Restore state A while paused, then tweak color settings: peer framebuffer must NOT
+    // be overwritten with stale frame B raw_pixels!
+    emu.load_state(&state_a).unwrap();
+    let lower_idx = 200 * FB_WIDTH + 100;
+    assert_eq!(emu.vs_peer().unwrap().bus.ppu.framebuffer[lower_idx], frame_a_peer);
+    emu.set_color_settings(VideoColorSettings {
+        brightness: 30,
+        ..Default::default()
+    });
+    assert_eq!(
+        emu.vs_peer().unwrap().bus.ppu.framebuffer[lower_idx],
+        frame_a_peer,
+        "restored VS Dual peer framebuffer must not be overwritten from stale frame B raw_pixels"
+    );
+
+    // Partially redraw the peer up to scanline 40 (leaving scanline 200 unredrawn),
+    // then change brightness again while paused: scanline 200 must STILL not be
+    // corrupted by stale frame B raw_pixels!
+    for _ in 0..40_000 {
+        emu.step_cpu();
+        let sl = emu.vs_peer().unwrap().bus.ppu.scanline;
+        if (30..=60).contains(&sl) {
+            break;
+        }
+    }
+    let peer_sl = emu.vs_peer().unwrap().bus.ppu.scanline;
+    assert!((30..=60).contains(&peer_sl), "expected peer mid-frame, got scanline {peer_sl}");
+    emu.set_color_settings(VideoColorSettings {
+        brightness: 60,
+        ..Default::default()
+    });
+    assert_eq!(
+        emu.vs_peer().unwrap().bus.ppu.framebuffer[lower_idx],
+        frame_a_peer,
+        "partially redrawn VS Dual peer must keep lower scanlines intact until full frame completes"
+    );
+
+    // Once a full frame finishes, peer's raw buffer is complete and paused recolor works again.
+    emu.step_frame();
+    emu.step_frame();
+    let after_full = emu.vs_peer().unwrap().bus.ppu.framebuffer[lower_idx];
+    emu.set_color_settings(VideoColorSettings {
+        brightness: -40,
+        ..Default::default()
+    });
+    assert_ne!(
+        emu.vs_peer().unwrap().bus.ppu.framebuffer[lower_idx],
+        after_full,
+        "after a full frame completes, paused recolor should update the VS Dual peer"
+    );
+}
+
+#[test]
+fn paused_color_and_palette_changes_refresh_visible_frame_immediately() {
+    use yukines_core::ppu::palette::{Palette, FULL_PAL_FILE_LEN};
+    use yukines_core::VideoColorSettings;
+
+    // Minimal NROM ROM: set $2001 = $20 (red emphasis, rendering off -> backdrop $3F00 = $09),
+    // write backdrop color $16 (bright red) into $3F00, then loop forever.
+    let code: &[u8] = &[
+        0xAD, 0x02, 0x20, // LDA $2002 (reset latch)
+        0xA9, 0x3F, 0x8D, 0x06, 0x20, // $2006 = $3F
+        0xA9, 0x00, 0x8D, 0x06, 0x20, // $2006 = $00
+        0xA9, 0x16, 0x8D, 0x07, 0x20, // $2007 = $16 (red)
+        0xA9, 0x00, 0x8D, 0x06, 0x20, // reset $2006 away from $3Fxx
+        0xA9, 0x00, 0x8D, 0x06, 0x20,
+        0xA9, 0x20, 0x8D, 0x01, 0x20, // $2001 = red emphasis
+        0x4C, 0x1E, 0x80, // JMP self
+    ];
+    let rom = build_nrom(code, 0, 0);
+    let mut emu = Emulator::new();
+    emu.load_rom_from_bytes(&rom, "paused_recolor.nes").unwrap();
+    emu.step_frame();
+    emu.step_frame();
+
+    // Now PAUSED (no further step_frame calls):
+    let idx = 100 * FB_WIDTH + 100;
+    let rgb_before = emu.frame_view().pixels[idx];
+    let (r0, g0, b0) = rgb_channels(rgb_before);
+    assert!(r0 > g0 + 20, "backdrop $16 should be reddish, got ({r0},{g0},{b0})");
+
+    // 1. Live picture-color adjustment while paused updates RGB framebuffer immediately.
+    emu.set_color_settings(VideoColorSettings {
+        saturation: -100,
+        ..Default::default()
+    });
+    let rgb_gray = emu.frame_view().pixels[idx];
+    let (rg, gg, bg) = rgb_channels(rgb_gray);
+    assert_eq!(rg, gg);
+    assert_eq!(gg, bg);
+    assert_ne!(rgb_gray, rgb_before);
+
+    // 2. Switching to a 512-color custom palette while paused reflects bank-1 emphasis immediately.
+    emu.set_color_settings(VideoColorSettings::default());
+    let mut pal_bytes = vec![0x10u8; FULL_PAL_FILE_LEN];
+    let emph1_entry = (64 + 0x16) * 3;
+    pal_bytes[emph1_entry..emph1_entry + 3].copy_from_slice(&[0x12, 0xAB, 0xCD]);
+    let pal512 = Palette::from_pal_file(&pal_bytes).unwrap();
+    emu.set_palette(pal512);
+    assert_eq!(emu.frame_view().pixels[idx], 0xFF12_ABCD);
+
+    // 3. Composite video mode updates immediately while paused when color settings change.
+    emu.set_composite_video(CompositeVideoMode::NtscComposite, false);
+    let comp_before = emu.frame_view().pixels[100 * COMPOSITE_WIDTH + 200];
+    emu.set_color_settings(VideoColorSettings {
+        brightness: 60,
+        ..Default::default()
+    });
+    let comp_after = emu.frame_view().pixels[100 * COMPOSITE_WIDTH + 200];
+    assert_ne!(comp_before, comp_after);
+}

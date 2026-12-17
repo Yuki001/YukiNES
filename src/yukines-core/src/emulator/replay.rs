@@ -6,6 +6,8 @@ use crate::apu::ApuFilterSnapshot;
 struct Output {
     pixels: Vec<u32>,
     raw: Vec<u16>,
+    has_raw_frame: bool,
+    raw_frame_building: bool,
     filters: ApuFilterSnapshot,
 }
 
@@ -14,6 +16,8 @@ impl Output {
         Self {
             pixels: bus.ppu.framebuffer.to_vec(),
             raw: bus.ppu.raw_pixels.to_vec(),
+            has_raw_frame: bus.ppu.has_raw_frame,
+            raw_frame_building: bus.ppu.raw_frame_building,
             filters: bus.apu.snapshot_filter_state(),
         }
     }
@@ -21,6 +25,8 @@ impl Output {
     fn restore(self, bus: &mut Bus) {
         bus.ppu.framebuffer.copy_from_slice(&self.pixels);
         bus.ppu.raw_pixels.copy_from_slice(&self.raw);
+        bus.ppu.has_raw_frame = self.has_raw_frame;
+        bus.ppu.raw_frame_building = self.raw_frame_building;
         bus.apu.restore_filter_state(self.filters);
     }
 }
@@ -110,6 +116,12 @@ impl Emulator {
         for i in 0..count {
             ppu.framebuffer[i] = r.read_u32()?;
             ppu.raw_pixels[i] = r.read_u16()? & 511;
+        }
+        if count == ppu.framebuffer.len() {
+            ppu.has_raw_frame = true;
+            ppu.raw_frame_building = false;
+        } else if count > 0 {
+            ppu.raw_frame_building = true;
         }
         Ok(())
     }

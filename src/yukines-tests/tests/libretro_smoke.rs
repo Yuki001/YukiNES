@@ -9,7 +9,7 @@ use yukines_tests::synthetic_rom::{build, Spec};
 #[path = "libretro_smoke/rollback.rs"]
 mod rollback;
 
-const OPTION_COUNT: usize = 39;
+const OPTION_COUNT: usize = 49;
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 struct TestSessionGuard<'a> {
@@ -3284,4 +3284,226 @@ fn libretro_overclock_before_nmi_option_keeps_audio_pacing() {
             "mode {label}: expected ~8008 audio frames over 10 NTSC frames, got {frames}"
         );
     }
+}
+
+#[test]
+fn custom_512_color_pal_and_color_composite_options_work_and_hide_dynamically() {
+    use std::collections::HashMap;
+    use std::sync::atomic::AtomicI32;
+
+    static DIR_PTR: AtomicPtr<c_char> = AtomicPtr::new(std::ptr::null_mut());
+    static SAT_VAL: AtomicI32 = AtomicI32::new(0);
+    static COMP_MODE: AtomicU32 = AtomicU32::new(0); // 0=off, 1=ntsc_svideo, 2=ntsc_composite
+    static VAR_DIRTY: AtomicBool = AtomicBool::new(false);
+    static DISPLAY_MAP: Mutex<Option<HashMap<String, bool>>> = Mutex::new(None);
+    static PIXEL: AtomicU32 = AtomicU32::new(0);
+
+    unsafe extern "C" fn env_p1_2(command: u32, data: *mut c_void) -> bool {
+        match command {
+            RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY => {
+                if !data.is_null() {
+                    unsafe { *data.cast::<*const c_char>() = DIR_PTR.load(Ordering::Relaxed) };
+                }
+                true
+            }
+            RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY => {
+                if !data.is_null() {
+                    let disp = unsafe { &*data.cast::<retro_core_option_display>() };
+                    if !disp.key.is_null() {
+                        let key = unsafe { CStr::from_ptr(disp.key) }.to_string_lossy().into_owned();
+                        DISPLAY_MAP
+                            .lock()
+                            .unwrap()
+                            .get_or_insert_with(HashMap::new)
+                            .insert(key, disp.visible);
+                    }
+                }
+                true
+            }
+            RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE => {
+                if !data.is_null() {
+                    let dirty = VAR_DIRTY.swap(false, Ordering::AcqRel);
+                    unsafe { *data.cast::<bool>() = dirty };
+                }
+                true
+            }
+            RETRO_ENVIRONMENT_GET_VARIABLE => {
+                let variable = unsafe { &mut *data.cast::<retro_variable>() };
+                let key = unsafe { CStr::from_ptr(variable.key) };
+                variable.value = match key.to_bytes() {
+                    b"yukines_palette" => c"custom".as_ptr(),
+                    b"yukines_overscan_top" | b"yukines_overscan_bottom" => c"0".as_ptr(),
+                    b"yukines_color_saturation" => match SAT_VAL.load(Ordering::Relaxed) {
+                        -100 => c"-100".as_ptr(),
+                        _ => c"0".as_ptr(),
+                    },
+                    b"yukines_composite_video" => match COMP_MODE.load(Ordering::Relaxed) {
+                        1 => c"ntsc_svideo".as_ptr(),
+                        2 => c"ntsc_composite".as_ptr(),
+                        _ => c"off".as_ptr(),
+                    },
+                    _ => return false,
+                };
+                true
+            }
+            _ => unsafe { environment(command, data) },
+        }
+    }
+
+    unsafe extern "C" fn video_sample(data: *const c_void, width: u32, height: u32, pitch: usize) {
+        if !data.is_null() && width > 0 && height > 0 {
+            let row = unsafe { data.cast::<u8>().add((height as usize / 2) * pitch) };
+            let px = unsafe { *row.cast::<u32>().add(width as usize / 2) };
+            PIXEL.store(px, Ordering::Relaxed);
+        }
+        LAST_WIDTH.store(width as usize, Ordering::Relaxed);
+        LAST_HEIGHT.store(height as usize, Ordering::Relaxed);
+    }
+
+    let _guard = TestSessionGuard::acquire();
+    let dir = yukines_tests::TempDirGuard::new("libretro-pal512");
+    // 512-color (1536-byte) palette: bank 0 is (0x10, 0x20, 0x30), bank 1 (red emphasis)
+    // is a distinctive non-gray color (0xE0, 0x40, 0x20).
+    let mut pal = vec![0u8; 1536];
+    for c in 0..64 {
+        pal[c * 3..c * 3 + 3].copy_from_slice(&[0x10, 0x20, 0x30]);
+        let b1 = (64 + c) * 3;
+        pal[b1..b1 + 3].copy_from_slice(&[0xE0, 0x40, 0x20]);
+    }
+    std::fs::write(dir.join("yukines.pal"), &pal).unwrap();
+    let dir_c = CString::new(dir.path().to_string_lossy().as_ref()).unwrap();
+    DIR_PTR.store(dir_c.as_ptr().cast_mut(), Ordering::Relaxed);
+    SAT_VAL.store(0, Ordering::Relaxed);
+    COMP_MODE.store(0, Ordering::Relaxed);
+    VAR_DIRTY.store(false, Ordering::Relaxed);
+    *DISPLAY_MAP.lock().unwrap() = Some(HashMap::new());
+
+    retro_set_environment(Some(env_p1_2));
+    retro_set_video_refresh(Some(video_sample));
+    retro_set_audio_sample_batch(Some(audio_batch));
+    retro_set_input_poll(Some(input_poll));
+    retro_set_input_state(Some(input_state));
+    retro_init();
+
+    // ROM enables red emphasis ($2001 = $20) and loops forever.
+    let mut rom = build(Spec {
+        prg_banks16k: 2,
+        ..Default::default()
+    });
+    let code: &[u8] = &[0xA9, 0x20, 0x8D, 0x01, 0x20, 0x4C, 0x05, 0x80];
+    rom[16..16 + code.len()].copy_from_slice(code);
+    rom[16 + 32768 - 4..16 + 32768 - 2].copy_from_slice(&[0x00, 0x80]);
+
+    let info = retro_game_info {
+        path: c"pal512.nes".as_ptr(),
+        data: rom.as_ptr().cast(),
+        size: rom.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&info));
+    retro_run();
+    retro_run();
+
+    // Bank 1 emphasis color from 1536-byte .pal must be rendered verbatim!
+    assert_eq!(PIXEL.load(Ordering::Relaxed) & 0x00FF_FFFF, 0x00E0_4020);
+
+    // In RGB mode (composite off), all 5 composite tuning options must be hidden.
+    {
+        let map = DISPLAY_MAP.lock().unwrap();
+        let vis = map.as_ref().unwrap();
+        for key in [
+            "yukines_composite_sharpness",
+            "yukines_composite_artifacts",
+            "yukines_composite_bleed",
+            "yukines_composite_fringing",
+            "yukines_composite_resolution",
+        ] {
+            assert_eq!(vis.get(key).copied(), Some(false), "{key} should be hidden when composite=off");
+        }
+    }
+
+    // Setting saturation = -100 turns the output grayscale (R == G == B).
+    SAT_VAL.store(-100, Ordering::Relaxed);
+    VAR_DIRTY.store(true, Ordering::Release);
+    retro_run();
+    let px = PIXEL.load(Ordering::Relaxed);
+    let (r, g, b) = ((px >> 16) & 0xFF, (px >> 8) & 0xFF, px & 0xFF);
+    assert_eq!(r, g);
+    assert_eq!(g, b);
+
+    // Switching to ntsc_svideo shows sharpness/bleed/fringing/resolution, keeps artifacts hidden.
+    COMP_MODE.store(1, Ordering::Relaxed);
+    VAR_DIRTY.store(true, Ordering::Release);
+    retro_run();
+    {
+        let map = DISPLAY_MAP.lock().unwrap();
+        let vis = map.as_ref().unwrap();
+        assert_eq!(vis.get("yukines_composite_artifacts").copied(), Some(false));
+        for key in [
+            "yukines_composite_sharpness",
+            "yukines_composite_bleed",
+            "yukines_composite_fringing",
+            "yukines_composite_resolution",
+        ] {
+            assert_eq!(vis.get(key).copied(), Some(true), "{key} should be visible in ntsc_svideo");
+        }
+    }
+
+    // Switching to ntsc_composite shows all 5 composite tuning options.
+    COMP_MODE.store(2, Ordering::Relaxed);
+    VAR_DIRTY.store(true, Ordering::Release);
+    retro_run();
+    {
+        let map = DISPLAY_MAP.lock().unwrap();
+        let vis = map.as_ref().unwrap();
+        for key in [
+            "yukines_composite_sharpness",
+            "yukines_composite_artifacts",
+            "yukines_composite_bleed",
+            "yukines_composite_fringing",
+            "yukines_composite_resolution",
+        ] {
+            assert_eq!(vis.get(key).copied(), Some(true), "{key} should be visible in ntsc_composite");
+        }
+    }
+
+    retro_unload_game();
+
+    // Famicom 3D System shutter cartridges (NES 2.0 input device 0x1D) disable composite
+    // decoding in the core, so all 6 composite options must be hidden even when composite=ntsc_composite.
+    let mut shutter_rom = build(Spec {
+        prg_banks16k: 2,
+        nes2: true,
+        ..Default::default()
+    });
+    shutter_rom[15] = 0x1D; // Famicom 3D System shutter
+    shutter_rom[16..16 + 3].copy_from_slice(&[0x4C, 0x00, 0x80]);
+    shutter_rom[16 + 32768 - 4..16 + 32768 - 2].copy_from_slice(&[0x00, 0x80]);
+    let shutter_info = retro_game_info {
+        path: c"shutter3d.nes".as_ptr(),
+        data: shutter_rom.as_ptr().cast(),
+        size: shutter_rom.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&shutter_info));
+    {
+        let map = DISPLAY_MAP.lock().unwrap();
+        let vis = map.as_ref().unwrap();
+        for key in [
+            "yukines_composite_merge_fields",
+            "yukines_composite_sharpness",
+            "yukines_composite_artifacts",
+            "yukines_composite_bleed",
+            "yukines_composite_fringing",
+            "yukines_composite_resolution",
+        ] {
+            assert_eq!(
+                vis.get(key).copied(),
+                Some(false),
+                "{key} must be hidden for Famicom 3D shutter cartridges"
+            );
+        }
+    }
+    retro_unload_game();
+    DIR_PTR.store(std::ptr::null_mut(), Ordering::Relaxed);
 }

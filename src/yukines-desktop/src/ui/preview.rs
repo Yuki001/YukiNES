@@ -6,6 +6,7 @@
 use crate::config::Config;
 use crate::ui::barcode_dialog::BarcodeState;
 use crate::ui::cheats_dialog::{CheatEditState, CheatsState};
+use crate::ui::color_dialog::ColorTuningState;
 use crate::ui::header_dialog::HeaderState;
 use crate::ui::input_dialog::InputState;
 use crate::ui::log_dialog::{LogState, NsfState};
@@ -95,6 +96,7 @@ pub fn all_specs(dir: &Path) -> Vec<(&'static str, DialogSpec)> {
         ("Cheats", cheats.spec()),
         ("CheatEdit", cheat_edit.spec()),
         ("PaletteEditor", PaletteState::new(palette).spec()),
+        ("ColorTuning", ColorTuningState::new(&config).spec()),
         ("StereoSetup", StereoState::new(&config).spec()),
         ("HeaderEditor", header.spec()),
         ("DatachBarcode", BarcodeState::default().spec()),

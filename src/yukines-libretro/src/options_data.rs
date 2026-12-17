@@ -97,6 +97,30 @@ const OVERSCAN_PX: &[ValueSpec] = &[
     val(c"16", c"16 px", c"16 像素", c"16 px"),
 ];
 
+const PERCENT_SIGNED: &[ValueSpec] = &[
+    val(c"-100", c"-100%", c"-100%", c"-100%"),
+    val(c"-90", c"-90%", c"-90%", c"-90%"),
+    val(c"-80", c"-80%", c"-80%", c"-80%"),
+    val(c"-70", c"-70%", c"-70%", c"-70%"),
+    val(c"-60", c"-60%", c"-60%", c"-60%"),
+    val(c"-50", c"-50%", c"-50%", c"-50%"),
+    val(c"-40", c"-40%", c"-40%", c"-40%"),
+    val(c"-30", c"-30%", c"-30%", c"-30%"),
+    val(c"-20", c"-20%", c"-20%", c"-20%"),
+    val(c"-10", c"-10%", c"-10%", c"-10%"),
+    val(c"0", c"0% (Default)", c"0%（默认）", c"0%（標準）"),
+    val(c"10", c"+10%", c"+10%", c"+10%"),
+    val(c"20", c"+20%", c"+20%", c"+20%"),
+    val(c"30", c"+30%", c"+30%", c"+30%"),
+    val(c"40", c"+40%", c"+40%", c"+40%"),
+    val(c"50", c"+50%", c"+50%", c"+50%"),
+    val(c"60", c"+60%", c"+60%", c"+60%"),
+    val(c"70", c"+70%", c"+70%", c"+70%"),
+    val(c"80", c"+80%", c"+80%", c"+80%"),
+    val(c"90", c"+90%", c"+90%", c"+90%"),
+    val(c"100", c"+100%", c"+100%", c"+100%"),
+];
+
 pub const CATEGORIES: &[CategorySpec] = &[
     CategorySpec {
         key: c"system",
@@ -337,15 +361,15 @@ pub const OPTIONS: &[OptionSpec] = &[
         ],
         default_value: c"default",
     },
-    // --- Video (9) ---
+    // --- Video (19) ---
     OptionSpec {
         key: c"yukines_palette",
         category_key: c"video",
         desc: text(c"Color Palette", c"调色板", c"カラーパレット"),
         info: text(
-            c"Select the NES color palette. Custom loads a 192-byte 'yukines.pal' from the system directory.",
-            c"选择 NES 色彩调色板。选择自定义时将读取 system 目录下的 192 字节 yukines.pal 文件。",
-            c"NES のカラーパレットを選択します。カスタムでは system/yukines.pal (192バイト) を読み込みます。",
+            c"Select the NES color palette. Custom loads a 192-byte (64-color) or 1536-byte (512-color) 'yukines.pal' from the system directory.",
+            c"选择 NES 色彩调色板。选择自定义时将读取 system 目录下的 192 字节（64 色）或 1536 字节（512 色）yukines.pal 文件。",
+            c"NES のカラーパレットを選択します。カスタムでは system/yukines.pal（192バイト/64色 または 1536バイト/512色）を読み込みます。",
         ),
         values: &[
             val(c"default", c"Default", c"默认", c"標準"),
@@ -405,6 +429,126 @@ pub const OPTIONS: &[OptionSpec] = &[
         ),
         values: OFF_ON,
         default_value: c"disabled",
+    },
+    OptionSpec {
+        key: c"yukines_color_brightness",
+        category_key: c"video",
+        desc: text(c"Picture Brightness", c"画面亮度", c"画面の明るさ"),
+        info: text(
+            c"Adjust overall picture brightness (-100% to +100%). Applies to both RGB and composite video.",
+            c"调整整体画面亮度（-100% 到 +100%），对 RGB 与复合视频同时生效。",
+            c"画面全体の明るさを調整します（-100%〜+100%）。RGB・コンポジット双方に適用されます。",
+        ),
+        values: PERCENT_SIGNED,
+        default_value: c"0",
+    },
+    OptionSpec {
+        key: c"yukines_color_contrast",
+        category_key: c"video",
+        desc: text(c"Picture Contrast", c"画面对比度", c"画面のコントラスト"),
+        info: text(
+            c"Adjust picture contrast (-100% to +100%). Applies to both RGB and composite video.",
+            c"调整画面对比度（-100% 到 +100%），对 RGB 与复合视频同时生效。",
+            c"画面のコントラストを調整します（-100%〜+100%）。RGB・コンポジット双方に適用されます。",
+        ),
+        values: PERCENT_SIGNED,
+        default_value: c"0",
+    },
+    OptionSpec {
+        key: c"yukines_color_hue",
+        category_key: c"video",
+        desc: text(c"Picture Hue", c"画面色调", c"画面の色相"),
+        info: text(
+            c"Rotate chroma hue angle (-100% to +100% = -180 to +180 degrees). Applies to both RGB and composite video.",
+            c"旋转画面色相角（-100% 到 +100% 对应 -180° 到 +180°），对 RGB 与复合视频同时生效。",
+            c"色相角を調整します（-100%〜+100% = -180°〜+180°）。RGB・コンポジット双方に適用されます。",
+        ),
+        values: PERCENT_SIGNED,
+        default_value: c"0",
+    },
+    OptionSpec {
+        key: c"yukines_color_saturation",
+        category_key: c"video",
+        desc: text(c"Picture Saturation", c"画面饱和度", c"画面の彩度"),
+        info: text(
+            c"Adjust color saturation (-100% = grayscale, 0% = default, +100% = double). Applies to both RGB and composite video.",
+            c"调整画面饱和度（-100% 为黑白，0% 为默认，+100% 为两倍），对 RGB 与复合视频同时生效。",
+            c"彩度を調整します（-100% でモノクロ、0% が標準、+100% で2倍）。RGB・コンポジット双方に適用されます。",
+        ),
+        values: PERCENT_SIGNED,
+        default_value: c"0",
+    },
+    OptionSpec {
+        key: c"yukines_color_gamma",
+        category_key: c"video",
+        desc: text(c"Picture Gamma", c"画面伽马", c"画面のガンマ"),
+        info: text(
+            c"Adjust non-linear gamma curve (-100% darker to +100% brighter). Applies to both RGB and composite video.",
+            c"调整非线性伽马曲线（-100% 更暗到 +100% 更亮），对 RGB 与复合视频同时生效。",
+            c"非線形ガンマカーブを調整します（-100% で暗く、+100% で明るく）。RGB・コンポジット双方に適用されます。",
+        ),
+        values: PERCENT_SIGNED,
+        default_value: c"0",
+    },
+    OptionSpec {
+        key: c"yukines_composite_sharpness",
+        category_key: c"video",
+        desc: text(c"Composite Sharpness", c"复合信号锐度", c"コンポジットシャープネス"),
+        info: text(
+            c"Adjust horizontal luma edge sharpening/softening during composite or S-Video decoding.",
+            c"调整复合视频或 S-Video 解码时的水平亮度边缘锐化与柔和程度。",
+            c"コンポジット/S端子デコード時の水平輝度シャープネスを調整します。",
+        ),
+        values: PERCENT_SIGNED,
+        default_value: c"0",
+    },
+    OptionSpec {
+        key: c"yukines_composite_artifacts",
+        category_key: c"video",
+        desc: text(c"Composite Artifacts", c"复合信号伪影强度", c"コンポジットアーティファクト"),
+        info: text(
+            c"Scale luma/chroma crosstalk and rainbow artifact strength (-100% clean to +100% emphasized).",
+            c"调节亮度/色度串扰与彩虹伪影强度（-100% 最干净，+100% 加强）。",
+            c"輝度/色度クロストークやドット妨害の強度を調整します（-100% で抑制、+100% で強調）。",
+        ),
+        values: PERCENT_SIGNED,
+        default_value: c"0",
+    },
+    OptionSpec {
+        key: c"yukines_composite_bleed",
+        category_key: c"video",
+        desc: text(c"Composite Chroma Bleed", c"复合信号色度渗色", c"コンポジット色にじみ"),
+        info: text(
+            c"Control horizontal chroma bandwidth and color bleed (-100% crisp chroma to +100% heavy smear).",
+            c"控制水平色度带宽与色彩渗色（-100% 更清晰，+100% 更强渗色）。",
+            c"水平色度のにじみ量を調整します（-100% でくっきり、+100% で強いにじみ）。",
+        ),
+        values: PERCENT_SIGNED,
+        default_value: c"0",
+    },
+    OptionSpec {
+        key: c"yukines_composite_fringing",
+        category_key: c"video",
+        desc: text(c"Composite Color Fringing", c"复合信号边缘彩边", c"コンポジット色フリンジ"),
+        info: text(
+            c"Adjust high-contrast luma-edge color fringing (-100% suppressed to +100% emphasized).",
+            c"调整高对比度亮度边缘的彩边强度（-100% 抑制，+100% 加强）。",
+            c"高コントラスト境界の色フリンジを調整します（-100% で抑制、+100% で強調）。",
+        ),
+        values: PERCENT_SIGNED,
+        default_value: c"0",
+    },
+    OptionSpec {
+        key: c"yukines_composite_resolution",
+        category_key: c"video",
+        desc: text(c"Composite Resolution", c"复合信号水平清晰度", c"コンポジット水平解像度"),
+        info: text(
+            c"Control composite luma filter bandwidth (-100% softer RF/VCR look to +100% sharper).",
+            c"控制复合信号亮度滤波带宽（-100% 更柔和，+100% 更清晰）。",
+            c"コンポジット輝度フィルタの帯域幅を調整します（-100% でソフト、+100% で高精細）。",
+        ),
+        values: PERCENT_SIGNED,
+        default_value: c"0",
     },
     OptionSpec {
         key: c"yukines_aspect_ratio",

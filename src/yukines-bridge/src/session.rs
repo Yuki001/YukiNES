@@ -91,6 +91,7 @@ impl HostSession {
         self.emu.config.fds_auto_insert_disk = self.live_cfg.fds_auto_insert_disk;
         self.emu.config.composite_mode = self.live_cfg.composite_mode;
         self.emu.config.composite_merge_fields = self.live_cfg.composite_merge_fields;
+        self.emu.config.color_settings = self.live_cfg.color_settings.clamped();
         self.emu.config.vt03_palette_style = self.live_cfg.vt03_palette_style;
         self.emu.config.vt32_remove_blueish_cast = self.live_cfg.vt32_remove_blueish_cast;
         self.emu.config.vt369_sound_mode = self.live_cfg.vt369_sound_mode;
@@ -180,14 +181,17 @@ impl HostSession {
         };
         bus.ppu.overclock_before_nmi = before_nmi;
         bus.ppu.overclock_extra_lines = after_nmi;
-        bus.ppu.set_palette(self.palette);
         bus.cart
             .mapper
             .set_fds_write_protected(cfg.fds_write_protected);
         let auto_insert = cfg.fds_auto_insert_disk;
         let composite_mode = cfg.composite_mode;
         let composite_merge = cfg.composite_merge_fields;
+        let color_settings = cfg.color_settings.clamped();
+        let palette = self.palette;
         self.emu.set_fds_auto_insert(auto_insert);
+        self.emu.set_palette(palette);
+        self.emu.set_color_settings(color_settings);
         self.emu.set_composite_video(composite_mode, composite_merge);
         // Any live display/config change invalidates a cached speculative frame so
         // paused viewers immediately see the updated video output.
@@ -558,9 +562,12 @@ impl HostSession {
 
     pub fn set_palette(&mut self, palette: Palette) {
         self.palette = palette;
-        if self.emu.is_loaded() {
-            self.emu.bus_mut().ppu.set_palette(palette);
-        }
+        self.run_ahead_valid = false;
+        self.emu.set_palette(palette);
+    }
+
+    pub fn supports_composite(&self) -> bool {
+        self.emu.supports_composite()
     }
 
     pub fn palette(&self) -> &Palette {

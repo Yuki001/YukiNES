@@ -161,6 +161,7 @@ pub mod ids {
     pub const PALETTE_FILE: u16 = 1119;
     pub const PALETTE_BROWSE: u16 = 1120;
     pub const PALETTE_EDITOR: u16 = 1121;
+    pub const COLOR_TUNING: u16 = 1139;
     pub const OSD_FPS: u16 = 1122;
     pub const OSD_INPUT: u16 = 1123;
     pub const CROSSHAIR: u16 = 1137;
@@ -1537,6 +1538,11 @@ impl SettingsState {
                             6,
                             vec![
                                 DialogLayoutSpec::spacer(),
+                                DialogLayoutSpec::Control(DialogControlSpec::button(
+                                    ids::COLOR_TUNING,
+                                    t("settings.video.open_color_tuning"),
+                                    false,
+                                )),
                                 DialogLayoutSpec::Control(DialogControlSpec::button(
                                     ids::PALETTE_EDITOR,
                                     t("settings.video.open_palette_editor"),

@@ -12,7 +12,7 @@ pub(crate) mod um6578;
 mod vt369;
 
 pub use composite::{CompositeDecoder, CompositeVideoMode, COMPOSITE_HEIGHT, COMPOSITE_WIDTH};
-pub use palette::Palette;
+pub use palette::{Palette, VideoColorSettings, FULL_PALETTE_LEN, FULL_PAL_FILE_LEN};
 
 use crate::vt::{
     palette::{vt03_color_table, vt32_colors, Vt03PaletteStyle, VT01_STN},
@@ -193,6 +193,11 @@ pub struct Ppu {
     /// Raw 9-bit PPU output (`color_index | (emphasis << 6)`) for composite
     /// NTSC/PAL waveform synthesis.
     pub raw_pixels: Box<[u16; FB_WIDTH * FB_HEIGHT]>,
+    /// True once a complete standard visible frame (`(0,0)..=(255,239)`) has
+    /// been written to `raw_pixels` and still corresponds to `framebuffer`.
+    pub(crate) has_raw_frame: bool,
+    /// True once the current frame began writing standard `raw_pixels` at `(0,0)`.
+    pub(crate) raw_frame_building: bool,
     /// Subcarrier phase (0..12) at the start of the current frame.
     pub composite_phase: u8,
     /// Subcarrier phase at the start of the previous frame.
@@ -238,8 +243,12 @@ pub struct Ppu {
     /// True while fetching 8x16 sprite patterns (MMC5 page select).
     pub sprite_16: bool,
 
-    /// Active 64-color palette.
+    /// Active master palette (64 base colors + full 512-color emphasis table).
     pub palette: Palette,
+    color_settings: VideoColorSettings,
+    adjusted_palette: [u32; FULL_PALETTE_LEN],
+    adjusted_palette_source: Palette,
+    adjusted_vs_rgb: [u32; FULL_PALETTE_LEN],
     stn_lcd: bool,
     extended: Option<Box<ExtendedPpu>>,
     pub(crate) shutter: Option<Box<shutter::Shutter>>,
@@ -327,6 +336,8 @@ impl Ppu {
             addr_bus: 0,
             framebuffer: Box::new([0u32; FB_WIDTH * FB_HEIGHT]),
             raw_pixels: Box::new([0u16; FB_WIDTH * FB_HEIGHT]),
+            has_raw_frame: false,
+            raw_frame_building: false,
             composite_phase: 0,
             prev_composite_phase: 0,
             hide_background: false,
@@ -348,6 +359,10 @@ impl Ppu {
             sprite_fetch: false,
             sprite_16: false,
             palette: Palette::default(),
+            color_settings: VideoColorSettings::default(),
+            adjusted_palette: VideoColorSettings::default().build_adjusted_lut(&Palette::default()),
+            adjusted_palette_source: Palette::default(),
+            adjusted_vs_rgb: VideoColorSettings::default().build_adjusted_vs_rgb(),
             stn_lcd: false,
             extended: None,
             um6578: None,
@@ -361,12 +376,106 @@ impl Ppu {
     pub(crate) fn use_stn_palette(&mut self) {
         self.palette = Palette::from_colors(VT01_STN);
         self.stn_lcd = true;
+        self.rebuild_adjusted_palettes();
     }
 
     /// Applies a host palette to a PPU with composite color output.
     pub fn set_palette(&mut self, palette: Palette) {
         if !self.stn_lcd {
             self.palette = palette;
+            self.rebuild_adjusted_palettes();
+        }
+    }
+
+    /// Returns the active picture-color tuning parameters.
+    pub fn color_settings(&self) -> VideoColorSettings {
+        self.color_settings
+    }
+
+    /// Applies picture-color tuning parameters and rebuilds the 512-entry LUTs.
+    pub fn set_color_settings(&mut self, settings: VideoColorSettings) {
+        let clamped = settings.clamped();
+        if self.color_settings != clamped {
+            self.color_settings = clamped;
+            self.rebuild_adjusted_palettes();
+        }
+    }
+
+    fn rebuild_adjusted_palettes(&mut self) {
+        self.adjusted_palette = self.color_settings.build_adjusted_lut(&self.palette);
+        self.adjusted_palette_source = self.palette;
+        self.adjusted_vs_rgb = self.color_settings.build_adjusted_vs_rgb();
+    }
+
+    /// Rebuilds the adjusted palette LUT if the public `palette` field was
+    /// mutated directly while non-neutral picture settings are active.
+    #[inline]
+    pub(crate) fn sync_adjusted_palette(&mut self) {
+        if !self.color_settings.is_color_neutral() && self.adjusted_palette_source != self.palette {
+            self.adjusted_palette = self.color_settings.build_adjusted_lut(&self.palette);
+            self.adjusted_palette_source = self.palette;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn needs_palette_sync(&self) -> bool {
+        !self.color_settings.is_color_neutral() && self.adjusted_palette_source != self.palette
+    }
+
+    #[inline]
+    pub(super) fn lookup_adjusted(&self, color_index: u8, tint_bits: u8) -> u32 {
+        if self.color_settings.is_color_neutral() {
+            self.palette.lookup(color_index, tint_bits)
+        } else {
+            let idx = ((usize::from(tint_bits & 0x07)) << 6) | usize::from(color_index & 0x3F);
+            self.adjusted_palette[idx]
+        }
+    }
+
+    #[inline]
+    fn lookup_vs_adjusted(&self, color_index: u8, tint_bits: u8, ppu_model: u8) -> u32 {
+        let idx = ((usize::from(tint_bits & 0x07)) << 6)
+            | palette::vs_color_index(color_index, ppu_model);
+        self.adjusted_vs_rgb[idx]
+    }
+
+    /// Recomputes `framebuffer` from the last rendered `raw_pixels` using the
+    /// active palette and color settings, allowing paused frames to update live.
+    pub fn recolor_from_raw(&mut self, console_type: u8, is_playchoice: bool, vs_ppu_model: u8) {
+        if !self.has_raw_frame
+            || self.shutter.is_some()
+            || self.extended.is_some()
+            || self.vt369_video().is_some()
+        {
+            return;
+        }
+        self.sync_adjusted_palette();
+        let vs_lut = &self.adjusted_vs_rgb;
+        if is_playchoice {
+            for (dst, &raw) in self.framebuffer.iter_mut().zip(self.raw_pixels.iter()) {
+                let color = (raw & 0x3F) as u8;
+                let tint = ((raw >> 6) & 0x07) as u8;
+                let idx = ((usize::from(tint & 0x07)) << 6) | palette::vs_color_index(color, 0);
+                *dst = vs_lut[idx];
+            }
+        } else if console_type == 1 {
+            for (dst, &raw) in self.framebuffer.iter_mut().zip(self.raw_pixels.iter()) {
+                let color = (raw & 0x3F) as u8;
+                let tint = ((raw >> 6) & 0x07) as u8;
+                let idx =
+                    ((usize::from(tint & 0x07)) << 6) | palette::vs_color_index(color, vs_ppu_model);
+                *dst = vs_lut[idx];
+            }
+        } else if self.color_settings.is_color_neutral() {
+            let full = self.palette.full_colors();
+            for (dst, &raw) in self.framebuffer.iter_mut().zip(self.raw_pixels.iter()) {
+                *dst = 0xFF00_0000 | full[(raw & 0x1FF) as usize];
+            }
+        } else {
+            for (dst, &raw) in self.framebuffer.iter_mut().zip(self.raw_pixels.iter()) {
+                let idx = (raw & 0x1FF) as usize;
+                *dst = self.adjusted_palette[idx];
+            }
         }
     }
 
@@ -697,6 +806,9 @@ impl Ppu {
         }
 
         if self.scanline <= 239 {
+            if self.dot == 0 {
+                self.sync_adjusted_palette();
+            }
             self.do_visible_line_ops::<VT>(cart, gg, regs);
         } else if self.scanline == self.vblank_scanline() {
             self.do_line241_ops();
@@ -1147,7 +1259,7 @@ impl Ppu {
                         VT32_COLORS[code]
                     }
                 } else {
-                    self.palette.lookup(lo, self.tint_bits)
+                    self.lookup_adjusted(lo, self.tint_bits)
                 };
                 self.framebuffer[pixel as usize + self.scanline as usize * FB_WIDTH] = rgb;
                 return;
@@ -1159,13 +1271,20 @@ impl Ppu {
             self.palette_ram[pal_index & 0x1F]
         } & self.grayscale_color_mask;
         let idx = pixel as usize + (self.scanline as usize) * 256;
-        self.raw_pixels[idx] = u16::from(color & 0x3F) | (u16::from(self.tint_bits & 7) << 6);
+        let raw = u16::from(color & 0x3F) | (u16::from(self.tint_bits & 7) << 6);
+        self.raw_pixels[idx] = raw;
+        if self.scanline == 0 && pixel == 0 {
+            self.raw_frame_building = true;
+        } else if self.scanline == 239 && pixel == 255 && self.raw_frame_building {
+            self.has_raw_frame = true;
+            self.raw_frame_building = false;
+        }
         let rgb = if cart.data.console_kind == crate::rom::ConsoleKind::PlayChoice10 {
-            Palette::lookup_vs(color, self.tint_bits, 0)
+            self.lookup_vs_adjusted(color, self.tint_bits, 0)
         } else if cart.data.console_type == 1 {
-            Palette::lookup_vs(color, self.tint_bits, cart.data.vs_ppu_model)
+            self.lookup_vs_adjusted(color, self.tint_bits, cart.data.vs_ppu_model)
         } else {
-            self.palette.lookup(color, self.tint_bits)
+            self.lookup_adjusted(color, self.tint_bits)
         };
         self.framebuffer[idx] = rgb;
     }
@@ -2471,6 +2590,8 @@ impl Ppu {
         self.ext_count = 0;
         self.framebuffer.fill(0);
         self.raw_pixels.fill(0);
+        self.has_raw_frame = false;
+        self.raw_frame_building = false;
         self.composite_phase = 0;
         self.prev_composite_phase = 0;
     }

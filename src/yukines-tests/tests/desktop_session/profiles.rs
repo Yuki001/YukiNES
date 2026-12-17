@@ -513,3 +513,52 @@ fn overclock_before_nmi_persists_in_per_game_profile_without_changing_global() {
     assert_eq!(app.host.live_config().overclock_before_nmi, 16);
     assert_eq!(app.host.live_config().overclock_extra_lines, 8);
 }
+
+#[test]
+fn color_and_composite_settings_persist_in_per_game_profile_and_adopt_into_settings() {
+    use yukines_desktop::ui::color_dialog::{ids as cids, ColorTuningState};
+
+    let dir = yukines_tests::TempDirGuard::new("color-tuning-profile");
+    let rom = dir.join("color_test.nes");
+    fs::write(&rom, nes_image()).unwrap();
+    let mut app = AppSession::with_save_dir(dir.join("Save"));
+    let mut global = Config::default();
+    global.set("ColorBrightness", 10);
+    global.set("CompositeBleed", -15);
+    open(&mut app, &rom, &global);
+    assert_eq!(app.host.live_config().color_settings.brightness, 10);
+    assert_eq!(app.host.live_config().color_settings.bleed, -15);
+
+    let mut settings = SettingsState::new_with_devices(&global, false, None, dir.path(), vec![]);
+    let mut child = ColorTuningState::new(&settings.config);
+    child.apply_value(cids::BRIGHTNESS, DialogValue::Int(45));
+    child.apply_value(cids::CONTRAST, DialogValue::Int(20));
+    child.apply_value(cids::HUE, DialogValue::Int(-30));
+    child.apply_value(cids::SATURATION, DialogValue::Int(50));
+    child.apply_value(cids::GAMMA, DialogValue::Int(-10));
+    child.apply_value(cids::SHARPNESS, DialogValue::Int(35));
+    child.apply_value(cids::ARTIFACTS, DialogValue::Int(-60));
+    child.apply_value(cids::BLEED, DialogValue::Int(25));
+    child.apply_value(cids::FRINGING, DialogValue::Int(-40));
+    child.apply_value(cids::RESOLUTION, DialogValue::Int(70));
+    child.apply().unwrap();
+
+    settings.adopt_child_config(&child.config);
+    settings.apply().unwrap();
+    app.media.update_game_profile(&settings.config, true).unwrap();
+
+    open(&mut app, &rom, &global);
+    let cs = app.host.live_config().color_settings;
+    assert_eq!(cs.brightness, 45);
+    assert_eq!(cs.contrast, 20);
+    assert_eq!(cs.hue, -30);
+    assert_eq!(cs.saturation, 50);
+    assert_eq!(cs.gamma, -10);
+    assert_eq!(cs.sharpness, 35);
+    assert_eq!(cs.artifacts, -60);
+    assert_eq!(cs.bleed, 25);
+    assert_eq!(cs.fringing, -40);
+    assert_eq!(cs.resolution, 70);
+    assert_eq!(global.live().color_settings.brightness, 10);
+    assert_eq!(global.live().color_settings.bleed, -15);
+}

@@ -134,6 +134,7 @@ impl LibretroCore {
             _ => yukines_bridge::CompositeVideoMode::Off,
         };
         live.composite_merge_fields = self.options.composite_merge_fields;
+        live.color_settings = self.options.color_settings;
         live.unlimited_sprites = self.options.unlimited_sprites;
         live.adaptive_sprite_limit = self.options.adaptive_sprite_limit;
         live.stereo = self.options.stereo;
@@ -209,6 +210,10 @@ impl LibretroCore {
     // Queue display updates while CORE is held. The outer with_core unlock
     // sends them to the frontend and handles any deferred variable reads.
     pub fn publish_display_context(&self, reset_cache: bool) {
+        let composite_active = matches!(
+            self.options.composite_video.as_str(),
+            "auto" | "ntsc_composite" | "ntsc_svideo" | "pal_composite"
+        );
         let composite_merge = matches!(
             self.options.composite_video.as_str(),
             "auto" | "ntsc_composite" | "pal_composite"
@@ -226,7 +231,11 @@ impl LibretroCore {
                 expansion: self.options.expansion_audio,
                 n163,
             },
-            composite_merge,
+            crate::options::CompositeDisplay {
+                supported: !self.loaded || self.session.supports_composite(),
+                active: composite_active,
+                merge: composite_merge,
+            },
             reset_cache,
         );
     }

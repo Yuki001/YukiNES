@@ -704,6 +704,19 @@ impl Config {
             fds_fast_forward_on_load: self.flag("FdsFastForwardOnLoad", false),
             composite_mode: parse_composite_mode(self.text("CompositeVideo", "Off")),
             composite_merge_fields: self.flag("CompositeMergeFields", false),
+            color_settings: yukines_bridge::VideoColorSettings {
+                brightness: self.int("ColorBrightness", 0),
+                contrast: self.int("ColorContrast", 0),
+                hue: self.int("ColorHue", 0),
+                saturation: self.int("ColorSaturation", 0),
+                gamma: self.int("ColorGamma", 0),
+                sharpness: self.int("CompositeSharpness", 0),
+                artifacts: self.int("CompositeArtifacts", 0),
+                bleed: self.int("CompositeBleed", 0),
+                fringing: self.int("CompositeFringing", 0),
+                resolution: self.int("CompositeResolution", 0),
+            }
+            .clamped(),
             run_ahead_frames: self.int("RunAheadFrames", 0).clamp(0, 4) as u8,
             vt03_palette_style: match self.int("Vt03PaletteStyle", 0) {
                 1 => Vt03PaletteStyle::Hardware,

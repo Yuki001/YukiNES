@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::{CompositeVideoMode, Vt03PaletteStyle, Vt369SoundMode};
+use crate::{CompositeVideoMode, VideoColorSettings, Vt03PaletteStyle, Vt369SoundMode};
 use yukines_core::input::{ControllerMode, ExpansionDevice};
 use yukines_core::EmulatorConfig;
 
@@ -179,6 +179,7 @@ pub struct LiveConfig {
     pub fds_fast_forward_on_load: bool,
     pub composite_mode: CompositeVideoMode,
     pub composite_merge_fields: bool,
+    pub color_settings: VideoColorSettings,
     pub run_ahead_frames: u8,
     pub vt03_palette_style: Vt03PaletteStyle,
     pub vt32_remove_blueish_cast: bool,
@@ -223,6 +224,7 @@ impl Default for LiveConfig {
             fds_fast_forward_on_load: false,
             composite_mode: CompositeVideoMode::Off,
             composite_merge_fields: false,
+            color_settings: VideoColorSettings::default(),
             run_ahead_frames: 0,
             vt03_palette_style: core.vt03_palette_style,
             vt32_remove_blueish_cast: core.vt32_remove_blueish_cast,

@@ -10,7 +10,8 @@ use crate::machine::Machine;
 use crate::machine_core::MachineCore;
 use crate::media::nsf::NsfPlayer;
 use crate::ppu::{
-    CompositeDecoder, CompositeVideoMode, COMPOSITE_HEIGHT, COMPOSITE_WIDTH, FB_HEIGHT, FB_WIDTH,
+    CompositeDecoder, CompositeVideoMode, Palette, VideoColorSettings, COMPOSITE_HEIGHT,
+    COMPOSITE_WIDTH, FB_HEIGHT, FB_WIDTH,
 };
 use crate::rewind::RewindBuffer;
 use crate::rom::loader;
@@ -75,6 +76,8 @@ pub struct EmulatorConfig {
     pub composite_mode: CompositeVideoMode,
     /// When true, averages adjacent subcarrier field phases to reduce dot crawl flicker.
     pub composite_merge_fields: bool,
+    /// Full picture-color and composite-video signal tuning parameters.
+    pub color_settings: VideoColorSettings,
     /// Optional power-on DIP switch override for VS System and multicart boards.
     /// `None` keeps each board's power-on default.
     pub dip_switch: Option<u8>,
@@ -106,6 +109,7 @@ impl Default for EmulatorConfig {
             vt369_sound_mode: Vt369SoundMode::default(),
             composite_mode: CompositeVideoMode::Off,
             composite_merge_fields: false,
+            color_settings: VideoColorSettings::default(),
             dip_switch: None,
             fds_auto_insert_disk: false,
         }
@@ -283,9 +287,8 @@ impl Emulator {
     }
 
     /// True when the active media supports 2C02/2C07 composite video synthesis.
-    pub fn can_use_composite(&self) -> bool {
-        self.config.composite_mode != CompositeVideoMode::Off
-            && self.nsf.is_none()
+    pub fn supports_composite(&self) -> bool {
+        self.nsf.is_none()
             && self.machine.as_ref().is_some_and(|core| {
                 let data = &core.bus.cart.data;
                 core.bus.playchoice_frames.is_none()
@@ -294,6 +297,11 @@ impl Emulator {
                     && !data.console_kind.is_vt()
                     && core.bus.ppu.vt369_video().is_none()
             })
+    }
+
+    /// True when composite video synthesis is both supported and enabled.
+    pub fn can_use_composite(&self) -> bool {
+        self.config.composite_mode != CompositeVideoMode::Off && self.supports_composite()
     }
 
     /// Re-decodes the current raw PPU output into the composite framebuffer
@@ -305,18 +313,20 @@ impl Emulator {
         }
         let mode = self.config.composite_mode;
         let merge_fields = self.config.composite_merge_fields;
+        let color_settings = self.config.color_settings;
         let core = self.machine.as_ref().expect("machine");
         let machine = core.bus.machine;
         let phase = core.bus.ppu.composite_phase;
         let prev_phase = core.bus.ppu.prev_composite_phase;
         let decoder = self.composite_decoder.get_or_insert_with(CompositeDecoder::new);
-        decoder.decode(
+        decoder.decode_with_settings(
             &core.bus.ppu.raw_pixels,
             mode,
             machine,
             phase,
             prev_phase,
             merge_fields,
+            color_settings,
         );
         self.composite_active = true;
     }
@@ -325,6 +335,71 @@ impl Emulator {
     pub fn set_composite_video(&mut self, mode: CompositeVideoMode, merge_fields: bool) {
         self.config.composite_mode = mode;
         self.config.composite_merge_fields = merge_fields;
+        self.refresh_composite_frame();
+    }
+
+    /// Applies a host palette to the active PPU (and VS peer) and refreshes the
+    /// current visible frame so paused viewers update immediately.
+    pub fn set_palette(&mut self, palette: Palette) {
+        let Some(core) = self.machine.as_mut() else {
+            return;
+        };
+        let changed = core.bus.ppu.palette != palette
+            || core.bus.ppu.needs_palette_sync()
+            || core
+                .vs_peer
+                .as_deref()
+                .is_some_and(|peer| peer.bus.ppu.needs_palette_sync());
+        core.bus.ppu.set_palette(palette);
+        if let Some(peer) = core.vs_peer.as_deref_mut() {
+            peer.bus.ppu.set_palette(palette);
+        }
+        if changed {
+            self.refresh_visible_frame();
+        }
+    }
+
+    /// Applies picture-color and composite-signal tuning parameters and
+    /// immediately refreshes the visible frame (RGB, VS Dual, or Composite).
+    pub fn set_color_settings(&mut self, settings: VideoColorSettings) {
+        let clamped = settings.clamped();
+        let config_changed = self.config.color_settings != clamped;
+        self.config.color_settings = clamped;
+        let Some(core) = self.machine.as_mut() else {
+            return;
+        };
+        let ppu_changed = core.bus.ppu.color_settings() != clamped;
+        core.bus.ppu.set_color_settings(clamped);
+        if let Some(peer) = core.vs_peer.as_deref_mut() {
+            peer.bus.ppu.set_color_settings(clamped);
+        }
+        if config_changed || ppu_changed {
+            self.refresh_visible_frame();
+        }
+    }
+
+    fn refresh_visible_frame(&mut self) {
+        if self.nsf.is_some() {
+            return;
+        }
+        if let Some(core) = self.machine.as_mut() {
+            let data = &core.bus.cart.data;
+            let console_type = data.console_type;
+            let is_playchoice = data.console_kind == crate::rom::ConsoleKind::PlayChoice10;
+            let vs_ppu_model = data.vs_ppu_model;
+            core.bus
+                .ppu
+                .recolor_from_raw(console_type, is_playchoice, vs_ppu_model);
+            if let Some(peer) = core.vs_peer.as_deref_mut() {
+                let pdata = &peer.bus.cart.data;
+                peer.bus.ppu.recolor_from_raw(
+                    pdata.console_type,
+                    pdata.console_kind == crate::rom::ConsoleKind::PlayChoice10,
+                    pdata.vs_ppu_model,
+                );
+            }
+            core.refresh_vs_frame();
+        }
         self.refresh_composite_frame();
     }
 
@@ -790,6 +865,7 @@ impl Emulator {
         // Validate the selected firmware before replacing the running machine.
         let gg = self.load_pass_through(&mut cart)?;
         let mut bus = Bus::new(cart, gg, Machine::Ntsc);
+        bus.ppu.set_color_settings(self.config.color_settings);
         self.configure_vt(&mut bus);
         self.configure_epsm(&mut bus);
         self.nsf = None;
@@ -1146,6 +1222,7 @@ impl Emulator {
         // A power cycle also picks up a changed device or disabled BIOS.
         let gg = self.load_pass_through(&mut cart).ok().flatten();
         let mut bus = Bus::new(cart, gg, Machine::Ntsc);
+        bus.ppu.set_color_settings(self.config.color_settings);
         self.configure_vt(&mut bus);
         self.configure_epsm(&mut bus);
         self.machine = Some(MachineCore::new(bus));
@@ -1566,6 +1643,10 @@ impl Emulator {
             self.nsf = Some(nsf);
         } else {
             let core = self.core_mut();
+            core.bus.ppu.sync_adjusted_palette();
+            if let Some(peer) = core.vs_peer.as_deref_mut() {
+                peer.bus.ppu.sync_adjusted_palette();
+            }
             core.step_frame();
             if let Some(frames) = &mut core.bus.playchoice_frames {
                 *frames -= 1;
@@ -1637,7 +1718,12 @@ impl Emulator {
                 core.bus.vs_xev_select,
                 core.cpu.dot_accum(),
                 core.bus.ppu.open_bus_stamp(),
-                (core.bus.ppu.composite_phase, core.bus.ppu.prev_composite_phase),
+                (
+                    core.bus.ppu.composite_phase,
+                    core.bus.ppu.prev_composite_phase,
+                    core.bus.ppu.has_raw_frame,
+                    core.bus.ppu.raw_frame_building,
+                ),
                 input.four_score_indices(),
                 input.snapshot_expansion_transient(),
                 core.bus.apu.snapshot_filter_state(),
@@ -1647,6 +1733,8 @@ impl Emulator {
         let saved_peer = self.vs_peer().map(|peer| {
             (
                 peer.bus.ppu.raw_pixels.clone(),
+                peer.bus.ppu.has_raw_frame,
+                peer.bus.ppu.raw_frame_building,
                 peer.bus.apu.snapshot_filter_state(),
             )
         });
@@ -1669,8 +1757,12 @@ impl Emulator {
             let core = self.machine.as_mut().expect("no media loaded");
             core.cpu.set_dot_accum(saved_dot_accum);
             core.bus.ppu.set_open_bus_stamp(saved_open_bus_stamp);
-            (core.bus.ppu.composite_phase, core.bus.ppu.prev_composite_phase) =
-                saved_composite_phases;
+            (
+                core.bus.ppu.composite_phase,
+                core.bus.ppu.prev_composite_phase,
+                core.bus.ppu.has_raw_frame,
+                core.bus.ppu.raw_frame_building,
+            ) = saved_composite_phases;
             if self.run_ahead_fb.len() == core.bus.ppu.framebuffer.len() {
                 core.bus.ppu.framebuffer.copy_from_slice(&self.run_ahead_fb);
             }
@@ -1686,8 +1778,12 @@ impl Emulator {
                 .restore_expansion_transient(saved_expansion_transient);
             core.bus.vs_protection_counter = saved_vs_prot;
             core.bus.vs_xev_select = saved_vs_xev;
-            if let (Some(peer), Some((raw, filters))) = (&mut core.vs_peer, saved_peer) {
+            if let (Some(peer), Some((raw, has_raw, building, filters))) =
+                (&mut core.vs_peer, saved_peer)
+            {
                 peer.bus.ppu.raw_pixels = raw;
+                peer.bus.ppu.has_raw_frame = has_raw;
+                peer.bus.ppu.raw_frame_building = building;
                 peer.bus.apu.restore_filter_state(filters);
                 core.refresh_vs_frame();
             }

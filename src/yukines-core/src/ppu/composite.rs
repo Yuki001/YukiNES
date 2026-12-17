@@ -8,6 +8,7 @@
 //! NTSC artifact colors, S-Video separation, and PAL alternating-V delay-line
 //! chroma blending.
 
+use crate::ppu::palette::VideoColorSettings;
 use crate::ppu::{FB_HEIGHT, FB_WIDTH};
 use crate::Machine;
 
@@ -202,8 +203,7 @@ impl CompositeDecoder {
     }
 
     /// Decodes a 256×240 9-bit raw PPU buffer (`color | (emphasis << 6)`) into
-    /// the internal 512×240 ARGB8888 output buffer using the PPU's hardware
-    /// subcarrier phases (0..12) for the current and previous frames.
+    /// the internal 512×240 ARGB8888 output buffer using stock signal settings.
     pub fn decode(
         &mut self,
         raw_pixels: &[u16; FB_WIDTH * FB_HEIGHT],
@@ -213,17 +213,66 @@ impl CompositeDecoder {
         prev_phase: u8,
         merge_fields: bool,
     ) {
+        self.decode_with_settings(
+            raw_pixels,
+            mode,
+            machine,
+            start_phase,
+            prev_phase,
+            merge_fields,
+            VideoColorSettings::default(),
+        );
+    }
+
+    /// Decodes a 256×240 9-bit raw PPU buffer with full color and composite
+    /// signal tuning parameters.
+    #[allow(clippy::too_many_arguments)]
+    pub fn decode_with_settings(
+        &mut self,
+        raw_pixels: &[u16; FB_WIDTH * FB_HEIGHT],
+        mode: CompositeVideoMode,
+        machine: Machine,
+        start_phase: u8,
+        prev_phase: u8,
+        merge_fields: bool,
+        settings: VideoColorSettings,
+    ) {
+        let settings = settings.clamped();
         let resolved = mode.resolve(machine);
+        if settings.is_composite_neutral() {
+            match resolved {
+                CompositeVideoMode::Off => {}
+                CompositeVideoMode::NtscComposite => {
+                    self.decode_ntsc(raw_pixels, start_phase, prev_phase, merge_fields, false);
+                }
+                CompositeVideoMode::NtscSVideo => {
+                    self.decode_ntsc(raw_pixels, start_phase, prev_phase, false, true);
+                }
+                CompositeVideoMode::PalComposite => {
+                    self.decode_pal(raw_pixels, start_phase, merge_fields);
+                }
+                CompositeVideoMode::Auto => unreachable!(),
+            }
+            return;
+        }
+        let tuning = CompositeTuning::new(settings);
         match resolved {
             CompositeVideoMode::Off => {}
             CompositeVideoMode::NtscComposite => {
-                self.decode_ntsc(raw_pixels, start_phase, prev_phase, merge_fields, false);
+                self.decode_ntsc_tuned(
+                    raw_pixels,
+                    start_phase,
+                    prev_phase,
+                    merge_fields,
+                    false,
+                    &tuning,
+                );
             }
             CompositeVideoMode::NtscSVideo => {
-                self.decode_ntsc(raw_pixels, start_phase, prev_phase, false, true);
+                self.decode_ntsc_tuned(raw_pixels, start_phase, prev_phase, false, true, &tuning);
             }
             CompositeVideoMode::PalComposite => {
-                self.decode_pal(raw_pixels, start_phase, merge_fields);
+                self.decode_pal_tuned(raw_pixels, start_phase, merge_fields, &tuning);
             }
             CompositeVideoMode::Auto => unreachable!(),
         }
@@ -481,6 +530,581 @@ impl CompositeDecoder {
                 let b = ((yv - u * 92 + v * 151) >> 16).clamp(0, 255) as u32;
                 dst[x] = 0xFF00_0000 | (r << 16) | (g << 8) | b;
             }
+        }
+    }
+
+    fn decode_ntsc_tuned(
+        &mut self,
+        raw_pixels: &[u16; FB_WIDTH * FB_HEIGHT],
+        start_phase: u8,
+        prev_phase: u8,
+        merge_fields: bool,
+        svideo: bool,
+        tuning: &CompositeTuning,
+    ) {
+        let mut comp_sig = [0i8; NTSC_LINE_SAMPLES];
+        let mut luma_sig = [0i8; NTSC_LINE_SAMPLES];
+        let mut mix_luma = [0i8; NTSC_LINE_SAMPLES];
+        let mut mix_chroma = [0i8; NTSC_LINE_SAMPLES];
+        let mut line_y = [0i32; COMPOSITE_WIDTH];
+        let mut line_i = [0i32; COMPOSITE_WIDTH];
+        let mut line_q = [0i32; COMPOSITE_WIDTH];
+        let mut alt_y = [0i32; COMPOSITE_WIDTH];
+        let mut alt_i = [0i32; COMPOSITE_WIDTH];
+        let mut alt_q = [0i32; COMPOSITE_WIDTH];
+
+        let base_field_phase = usize::from(start_phase % 12);
+        let prev_field_phase = usize::from(prev_phase % 12);
+        let merge_field_phase = if prev_field_phase == base_field_phase {
+            (base_field_phase + 4) % 12
+        } else {
+            prev_field_phase
+        };
+
+        for y in 0..FB_HEIGHT {
+            let raw_row = &raw_pixels[y * FB_WIDTH..(y + 1) * FB_WIDTH];
+            let line_phase = (base_field_phase + y * 4) % 12;
+            self.synthesize_ntsc_channels(
+                raw_row,
+                line_phase,
+                svideo,
+                tuning.artifacts,
+                &mut comp_sig,
+                &mut luma_sig,
+                &mut mix_luma,
+                &mut mix_chroma,
+            );
+            demodulate_line_tuned::<NTSC_LINE_SAMPLES, NTSC_RES_DIVIDER>(
+                &mix_luma,
+                &mix_chroma,
+                line_phase,
+                1,
+                tuning,
+                &mut line_y,
+                &mut line_i,
+                &mut line_q,
+            );
+
+            postprocess_line(
+                &mut line_y,
+                &mut line_i,
+                &mut line_q,
+                line_phase,
+                NTSC_RES_DIVIDER,
+                tuning,
+            );
+
+            let row_start = y * COMPOSITE_WIDTH;
+            let row_end = row_start + COMPOSITE_WIDTH;
+            convert_to_rgb(
+                &line_y,
+                &line_i,
+                &line_q,
+                &tuning.ntsc_matrix,
+                tuning,
+                &mut self.output[row_start..row_end],
+            );
+
+            if !svideo && merge_fields {
+                let alt_phase = (merge_field_phase + y * 4) % 12;
+                self.synthesize_ntsc_channels(
+                    raw_row,
+                    alt_phase,
+                    false,
+                    tuning.artifacts,
+                    &mut comp_sig,
+                    &mut luma_sig,
+                    &mut mix_luma,
+                    &mut mix_chroma,
+                );
+                demodulate_line_tuned::<NTSC_LINE_SAMPLES, NTSC_RES_DIVIDER>(
+                    &mix_luma,
+                    &mix_chroma,
+                    alt_phase,
+                    1,
+                    tuning,
+                    &mut alt_y,
+                    &mut alt_i,
+                    &mut alt_q,
+                );
+                postprocess_line(
+                    &mut alt_y,
+                    &mut alt_i,
+                    &mut alt_q,
+                    alt_phase,
+                    NTSC_RES_DIVIDER,
+                    tuning,
+                );
+                convert_to_rgb(
+                    &alt_y,
+                    &alt_i,
+                    &alt_q,
+                    &tuning.ntsc_matrix,
+                    tuning,
+                    &mut self.merge_scratch[..],
+                );
+                for (a, &b) in self.output[row_start..row_end]
+                    .iter_mut()
+                    .zip(self.merge_scratch.iter())
+                {
+                    *a = blend_argb_50(*a, b);
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn synthesize_ntsc_channels(
+        &self,
+        raw_row: &[u16],
+        line_phase: usize,
+        svideo: bool,
+        artifacts: i32,
+        comp_sig: &mut [i8; NTSC_LINE_SAMPLES],
+        luma_sig: &mut [i8; NTSC_LINE_SAMPLES],
+        mix_luma: &mut [i8; NTSC_LINE_SAMPLES],
+        mix_chroma: &mut [i8; NTSC_LINE_SAMPLES],
+    ) {
+        if svideo {
+            self.synthesize_line::<NTSC_SAMPLES_PER_PIXEL>(
+                raw_row,
+                line_phase,
+                false,
+                false,
+                comp_sig,
+                Some(luma_sig),
+            );
+            mix_luma.copy_from_slice(luma_sig);
+            mix_chroma.copy_from_slice(comp_sig);
+        } else if artifacts == 0 {
+            self.synthesize_line::<NTSC_SAMPLES_PER_PIXEL>(
+                raw_row,
+                line_phase,
+                false,
+                false,
+                comp_sig,
+                None,
+            );
+            mix_luma.copy_from_slice(comp_sig);
+            mix_chroma.copy_from_slice(comp_sig);
+        } else {
+            self.synthesize_line::<NTSC_SAMPLES_PER_PIXEL>(
+                raw_row,
+                line_phase,
+                false,
+                false,
+                comp_sig,
+                Some(luma_sig),
+            );
+            let scale = 100 + artifacts; // 0..=200
+            for i in 0..NTSC_LINE_SAMPLES {
+                let y = i32::from(luma_sig[i]);
+                let c = i32::from(comp_sig[i]);
+                mix_luma[i] = (y + (c * scale) / 100).clamp(-127, 127) as i8;
+                mix_chroma[i] = (c + (y * scale) / 100).clamp(-127, 127) as i8;
+            }
+        }
+    }
+
+    fn decode_pal_tuned(
+        &mut self,
+        raw_pixels: &[u16; FB_WIDTH * FB_HEIGHT],
+        start_phase: u8,
+        merge_fields: bool,
+        tuning: &CompositeTuning,
+    ) {
+        let mut comp_sig = [0i8; PAL_LINE_SAMPLES];
+        let mut luma_sig = [0i8; PAL_LINE_SAMPLES];
+        let mut mix_luma = [0i8; PAL_LINE_SAMPLES];
+        let mut mix_chroma = [0i8; PAL_LINE_SAMPLES];
+        let mut line_y = [0i32; COMPOSITE_WIDTH];
+        let mut line_u = [0i32; COMPOSITE_WIDTH];
+        let mut line_v = [0i32; COMPOSITE_WIDTH];
+        let mut alt_y = [0i32; COMPOSITE_WIDTH];
+        let mut alt_u = [0i32; COMPOSITE_WIDTH];
+        let mut alt_v = [0i32; COMPOSITE_WIDTH];
+        let mut out_u = [0i32; COMPOSITE_WIDTH];
+        let mut out_v = [0i32; COMPOSITE_WIDTH];
+        let field_phase = usize::from(start_phase % 12);
+
+        self.pal_prev_u.fill(0);
+        self.pal_prev_v.fill(0);
+
+        for y in 0..FB_HEIGHT {
+            let raw_row = &raw_pixels[y * FB_WIDTH..(y + 1) * FB_WIDTH];
+            let flip_v = (y & 1) != 0;
+            let v_sign = if flip_v { -1 } else { 1 };
+            let line_phase = (field_phase + y * 2) % 12;
+
+            self.synthesize_pal_channels(
+                raw_row,
+                line_phase,
+                flip_v,
+                tuning.artifacts,
+                &mut comp_sig,
+                &mut luma_sig,
+                &mut mix_luma,
+                &mut mix_chroma,
+            );
+            demodulate_line_tuned::<PAL_LINE_SAMPLES, PAL_RES_DIVIDER>(
+                &mix_luma,
+                &mix_chroma,
+                line_phase,
+                v_sign,
+                tuning,
+                &mut line_y,
+                &mut line_u,
+                &mut line_v,
+            );
+
+            if merge_fields {
+                let alt_phase = (line_phase + 6) % 12;
+                self.synthesize_pal_channels(
+                    raw_row,
+                    alt_phase,
+                    flip_v,
+                    tuning.artifacts,
+                    &mut comp_sig,
+                    &mut luma_sig,
+                    &mut mix_luma,
+                    &mut mix_chroma,
+                );
+                demodulate_line_tuned::<PAL_LINE_SAMPLES, PAL_RES_DIVIDER>(
+                    &mix_luma,
+                    &mix_chroma,
+                    alt_phase,
+                    v_sign,
+                    tuning,
+                    &mut alt_y,
+                    &mut alt_u,
+                    &mut alt_v,
+                );
+                for x in 0..COMPOSITE_WIDTH {
+                    line_y[x] = (line_y[x] + alt_y[x]) >> 1;
+                    line_u[x] = (line_u[x] + alt_u[x]) >> 1;
+                    line_v[x] = (line_v[x] + alt_v[x]) >> 1;
+                }
+            }
+
+            let has_prev = y > 0;
+            for x in 0..COMPOSITE_WIDTH {
+                out_u[x] = if has_prev {
+                    (line_u[x] + self.pal_prev_u[x]) >> 1
+                } else {
+                    line_u[x]
+                };
+                out_v[x] = if has_prev {
+                    (line_v[x] + self.pal_prev_v[x]) >> 1
+                } else {
+                    line_v[x]
+                };
+                self.pal_prev_u[x] = line_u[x];
+                self.pal_prev_v[x] = line_v[x];
+            }
+
+            postprocess_line(
+                &mut line_y,
+                &mut out_u,
+                &mut out_v,
+                line_phase,
+                PAL_RES_DIVIDER,
+                tuning,
+            );
+
+            let dst = &mut self.output[y * COMPOSITE_WIDTH..(y + 1) * COMPOSITE_WIDTH];
+            convert_to_rgb(&line_y, &out_u, &out_v, &tuning.pal_matrix, tuning, dst);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn synthesize_pal_channels(
+        &self,
+        raw_row: &[u16],
+        line_phase: usize,
+        flip_v: bool,
+        artifacts: i32,
+        comp_sig: &mut [i8; PAL_LINE_SAMPLES],
+        luma_sig: &mut [i8; PAL_LINE_SAMPLES],
+        mix_luma: &mut [i8; PAL_LINE_SAMPLES],
+        mix_chroma: &mut [i8; PAL_LINE_SAMPLES],
+    ) {
+        if artifacts == 0 {
+            self.synthesize_line::<PAL_SAMPLES_PER_PIXEL>(
+                raw_row,
+                line_phase,
+                true,
+                flip_v,
+                comp_sig,
+                None,
+            );
+            mix_luma.copy_from_slice(comp_sig);
+            mix_chroma.copy_from_slice(comp_sig);
+        } else {
+            self.synthesize_line::<PAL_SAMPLES_PER_PIXEL>(
+                raw_row,
+                line_phase,
+                true,
+                flip_v,
+                comp_sig,
+                Some(luma_sig),
+            );
+            let scale = 100 + artifacts;
+            for i in 0..PAL_LINE_SAMPLES {
+                let y = i32::from(luma_sig[i]);
+                let c = i32::from(comp_sig[i]);
+                mix_luma[i] = (y + (c * scale) / 100).clamp(-127, 127) as i8;
+                mix_chroma[i] = (c + (y * scale) / 100).clamp(-127, 127) as i8;
+            }
+        }
+    }
+}
+
+struct ChromaMatrix {
+    k_c1r: i32,
+    k_c2r: i32,
+    k_c1g: i32,
+    k_c2g: i32,
+    k_c1b: i32,
+    k_c2b: i32,
+}
+
+struct CompositeTuning {
+    y_width: isize,
+    k_y: i32,
+    y_offset: i32,
+    ntsc_matrix: ChromaMatrix,
+    pal_matrix: ChromaMatrix,
+    gamma_lut: Option<[u8; 256]>,
+    sharpness: i32,
+    artifacts: i32,
+    bleed: i32,
+    fringing: i32,
+}
+
+impl CompositeTuning {
+    fn new(s: VideoColorSettings) -> Self {
+        let delta = (f64::from(s.resolution) * 6.0 / 100.0).round() as isize;
+        let y_width = ((12 - delta).clamp(6, 20)) & !1;
+        let contrast = 1.0 + f64::from(s.contrast) / 100.0;
+        let k_y_base = (255.0 * 65536.0) / (100.0 * y_width as f64);
+        let k_y = (k_y_base * contrast).round() as i32;
+        let y_offset = (128.0 * 65536.0 * (1.0 - contrast)
+            + (f64::from(s.brightness) / 200.0) * 255.0 * 65536.0)
+            .round() as i32;
+
+        let sat = 1.0 + f64::from(s.saturation) / 100.0;
+        let angle = f64::from(s.hue) * std::f64::consts::PI / 100.0;
+        let (sin_h, cos_h) = angle.sin_cos();
+
+        let rot = |b1r: f64, b2r: f64, b1g: f64, b2g: f64, b1b: f64, b2b: f64| ChromaMatrix {
+            k_c1r: ((b1r * cos_h + b2r * sin_h) * sat).round() as i32,
+            k_c2r: ((-b1r * sin_h + b2r * cos_h) * sat).round() as i32,
+            k_c1g: ((b1g * cos_h + b2g * sin_h) * sat).round() as i32,
+            k_c2g: ((-b1g * sin_h + b2g * cos_h) * sat).round() as i32,
+            k_c1b: ((b1b * cos_h + b2b * sin_h) * sat).round() as i32,
+            k_c2b: ((-b1b * sin_h + b2b * cos_h) * sat).round() as i32,
+        };
+
+        Self {
+            y_width,
+            k_y,
+            y_offset,
+            ntsc_matrix: rot(126.0, 62.0, 6.0, -40.0, -64.0, 105.0),
+            pal_matrix: rot(181.0, 90.0, 8.0, -58.0, -92.0, 151.0),
+            gamma_lut: s.gamma_lut(),
+            sharpness: s.sharpness,
+            artifacts: s.artifacts,
+            bleed: s.bleed,
+            fringing: s.fringing,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn demodulate_line_tuned<const LINE_SAMPLES: usize, const RES_DIVIDER: usize>(
+    luma_signal: &[i8; LINE_SAMPLES],
+    chroma_signal: &[i8; LINE_SAMPLES],
+    start_phase: usize,
+    c2_sign: i32,
+    tuning: &CompositeTuning,
+    out_y: &mut [i32; COMPOSITE_WIDTH],
+    out_c1: &mut [i32; COMPOSITE_WIDTH],
+    out_c2: &mut [i32; COMPOSITE_WIDTH],
+) {
+    const C24: isize = 24;
+    const HALF_C24: isize = 12;
+    const C12: isize = 12;
+    const HALF_C12: isize = 6;
+
+    let y_width = tuning.y_width;
+    let half_y = y_width / 2;
+    let max_half = HALF_C24.max(half_y);
+    let phase0 = (start_phase + 7) % 12;
+    let narrow_weight = if tuning.bleed < 0 { -tuning.bleed } else { 0 };
+
+    #[inline]
+    fn sample<const N: usize>(buf: &[i8; N], idx: isize) -> i32 {
+        if idx >= 0 && (idx as usize) < N {
+            i32::from(buf[idx as usize])
+        } else {
+            0
+        }
+    }
+
+    #[inline]
+    fn carrier_1(idx: isize, phase0: usize) -> i32 {
+        SIN12[((idx.rem_euclid(12)) as usize) + phase0]
+    }
+
+    #[inline]
+    fn carrier_2(idx: isize, phase0: usize) -> i32 {
+        SIN12[((idx.rem_euclid(12)) as usize) + phase0 + 3]
+    }
+
+    let mut ysum = 0i32;
+    let mut c1_24 = 0i32;
+    let mut c2_24 = 0i32;
+    let mut c1_12 = 0i32;
+    let mut c2_12 = 0i32;
+    let mut out_idx = 0usize;
+
+    for s in -max_half..(LINE_SAMPLES as isize) {
+        let sy = s + half_y;
+        ysum += sample(luma_signal, sy) - sample(luma_signal, sy - y_width);
+
+        let sc24 = s + HALF_C24;
+        let c_add24 = sample(chroma_signal, sc24);
+        let c_sub24 = sample(chroma_signal, sc24 - C24);
+        c1_24 += c_add24 * carrier_1(sc24, phase0) - c_sub24 * carrier_1(sc24 - C24, phase0);
+        c2_24 += c_add24 * carrier_2(sc24, phase0) - c_sub24 * carrier_2(sc24 - C24, phase0);
+
+        if narrow_weight > 0 {
+            let sc12 = s + HALF_C12;
+            let c_add12 = sample(chroma_signal, sc12);
+            let c_sub12 = sample(chroma_signal, sc12 - C12);
+            c1_12 += c_add12 * carrier_1(sc12, phase0) - c_sub12 * carrier_1(sc12 - C12, phase0);
+            c2_12 += c_add12 * carrier_2(sc12, phase0) - c_sub12 * carrier_2(sc12 - C12, phase0);
+        }
+
+        if s >= 0 && (s as usize) % RES_DIVIDER == 0 {
+            out_y[out_idx] = ysum;
+            let (c1, c2) = if narrow_weight > 0 {
+                // Scale C12 by 2 to match C24 normalization, then blend smoothly.
+                let inv = 100 - narrow_weight;
+                (
+                    (c1_24 * inv + c1_12 * 2 * narrow_weight) / 100,
+                    (c2_24 * inv + c2_12 * 2 * narrow_weight) / 100,
+                )
+            } else {
+                (c1_24, c2_24)
+            };
+            out_c1[out_idx] = c1;
+            out_c2[out_idx] = c2 * c2_sign;
+            out_idx += 1;
+        }
+    }
+}
+
+fn postprocess_line(
+    line_y: &mut [i32; COMPOSITE_WIDTH],
+    line_c1: &mut [i32; COMPOSITE_WIDTH],
+    line_c2: &mut [i32; COMPOSITE_WIDTH],
+    line_phase: usize,
+    res_divider: usize,
+    tuning: &CompositeTuning,
+) {
+    // 1. Wide horizontal chroma bleed (bleed > 0): zero-ripple symmetric box blur blend.
+    if tuning.bleed > 0 {
+        let radius = (1 + (tuning.bleed * 3) / 100) as usize; // 1..=4 pixels
+        let src1 = *line_c1;
+        let src2 = *line_c2;
+        let w = tuning.bleed;
+        let inv = 100 - w;
+        for x in 0..COMPOSITE_WIDTH {
+            let lo = x.saturating_sub(radius);
+            let hi = (x + radius).min(COMPOSITE_WIDTH - 1);
+            let count = (hi - lo + 1) as i32;
+            let mut s1 = 0i32;
+            let mut s2 = 0i32;
+            for k in lo..=hi {
+                s1 += src1[k];
+                s2 += src2[k];
+            }
+            line_c1[x] = (src1[x] * inv + (s1 / count) * w) / 100;
+            line_c2[x] = (src2[x] * inv + (s2 / count) * w) / 100;
+        }
+    }
+
+    // 2. Sharpness and Fringing both read the original horizontal luma edge profile.
+    if tuning.sharpness != 0 || tuning.fringing != 0 {
+        let src_y = *line_y;
+        let phase0 = (line_phase + 7) % 12;
+        let y_scale = 12_i32.max(tuning.y_width as i32);
+        for x in 0..COMPOSITE_WIDTH {
+            let x_m2 = x.saturating_sub(2);
+            let x_m1 = x.saturating_sub(1);
+            let x_p1 = (x + 1).min(COMPOSITE_WIDTH - 1);
+            let x_p2 = (x + 2).min(COMPOSITE_WIDTH - 1);
+            let left = src_y[x_m1];
+            let right = src_y[x_p1];
+            let edge = src_y[x] - ((left + right) >> 1);
+
+            if tuning.sharpness != 0 {
+                // 5-tap unsharp mask matches the ~3-pixel composite luma transition width.
+                let avg5 = (src_y[x_m2] + left + src_y[x] + right + src_y[x_p2]) / 5;
+                let detail = src_y[x] - avg5;
+                let gain = if tuning.sharpness > 0 { 150 } else { 100 };
+                line_y[x] = src_y[x] + (detail * tuning.sharpness * gain) / 10_000;
+            }
+            if tuning.fringing != 0 {
+                if tuning.fringing > 0 {
+                    // Inject phase-locked chroma ringing proportional to sharp luma transitions.
+                    let p = ((x * res_divider) % 12) + phase0;
+                    let strength = (edge * tuning.fringing * 12) / y_scale;
+                    line_c1[x] += (strength * SIN12[p]) >> 7;
+                    line_c2[x] += (strength * SIN12[p + 3]) >> 7;
+                } else {
+                    // Negative fringing attenuates chroma specifically along high-contrast edges.
+                    let edge_mag = (edge.abs() * 12 / y_scale).min(100);
+                    let atten = (edge_mag * (-tuning.fringing)) / 100; // 0..=100
+                    let keep = (100 - (atten * 75) / 100).max(25);
+                    line_c1[x] = (line_c1[x] * keep) / 100;
+                    line_c2[x] = (line_c2[x] * keep) / 100;
+                }
+            }
+        }
+    }
+}
+
+fn convert_to_rgb(
+    line_y: &[i32; COMPOSITE_WIDTH],
+    line_c1: &[i32; COMPOSITE_WIDTH],
+    line_c2: &[i32; COMPOSITE_WIDTH],
+    m: &ChromaMatrix,
+    tuning: &CompositeTuning,
+    dst: &mut [u32],
+) {
+    let k_y = tuning.k_y;
+    let y_off = tuning.y_offset;
+    if let Some(lut) = &tuning.gamma_lut {
+        for x in 0..COMPOSITE_WIDTH {
+            let yv = line_y[x] * k_y + y_off;
+            let c1 = line_c1[x];
+            let c2 = line_c2[x];
+            let r = lut[((yv + c1 * m.k_c1r + c2 * m.k_c2r) >> 16).clamp(0, 255) as usize] as u32;
+            let g = lut[((yv + c1 * m.k_c1g + c2 * m.k_c2g) >> 16).clamp(0, 255) as usize] as u32;
+            let b = lut[((yv + c1 * m.k_c1b + c2 * m.k_c2b) >> 16).clamp(0, 255) as usize] as u32;
+            dst[x] = 0xFF00_0000 | (r << 16) | (g << 8) | b;
+        }
+    } else {
+        for x in 0..COMPOSITE_WIDTH {
+            let yv = line_y[x] * k_y + y_off;
+            let c1 = line_c1[x];
+            let c2 = line_c2[x];
+            let r = ((yv + c1 * m.k_c1r + c2 * m.k_c2r) >> 16).clamp(0, 255) as u32;
+            let g = ((yv + c1 * m.k_c1g + c2 * m.k_c2g) >> 16).clamp(0, 255) as u32;
+            let b = ((yv + c1 * m.k_c1b + c2 * m.k_c2b) >> 16).clamp(0, 255) as u32;
+            dst[x] = 0xFF00_0000 | (r << 16) | (g << 8) | b;
         }
     }
 }

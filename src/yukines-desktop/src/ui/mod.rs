@@ -1,6 +1,7 @@
 pub mod barcode_dialog;
 pub mod cheat_finder;
 pub mod cheats_dialog;
+pub mod color_dialog;
 pub mod dialogs;
 pub mod dip_dialog;
 pub mod header_dialog;

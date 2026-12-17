@@ -48,6 +48,16 @@ const GAME_KEYS: &[&str] = &[
     "SilenceTriangleHighFreq",
     "CleanN163",
     "PaletteFile",
+    "ColorBrightness",
+    "ColorContrast",
+    "ColorHue",
+    "ColorSaturation",
+    "ColorGamma",
+    "CompositeSharpness",
+    "CompositeArtifacts",
+    "CompositeBleed",
+    "CompositeFringing",
+    "CompositeResolution",
 ];
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -102,6 +112,22 @@ impl GameProfile {
             settings.set("ChannelEnabled", live.channel_enabled);
             settings.set("ChannelPans", live.channel_pans.map(|v| v.clamp(-100, 100)));
             settings.set("EpsmVolume", live.epsm_volume.clamp(0, 200));
+            for (key, value) in [
+                ("ColorBrightness", live.color_settings.brightness),
+                ("ColorContrast", live.color_settings.contrast),
+                ("ColorHue", live.color_settings.hue),
+                ("ColorSaturation", live.color_settings.saturation),
+                ("ColorGamma", live.color_settings.gamma),
+                ("CompositeSharpness", live.color_settings.sharpness),
+                ("CompositeArtifacts", live.color_settings.artifacts),
+                ("CompositeBleed", live.color_settings.bleed),
+                ("CompositeFringing", live.color_settings.fringing),
+                ("CompositeResolution", live.color_settings.resolution),
+            ] {
+                if settings.0.contains_key(key) {
+                    settings.set(key, value);
+                }
+            }
         }
         Ok(Some(profile))
     }

@@ -6,10 +6,14 @@
 
 use crate::error::{EmuError, EmuResult};
 
-/// Number of palette entries.
+/// Number of base palette entries (no emphasis).
 pub const PALETTE_LEN: usize = 64;
-/// Size of a standard `.pal` file (64 RGB triplets).
+/// Size of a standard 64-color `.pal` file (64 RGB triplets).
 pub const PAL_FILE_LEN: usize = PALETTE_LEN * 3;
+/// Number of entries in a full 512-color palette (8 emphasis banks × 64 colors).
+pub const FULL_PALETTE_LEN: usize = PALETTE_LEN * 8;
+/// Size of a full 512-color `.pal` file (512 RGB triplets).
+pub const FULL_PAL_FILE_LEN: usize = FULL_PALETTE_LEN * 3;
 
 /// YukiNES default palette (2C02-like), `0xRRGGBB` values.
 pub const DEFAULT: [u32; PALETTE_LEN] = [
@@ -96,41 +100,141 @@ const VS_2C04_LUT: [[u8; PALETTE_LEN]; 4] = [
     ],
 ];
 
-/// One 64-color palette instance.
+/// Applies the stock 3/4 emphasis attenuation to a single `0xRRGGBB` color.
+#[inline]
+const fn apply_stock_emphasis(c: u32, tint_bits: u8) -> u32 {
+    let mut r = (c >> 16) & 0xFF;
+    let mut g = (c >> 8) & 0xFF;
+    let mut b = c & 0xFF;
+    if tint_bits != 0 {
+        if tint_bits & 1 != 0 {
+            g = g * 3 / 4;
+            b = b * 3 / 4;
+        }
+        if tint_bits & 2 != 0 {
+            r = r * 3 / 4;
+            b = b * 3 / 4;
+        }
+        if tint_bits & 4 != 0 {
+            r = r * 3 / 4;
+            g = g * 3 / 4;
+        }
+    }
+    (r << 16) | (g << 8) | b
+}
+
+/// Synthesizes all 8 emphasis banks from a 64-color base table.
+const fn synthesize_full_colors(colors: [u32; PALETTE_LEN]) -> [u32; FULL_PALETTE_LEN] {
+    let mut full = [0u32; FULL_PALETTE_LEN];
+    let mut bank = 0usize;
+    while bank < 8 {
+        let mut i = 0usize;
+        while i < PALETTE_LEN {
+            full[bank * PALETTE_LEN + i] = apply_stock_emphasis(colors[i] & 0x00FF_FFFF, bank as u8);
+            i += 1;
+        }
+        bank += 1;
+    }
+    full
+}
+
+/// One NES master palette (64 base colors + full 512-color emphasis table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     colors: [u32; PALETTE_LEN],
+    full_colors: [u32; FULL_PALETTE_LEN],
+    has_full_emphasis: bool,
 }
 
 impl Default for Palette {
     fn default() -> Self {
-        Palette { colors: DEFAULT }
+        Self::from_colors(DEFAULT)
     }
 }
 
 impl Palette {
-    /// Palette from an explicit 64-entry table.
+    /// Palette from an explicit 64-entry table (emphasis banks synthesized).
     pub const fn from_colors(colors: [u32; PALETTE_LEN]) -> Self {
-        Palette { colors }
+        Palette {
+            colors,
+            full_colors: synthesize_full_colors(colors),
+            has_full_emphasis: false,
+        }
     }
 
-    /// Currently active colours (`0xRRGGBB`).
+    /// Palette from a full 512-entry emphasis table (8 banks × 64 colors).
+    pub const fn from_full_colors(full_colors: [u32; FULL_PALETTE_LEN]) -> Self {
+        let mut colors = [0u32; PALETTE_LEN];
+        let mut i = 0usize;
+        while i < PALETTE_LEN {
+            colors[i] = full_colors[i] & 0x00FF_FFFF;
+            i += 1;
+        }
+        let mut masked = [0u32; FULL_PALETTE_LEN];
+        let mut j = 0usize;
+        while j < FULL_PALETTE_LEN {
+            masked[j] = full_colors[j] & 0x00FF_FFFF;
+            j += 1;
+        }
+        Palette {
+            colors,
+            full_colors: masked,
+            has_full_emphasis: true,
+        }
+    }
+
+    /// True when the palette carries explicit 512-color emphasis entries.
+    pub const fn has_full_emphasis(&self) -> bool {
+        self.has_full_emphasis
+    }
+
+    /// Currently active base 64 colours (`0xRRGGBB`).
     pub fn colors(&self) -> &[u32; PALETTE_LEN] {
         &self.colors
     }
 
-    /// Replaces all 64 entries.
+    /// Full 512-color table (index `(emphasis & 7) << 6 | (color & 0x3F)`, `0xRRGGBB`).
+    pub fn full_colors(&self) -> &[u32; FULL_PALETTE_LEN] {
+        &self.full_colors
+    }
+
+    /// Replaces all 64 base entries and rebuilds synthesized emphasis banks.
     pub fn set_colors(&mut self, colors: [u32; PALETTE_LEN]) {
         self.colors = colors;
+        self.full_colors = synthesize_full_colors(colors);
+        self.has_full_emphasis = false;
+    }
+
+    /// Replaces one base palette entry (`0..64`).
+    ///
+    /// When explicit 512-color emphasis banks are present, banks `1..8` are
+    /// preserved verbatim; otherwise the 7 synthesized emphasis entries for
+    /// this color are updated to match.
+    pub fn set_base_color(&mut self, index: usize, rgb: u32) {
+        let idx = index & 0x3F;
+        let c = rgb & 0x00FF_FFFF;
+        self.colors[idx] = c;
+        self.full_colors[idx] = c;
+        if !self.has_full_emphasis {
+            for bank in 1..8usize {
+                self.full_colors[bank * PALETTE_LEN + idx] =
+                    apply_stock_emphasis(c, bank as u8);
+            }
+        }
     }
 
     /// Restores the built-in default palette.
     pub fn reset_to_default(&mut self) {
-        self.colors = DEFAULT;
+        *self = Self::from_colors(DEFAULT);
     }
 
-    /// Installs a palette from a slice, requiring at least 64 entries.
+    /// Installs a palette from a slice, requiring at least 64 entries (or 512 for full emphasis).
     pub fn from_slice(src: &[u32]) -> EmuResult<Self> {
+        if src.len() >= FULL_PALETTE_LEN {
+            let mut full = [0u32; FULL_PALETTE_LEN];
+            full.copy_from_slice(&src[..FULL_PALETTE_LEN]);
+            return Ok(Self::from_full_colors(full));
+        }
         if src.len() < PALETTE_LEN {
             return Err(EmuError::Unsupported(format!(
                 "palette needs 64 colors, got {}",
@@ -139,29 +243,46 @@ impl Palette {
         }
         let mut colors = [0u32; PALETTE_LEN];
         colors.copy_from_slice(&src[..PALETTE_LEN]);
-        Ok(Palette { colors })
+        Ok(Self::from_colors(colors))
     }
 
     /// Grayscale version of this palette (BT.601 luma).
     pub fn monochrome(&self) -> Palette {
-        let mut colors = [0u32; PALETTE_LEN];
-        for (i, c) in self.colors.iter().enumerate() {
-            let lum = luma(*c);
-            colors[i] = (lum << 16) | (lum << 8) | lum;
+        if self.has_full_emphasis {
+            let mut full = [0u32; FULL_PALETTE_LEN];
+            for (i, c) in self.full_colors.iter().enumerate() {
+                let lum = luma(*c);
+                full[i] = (lum << 16) | (lum << 8) | lum;
+            }
+            Self::from_full_colors(full)
+        } else {
+            let mut colors = [0u32; PALETTE_LEN];
+            for (i, c) in self.colors.iter().enumerate() {
+                let lum = luma(*c);
+                colors[i] = (lum << 16) | (lum << 8) | lum;
+            }
+            Self::from_colors(colors)
         }
-        Palette { colors }
     }
 
     /// Green-phosphor version of this palette.
     pub fn green(&self) -> Palette {
-        let mut colors = [0u32; PALETTE_LEN];
-        for (i, c) in self.colors.iter().enumerate() {
-            colors[i] = luma(*c) << 8;
+        if self.has_full_emphasis {
+            let mut full = [0u32; FULL_PALETTE_LEN];
+            for (i, c) in self.full_colors.iter().enumerate() {
+                full[i] = luma(*c) << 8;
+            }
+            Self::from_full_colors(full)
+        } else {
+            let mut colors = [0u32; PALETTE_LEN];
+            for (i, c) in self.colors.iter().enumerate() {
+                colors[i] = luma(*c) << 8;
+            }
+            Self::from_colors(colors)
         }
-        Palette { colors }
     }
 
-    /// Serializes the active palette as a standard 192-byte `.pal` image.
+    /// Serializes the base 64 colors as a standard 192-byte `.pal` image.
     pub fn to_pal_file(&self) -> [u8; PAL_FILE_LEN] {
         let mut data = [0u8; PAL_FILE_LEN];
         for (i, c) in self.colors.iter().enumerate() {
@@ -172,10 +293,39 @@ impl Palette {
         data
     }
 
-    /// Loads a 192-byte `.pal` file (64 RGB triplets).
+    /// Serializes all 512 emphasis colors as a 1536-byte `.pal` image.
+    pub fn to_full_pal_file(&self) -> [u8; FULL_PAL_FILE_LEN] {
+        let mut data = [0u8; FULL_PAL_FILE_LEN];
+        for (i, c) in self.full_colors.iter().enumerate() {
+            data[i * 3] = ((c >> 16) & 0xFF) as u8;
+            data[i * 3 + 1] = ((c >> 8) & 0xFF) as u8;
+            data[i * 3 + 2] = (c & 0xFF) as u8;
+        }
+        data
+    }
+
+    /// Serializes as 1536 bytes when full emphasis is present, otherwise 192 bytes.
+    pub fn to_pal_bytes(&self) -> Vec<u8> {
+        if self.has_full_emphasis {
+            self.to_full_pal_file().to_vec()
+        } else {
+            self.to_pal_file().to_vec()
+        }
+    }
+
+    /// Loads a 192-byte (64-color) or 1536-byte (512-color full emphasis) `.pal` file.
     pub fn from_pal_file(data: &[u8]) -> EmuResult<Palette> {
         if data.len() < PAL_FILE_LEN {
             return Err(EmuError::invalid_rom(".pal file too short"));
+        }
+        if data.len() >= FULL_PAL_FILE_LEN {
+            let mut full = [0u32; FULL_PALETTE_LEN];
+            for (i, c) in full.iter_mut().enumerate() {
+                *c = ((data[i * 3] as u32) << 16)
+                    | ((data[i * 3 + 1] as u32) << 8)
+                    | data[i * 3 + 2] as u32;
+            }
+            return Ok(Self::from_full_colors(full));
         }
         let mut colors = [0u32; PALETTE_LEN];
         for (i, c) in colors.iter_mut().enumerate() {
@@ -183,32 +333,15 @@ impl Palette {
                 | ((data[i * 3 + 1] as u32) << 8)
                 | data[i * 3 + 2] as u32;
         }
-        Ok(Palette { colors })
+        Ok(Self::from_colors(colors))
     }
 
     /// Looks up a 6-bit palette value and applies `$2001` emphasis bits
     /// (bit0 = red, bit1 = green, bit2 = blue). Returns `0xAARRGGBB`.
+    #[inline]
     pub fn lookup(&self, color_index: u8, tint_bits: u8) -> u32 {
-        let c = self.colors[(color_index & 0x3F) as usize];
-        let mut r = (c >> 16) & 0xFF;
-        let mut g = (c >> 8) & 0xFF;
-        let mut b = c & 0xFF;
-        if tint_bits != 0 {
-            // each emphasis bit intensifies one channel and darkens the others
-            if tint_bits & 1 != 0 {
-                g = g * 3 / 4;
-                b = b * 3 / 4;
-            }
-            if tint_bits & 2 != 0 {
-                r = r * 3 / 4;
-                b = b * 3 / 4;
-            }
-            if tint_bits & 4 != 0 {
-                r = r * 3 / 4;
-                g = g * 3 / 4;
-            }
-        }
-        0xFF00_0000 | (r << 16) | (g << 8) | b
+        let idx = ((usize::from(tint_bits & 0x07)) << 6) | usize::from(color_index & 0x3F);
+        0xFF00_0000 | self.full_colors[idx]
     }
 
     /// Applies the scrambled color-code wiring used by RP2C04 VS PPUs.
@@ -228,6 +361,184 @@ impl Palette {
             c |= 0x0000FF;
         }
         0xFF00_0000 | c
+    }
+}
+
+/// Full picture-color and composite-video signal tuning parameters.
+///
+/// Every field is an integer percentage in `-100..=100` where `0` preserves
+/// stock unmodified output.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VideoColorSettings {
+    /// Overall luminance offset (`-100..=100`).
+    pub brightness: i32,
+    /// Luminance contrast gain (`-100..=100`).
+    pub contrast: i32,
+    /// Chroma hue rotation (`-100..=100` -> `-180°..=+180°`).
+    pub hue: i32,
+    /// Chroma saturation (`-100` = grayscale, `0` = neutral, `+100` = 2×).
+    pub saturation: i32,
+    /// Non-linear gamma (`-100` = darker γ=2.0, `0` = γ=1.0, `+100` = brighter γ=0.5).
+    pub gamma: i32,
+    /// Composite/S-Video horizontal luma sharpness (`-100..=100`).
+    pub sharpness: i32,
+    /// Composite luma/chroma crosstalk artifact intensity (`-100..=100`).
+    pub artifacts: i32,
+    /// Composite/S-Video horizontal chroma bleed (`-100..=100`).
+    pub bleed: i32,
+    /// Composite/S-Video edge color fringing (`-100..=100`).
+    pub fringing: i32,
+    /// Composite/S-Video horizontal luma bandwidth / resolution (`-100..=100`).
+    pub resolution: i32,
+}
+
+impl VideoColorSettings {
+    /// Clamps every tuning field to the valid `-100..=100` range.
+    #[inline]
+    pub const fn clamped(self) -> Self {
+        const fn c(v: i32) -> i32 {
+            if v < -100 {
+                -100
+            } else if v > 100 {
+                100
+            } else {
+                v
+            }
+        }
+        Self {
+            brightness: c(self.brightness),
+            contrast: c(self.contrast),
+            hue: c(self.hue),
+            saturation: c(self.saturation),
+            gamma: c(self.gamma),
+            sharpness: c(self.sharpness),
+            artifacts: c(self.artifacts),
+            bleed: c(self.bleed),
+            fringing: c(self.fringing),
+            resolution: c(self.resolution),
+        }
+    }
+
+    /// True when all 5 general picture-color controls are at neutral `0`.
+    #[inline]
+    pub const fn is_color_neutral(self) -> bool {
+        self.brightness == 0
+            && self.contrast == 0
+            && self.hue == 0
+            && self.saturation == 0
+            && self.gamma == 0
+    }
+
+    /// True when all 10 picture and composite-signal controls are at neutral `0`.
+    #[inline]
+    pub const fn is_composite_neutral(self) -> bool {
+        self.is_color_neutral()
+            && self.sharpness == 0
+            && self.artifacts == 0
+            && self.bleed == 0
+            && self.fringing == 0
+            && self.resolution == 0
+    }
+
+    /// Builds a 256-entry gamma lookup table when `gamma != 0`.
+    pub fn gamma_lut(self) -> Option<[u8; 256]> {
+        let g = self.clamped().gamma;
+        if g == 0 {
+            return None;
+        }
+        let exp = 2.0_f64.powf(-f64::from(g) / 100.0);
+        let mut lut = [0u8; 256];
+        for (i, slot) in lut.iter_mut().enumerate() {
+            let norm = (i as f64) / 255.0;
+            *slot = (norm.powf(exp) * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        Some(lut)
+    }
+
+    /// Applies the 5 general picture-color controls to a single `0xRRGGBB` color.
+    pub fn adjust_rgb(self, rgb: u32) -> u32 {
+        let s = self.clamped();
+        if s.is_color_neutral() {
+            return rgb & 0x00FF_FFFF;
+        }
+        let r = f64::from((rgb >> 16) & 0xFF) / 255.0;
+        let g = f64::from((rgb >> 8) & 0xFF) / 255.0;
+        let b = f64::from(rgb & 0xFF) / 255.0;
+
+        // Standard NTSC RGB -> YIQ
+        let y_in = 0.299 * r + 0.587 * g + 0.114 * b;
+        let i_in = 0.595716 * r - 0.274453 * g - 0.321263 * b;
+        let q_in = 0.211456 * r - 0.522591 * g + 0.311135 * b;
+
+        let sat = 1.0 + f64::from(s.saturation) / 100.0;
+        let angle = f64::from(s.hue) * std::f64::consts::PI / 100.0;
+        let (sin_h, cos_h) = angle.sin_cos();
+        let i_adj = (i_in * cos_h - q_in * sin_h) * sat;
+        let q_adj = (i_in * sin_h + q_in * cos_h) * sat;
+
+        let contrast = 1.0 + f64::from(s.contrast) / 100.0;
+        let brightness = f64::from(s.brightness) / 200.0;
+        let y_adj = (y_in - 0.5) * contrast + 0.5 + brightness;
+
+        // YIQ -> RGB
+        let mut r_out = (y_adj + 0.9563 * i_adj + 0.6210 * q_adj).clamp(0.0, 1.0);
+        let mut g_out = (y_adj - 0.2721 * i_adj - 0.6474 * q_adj).clamp(0.0, 1.0);
+        let mut b_out = (y_adj - 1.1070 * i_adj + 1.7046 * q_adj).clamp(0.0, 1.0);
+
+        if s.gamma != 0 {
+            let exp = 2.0_f64.powf(-f64::from(s.gamma) / 100.0);
+            r_out = r_out.powf(exp);
+            g_out = g_out.powf(exp);
+            b_out = b_out.powf(exp);
+        }
+
+        let ro = (r_out * 255.0).round().clamp(0.0, 255.0) as u32;
+        let go = (g_out * 255.0).round().clamp(0.0, 255.0) as u32;
+        let bo = (b_out * 255.0).round().clamp(0.0, 255.0) as u32;
+        (ro << 16) | (go << 8) | bo
+    }
+
+    /// Precomputes the adjusted 512-entry `0xAARRGGBB` lookup table for a palette.
+    pub fn build_adjusted_lut(self, palette: &Palette) -> [u32; FULL_PALETTE_LEN] {
+        let s = self.clamped();
+        let mut out = [0u32; FULL_PALETTE_LEN];
+        for (dst, &src) in out.iter_mut().zip(palette.full_colors.iter()) {
+            *dst = 0xFF00_0000 | s.adjust_rgb(src);
+        }
+        out
+    }
+
+    /// Precomputes the adjusted 512-entry `0xAARRGGBB` table for RP2C03/04/05 VS RGB PPUs.
+    pub fn build_adjusted_vs_rgb(self) -> [u32; FULL_PALETTE_LEN] {
+        let s = self.clamped();
+        let mut out = [0u32; FULL_PALETTE_LEN];
+        for bank in 0..8usize {
+            for (idx, &base) in VS_RGB.iter().enumerate() {
+                let mut c = base;
+                if bank & 1 != 0 {
+                    c |= 0xFF0000;
+                }
+                if bank & 2 != 0 {
+                    c |= 0x00FF00;
+                }
+                if bank & 4 != 0 {
+                    c |= 0x0000FF;
+                }
+                out[bank * PALETTE_LEN + idx] = 0xFF00_0000 | s.adjust_rgb(c);
+            }
+        }
+        out
+    }
+}
+
+/// Maps a 6-bit color index through the RP2C04-0001..0004 scrambled LUT when applicable.
+#[inline]
+pub(crate) fn vs_color_index(color_index: u8, ppu_model: u8) -> usize {
+    let idx = (color_index & 0x3F) as usize;
+    if (2..=5).contains(&ppu_model) {
+        VS_2C04_LUT[(ppu_model - 2) as usize][idx] as usize
+    } else {
+        idx
     }
 }
 
