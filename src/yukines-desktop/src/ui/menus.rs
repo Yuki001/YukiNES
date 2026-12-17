@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::app_session::FloppyStatus;
 use crate::config::{ShaderSource, DEFAULT_SHADER, RECENT_PRESET_LIMIT};
 use crate::i18n::{self, t, tf};
+use yukines_bridge::tools::{PALETTE_64_COUNT, PALETTE_PRESETS};
 use yukines_bridge::{DriveUnit, TapeStatus};
 use yukines_native_ui::win32::menu::{MenuHandle, MenuRegistry};
 pub use yukines_native_ui::MenuItemSpec;
@@ -101,10 +102,15 @@ pub mod ids {
     pub const ASPECT: u16 = 1403;
     pub const ASPECT_ITEM: u16 = 1440;
     pub const PALETTE: u16 = 1404;
+    pub const PALETTE_64: u16 = 1418;
+    pub const PALETTE_512: u16 = 1419;
+    pub const PALETTE_SPECIAL: u16 = 1469;
     pub const PALETTE_ITEM: u16 = 1450;
-    pub const PALETTE_FROM_FILE: u16 = 1460;
-    pub const PALETTE_EDITOR: u16 = 1461;
-    pub const COLOR_TUNING: u16 = 1462;
+    pub const PALETTE_ITEM_END: u16 = PALETTE_ITEM + super::PALETTE_PRESETS.len() as u16 - 1;
+    pub const PALETTE_FROM_FILE: u16 = 1466;
+    pub const PALETTE_EDITOR: u16 = 1467;
+    pub const COLOR_TUNING: u16 = 1468;
+    const _: () = assert!(PALETTE_ITEM_END < PALETTE_FROM_FILE);
     pub const SHADER: u16 = 1405;
     pub const SHADER_ITEM: u16 = 1470;
     pub const LOAD_SLANG: u16 = 1482;
@@ -149,7 +155,6 @@ pub mod ids {
     pub const SLOT_ITEM_END: u16 = SLOT_ITEM + 9;
     pub const SCALE_ITEM_END: u16 = SCALE_ITEM + 5;
     pub const ASPECT_ITEM_END: u16 = ASPECT_ITEM + 3;
-    pub const PALETTE_ITEM_END: u16 = PALETTE_ITEM + 5;
     pub const SHADER_ITEM_END: u16 = SHADER_ITEM + 11;
     pub const RECENT_PRESET_ITEM_END: u16 = RECENT_PRESET_ITEM + crate::config::RECENT_PRESET_LIMIT as u16 - 1;
     pub const SKIN_ITEM_END: u16 = SKIN_ITEM + 15;
@@ -161,14 +166,6 @@ pub mod ids {
     pub const MAX_SHADERS: usize = 12;
     pub const OPACITIES: [f64; 4] = [1.0, 0.8, 0.5, 0.3];
     pub const SCALES: [f64; 7] = [0.35, 0.5, 0.65, 0.8, 1.0, 1.25, 1.5];
-    pub const PALETTE_NAMES: [&str; 6] = [
-        "Default",
-        "Sony CXA2025AS",
-        "Firebrandx Nostalgia (FBX)",
-        "Firebrandx YUV",
-        "Monochrome",
-        "Green",
-    ];
     pub const COMPOSITE_MODES: [&str; 5] = [
         "Off",
         "Auto",
@@ -606,24 +603,45 @@ pub fn palette_display_label(canonical: &str) -> String {
         "Firebrandx YUV" => t("option.palette.fbx_yuv"),
         "Monochrome" => t("option.palette.monochrome"),
         "Green" => t("option.palette.green"),
+        "2C02G-J" => "NESdev 2C02G (Japan)".to_string(),
+        "2C02G-U" => "NESdev 2C02G (USA)".to_string(),
+        "2C07-PAL" => "NESdev 2C07 (PAL)".to_string(),
+        "2C03-RGB" => "NESdev 2C03 (RGB)".to_string(),
+        "2C02G NTSC" => "Pally 2C02G (NTSC)".to_string(),
+        "Persune-Neutral" => "Persune Neutral".to_string(),
+        "2C05-99" => "2C05-99 (Famicom Titler)".to_string(),
         "From File" => t("option.palette.from_file"),
         other => other.to_string(),
     }
 }
 
 fn palette_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
-    let mut items: Vec<MenuItemSpec> = ids::PALETTE_NAMES
-        .iter()
-        .enumerate()
-        .map(|(index, name)| {
-            radio(
-                ids::PALETTE_ITEM + index as u16,
-                palette_display_label(name),
-                snapshot.palette == *name,
-                true,
-            )
-        })
-        .collect();
+    let mut base = Vec::new();
+    let mut full = Vec::new();
+    let mut special = Vec::new();
+    for (index, preset) in PALETTE_PRESETS.iter().enumerate() {
+        // Organize only the menu. Preset IDs stay stable across all selectors.
+        let group = match preset.name {
+            "Monochrome" | "Green" => &mut special,
+            _ if index < PALETTE_64_COUNT => &mut base,
+            "2C02G-J" | "2C02G NTSC" | "Persune-Neutral" => {
+                full.push(SEPARATOR);
+                &mut full
+            }
+            _ => &mut full,
+        };
+        group.push(radio(
+            ids::PALETTE_ITEM + index as u16,
+            palette_display_label(preset.name),
+            snapshot.palette == preset.name,
+            true,
+        ));
+    }
+    let mut items = vec![
+        submenu(ids::PALETTE_64, t("menu.options.palette_64"), base),
+        submenu(ids::PALETTE_512, t("menu.options.palette_512"), full),
+        submenu(ids::PALETTE_SPECIAL, t("menu.options.palette_special"), special),
+    ];
     items.push(SEPARATOR);
     items.push(action(ids::PALETTE_FROM_FILE, t("menu.options.palette_from_file"), true));
     items.push(action(ids::PALETTE_EDITOR, t("menu.options.palette_editor"), true));
@@ -1126,11 +1144,11 @@ pub fn fixed_states(snapshot: &MenuSnapshot) -> Vec<(u16, String, Option<bool>, 
             !snapshot.aspect_locked,
         ));
     }
-    for (index, name) in ids::PALETTE_NAMES.iter().enumerate() {
+    for (index, preset) in PALETTE_PRESETS.iter().enumerate() {
         out.push((
             ids::PALETTE_ITEM + index as u16,
-            palette_display_label(name),
-            Some(snapshot.palette == *name),
+            palette_display_label(preset.name),
+            Some(snapshot.palette == preset.name),
             true,
         ));
     }

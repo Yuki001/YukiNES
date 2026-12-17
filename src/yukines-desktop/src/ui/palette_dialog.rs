@@ -10,19 +10,10 @@ use crate::i18n::{t, tf};
 use crate::ui::dialogs::{single_page, SessionAction};
 use crate::ui::menus::palette_display_label;
 use std::path::Path;
-use yukines_bridge::tools::{palette_from_pal, palette_preset, Palette};
+use yukines_bridge::tools::{palette_from_pal, palette_preset, Palette, PALETTE_PRESETS};
 use yukines_native_ui::{
     DialogControlSpec, DialogLayoutSpec, DialogModel, DialogSpec, DialogValue,
 };
-
-pub const PRESET_NAMES: [&str; 6] = [
-    "Default",
-    "Sony CXA2025AS",
-    "Firebrandx Nostalgia (FBX)",
-    "Firebrandx YUV",
-    "Monochrome",
-    "Green",
-];
 
 pub mod ids {
     pub const GRID: u16 = 4001;
@@ -54,7 +45,11 @@ impl PaletteState {
         model.define_int(ids::RED, 0);
         model.define_int(ids::GREEN, 0);
         model.define_int(ids::BLUE, 0);
-        model.define_index(ids::PRESET, 0);
+        let preset = PALETTE_PRESETS
+            .iter()
+            .position(|preset| (preset.load)() == palette)
+            .unwrap_or_default();
+        model.define_index(ids::PRESET, preset);
         model.define_text(ids::HEX, hex_of(palette.colors()[0]));
         model.define_text(ids::SELECTED, "00".to_string());
         let mut state = Self {
@@ -120,9 +115,9 @@ impl PaletteState {
                     .fixed_width(68),
                 DialogLayoutSpec::Control(DialogControlSpec::combo(
                     ids::PRESET,
-                    PRESET_NAMES
+                    PALETTE_PRESETS
                         .iter()
-                        .map(|s| palette_display_label(s))
+                        .map(|preset| palette_display_label(preset.name))
                         .collect(),
                     self.model.index_at(ids::PRESET, 0),
                     190,
@@ -253,6 +248,7 @@ impl PaletteState {
 
     pub fn reset(&mut self) -> Vec<SessionAction> {
         self.working = Palette::default();
+        self.model.set(ids::PRESET, DialogValue::Index(0));
         self.select(self.selected());
         vec![SessionAction::SetPalette(self.working)]
     }

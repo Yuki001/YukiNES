@@ -4,6 +4,8 @@
 //! data race under parallel tests. Here the active palette is an instance value
 //! owned by `Ppu`; the preset tables are immutable constants.
 
+pub mod pally;
+
 use crate::error::{EmuError, EmuResult};
 
 /// Number of base palette entries (no emphasis).

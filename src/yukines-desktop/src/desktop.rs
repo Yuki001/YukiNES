@@ -2598,7 +2598,8 @@ impl Desktop {
                 self.apply_video();
             }
             ids::PALETTE_ITEM..=ids::PALETTE_ITEM_END => {
-                let name = ids::PALETTE_NAMES[(id - ids::PALETTE_ITEM) as usize];
+                let index = (id - ids::PALETTE_ITEM) as usize;
+                let name = yukines_bridge::tools::PALETTE_PRESETS[index].name;
                 let mut cfg = self.media().effective(&self.store.values, None);
                 cfg.set("PaletteName", name);
                 cfg.set("PaletteFile", "");

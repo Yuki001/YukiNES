@@ -1370,3 +1370,40 @@ fn sprite_limit_modes_keep_the_legacy_boolean_and_round_trip_settings() {
         assert_eq!((live.unlimited_sprites, live.adaptive_sprite_limit), (extra, adaptive));
     }
 }
+
+#[test]
+fn builtin_palette_names_and_emphasis_survive_settings_and_editor() {
+    use yukines_core::rom::patcher::crc32;
+
+    // CRC32 of each original 1536-byte RGB file, in menu order.
+    let expected = [
+        ("2C02 Default", "2C02 Default", 0x1A990798),
+        ("2C02G-J", "NESdev 2C02G (Japan)", 0x98C1EFB5),
+        ("2C02G-U", "NESdev 2C02G (USA)", 0x743A4719),
+        ("2C07-PAL", "NESdev 2C07 (PAL)", 0x75EC6DD0),
+        ("2C03-RGB", "NESdev 2C03 (RGB)", 0x302D7B16),
+        ("2C02G NTSC", "Pally 2C02G (NTSC)", 0x7FD98312),
+        ("Pally 2C07 (PAL)", "Pally 2C07 (PAL)", 0x656959DB),
+        ("Persune-Neutral", "Persune Neutral", 0x01D6AE04),
+        ("2C05-99", "2C05-99 (Famicom Titler)", 0x48491FEA),
+    ];
+    let dir = TempDirGuard::new("builtin-palettes");
+    let mut config = Config::default();
+    let mut editor = PaletteState::new(Default::default());
+    for (i, (name, label, crc)) in expected.into_iter().enumerate() {
+        assert_eq!(yukines_desktop::ui::menus::palette_display_label(name), label);
+        let index = i + 6;
+        config.set("PaletteName", name);
+        let mut state = SettingsState::new_with_devices(&config, false, None, dir.path(), Vec::new());
+        assert_eq!(state.model.index_at(settings::ids::PALETTE, 0), index);
+        state.apply().unwrap();
+        assert_eq!(state.config.text("PaletteName", ""), name);
+        let palette = state.palette_now().unwrap();
+        assert!(palette.has_full_emphasis());
+        assert_eq!(crc32(&[&palette.to_pal_bytes()]), crc, "{name}");
+        editor.apply_value(palette_dialog::ids::PRESET, DialogValue::Index(index));
+        assert_eq!(editor.working, palette);
+        assert_eq!(PaletteState::new(palette).model.index_at(palette_dialog::ids::PRESET, 0), index);
+    }
+    assert!(palette_preset(15).is_none());
+}

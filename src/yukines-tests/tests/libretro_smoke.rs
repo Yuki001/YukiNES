@@ -3309,6 +3309,7 @@ fn custom_512_color_pal_and_color_composite_options_work_and_hide_dynamically() 
     use std::sync::atomic::AtomicI32;
 
     static DIR_PTR: AtomicPtr<c_char> = AtomicPtr::new(std::ptr::null_mut());
+    static PALETTE: AtomicPtr<c_char> = AtomicPtr::new(c"custom".as_ptr().cast_mut());
     static SAT_VAL: AtomicI32 = AtomicI32::new(0);
     static COMP_MODE: AtomicU32 = AtomicU32::new(0); // 0=off, 1=ntsc_svideo, 2=ntsc_composite
     static VAR_DIRTY: AtomicBool = AtomicBool::new(false);
@@ -3348,7 +3349,7 @@ fn custom_512_color_pal_and_color_composite_options_work_and_hide_dynamically() 
                 let variable = unsafe { &mut *data.cast::<retro_variable>() };
                 let key = unsafe { CStr::from_ptr(variable.key) };
                 variable.value = match key.to_bytes() {
-                    b"yukines_palette" => c"custom".as_ptr(),
+                    b"yukines_palette" => PALETTE.load(Ordering::Relaxed),
                     b"yukines_overscan_top" | b"yukines_overscan_bottom" => c"0".as_ptr(),
                     b"yukines_color_saturation" => match SAT_VAL.load(Ordering::Relaxed) {
                         -100 => c"-100".as_ptr(),
@@ -3402,12 +3403,16 @@ fn custom_512_color_pal_and_color_composite_options_work_and_hide_dynamically() 
     retro_set_input_state(Some(input_state));
     retro_init();
 
-    // ROM enables red emphasis ($2001 = $20) and loops forever.
+    // Use color $00 for the backdrop and enable red emphasis ($2001 = $20).
     let mut rom = build(Spec {
         prg_banks16k: 2,
         ..Default::default()
     });
-    let code: &[u8] = &[0xA9, 0x20, 0x8D, 0x01, 0x20, 0x4C, 0x05, 0x80];
+    let code: &[u8] = &[
+        0xA9, 0x3F, 0x8D, 0x06, 0x20, 0xA9, 0x00, 0x8D, 0x06, 0x20,
+        0x8D, 0x07, 0x20, 0x8D, 0x06, 0x20, 0x8D, 0x06, 0x20,
+        0xA9, 0x20, 0x8D, 0x01, 0x20, 0x4C, 0x18, 0x80,
+    ];
     rom[16..16 + code.len()].copy_from_slice(code);
     rom[16 + 32768 - 4..16 + 32768 - 2].copy_from_slice(&[0x00, 0x80]);
 
@@ -3423,6 +3428,26 @@ fn custom_512_color_pal_and_color_composite_options_work_and_hide_dynamically() 
 
     // Bank 1 emphasis color from 1536-byte .pal must be rendered verbatim!
     assert_eq!(PIXEL.load(Ordering::Relaxed) & 0x00FF_FFFF, 0x00E0_4020);
+
+    // Switch the single palette option live and sample the first emphasized bank.
+    let presets = [
+        (c"2c02_default", 0x63463E),
+        (c"2c02g_j", 0x644740),
+        (c"2c02g_u", 0x593A32),
+        (c"2c07_pal", 0x604847),
+        (c"2c03_rgb", 0xFF6D6D),
+        (c"2c02g_ntsc", 0x58372C),
+        (c"pally_2c07_pal", 0x553A39),
+        (c"persune_neutral", 0x62493F),
+        (c"2c05_99", 0xCC8383),
+        (c"custom", 0xE04020),
+    ];
+    for (key, rgb) in presets {
+        PALETTE.store(key.as_ptr().cast_mut(), Ordering::Relaxed);
+        VAR_DIRTY.store(true, Ordering::Release);
+        retro_run();
+        assert_eq!(PIXEL.load(Ordering::Relaxed) & 0x00FF_FFFF, rgb, "{key:?}");
+    }
 
     // In RGB mode (composite off), all 5 composite tuning options must be hidden.
     {

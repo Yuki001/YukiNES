@@ -11,7 +11,7 @@ use crate::i18n::{self, t, tf, LanguageInfo};
 use crate::ui::dialogs::{footer, index_of, nearest_index, SessionAction};
 use crate::ui::menus::{composite_label, palette_display_label};
 use std::path::{Path, PathBuf};
-use yukines_bridge::tools::Palette;
+use yukines_bridge::tools::{Palette, PALETTE_PRESETS};
 use yukines_bridge::{ExpansionDevice, MouseKind};
 use yukines_native_ui::sdl_input::{gamepad_binding, gamepad_button_name};
 use yukines_native_ui::{
@@ -72,15 +72,6 @@ pub const AUDIO_CHANNEL_NAMES: [&str; 13] = [
     "EPSM (YMF288)",
 ];
 pub const EPSM_CHANNEL: usize = AUDIO_CHANNEL_NAMES.len() - 1;
-pub const PALETTE_NAMES: [&str; 7] = [
-    "Default",
-    "Sony CXA2025AS",
-    "Firebrandx Nostalgia (FBX)",
-    "Firebrandx YUV",
-    "Monochrome",
-    "Green",
-    "From File",
-];
 pub const PORT_DEVICES: [&str; 10] = [
     "StandardPad",
     "Zapper",
@@ -553,6 +544,10 @@ pub struct SettingsState {
     pub pending_joy: std::collections::BTreeMap<String, i32>,
 }
 
+fn palette_names() -> impl Iterator<Item = &'static str> {
+    PALETTE_PRESETS.iter().map(|preset| preset.name).chain(["From File"])
+}
+
 impl SettingsState {
     pub fn new(
         config: &Config,
@@ -683,7 +678,9 @@ impl SettingsState {
         model.define_int(ids::CROP_RIGHT, int("OverscanRight", 9));
         model.define_index(
             ids::PALETTE,
-            index_of(&PALETTE_NAMES, &config.text("PaletteName", "Default")),
+            palette_names()
+                .position(|name| name == config.text("PaletteName", "Default"))
+                .unwrap_or_default(),
         );
         model.define_text(ids::PALETTE_FILE, config.text("PaletteFile", ""));
         model.define_bool(ids::OSD_FPS, flag("ShowFpsOsd", false));
@@ -1496,10 +1493,7 @@ impl SettingsState {
                             &t("settings.video.palette_preset"),
                             DialogControlSpec::combo(
                                 ids::PALETTE,
-                                PALETTE_NAMES
-                                    .iter()
-                                    .map(|s| palette_display_label(s))
-                                    .collect(),
+                                palette_names().map(palette_display_label).collect(),
                                 m.index_at(ids::PALETTE, 0),
                                 170,
                             ),
@@ -2577,7 +2571,7 @@ impl SettingsState {
         }
         config.set(
             "PaletteName",
-            PALETTE_NAMES[m.index_at(ids::PALETTE, 0).min(PALETTE_NAMES.len() - 1)],
+            palette_names().nth(m.index_at(ids::PALETTE, 0)).unwrap_or("Default"),
         );
         config.set("PaletteFile", m.text_at(ids::PALETTE_FILE).to_string());
         config.set("ShowFpsOsd", m.bool_at(ids::OSD_FPS, false));

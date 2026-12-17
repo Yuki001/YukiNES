@@ -436,15 +436,11 @@ impl LibretroCore {
         }
         self.applied_expansion = Some(desired_expansion);
 
-        let palette_id = match self.options.palette.as_str() {
-            "sony_cxa2025" => 1,
-            "fbx_nostalgia" => 2,
-            "fbx_yuv" => 3,
-            "monochrome" => 4,
-            "green" => 5,
-            _ => 0,
-        };
-        let mut palette = tools::palette_preset(palette_id).unwrap_or_default();
+        let mut palette = crate::options_data::PALETTE_VALUES
+            .iter()
+            .position(|option| option.value.to_bytes() == self.options.palette.as_bytes())
+            .and_then(|index| tools::palette_preset(index as u32))
+            .unwrap_or_default();
         if self.options.palette == "custom" {
             let system_dir = self.session.boot_config().bios.system_dir.clone();
             let path = std::path::Path::new(&system_dir).join("yukines.pal");

@@ -67,6 +67,41 @@ const fn val(
     }
 }
 
+const fn named(value: &'static CStr, label: &'static CStr) -> ValueSpec {
+    val(value, label, label, label)
+}
+
+// Preset indices match the bridge. The final entry loads a user file.
+pub const PALETTE_VALUES: &[ValueSpec] = &[
+    val(c"default", c"Default", c"默认", c"標準"),
+    val(c"sony_cxa2025", c"Sony CXA2025AS", c"Sony CXA2025AS", c"Sony CXA2025AS"),
+    val(
+        c"fbx_nostalgia",
+        c"Firebrandx Nostalgia",
+        c"Firebrandx Nostalgia",
+        c"Firebrandx Nostalgia",
+    ),
+    val(c"fbx_yuv", c"Firebrandx YUV", c"Firebrandx YUV", c"Firebrandx YUV"),
+    val(c"monochrome", c"Monochrome", c"黑白单色", c"モノクロ"),
+    val(c"green", c"Green Phosphor", c"绿色荧光屏", c"グリーンモニター"),
+    named(c"2c02_default", c"2C02 Default"),
+    named(c"2c02g_j", c"NESdev 2C02G (Japan)"),
+    named(c"2c02g_u", c"NESdev 2C02G (USA)"),
+    named(c"2c07_pal", c"NESdev 2C07 (PAL)"),
+    named(c"2c03_rgb", c"NESdev 2C03 (RGB)"),
+    named(c"2c02g_ntsc", c"Pally 2C02G (NTSC)"),
+    named(c"pally_2c07_pal", c"Pally 2C07 (PAL)"),
+    named(c"persune_neutral", c"Persune Neutral"),
+    named(c"2c05_99", c"2C05-99 (Famicom Titler)"),
+    val(
+        c"custom",
+        c"Custom (system/yukines.pal)",
+        c"自定义 (system/yukines.pal)",
+        c"カスタム (system/yukines.pal)",
+    ),
+];
+const _: () = assert!(PALETTE_VALUES.len() == yukines_bridge::tools::PALETTE_PRESETS.len() + 1);
+
 const OFF_ON: &[ValueSpec] = &[
     val(c"disabled", c"Disabled", c"关闭", c"無効"),
     val(c"enabled", c"Enabled", c"开启", c"有効"),
@@ -371,25 +406,7 @@ pub const OPTIONS: &[OptionSpec] = &[
             c"选择 NES 色彩调色板。选择自定义时将读取 system 目录下的 192 字节（64 色）或 1536 字节（512 色）yukines.pal 文件。",
             c"NES のカラーパレットを選択します。カスタムでは system/yukines.pal（192バイト/64色 または 1536バイト/512色）を読み込みます。",
         ),
-        values: &[
-            val(c"default", c"Default", c"默认", c"標準"),
-            val(c"sony_cxa2025", c"Sony CXA2025AS", c"Sony CXA2025AS", c"Sony CXA2025AS"),
-            val(
-                c"fbx_nostalgia",
-                c"Firebrandx Nostalgia",
-                c"Firebrandx Nostalgia",
-                c"Firebrandx Nostalgia",
-            ),
-            val(c"fbx_yuv", c"Firebrandx YUV", c"Firebrandx YUV", c"Firebrandx YUV"),
-            val(c"monochrome", c"Monochrome", c"黑白单色", c"モノクロ"),
-            val(c"green", c"Green Phosphor", c"绿色荧光屏", c"グリーンモニター"),
-            val(
-                c"custom",
-                c"Custom (system/yukines.pal)",
-                c"自定义 (system/yukines.pal)",
-                c"カスタム (system/yukines.pal)",
-            ),
-        ],
+        values: PALETTE_VALUES,
         default_value: c"default",
     },
     OptionSpec {

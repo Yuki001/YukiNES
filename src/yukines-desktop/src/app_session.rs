@@ -561,20 +561,20 @@ impl AppSession {
 }
 
 pub fn palette(config: &Config) -> Result<Palette, String> {
-    let preset = match config.text("PaletteName", "Default") {
-        "Sony CXA2025AS" => 1,
-        "Firebrandx Nostalgia (FBX)" | "Firebrandx Nostalgia" => 2,
-        "Firebrandx YUV" => 3,
-        "Monochrome" => 4,
-        "Green" => 5,
+    let name = match config.text("PaletteName", "Default") {
+        "Firebrandx Nostalgia" => "Firebrandx Nostalgia (FBX)",
         "From File" => {
             let path = config.text("PaletteFile", "");
             let data = fs::read(path).map_err(|e| format!("{path}: {e}"))?;
             return tools::palette_from_pal(&data).map_err(|e| e.to_string());
         }
-        _ => 0,
+        name => name,
     };
-    Ok(tools::palette_preset(preset).unwrap_or_default())
+    Ok(tools::PALETTE_PRESETS
+        .iter()
+        .find(|preset| preset.name == name)
+        .map(|preset| (preset.load)())
+        .unwrap_or_default())
 }
 
 fn read_media(path: &Path) -> Result<(Vec<u8>, bool), String> {

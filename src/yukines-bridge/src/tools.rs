@@ -5,7 +5,7 @@ pub use yukines_core::rom::{Cheat, CheatFile, GameGenie, ProActionRocky};
 pub use yukines_core::rom::patcher::{apply_patch_by_path, find_auto_patches, patch_format, try_auto_patch};
 
 use yukines_core::error::{EmuError, EmuResult};
-use yukines_core::ppu::palette;
+use yukines_core::ppu::palette::{self, pally};
 use yukines_core::rom::{loader, patcher};
 
 /// Reads a VT369 firmware file and checks its length before it is applied.
@@ -23,16 +23,41 @@ pub fn read_vt369_bios(
         })
 }
 
-pub fn palette_preset(id: u32) -> Option<Palette> {
-    match id {
-        0 => Some(Palette::from_colors(palette::DEFAULT)),
-        1 => Some(Palette::from_colors(palette::SONY_CXA2025)),
-        2 => Some(Palette::from_colors(palette::FBX_NOSTALGIA)),
-        3 => Some(Palette::from_colors(palette::FBX_YUV)),
-        4 => Some(Palette::default().monochrome()),
-        5 => Some(Palette::default().green()),
-        _ => None,
+/// Preset order is shared by desktop selectors and the Libretro palette option.
+/// Keep the six original IDs stable for existing callers.
+pub const PALETTE_64_COUNT: usize = 6;
+
+pub struct PalettePreset {
+    pub name: &'static str,
+    pub load: fn() -> Palette,
+}
+
+impl PalettePreset {
+    const fn new(name: &'static str, load: fn() -> Palette) -> Self {
+        Self { name, load }
     }
+}
+
+pub const PALETTE_PRESETS: &[PalettePreset] = &[
+    PalettePreset::new("Default", Palette::default),
+    PalettePreset::new("Sony CXA2025AS", || Palette::from_colors(palette::SONY_CXA2025)),
+    PalettePreset::new("Firebrandx Nostalgia (FBX)", || Palette::from_colors(palette::FBX_NOSTALGIA)),
+    PalettePreset::new("Firebrandx YUV", || Palette::from_colors(palette::FBX_YUV)),
+    PalettePreset::new("Monochrome", || Palette::default().monochrome()),
+    PalettePreset::new("Green", || Palette::default().green()),
+    PalettePreset::new("2C02 Default", || Palette::from_full_colors(pally::P2C02_DEFAULT)),
+    PalettePreset::new("2C02G-J", || Palette::from_full_colors(pally::P2C02G_J)),
+    PalettePreset::new("2C02G-U", || Palette::from_full_colors(pally::P2C02G_U)),
+    PalettePreset::new("2C07-PAL", || Palette::from_full_colors(pally::P2C07_PAL)),
+    PalettePreset::new("2C03-RGB", || Palette::from_full_colors(pally::P2C03_RGB)),
+    PalettePreset::new("2C02G NTSC", || Palette::from_full_colors(pally::P2C02G_NTSC)),
+    PalettePreset::new("Pally 2C07 (PAL)", || Palette::from_full_colors(pally::PALLY_2C07_PAL)),
+    PalettePreset::new("Persune-Neutral", || Palette::from_full_colors(pally::PERSUNE_NEUTRAL)),
+    PalettePreset::new("2C05-99", || Palette::from_full_colors(pally::P2C05_99)),
+];
+
+pub fn palette_preset(id: u32) -> Option<Palette> {
+    PALETTE_PRESETS.get(id as usize).map(|preset| (preset.load)())
 }
 
 pub fn palette_from_pal(data: &[u8]) -> EmuResult<Palette> {

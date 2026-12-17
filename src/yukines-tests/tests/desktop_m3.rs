@@ -198,6 +198,50 @@ fn menu_has_seven_roots_and_all_required_commands() {
 }
 
 #[test]
+fn palette_menu_groups_presets_and_refreshes_one_selection() {
+    use yukines_bridge::tools::PALETTE_PRESETS;
+
+    for popup in [false, true] {
+        for selected in ["Default", "Green", "Pally 2C07 (PAL)", "2C05-99", "From File"] {
+            let snapshot = MenuSnapshot {
+                palette: selected.to_string(),
+                ..MenuSnapshot::default()
+            };
+            let spec = menus::build_menu(&snapshot, popup);
+            let parent = find_submenu(&spec.items, ids::PALETTE).unwrap();
+            let states = menus::menu_item_state(&snapshot);
+            for (slot, group, indices) in [
+                (0, ids::PALETTE_64, 0..4),
+                (1, ids::PALETTE_512, 6..15),
+                (2, ids::PALETTE_SPECIAL, 4..6),
+            ] {
+                let MenuItemSpec::Submenu { id, items, .. } = &parent[slot] else {
+                    panic!("missing palette group {group}");
+                };
+                assert_eq!(*id, group);
+                let separators: Vec<_> = items.iter().enumerate()
+                    .filter_map(|(i, item)| matches!(item, MenuItemSpec::Separator).then_some(i))
+                    .collect();
+                let expected: &[usize] = if group == ids::PALETTE_512 { &[1, 6, 9] } else { &[] };
+                assert_eq!(separators, expected);
+                assert_eq!(items.len(), indices.len() + separators.len());
+                let radios = items.iter().filter(|item| !matches!(item, MenuItemSpec::Separator));
+                for (item, index) in radios.zip(indices) {
+                    let MenuItemSpec::Radio { id, text, checked, .. } = item else {
+                        panic!("expected palette radio item");
+                    };
+                    let name = PALETTE_PRESETS[index].name;
+                    assert_eq!(*id, ids::PALETTE_ITEM + index as u16);
+                    assert_eq!(*text, menus::palette_display_label(name));
+                    assert_eq!(*checked, name == selected);
+                    assert_eq!(states[id].1, Some(*checked));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn always_on_top_matches_view_menu_refresh_and_skin_popup() {
     let label = yukines_desktop::i18n::t("menu.options.always_on_top");
     for enabled in [false, true] {
