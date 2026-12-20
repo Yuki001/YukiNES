@@ -245,9 +245,13 @@ pub fn client_to_screen(hwnd: isize, x: i32, y: i32) -> (i32, i32) {
 }
 
 pub fn has_foreground(hwnd: isize) -> bool {
-    unsafe {
-        windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow()
-            == super::hwnd_from_isize(hwnd)
+    let foreground = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    // During activation Windows can already route keys to this thread before
+    // it publishes the new foreground window. Never override another foreground.
+    if foreground.is_null() {
+        super::current_focus_hwnd() == hwnd
+    } else {
+        foreground == super::hwnd_from_isize(hwnd)
     }
 }
 pub fn show_notice(owner: isize, title: &str, message: &str) {

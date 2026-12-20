@@ -425,8 +425,27 @@ impl Probe<'_> {
         Ok(())
     }
 
+    fn fullscreen_shortcut(&mut self) -> Result<(), String> {
+        let Some(driver) = yukines_native_ui::probe::window_inspector() else {
+            return self.app.toggle_fullscreen();
+        };
+        driver.post_alt_enter(self.app.owner())?;
+        self.tick()?;
+        let focused = self.app.owner().has_foreground();
+        let (_, actions) = self.app.router.update(&self.app.store.values, [None; 4], focused);
+        require(actions == ["Fullscreen"], "Alt+Enter did not request fullscreen")?;
+        self.app.shortcut(actions[0])
+    }
+
     fn skin(&mut self, report: &mut Vec<String>) -> Result<(), String> {
         self.activate(fixtures::REFERENCE)?;
+        if yukines_native_ui::probe::window_inspector().is_some() {
+            for fullscreen in [true, false, true, false] {
+                self.fullscreen_shortcut()?;
+                self.tick()?;
+                require(self.app.fullscreen == fullscreen, "Repeated Alt+Enter failed")?;
+            }
+        }
         let skin_path = manager::skins_dir().join("famicom-girl/skin.json");
         let skin_id = LoadedSkin::load(&skin_path)?.definition.id;
         let source = self.app.store.values.shader_source();
@@ -445,10 +464,12 @@ impl Probe<'_> {
         self.tick()?;
         require(self.center_pixel()? == fixtures::LUT_RGBA, "OSD changed the game's straight RGBA")?;
         self.app.save_screenshot(&self.dir.join("skin-viewport.png"), false)?;
-        self.app.toggle_fullscreen()?;
+        self.fullscreen_shortcut()?;
         self.tick()?;
         require(self.app.view.render_target() == Some(self.app.normal.render_target()), "fullscreen pointer target is still the skin viewport")?;
-        self.app.toggle_fullscreen()?;
+        self.fullscreen_shortcut()?;
+        self.tick()?;
+        require(!self.app.fullscreen, "Fullscreen did not restore the skin")?;
         self.app.command(ids::SKIN_NONE)?;
         self.app.command(ids::SHOW_INPUT)?;
         self.tick()?;

@@ -391,14 +391,7 @@ pub fn run(start: Startup) -> Result<(), String> {
         if changed {
             app.save_preferences();
         }
-        let focused = if app.fullscreen {
-            app.sdl_window.has_keyboard_focus()
-        } else {
-            app.view.skin.as_ref().map_or_else(
-                || app.sdl_window.has_keyboard_focus(),
-                |skin| skin.window().has_foreground(),
-            )
-        };
+        let focused = app.owner().has_foreground();
         let mut aim = None;
         if !focused {
             app.router.clear();
@@ -706,7 +699,7 @@ impl Desktop {
             }
             UiEvent::MenuOpened | UiEvent::SizeMoveEntered => self.clear_input(),
             UiEvent::MenuClosed | UiEvent::SizeMoveExited => {}
-            UiEvent::FocusLost => {
+            UiEvent::FocusLost if !self.owner().has_foreground() => {
                 self.clear_input();
                 if self.store.values.flag("PauseInBackground", false) {
                     self.worker.pause.set_bits(pause_bits::BACKGROUND);
@@ -3230,6 +3223,18 @@ impl Desktop {
         self.normal.set_window_fullscreen(&self.sdl_window, fullscreen, &self.menu)
     }
 
+    // Show the incoming window before hiding the focused one, so activation
+    // stays in the application throughout the handoff.
+    fn show_skin_host(&mut self, visible: bool) {
+        if visible {
+            self.view.set_skin_visible(true);
+            self.sdl_window.hide();
+        } else {
+            self.sdl_window.show();
+            self.view.set_skin_visible(false);
+        }
+    }
+
     fn toggle_fullscreen(&mut self) -> Result<(), String> {
         self.clear_input();
         let vsync = self.store.values.flag("VideoVSync", false);
@@ -3242,8 +3247,7 @@ impl Desktop {
             );
             if !self.fullscreen {
                 // Skin -> Fullscreen: keep skin state, show the ordinary fullscreen host.
-                self.view.set_skin_visible(false);
-                self.sdl_window.show();
+                self.show_skin_host(false);
                 let res = self.set_host_fullscreen(true).and_then(|()| {
                     let (rect, _) = self.normal.sync_layout();
                     self.view.attach_normal_surface(
@@ -3255,8 +3259,7 @@ impl Desktop {
                 });
                 if let Err(err) = res {
                     let _ = self.set_host_fullscreen(false);
-                    self.sdl_window.hide();
-                    self.view.set_skin_visible(true);
+                    self.show_skin_host(true);
                     let rollback = self.view.restore_skin_surface(&skin_cfg);
                     self.apply_video();
                     return match rollback {
@@ -3269,13 +3272,11 @@ impl Desktop {
             } else {
                 // Fullscreen -> Skin: restore the skin host and its own swapchain.
                 let res = self.set_host_fullscreen(false).and_then(|()| {
-                    self.sdl_window.hide();
-                    self.view.set_skin_visible(true);
+                    self.show_skin_host(true);
                     self.view.restore_skin_surface(&skin_cfg)
                 });
                 if let Err(err) = res {
-                    self.view.set_skin_visible(false);
-                    self.sdl_window.show();
+                    self.show_skin_host(false);
                     let _ = self.set_host_fullscreen(true);
                     let (rect, _) = self.normal.sync_layout();
                     let rollback = self.view.attach_normal_surface(

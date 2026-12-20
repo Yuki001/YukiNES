@@ -110,6 +110,7 @@ pub trait WindowInspector {
         pump: &mut dyn FnMut(),
     ) -> Result<(), String>;
     fn check_focus(&self, owner: WindowId, game: &GameWindow) -> Result<(), String>;
+    fn post_alt_enter(&self, owner: WindowId) -> Result<(), String>;
 }
 
 pub fn window_inspector() -> Option<&'static dyn WindowInspector> {

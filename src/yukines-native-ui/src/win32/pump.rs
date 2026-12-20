@@ -1,16 +1,18 @@
 use crate::sdl_host::SdlApp;
 use crate::win32::hwnd_from_isize;
 use crate::UiEvent;
+use sdl3_sys::keycode::{SDL_Keycode, SDL_Keymod};
 use std::cell::Cell;
 use std::mem::size_of;
 use std::ptr::null_mut;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_RETURN, VK_SHIFT};
 use windows_sys::Win32::UI::Input::{
     GetRawInputData, RegisterRawInputDevices, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE,
     RAWINPUTHEADER, RIDEV_REMOVE, RID_INPUT, RIM_TYPEMOUSE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, IsDialogMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, WM_INPUT,
-    WM_SYSCHAR,
+    DispatchMessageW, IsDialogMessageW, PeekMessageW, TranslateMessage, KF_ALTDOWN, KF_EXTENDED,
+    KF_REPEAT, MSG, PM_REMOVE, WM_INPUT, WM_SYSCHAR, WM_SYSKEYDOWN,
 };
 
 thread_local! {
@@ -78,6 +80,31 @@ fn raw_mouse_message(msg: &MSG) -> Option<UiEvent> {
     })
 }
 
+// Alt can go down on a different host from Enter. Use the key message's
+// own Alt and repeat bits instead of SDL's per-focus keyboard state.
+fn alt_enter(msg: &MSG) -> Option<UiEvent> {
+    let flags = (msg.lParam as u32) >> 16;
+    if msg.message != WM_SYSKEYDOWN
+        || msg.wParam != VK_RETURN as usize
+        || flags & KF_ALTDOWN == 0
+        || keyboard_passthrough()
+        || unsafe { GetKeyState(VK_CONTROL.into()) < 0 || GetKeyState(VK_SHIFT.into()) < 0 }
+    {
+        return None;
+    }
+    let key = if flags & KF_EXTENDED != 0 {
+        SDL_Keycode::KP_ENTER
+    } else {
+        SDL_Keycode::RETURN
+    };
+    Some(UiEvent::LogicalKey {
+        keycode: key.0,
+        modifiers: SDL_Keymod::ALT.0,
+        down: true,
+        repeat: flags & KF_REPEAT != 0,
+    })
+}
+
 /// Single unified application message pump (`SDL_HINT_WINDOWS_ENABLE_MESSAGELOOP="0"`).
 /// Routes Win32 messages through `IsDialogMessageW` for active pseudo-modal dialogs before
 /// `TranslateMessage`/`DispatchMessageW`, then runs `SDL_PumpEvents` and drains SDL events.
@@ -92,6 +119,12 @@ pub fn pump_once(sdl_app: &SdlApp, active_dialog_hwnd: Option<isize>, events: &m
                 if dlg != 0 && IsDialogMessageW(hwnd_from_isize(dlg), &msg) != 0 {
                     continue;
                 }
+            }
+            if let Some(key) = alt_enter(&msg) {
+                // Route once through InputRouter. Translating this key would
+                // also send WM_SYSCHAR to the native menu.
+                events.push(key);
+                continue;
             }
             if msg.message == WM_INPUT && raw_mouse_active() {
                 events.extend(raw_mouse_message(&msg));
