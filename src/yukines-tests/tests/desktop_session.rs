@@ -295,6 +295,40 @@ fn quick_slots_without_battery_are_isolated_by_original_rom() {
 }
 
 #[test]
+fn core_and_desktop_load_zip_compression_methods() {
+    use zip::CompressionMethod::{Bzip2, Deflate64, Deflated, Lzma, Ppmd, Stored, Xz, Zstd};
+
+    let dir = TempDir::new();
+    let image = nes_image();
+    for method in [Stored, Deflated, Deflate64, Bzip2, Lzma, Zstd, Xz, Ppmd] {
+        let path = dir.0.join(format!("{method:?}.zip"));
+        // ZipWriter cannot encode Deflate64 or LZMA. Both fixtures contain
+        // nes_image() as game.nes, packed with 7-Zip (-tzip -mm=<method>).
+        match method {
+            Deflate64 => {
+                fs::write(&path, include_bytes!("../fixtures/zip/game-deflate64.zip")).unwrap()
+            }
+            Lzma => fs::write(&path, include_bytes!("../fixtures/zip/game-lzma.zip")).unwrap(),
+            _ => {
+                let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+                let options = zip::write::SimpleFileOptions::default().compression_method(method);
+                zip.start_file("game.nes", options).unwrap();
+                zip.write_all(&image).unwrap();
+                zip.finish().unwrap();
+            }
+        }
+
+        let bytes = yukines_core::rom::loader::read_rom_bytes(&path).unwrap();
+        assert_eq!(bytes, image, "{method:?}");
+        let mut session = AppSession::with_save_dir(dir.0.join("Save"));
+        open_game(&mut session, &path);
+        assert!(session.media.archived);
+        assert_eq!(session.raw_bytes(), image, "{method:?}");
+        session.host.step_frame().unwrap();
+    }
+}
+
+#[test]
 fn patch_uses_cached_zip_payload_and_preserves_sidecar_identity() {
     let dir = TempDir::new();
     let path = dir.0.join("original.zip");
