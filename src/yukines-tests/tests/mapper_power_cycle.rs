@@ -195,9 +195,23 @@ fn check_boards(vertical: bool, ram: bool, sub: u8) {
         bank[0x155] = 255;
     }
     let mut count = 0;
-    for id in 0u16..=682 {
+    for id in 0u16..=801 {
         if id == 20 {
             continue; // FDS requires a disk image and BIOS.
+        }
+        // These boards only decode a specific submapper and CHR ROM layout.
+        if matches!(id, 220 | 800 | 801) {
+            let image = build(Spec {
+                mapper: id,
+                submapper: u8::from(id == 220),
+                prg_banks16k: 2,
+                chr_banks8k: 3,
+                vertical,
+                ..Spec::default()
+            });
+            exercise_board(&image, machine(&image).unwrap());
+            count += 1;
+            continue;
         }
         rom[6] = ((id as u8) << 4) | u8::from(vertical);
         rom[7] = (id as u8 & 0xF0) | 8;

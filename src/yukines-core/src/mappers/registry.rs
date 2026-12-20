@@ -173,6 +173,7 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
             mmc3_board(cart, variant, 0, false)
         }
         127 => Box::new(m100_199::mapper127::Mapper127::new(cart)),
+        128 if families::mxm::Mxm1::is_video_board(cart) => Box::new(families::mxm::Mxm1::new(cart)?),
         128 => Box::new(m100_199::mapper128::Mapper128::new(cart)),
         132 => Box::new(families::txc::MapperTxc::new(families::txc::TxcKind::M132, cart)),
         133 => Box::new(families::sachen_simple::MapperSaSimple::new(families::sachen_simple::SaKind::Sa72008, cart)),
@@ -266,6 +267,7 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         217 => Box::new(families::addr_latch::MapperAddrLatch::new(families::addr_latch::AddrLatchKind::M217, cart)),
         218 => Box::new(m200_255::mapper218::Mapper218::new(cart)),
         219 => mmc3_board(cart, m200_255::mapper219::M219, 0, false),
+        220 if cart.nes2 && cart.submapper == 1 => Box::new(families::mxm::Mxm0::new(cart)?),
         221 => Box::new(m200_255::mapper221::Mapper221::new(cart)),
         222 => Box::new(m200_255::mapper222::Mapper222::new(cart)),
         // Legacy FS309 header, same wiring as 199.
@@ -701,6 +703,7 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         639 => Box::new(m500_640::mapper639::Mapper639::new(cart)),
         640 => Box::new(m500_640::mapper640::Mapper640::new(cart)),
         682 => Box::new(m500_640::mapper682::Mapper682::new(cart)),
+        800 | 801 if cart.nes2 && cart.submapper == 0 => Box::new(families::mxm::Mxm1::new(cart)?),
         other => return Err(EmuError::UnsupportedMapper(other)),
     };
     Ok(mapper)
@@ -709,5 +712,5 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
 /// Registered numeric mapper IDs, including the FDS driver (20).
 /// The power-cycle suite loads every cartridge ID and verifies this count.
 pub const fn registered_count() -> usize {
-    618
+    621
 }

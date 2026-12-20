@@ -38,3 +38,4 @@ mod mappers_nes2_w7;
 mod mappers_regression;
 mod mappers_unif;
 mod mappers_vrc24;
+mod mxm;

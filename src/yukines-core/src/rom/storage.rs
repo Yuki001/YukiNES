@@ -1,4 +1,4 @@
-//! Battery files for cartridges and expansion devices.
+//! Storage sidecars for cartridges and expansion devices.
 
 use super::CartData;
 use crate::error::EmuResult;
@@ -8,6 +8,20 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 impl CartData {
+    /// A read-only stream beside the image. Large media stay off the heap.
+    pub(crate) fn open_binary_sidecar(&self) -> io::Result<Option<fs::File>> {
+        let path = self.storage_path("bin");
+        if self.rom_path.is_empty() || path == Path::new(&self.rom_path) {
+            return Ok(None);
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => fs::File::open(path).map(Some),
+            Ok(_) => Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     pub(crate) fn storage_path(&self, extension: &str) -> PathBuf {
         if extension.ends_with("sav") {
             if let Some(path) = &self.save_path {

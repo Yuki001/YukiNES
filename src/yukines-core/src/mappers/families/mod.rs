@@ -9,6 +9,7 @@ pub mod ffe;
 pub mod jyasic;
 pub mod jyasic_nes2;
 pub mod mmc2_4;
+pub mod mxm;
 pub mod namco163;
 pub mod onebus;
 pub mod sachen_74ls374n;
