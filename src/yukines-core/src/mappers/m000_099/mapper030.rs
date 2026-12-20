@@ -15,12 +15,19 @@ const ERASE: [(usize, u8); 5] = [
     (0x2AAA, 0x55),
 ];
 
+pub(crate) enum LowerWrite {
+    Latch,
+    Flash,
+    Ignore,
+}
+
 /// UNROM-512. Bits 0–4 of the latch control the lower PRG window,
 /// bits 5–6 select CHR RAM and D7 is available for nametable wiring.
 pub struct Mapper030 {
     rom_banks: usize,
-    submapper: u8,
+    lower_write: LowerWrite,
     bus_conflict: bool,
+    switch_hv: bool,
     single_switch: bool,
     chr_nametables: bool,
     latch: u8,
@@ -35,13 +42,34 @@ pub struct Mapper030 {
 impl Mapper030 {
     /// Creates the board.
     pub fn new(cart: &mut CartData) -> Self {
-        let submapper = cart.submapper;
+        let lower_write = match cart.submapper {
+            4 => LowerWrite::Ignore, // LED controller
+            2 => LowerWrite::Latch,
+            _ if cart.battery => LowerWrite::Flash,
+            _ => LowerWrite::Latch,
+        };
+        let bus_conflict = (cart.submapper == 0 && !cart.battery) || cart.submapper == 2;
+        Self::with_wiring(
+            cart,
+            lower_write,
+            bus_conflict,
+            matches!(cart.submapper, 1 | 3),
+        )
+    }
+
+    pub(crate) fn with_wiring(
+        cart: &mut CartData,
+        lower_write: LowerWrite,
+        bus_conflict: bool,
+        switch_hv: bool,
+    ) -> Self {
         let mut board = Self {
             rom_banks: (cart.prg.len() / 16384).max(1),
-            submapper,
-            bus_conflict: (submapper == 0 && !cart.battery) || submapper == 2,
+            lower_write,
+            bus_conflict,
+            switch_hv,
             single_switch: matches!(cart.mirroring, Mirroring::SingleLow | Mirroring::SingleHigh),
-            chr_nametables: !matches!(submapper, 1 | 3)
+            chr_nametables: !switch_hv
                 && cart.mirroring == Mirroring::FourScreen
                 && cart.chr_is_ram
                 && cart.chr.len() >= 32768,
@@ -78,7 +106,7 @@ impl Mapper030 {
         };
         self.bank = (usize::from(self.latch & mask) % self.rom_banks) as u8;
         let high = self.latch & 0x80 != 0;
-        if matches!(self.submapper, 1 | 3) {
+        if self.switch_hv {
             cart.mirroring = if high {
                 Mirroring::Vertical
             } else {
@@ -172,13 +200,10 @@ impl Mapper for Mapper030 {
 
     fn cpu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
         if addr < 0xC000 {
-            if self.submapper == 4 {
-                // Only connected to the LED controller.
-                return;
-            }
-            if self.flash.is_some() && self.submapper != 2 {
-                self.flash_write(addr, value);
-                return;
+            match self.lower_write {
+                LowerWrite::Ignore => return,
+                LowerWrite::Flash => return self.flash_write(addr, value),
+                LowerWrite::Latch => {}
             }
         }
         self.latch = if self.bus_conflict {

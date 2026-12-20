@@ -195,7 +195,7 @@ fn check_boards(vertical: bool, ram: bool, sub: u8) {
         bank[0x155] = 255;
     }
     let mut count = 0;
-    for id in 0u16..=801 {
+    for id in (0u16..=801).chain([3870, 3872]) {
         if id == 20 {
             continue; // FDS requires a disk image and BIOS.
         }

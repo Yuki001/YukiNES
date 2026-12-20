@@ -39,3 +39,4 @@ mod mappers_regression;
 mod mappers_unif;
 mod mappers_vrc24;
 mod mxm;
+mod rainbow_prototypes;

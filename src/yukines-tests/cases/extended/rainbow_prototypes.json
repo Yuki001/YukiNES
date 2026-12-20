@@ -1,0 +1,52 @@
+{
+  "batch": "Rainbow prototypes",
+  "cases": [
+    {
+      "name": "m3870_rainbow_512",
+      "mapper": 3870,
+      "description": "Fixed-window writes clock the latch without bus conflicts. Soft reset retains the selected page.",
+      "rom": {"mapper":3870,"prg_16k":32,"chr_8k":0,"chr_ram_kb":8},
+      "steps": [
+        {"op":"expect_mirror","val":"H"},
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"cpu_read16","addr":"0xC000","expect":496},
+        {"op":"cpu_write","addr":"0xBFFF","val":6},
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"chr_write","addr":"0x1234","val":91},
+        {"op":"cpu_write","addr":"0xC000","val":103},
+        {"op":"cpu_read16","addr":"0x8000","expect":112},
+        {"op":"chr_read","addr":"0x1234","expect":91},
+        {"op":"cpu_write","addr":"0xFFFF","val":21},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":336},
+        {"op":"cpu_read16","addr":"0xC000","expect":496}
+      ]
+    },
+    {
+      "name": "m3872_rainbow_v13",
+      "mapper": 3872,
+      "description": "Boot from the last 32 KiB, translate $4120, and keep pattern RAM fixed across bank switches.",
+      "rom": {"mapper":3872,"prg_16k":32,"chr_8k":0,"chr_ram_kb":8},
+      "steps": [
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_read16","addr":"0x8000","expect":480},
+        {"op":"cpu_read16","addr":"0xC000","expect":496},
+        {"op":"chr_write","addr":"0x0123","val":108},
+        {"op":"cpu_write","addr":"0x4120","val":3},
+        {"op":"cpu_read16","addr":"0x8000","expect":96},
+        {"op":"cpu_write","addr":"0x4100","val":1},
+        {"op":"cpu_read16","addr":"0x8000","expect":48},
+        {"op":"cpu_read16","addr":"0xC000","expect":496},
+        {"op":"cpu_write","addr":"0x4318","val":12},
+        {"op":"cpu_write","addr":"0x4218","val":1},
+        {"op":"cpu_write","addr":"0x4320","val":2},
+        {"op":"cpu_write","addr":"0x5118","val":3},
+        {"op":"cpu_read16","addr":"0x8000","expect":192},
+        {"op":"chr_read","addr":"0x0123","expect":108},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":480},
+        {"op":"cpu_read16","addr":"0xC000","expect":496}
+      ]
+    }
+  ]
+}

@@ -3,7 +3,7 @@
 use crate::error::{EmuError, EmuResult};
 use crate::mappers::common::mmc3::{Mmc3Board, Mmc3Variant};
 use crate::mappers::{
-    common, families, m000_099, m100_199, m200_255, m256_399, m400_499, m500_640, unif, Mapper,
+    common, families, m000_099, m100_199, m200_255, m256_399, m400_499, m500_640, private, unif, Mapper,
 };
 use crate::rom::CartData;
 
@@ -704,6 +704,8 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         640 => Box::new(m500_640::mapper640::Mapper640::new(cart)),
         682 => Box::new(m500_640::mapper682::Mapper682::new(cart)),
         800 | 801 if cart.nes2 && cart.submapper == 0 => Box::new(families::mxm::Mxm1::new(cart)?),
+        3870 => Box::new(private::mapper3870::rainbow_512(cart)),
+        3872 => Box::new(private::mapper3872::Mapper3872::new(cart)),
         other => return Err(EmuError::UnsupportedMapper(other)),
     };
     Ok(mapper)
@@ -712,5 +714,5 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
 /// Registered numeric mapper IDs, including the FDS driver (20).
 /// The power-cycle suite loads every cartridge ID and verifies this count.
 pub const fn registered_count() -> usize {
-    621
+    623
 }

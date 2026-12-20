@@ -3,7 +3,7 @@
 //! Rust has no class inheritance, so shared hardware chips become explicit
 //! building blocks under [`common`], tightly-coupled multi-ID chip families
 //! live under [`families`], UNIF-only boards live under [`unif`], and
-//! individual mappers live in one file per board under `m000_099`..`m500_640`.
+//! individual mappers live under `m000_099`..`m500_640` or [`private`].
 //! Mappers never hold a reference to `Bus`/`Cartridge`: everything they need
 //! arrives as `&CartData` plus a small `Copy` context value.
 
@@ -15,6 +15,7 @@ pub mod m200_255;
 pub mod m256_399;
 pub mod m400_499;
 pub mod m500_640;
+pub mod private;
 pub mod registry;
 pub mod unif;
 

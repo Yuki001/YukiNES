@@ -207,7 +207,7 @@ fn parse_ines_parts(header: &[u8; 16], payload: &[u8], path: &str) -> EmuResult<
 
     // UNROM-512 uses both mirroring bits. 8 selects a one-screen
     // latch, 9 wires the nametable bus to the last 8 KiB of CHR RAM.
-    if mapper == 30 && four_screen && !vertical {
+    if matches!(mapper, 30 | 3870) && four_screen && !vertical {
         mirroring = Mirroring::SingleLow;
     }
 
