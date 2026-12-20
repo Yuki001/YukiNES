@@ -7,7 +7,7 @@
 
 **YukiNES** is a high-accuracy Nintendo Entertainment System / Famicom (NES / FC) emulator written in **pure Rust**, built for both hardware fidelity and everyday usability. Its **Windows and macOS desktop application** uses wgpu and statically linked SDL3, with native Win32 and AppKit interfaces. YukiNES also ships as a **standalone single-file Libretro core** for RetroArch — the **first NES Libretro core to support V.R. Technology VT (OneBus) ROMs**.
 
-Passing AccuracyCoin (147/147), `nestest`, and the full blargg CPU/PPU/APU suites, YukiNES covers **617 iNES / NES 2.0 cartridge mappers** (plus FDS), **all 213 UNIF boards**, and full **V.R. Technology VT01–VT369 (OneBus) SoC** hardware (including native `512×480` HiRes dynamic resolution) while delivering smooth, low-latency gameplay.
+Passing AccuracyCoin (147/147), `nestest`, and the full blargg CPU/PPU/APU suites, YukiNES covers **620 iNES / NES 2.0 cartridge mappers** (plus FDS), **all 213 UNIF boards**, and full **V.R. Technology VT01–VT369 (OneBus) SoC** hardware (including native `512×480` HiRes dynamic resolution) while delivering smooth, low-latency gameplay.
 
 > [!WARNING]
 > *Most of this project was developed with AI-assisted coding, and real-world testing is not yet exhaustive. If you encounter any bugs or compatibility issues during testing, please open an issue.*
@@ -36,7 +36,7 @@ Passing AccuracyCoin (147/147), `nestest`, and the full blargg CPU/PPU/APU suite
 ### Accuracy, Regions & Hardware Coverage
 - **High-Accuracy Rust Core**: Passes all 147 automated checks in AccuracyCoin, `nestest`, and the full blargg CPU/PPU/APU test suites (**155/155** automatable accuracy ROMs passing, 0 failed).
 - **Multi-Region & Power-On Options**: Supports **NTSC**, **PAL**, and **Dendy** timing (auto-detected from headers or selectable manually), plus configurable CPU/PPU power-on alignment and initial RAM state (`0x00`, `0xFF`, or random).
-- **Full Mapper & UNIF Compatibility**: Covers **617 iNES / NES 2.0 cartridge mappers** (IDs `0–682`, plus FDS) and **all 213 UNIF boards** (including 9 dedicated pure-UNIF `NO_INES` boards), with support for specialized hardware such as **OneBus / VT01–VT369 SoC**, **PIC16C54 MCU**, **93Cx6 / 24C04 EEPROM**, **SST 39SF Flash**, and **Game Doctor**.
+- **Full Mapper & UNIF Compatibility**: Covers **620 iNES / NES 2.0 cartridge mappers** (plus FDS) and **all 213 UNIF boards** (including 9 dedicated pure-UNIF `NO_INES` boards), with support for specialized hardware such as **OneBus / VT01–VT369 SoC**, **PIC16C54 MCU**, **93Cx6 / 24C04 EEPROM**, **SST 39SF Flash**, and **Game Doctor**.
 
 ### V.R. Technology VT Series (VT01–VT369 / OneBus)
 - **Full Console & OneBus Mapper Coverage**: Supports NES 2.0 Extended Console Types `$05`–`$0A` (**VT01 STN**, **VT02**, **VT03**, **VT09**, **VT32**, **VT369**) and all **13 OneBus mappers** (`256`, `270`, `296`, `407`, `408`, `419`, `423`, `424`, `425`, `426`, `427`, `436`, `496`), including continuous 4 KiB internal RAM (VT09/VT32/VT369) and GPIO serial peripherals (`SerialROM`, `InverterROM`, `24C04` EEPROM).
@@ -83,10 +83,10 @@ Passing AccuracyCoin (147/147), `nestest`, and the full blargg CPU/PPU/APU suite
   - Music & Educational Media: `.nsf` / `.nsfe`, `.studybox` (Fukutake Study Box cassettes with mono PCM WAV audio)
   - Archives: The Rust desktop app loads the first supported media file in archive order from `.zip` and `.7z`
 - **Mapper & Board Coverage**:
-  - **617 iNES / NES 2.0 cartridge mappers** across IDs `0–682` (plus Mapper 20 FDS), covering official Nintendo MMC1–MMC5, Konami VRC1–VRC7, Namco 163, Sunsoft FME-7/5B, Bandai FCG, Tengen RAMBO-1, all 13 OneBus / VT01–VT369 SoC boards, Game Doctor, and extensive third-party/multicart boards.
+  - **620 iNES / NES 2.0 cartridge mappers** (plus FDS at ID 20), covering official Nintendo MMC1–MMC5, Konami VRC1–VRC7, Namco 163, Sunsoft FME-7/5B, Bandai FCG, Tengen RAMBO-1, all 13 OneBus / VT01–VT369 SoC boards, Game Doctor, and extensive third-party/multicart boards.
   - **All 213 UNIF boards** (204 mapped + 9 dedicated pure-UNIF `NO_INES` boards).
 
-![Rust core mapper coverage for IDs 0–682, with row bases and column offsets. Green numbered cells show supported mappers, including FDS at ID 20.](docs/images/mapper-coverage.png)
+![Rust core mapper coverage. The grid shows IDs 0–640, with supported IDs in green, including FDS at 20. A separate row below lists 682, 800 and 801.](docs/images/mapper-coverage.png)
 
 ---
 
