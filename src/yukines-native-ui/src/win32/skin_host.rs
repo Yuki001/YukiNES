@@ -12,7 +12,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, ReleaseCapture, SetCapture, VK_ESCAPE,
+    GetActiveWindow, GetCapture, GetFocus, ReleaseCapture, SetActiveWindow, SetCapture, SetFocus,
+    VK_ESCAPE, VK_MENU,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BeginDeferWindowPos, CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyWindow,
@@ -21,7 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
     UpdateLayeredWindow, CREATESTRUCTW, CS_DBLCLKS, GWLP_USERDATA, HTCAPTION, HTCLIENT,
     HTTRANSPARENT, IDC_ARROW, LWA_ALPHA, MINMAXINFO, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SW_HIDE, SW_SHOWNA, ULW_ALPHA, WINDOWPOS, WM_CANCELMODE, WM_CAPTURECHANGED,
+    SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNA, ULW_ALPHA, WINDOWPOS, WM_CANCELMODE, WM_CAPTURECHANGED,
     WM_CLOSE, WM_CONTEXTMENU, WM_CREATE, WM_ERASEBKGND, WM_GETMINMAXINFO,
     WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
     WM_MOUSEMOVE, WM_MOVING, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
@@ -186,7 +187,12 @@ unsafe extern "system" fn skin_art_wndproc(
                 };
                 if let Some(event) = event { let _ = state.event_tx.send(event); }
             }
-            if msg == WM_CLOSE { 0 } else { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            // Enter is consumed by the shortcut pump. The Alt press and release
+            // can land on different windows, and the skin has no menu bar.
+            if msg == WM_CLOSE || (matches!(msg, WM_SYSKEYDOWN | WM_SYSKEYUP) && wparam == VK_MENU as usize) {
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_CANCELMODE => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SkinArtState;
@@ -751,18 +757,25 @@ impl SkinHostWindow {
             if let Some(state) = ptr.as_mut() {
                 state.last_vp_visible = Some(show_vp);
             }
+            // The artwork owns keyboard input. Activate it before showing the
+            // non-activating viewport and before the fullscreen window hides.
+            if visible {
+                ShowWindow(self.artwork_hwnd, SW_SHOW);
+                if GetActiveWindow() != self.artwork_hwnd {
+                    SetActiveWindow(self.artwork_hwnd);
+                }
+                if GetFocus() != self.artwork_hwnd {
+                    SetFocus(self.artwork_hwnd);
+                }
+            }
             if !self.viewport_hwnd.is_null() {
                 ShowWindow(
                     self.viewport_hwnd,
                     if show_vp { SW_SHOWNA } else { SW_HIDE },
                 );
             }
-            ShowWindow(
-                self.artwork_hwnd,
-                if visible { SW_SHOWNA } else { SW_HIDE },
-            );
-            if visible {
-                SetForegroundWindow(self.artwork_hwnd);
+            if !visible {
+                ShowWindow(self.artwork_hwnd, SW_HIDE);
             }
         }
     }
