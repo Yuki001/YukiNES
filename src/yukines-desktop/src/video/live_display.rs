@@ -115,6 +115,7 @@ struct InputGeometry {
 pub struct DisplayCounts {
     pub submissions: u64,
     pub present_returns: u64,
+    pub offscreen: u64,
 }
 
 impl LiveDisplay {
@@ -394,7 +395,10 @@ impl LiveDisplay {
         }
         self.slang.disable();
         let result = match &source {
-            ShaderSource::BuiltIn(name) => compile(&self.gpu, &self.gpu.shaders_dir, name, self.layer_format),
+            ShaderSource::BuiltIn(name) => {
+                let base = crate::video::shader_lib::preset_dir(&self.gpu.shaders_dir, name);
+                compile(&self.gpu, &base, name, self.layer_format)
+            }
             ShaderSource::CustomWgsl(path) => match (path.parent(), path.file_name().and_then(|name| name.to_str())) {
                 (Some(dir), Some(name)) => compile(&self.gpu, dir, name, self.layer_format),
                 _ => Err(format!("Invalid custom WGSL path {}", path.display())),
@@ -651,7 +655,11 @@ impl LiveDisplay {
         }
         let frame = match active.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Some(frame),
+            // Some backends stop supplying drawables when covered. Keep the
+            // offscreen viewport and shader history current until the next expose.
+            wgpu::CurrentSurfaceTexture::Occluded
+                if super::wgpu_renderer::active_gpu_backend().render_when_occluded() => None,
             wgpu::CurrentSurfaceTexture::Validation => {
                 return Err("Display surface validation failed".into())
             }
@@ -688,9 +696,6 @@ impl LiveDisplay {
         }
         self.sync_overlay_texture()?;
 
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
             .gpu
             .device
@@ -755,11 +760,17 @@ impl LiveDisplay {
             params[14..16].copy_from_slice(&aim.y.to_le_bytes());
         }
         self.gpu.queue.write_buffer(&self.present_uniform, 0, &params);
-        self.encode_presentation(&mut encoder, &view);
-        self.gpu.queue.submit(Some(encoder.finish()));
-        counts.submissions += 1;
-        self.gpu.queue.present(frame);
-        counts.present_returns += 1;
+        if let Some(frame) = frame {
+            let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+            self.encode_presentation(&mut encoder, &view);
+            self.gpu.queue.submit(Some(encoder.finish()));
+            counts.submissions += 1;
+            self.gpu.queue.present(frame);
+            counts.present_returns += 1;
+        } else {
+            self.gpu.queue.submit(Some(encoder.finish()));
+            counts.offscreen += 1;
+        }
         Ok(true)
     }
 

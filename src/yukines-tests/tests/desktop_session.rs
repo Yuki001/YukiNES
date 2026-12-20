@@ -17,12 +17,14 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let index = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let path =
-            std::env::temp_dir().join(format!("yukines-desktop-{}-{nonce}", std::process::id()));
+            std::env::temp_dir().join(format!("yukines-desktop-{}-{nonce}-{index}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }

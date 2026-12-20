@@ -93,6 +93,54 @@ fn alt_enter_respects_focus_modifiers_and_keyboard_passthrough() {
     assert!(input.keyboard.contains(yukines_bridge::Key::Enter));
 }
 
+#[cfg(windows)]
+#[test]
+fn menu_accelerators_handle_quick_taps_and_respect_input_ownership() {
+    for (name, modifiers, action, guest_key) in [
+        ("F12", 0, "Settings", yukines_bridge::Key::F12),
+        ("O", 0x0040, "Open", yukines_bridge::Key::O),
+    ] {
+        let cfg = Config::default();
+        let key = winforms_key(name).unwrap();
+        let mut router = InputRouter::default();
+        router.key(key, modifiers, true);
+        router.key(key, 0, false);
+        assert_eq!(poll(&mut router, &cfg, 0).1, [action]);
+        assert!(poll(&mut router, &cfg, 0).1.is_empty());
+
+        router.key(key, modifiers | 1, true);
+        assert!(poll(&mut router, &cfg, 0).1.is_empty());
+        router.clear();
+        router.key(key, modifiers, true);
+        assert!(router.update(&cfg, [None; 4], false).1.is_empty());
+        assert!(poll(&mut router, &cfg, 0).1.is_empty());
+        router.clear();
+        router.set_keyboard_connected(true);
+        router.key(key, modifiers, true);
+        let (state, actions) = poll(&mut router, &cfg, 0);
+        assert!(actions.is_empty());
+        assert!(state.keyboard.contains(guest_key));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn custom_shortcuts_override_menu_accelerators() {
+    let mut cfg = Config::default();
+    cfg.set(
+        "ShortcutKeys",
+        BTreeMap::from([("Pause", "F12"), ("SaveState", "Ctrl+O")]),
+    );
+    let mut router = InputRouter::default();
+    for (name, modifiers, action) in [("F12", 0, "Pause"), ("O", 0x0080, "SaveState")] {
+        let key = winforms_key(name).unwrap();
+        router.key(key, modifiers, true);
+        assert_eq!(poll(&mut router, &cfg, 0).1, [action]);
+        assert!(poll(&mut router, &cfg, 0).1.is_empty());
+        router.key(key, 0, false);
+    }
+}
+
 #[test]
 fn legacy_single_button_is_unchanged_and_keyboard_needs_no_modifier() {
     let mut cfg = Config::default();

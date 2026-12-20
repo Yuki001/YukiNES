@@ -4,7 +4,7 @@ use crate::ui::settings::SHORTCUT_DEFAULTS;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use yukines_bridge::{ExpansionDevice, FrameInput, Key, KeyboardState};
-use yukines_native_ui::sdl_input::{key_modifier_group, winforms_key, GamepadState};
+use yukines_native_ui::sdl_input::{binding_key, key_modifier_group, menu_shortcut, GamepadState};
 
 const DEFAULT_PADS: [[&str; 10]; 2] = [
     [
@@ -83,6 +83,7 @@ pub struct InputRouter {
     keys: HashSet<u32>,
     modifiers: u16,
     fullscreen_requested: bool,
+    pending_menu: Option<(u32, u8, &'static str)>,
     pub pointer: Option<(u16, u16)>,
     pub click: bool,
     keyboard_connected: bool,
@@ -100,21 +101,25 @@ pub struct InputRouter {
 impl InputRouter {
     pub fn key(&mut self, key: u32, modifiers: u16, down: bool) {
         self.modifiers = modifiers;
-        if winforms_key("Scroll") == Some(key) {
+        if binding_key("Scroll") == Some(key) {
             if down {
                 self.toggle_keyboard_mode();
             }
             return;
         }
-        // Capture the press before Alt can be released in the same pump.
-        // Keep Enter out of the held keys so it cannot also trigger Start.
-        if down
-            && !self.keyboard_passthrough()
-            && modifier_groups(modifiers) == 4
-            && matches!(keyboard_mapping().get(&key), Some(Key::Enter | Key::NumpadEnter))
-        {
-            self.fullscreen_requested = true;
-            return;
+        // Capture the chord before its modifiers can be released in the same pump.
+        if down && !self.keyboard_passthrough() {
+            let groups = modifier_groups(modifiers);
+            if groups == 4
+                && matches!(keyboard_mapping().get(&key), Some(Key::Enter | Key::NumpadEnter))
+            {
+                // Keep Enter out of the held keys so it cannot also trigger Start.
+                self.fullscreen_requested = true;
+                return;
+            }
+            if let Some(action) = menu_shortcut(key, groups) {
+                self.pending_menu = Some((key, groups, action));
+            }
         }
         if down {
             self.keys.insert(key);
@@ -146,9 +151,7 @@ impl InputRouter {
 
     pub fn toggle_keyboard_mode(&mut self) {
         self.keyboard_mode = !self.keyboard_mode;
-        self.keys.clear();
-        self.modifiers = 0;
-        self.fullscreen_requested = false;
+        self.clear_keys();
         if self.keyboard_passthrough() {
             self.fast_toggle = false;
         }
@@ -159,10 +162,15 @@ impl InputRouter {
         self.mouse_motion.1 = self.mouse_motion.1.saturating_add(dy);
     }
 
-    pub fn clear(&mut self) {
+    fn clear_keys(&mut self) {
         self.keys.clear();
         self.modifiers = 0;
         self.fullscreen_requested = false;
+        self.pending_menu = None;
+    }
+
+    pub fn clear(&mut self) {
+        self.clear_keys();
         self.pointer = None;
         self.click = false;
         self.mouse_buttons = (false, false);
@@ -234,12 +242,21 @@ impl InputRouter {
         } else {
             0
         };
+        let mut menu = self.pending_menu.take().filter(|(key, _, _)| {
+            focused
+                && !passthrough
+                && !keyboard_mapping().get(key).is_some_and(|&k| is_peripheral_key(k))
+        });
         for (action, default) in SHORTCUT_DEFAULTS {
             let value = cfg.value("ShortcutKeys")[action]
                 .as_str()
                 .filter(|value| !value.is_empty())
                 .unwrap_or(default);
             let (key, modifiers) = shortcut(value).unwrap_or_default();
+            // An explicit binding takes priority over a menu accelerator.
+            if menu.is_some_and(|(k, m, _)| key == Some(k) && modifiers == m) {
+                menu = None;
+            }
             let button = cfg.shortcut_button(action).map_or(0, |bit| 1u64 << bit);
             let from_gamepad = enabled && button != enable && held & button != 0;
             if from_gamepad && suppress {
@@ -259,6 +276,10 @@ impl InputRouter {
                     actions.push(action);
                 }
             }
+        }
+        if let Some((key, _, action)) = menu {
+            consumed.insert(key);
+            actions.push(action);
         }
         self.previous_shortcuts = active;
         if actions.contains(&"FastForwardToggle") {
@@ -320,7 +341,7 @@ impl InputRouter {
                 let key = if bindings.is_object() {
                     key_value(&bindings[button])
                 } else {
-                    DEFAULT_PADS.get(i).and_then(|pad| winforms_key(pad[bit]))
+                    DEFAULT_PADS.get(i).and_then(|pad| binding_key(pad[bit]))
                 };
                 if let Some(key) = key.filter(|_| !passthrough) {
                     if self.keys.contains(&key) && consumed.insert(key) {
@@ -360,9 +381,9 @@ fn keyboard_mapping() -> &'static HashMap<u32, Key> {
         ];
         (b'a'..=b'z').map(u32::from).zip(letters)
             .chain((b'0'..=b'9').map(u32::from).zip(digits))
-            .chain(number_pad.into_iter().enumerate().filter_map(|(i, key)| Some((winforms_key(&format!("NumPad{i}"))?, key))))
-            .chain(function.into_iter().enumerate().filter_map(|(i, key)| Some((winforms_key(&format!("F{}", i + 1))?, key))))
-            .chain(named.into_iter().filter_map(|(name, key)| Some((winforms_key(name)?, key))))
+            .chain(number_pad.into_iter().enumerate().filter_map(|(i, key)| Some((binding_key(&format!("NumPad{i}"))?, key))))
+            .chain(function.into_iter().enumerate().filter_map(|(i, key)| Some((binding_key(&format!("F{}", i + 1))?, key))))
+            .chain(named.into_iter().filter_map(|(name, key)| Some((binding_key(name)?, key))))
             .chain([(b'@', AtSign), (b':', Colon), (b'^', Caret), (b'_', Underscore)].map(|(code, key)| (u32::from(code), key)))
             .collect()
     })
@@ -370,9 +391,9 @@ fn keyboard_mapping() -> &'static HashMap<u32, Key> {
 
 fn key_value(value: &serde_json::Value) -> Option<u32> {
     if let Some(name) = value.as_str() {
-        winforms_key(name)
+        binding_key(name)
     } else {
-        winforms_key(&yukines_native_ui::sdl_input::winforms_vk_name(
+        binding_key(&yukines_native_ui::sdl_input::binding_key_name(
             u32::try_from(value.as_u64()?).ok()?,
         )?)
     }
@@ -393,7 +414,7 @@ fn shortcut(value: &str) -> Option<(Option<u32>, u8)> {
             "Control" | "Ctrl" => modifiers |= 2,
             "Alt" => modifiers |= 4,
             "None" | "" => {}
-            _ => key = Some(winforms_key(part)?),
+            _ => key = Some(binding_key(part)?),
         }
     }
     Some((key, modifiers))

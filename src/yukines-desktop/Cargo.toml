@@ -10,6 +10,12 @@ license.workspace = true
 default = ["dx12"]
 dx12 = ["wgpu/dx12"]
 gl = ["wgpu/gles"]
+metal = []
+
+[[bin]]
+name = "yukines-desktop-mac"
+path = "src/main_mac.rs"
+required-features = ["metal"]
 
 [[bin]]
 name = "yukines-desktop-dx"
@@ -36,3 +42,6 @@ sevenz-rust2 = { version = "0.20.2", default-features = false, features = ["bzip
 
 [build-dependencies]
 find-msvc-tools = "0.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "30.0.2", default-features = false, features = ["metal"] }

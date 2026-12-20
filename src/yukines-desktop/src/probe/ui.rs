@@ -2,12 +2,19 @@
 //!
 //! Every assertion is real: the business checks exercise the very same
 //! view-models the desktop uses, the DPI checks measure every control with the
-//! platform-independent layout engine *and* the real GDI text extents, and the
+//! platform-independent layout engine *and* the real native text extents, and the
 //! window checks drive live pseudo-modal windows through the single message pump.
 
-use yukines_desktop::input::{claim_gamepads, InputRouter};
+use super::host::{require, Host};
 use crate::probe::save_rgba_png;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use yukines_bridge::tools::{palette_preset, Cheat, GameGenie, ProActionRocky};
 use yukines_desktop::config::Config;
+use yukines_desktop::input::{claim_gamepads, InputRouter};
+use yukines_desktop::native_ui::sdl_input::GamepadState;
+use yukines_desktop::native_ui::{DialogValue, UiEvent};
+use yukines_desktop::probe_report::Cases;
 use yukines_desktop::ui::cheats_dialog::{
     self, edit_ids, load_cheat_file, save_cheat_file, CheatEditState, CheatsState,
 };
@@ -22,24 +29,20 @@ use yukines_desktop::ui::preview::{self, synthetic_ines};
 use yukines_desktop::ui::settings::{self, SettingsState};
 use yukines_desktop::ui::shader_parameters::ShaderParameterState;
 use yukines_desktop::ui::stereo_dialog::{self, StereoState, CHANNEL_BASE, CHANNEL_NAMES};
-use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use yukines_bridge::tools::{palette_preset, Cheat, GameGenie, ProActionRocky};
-use yukines_desktop::native_ui::sdl_input::GamepadState;
-use yukines_desktop::native_ui::win32::dialog::{DialogOptions, PseudoModalDialog};
-use yukines_desktop::native_ui::win32::menu::MenuBarHost;
-use yukines_desktop::native_ui::win32::{
-    activate_window, bring_to_front, capture_dialog_dwm_rgba, capture_dialog_gdi_rgba,
-    client_rect_screen, create_probe_host_window, destroy_window, focus_hwnd, is_descendant,
-    is_window_enabled, measure_text_width, post_vk_to_window, pump_messages,
-    set_thread_shift_state, window_rect_screen, window_text_of,
+use yukines_desktop::{
+    i18n,
+    ui::{color_dialog, dialogs::PatchPicker, dip_dialog, layout_check},
 };
-use yukines_desktop::native_ui::{DialogValue, UiEvent};
+use yukines_native_ui::{
+    dialog_ids,
+    host::{Dialog, DialogOptions, MenuBar, WindowEvents, WindowId},
+    pause_bits,
+    probe::{self, check_background, BindingKey, ControlInspector, Image, Navigation, Shortcut},
+    system::measure_text_width,
+    DialogSpec, PauseWakeHandle,
+};
 
 const DPIS: [u32; 3] = [96, 144, 192];
-const VK_TAB: u16 = 0x09;
-const VK_RETURN: u16 = 0x0D;
-const VK_ESCAPE: u16 = 0x1B;
 
 #[derive(Default)]
 struct Report {
@@ -82,21 +85,73 @@ fn temp_root(out_dir: &Path) -> PathBuf {
     dir
 }
 
-pub fn run_ui_probe(out_dir: &Path) -> Result<(), String> {
+pub fn run(out_dir: &Path, hidden: bool, cases: &mut Cases) -> Result<(), String> {
     std::fs::create_dir_all(out_dir).map_err(|error| format!("{out_dir:?}: {error}"))?;
+    let mut host = Host::new(out_dir, hidden)?;
     let work = temp_root(out_dir);
     let mut report = Report::default();
 
     business_checks(&mut report, &work);
     floppy_menu_checks(&mut report);
+    cases.check(
+        "ui.business",
+        report.failures == 0,
+        "Commands, forms, input mappings and floppy menus",
+    );
+    let before = report.failures;
     layout_checks(&mut report, out_dir, &work);
-    window_checks(&mut report, out_dir, &work);
+    cases.check(
+        "ui.layout",
+        report.failures == before,
+        "English, Chinese, Japanese at 96/144/192 DPI",
+    );
+    let before = report.failures;
+    if let (false, Some(inspector)) = (hidden, probe::control_inspector()) {
+        window_checks(
+            &mut report,
+            out_dir,
+            &work,
+            host.window.window()?,
+            inspector,
+        );
+        cases.check(
+            "native.controls",
+            report.failures == before,
+            "Native child windows, focus, scrolling and forced DPI",
+        );
+    } else {
+        cases.skip(
+            "native.controls",
+            "Native child windows and forced DPI unavailable",
+        );
+        report
+            .lines
+            .push("SKIP  native child-window and forced-DPI inspection unavailable".into());
+    }
+    let before = report.failures;
+    if let Err(e) = live_checks(&mut host, out_dir, hidden, &mut report, cases) {
+        report.check("dialogs.live", false, e);
+    }
 
+    cases.check(
+        "ui.live",
+        report.failures == before,
+        "Menu commands, dialog actions, key bindings and screenshots",
+    );
     report.write(&out_dir.join("ui_report.txt"))?;
+    if hidden {
+        drop(host);
+        check_background()?;
+        cases.pass("ui.background", "No focus or visible window");
+    }
     if report.failures == 0 {
         println!(
             "M4 UI PROBE PASSED: {} checks, report at {}",
-            report.lines.iter().filter(|line| line.starts_with("PASS")).count(),
+            report
+                .lines
+                .iter()
+                .filter(|line| line.starts_with("PASS"))
+                .count(),
             out_dir.join("ui_report.txt").display()
         );
         Ok(())
@@ -115,7 +170,7 @@ fn floppy_menu_checks(report: &mut Report) {
 
     report.section("Emulation: native floppy submenus across media changes");
     for skin in [false, true] {
-        let menu = match MenuBarHost::build(&menus::build_menu(&MenuSnapshot::default(), skin)) {
+        let menu = match MenuBar::build(&menus::build_menu(&MenuSnapshot::default(), skin)) {
             Ok(menu) => menu,
             Err(error) => {
                 report.check("floppy.menu.build", false, error);
@@ -141,7 +196,12 @@ fn floppy_menu_checks(report: &mut Report) {
             };
             let refreshed = menus::apply_snapshot(&snapshot, &handle, root).is_ok();
             for (unit, id, open, save) in [
-                (A, menu_ids::YUXING_DRIVE, menu_ids::YUXING_OPEN, menu_ids::YUXING_SAVE),
+                (
+                    A,
+                    menu_ids::YUXING_DRIVE,
+                    menu_ids::YUXING_OPEN,
+                    menu_ids::YUXING_SAVE,
+                ),
                 (B, menu_ids::SB_DRIVE, menu_ids::SB_OPEN, menu_ids::SB_SAVE),
             ] {
                 let enabled = active == Some(unit);
@@ -157,14 +217,19 @@ fn floppy_menu_checks(report: &mut Report) {
                 report.check(
                     &format!("floppy.skin={skin}.step={step}.active={active:?}.drive={unit:?}"),
                     ok,
-                    "Incorrect Win32 submenu or command state",
+                    "Incorrect native submenu or command state",
                 );
             }
         }
     }
 }
 
-fn shader_parameter_checks(report: &mut Report, host: isize, out_dir: &Path) {
+fn shader_parameter_checks(
+    report: &mut Report,
+    host: WindowId,
+    out_dir: &Path,
+    tools: &dyn ControlInspector,
+) {
     report.section("Shader Parameters: native menus and long-list scrolling");
     for enabled in [false, true] {
         let snapshot = MenuSnapshot {
@@ -173,11 +238,12 @@ fn shader_parameter_checks(report: &mut Report, host: isize, out_dir: &Path) {
         };
         for skin in [false, true] {
             let name = format!("shaderparams.menu.skin={skin}.enabled={enabled}");
-            match MenuBarHost::build(&menus::build_menu(&snapshot, skin)) {
+            match MenuBar::build(&menus::build_menu(&snapshot, skin)) {
                 Ok(menu) => {
                     let handle = menu.handle();
                     let owner = handle.owner_of_item(menu_ids::SHADER_PARAMETERS);
-                    report.check(&name,
+                    report.check(
+                        &name,
                         owner.and_then(|popup| handle.popup_id(popup)) == Some(menu_ids::SHADER)
                             && handle.item_enabled(menu_ids::SHADER_PARAMETERS) == Some(enabled),
                         "Options > Shader does not expose the expected native command state",
@@ -196,9 +262,16 @@ fn shader_parameter_checks(report: &mut Report, host: isize, out_dir: &Path) {
     for dpi in [96, 192] {
         let name = format!("shaderparams@{dpi}");
         let (tx, _rx) = mpsc::channel();
-        let dialog = match PseudoModalDialog::open_with_options(
-            31, host, &[], &spec, None,
-            DialogOptions { forced_dpi: Some(dpi), ..DialogOptions::default() },
+        let dialog = match Dialog::show(
+            31,
+            host,
+            &[],
+            &spec,
+            None,
+            DialogOptions {
+                forced_dpi: Some(dpi),
+                ..DialogOptions::default()
+            },
             tx,
         ) {
             Ok(dialog) => dialog,
@@ -208,40 +281,47 @@ fn shader_parameter_checks(report: &mut Report, host: isize, out_dir: &Path) {
             }
         };
         let measured = validate_spec(&spec, dpi);
-        report.check(&format!("{name}.measured"),
-            measured.iter().all(|page| page.ok() && page.controls == EXPECTED_PAGE_CONTROLS),
+        report.check(
+            &format!("{name}.measured"),
+            measured
+                .iter()
+                .all(|page| page.ok() && page.controls == EXPECTED_PAGE_CONTROLS),
             format!("{measured:?}"),
         );
-        let clipped = dialog.verify_no_clipping();
-        let all_created = dialog.control_rects().iter()
-            .all(|(id, ..)| dialog.control_hwnd(*id).is_some_and(|hwnd| hwnd != 0));
-        report.check(&format!("{name}.native_layout"),
-            clipped.as_ref().is_ok_and(|&count| count == EXPECTED_PAGE_CONTROLS + spec.footer_buttons.len())
-                && dialog.dpi() == dpi
-                && dialog.control_pane_has_scrollbar(last)
-                && dialog.fits_monitor_work_area()
-                && all_created,
-            format!("layout = {clipped:?}, viewport = {:?}", dialog.page_viewport(0)),
+        let clipped = tools.clipping(&dialog);
+        report.check(
+            &format!("{name}.native_layout"),
+            clipped
+                .as_ref()
+                .is_ok_and(|&count| count == EXPECTED_PAGE_CONTROLS + spec.footer_buttons.len())
+                && tools.check_pane(&dialog, last, dpi)
+                && tools.fits(&dialog),
+            format!(
+                "layout = {clipped:?}, viewport = {:?}",
+                tools.viewport(&dialog, 0)
+            ),
         );
-        bring_to_front(dialog.hwnd(), false);
-        pump_messages(Some(dialog.hwnd()));
-        let stem = if dpi == 96 { "ui_shaderparams" } else { "ui_shaderparams_192" };
-        capture_and_check(report, dialog.hwnd(), &out_dir.join(format!("{stem}.png")), &name);
+        tools.activate(dialog.window());
+        tools.pump(dialog.window());
+        let stem = if dpi == 96 {
+            "ui_shaderparams"
+        } else {
+            "ui_shaderparams_192"
+        };
+        capture_and_check(report, &dialog, &out_dir.join(format!("{stem}.png")), &name);
 
-        dialog.set_control_pane_offset(last, i32::MAX);
-        pump_messages(Some(dialog.hwnd()));
-        let visible = dialog.control_hwnd(last).is_some_and(|spin| {
-            let Some((x, y, w, h)) = window_rect_screen(spin) else { return false };
-            let pane = yukines_desktop::native_ui::win32::dialog::parent_of(spin);
-            let Some((px, py, pw, ph)) = client_rect_screen(pane) else { return false };
-            x >= px && y >= py && x + w <= px + pw && y + h <= py + ph
-        });
-        report.check(&format!("{name}.scroll_to_last"),
-            visible && dialog.control_pane_offset(last).is_some_and(|offset| offset > 0),
+        tools.scroll_to(&dialog, last, i32::MAX);
+        tools.pump(dialog.window());
+        let visible = dialog.control_visible(last);
+        report.check(
+            &format!("{name}.scroll_to_last"),
+            visible && tools.offset(&dialog, last).is_some_and(|offset| offset > 0),
             "the final parameter spin box was clipped or did not scroll into view",
         );
         capture_and_check(
-            report, dialog.hwnd(), &out_dir.join(format!("{stem}_end.png")),
+            report,
+            &dialog,
+            &out_dir.join(format!("{stem}_end.png")),
             &format!("{name}.end"),
         );
     }
@@ -263,11 +343,10 @@ fn business_checks(report: &mut Report, work: &Path) {
     let titles: Vec<&str> = spec.tabs.iter().map(|tab| tab.title.as_str()).collect();
     report.check(
         "settings.tab_titles",
-        titles
-            == vec!["General", "Video", "Audio", "Input", "Shortcuts", "About"],
+        titles == vec!["General", "Video", "Audio", "Input", "Shortcuts", "About"],
         format!("{titles:?}"),
     );
-    let total: usize = yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, 96)
+    let total: usize = yukines_desktop::native_ui::dialog_layout::measure_spec(&spec, 96)
         .iter()
         .map(|tab| tab.controls.len())
         .sum();
@@ -291,7 +370,8 @@ fn business_checks(report: &mut Report, work: &Path) {
     state.apply_value(settings::ids::COMPOSITE_VIDEO, DialogValue::Index(2));
     report.check(
         "settings.dirty_apply_enabled",
-        state.model.is_dirty() && state.model.dirty_controls() == vec![settings::ids::COMPOSITE_VIDEO],
+        state.model.is_dirty()
+            && state.model.dirty_controls() == vec![settings::ids::COMPOSITE_VIDEO],
         format!("{:?}", state.model.dirty_controls()),
     );
     let applied = state.apply();
@@ -300,7 +380,10 @@ fn business_checks(report: &mut Report, work: &Path) {
         applied.is_ok()
             && state.config.text("CompositeVideo", "Off") == "NtscComposite"
             && !state.model.is_dirty(),
-        format!("{applied:?} / composite={}", state.config.text("CompositeVideo", "Off")),
+        format!(
+            "{applied:?} / composite={}",
+            state.config.text("CompositeVideo", "Off")
+        ),
     );
     state.apply_value(settings::ids::COMPOSITE_VIDEO, DialogValue::Index(1));
     state.apply_value(settings::ids::PAUSE_BACKGROUND, DialogValue::Bool(true));
@@ -393,8 +476,7 @@ fn business_checks(report: &mut Report, work: &Path) {
     let decoded6 = edit.build();
     report.check(
         "cheats.gg6_decode",
-        decoded6.as_ref().map(|cheat| (cheat.address, cheat.value))
-            == Ok((gg6.address, gg6.value)),
+        decoded6.as_ref().map(|cheat| (cheat.address, cheat.value)) == Ok((gg6.address, gg6.value)),
         format!("{decoded6:?}"),
     );
 
@@ -416,7 +498,9 @@ fn business_checks(report: &mut Report, work: &Path) {
     let decoded_par = edit.build();
     report.check(
         "cheats.par_decode",
-        decoded_par.as_ref().is_ok_and(|cheat| cheat.address == 0x8123),
+        decoded_par
+            .as_ref()
+            .is_ok_and(|cheat| cheat.address == 0x8123),
         format!("{decoded_par:?} ({par_code})"),
     );
 
@@ -451,7 +535,10 @@ fn business_checks(report: &mut Report, work: &Path) {
     report.check(
         "cheats.add_edit_toggle_delete",
         cheats.cheats.len() == 1 && toggled && edited,
-        format!("len={} toggled={toggled} edited={edited}", cheats.cheats.len()),
+        format!(
+            "len={} toggled={toggled} edited={edited}",
+            cheats.cheats.len()
+        ),
     );
     let cht_path = cheats_dialog::cheat_path_for(Some(&rom)).expect("cht path");
     save_cheat_file(&cht_path, &cheats.cheats).expect("write cht");
@@ -528,7 +615,8 @@ fn business_checks(report: &mut Report, work: &Path) {
     report.check(
         "palette.transforms",
         mono.iter().all(|color| {
-            ((color >> 16) & 0xFF) == ((color >> 8) & 0xFF) && ((color >> 8) & 0xFF) == (color & 0xFF)
+            ((color >> 16) & 0xFF) == ((color >> 8) & 0xFF)
+                && ((color >> 8) & 0xFF) == (color & 0xFF)
         }) && green
             .iter()
             .all(|color| (color & 0xFF_0000) == 0 && (color & 0xFF) == 0),
@@ -591,10 +679,11 @@ fn business_checks(report: &mut Report, work: &Path) {
     );
     report.check(
         "header.write_back",
-        actions
-            .as_ref()
-            .is_ok_and(|actions| actions.iter().any(|a| matches!(a, SessionAction::ReloadMedia)))
-            && written.len() == original.len()
+        actions.as_ref().is_ok_and(|actions| {
+            actions
+                .iter()
+                .any(|a| matches!(a, SessionAction::ReloadMedia))
+        }) && written.len() == original.len()
             && written[6] >> 4 == 4
             && written[16..] == original[16..],
         format!("{actions:?} len={}", written.len()),
@@ -634,12 +723,15 @@ fn business_checks(report: &mut Report, work: &Path) {
         "nsf.track_list",
         nsf.tracks.len() == 5
             && selected
-            && actions
-                .as_ref()
-                .is_ok_and(|actions| actions
+            && actions.as_ref().is_ok_and(|actions| {
+                actions
                     .iter()
-                    .any(|action| matches!(action, SessionAction::SelectNsfSong(4)))),
-        format!("tracks={} selected={selected} {actions:?}", nsf.tracks.len()),
+                    .any(|action| matches!(action, SessionAction::SelectNsfSong(4)))
+            }),
+        format!(
+            "tracks={} selected={selected} {actions:?}",
+            nsf.tracks.len()
+        ),
     );
     let _ = (log_ids::TEXT, nsf_ids::STATUS);
 }
@@ -668,9 +760,13 @@ fn layout_checks(report: &mut Report, out_dir: &Path, work: &Path) {
                 problems.join(" | "),
             );
             let footer = validate_footer(&spec, dpi);
-            report.check(&format!("layout.{name}.footer@{dpi}"), footer.is_empty(), footer.join(" | "));
-            let controls: usize = tabs.iter().map(|tab| tab.controls).sum::<usize>()
-                + spec.footer_buttons.len();
+            report.check(
+                &format!("layout.{name}.footer@{dpi}"),
+                footer.is_empty(),
+                footer.join(" | "),
+            );
+            let controls: usize =
+                tabs.iter().map(|tab| tab.controls).sum::<usize>() + spec.footer_buttons.len();
             report.check(
                 &format!("layout.{name}.controls@{dpi}"),
                 controls > 0,
@@ -704,18 +800,17 @@ fn layout_checks(report: &mut Report, out_dir: &Path, work: &Path) {
         format!("{shortcuts:?}"),
     );
     for dpi in DPIS {
-        let tabs = yukines_desktop::native_ui::win32::dialog::measure_spec(&settings_spec, dpi);
-        let audio = tabs
-            .get(settings::TAB_AUDIO)
-            .cloned()
-            .unwrap_or_else(|| yukines_desktop::native_ui::win32::dialog::MeasuredTab {
+        let tabs = yukines_desktop::native_ui::dialog_layout::measure_spec(&settings_spec, dpi);
+        let audio = tabs.get(settings::TAB_AUDIO).cloned().unwrap_or_else(|| {
+            yukines_desktop::native_ui::dialog_layout::MeasuredTab {
                 title: String::new(),
                 controls: Vec::new(),
                 content_w: 0,
                 content_h: 0,
                 page_w: 0,
                 page_h: 0,
-            });
+            }
+        });
         let mut missing = Vec::new();
         for channel in 0..=settings::EPSM_CHANNEL as u16 {
             for (id, kind) in [
@@ -789,7 +884,7 @@ fn layout_checks(report: &mut Report, out_dir: &Path, work: &Path) {
         );
     }
     // Text metrics sanity: the estimate used to size controls must never be
-    // smaller than the real GDI extent (otherwise labels would be clipped).
+    // smaller than the real native extent (otherwise labels would be clipped).
     let sample = "Smooth filtering (bilinear)";
     let real = measure_text_width(sample, 96);
     let estimate = yukines_desktop::native_ui::layout::estimate_text_width_dip(sample);
@@ -800,7 +895,7 @@ fn layout_checks(report: &mut Report, out_dir: &Path, work: &Path) {
     );
 }
 
-/// Writes human-readable layout dumps so the orchestrator can eyeball sizes.
+/// Writes a layout summary for manual review.
 fn write_layout_preview(out_dir: &Path, work: &Path) {
     let mut text = String::from("name\ttab\tdpi\tcontrols\tcontent\tpage\n");
     for (name, spec) in preview::all_specs(work) {
@@ -820,228 +915,63 @@ fn write_layout_preview(out_dir: &Path, work: &Path) {
 // Live windows: screenshots, keyboard, focus-scroll, modeless owner
 // ---------------------------------------------------------------------------
 
-
-/// Captures a GDI dialog, writes the PNG and asserts that the client area was
-/// actually painted (no black DWM surface, no clipped/blank quadrant).
-///
-/// `PrintWindow(..., 0)` walks `WM_PRINT`/`WM_PRINTCLIENT` synchronously, which
-/// is the only reliable way to capture a freshly created GDI dialog. If a
-/// control still renders blank we fall back to a composed screen capture.
-fn capture_and_check(report: &mut Report, hwnd: isize, path: &Path, label: &str) {
-    let name = format!("{label}.screenshot");
-    let Some((wx, wy, ww, wh)) = window_rect_screen(hwnd) else {
-        report.check(&name, false, "GetWindowRect failed");
-        return;
-    };
-    let Some((cx, cy, cw, ch)) = client_rect_screen(hwnd) else {
-        report.check(&name, false, "GetClientRect failed");
-        return;
-    };
-    let origin = (cx - wx, cy - wy);
-
-    // A newly selected page can still be partially painted on the DWM
-    // surface. Ask the controls to paint synchronously into the bitmap first.
-    let switched = label.starts_with("window.settings.tab");
-    let (origin, cw, ch) = if switched {
-        // Exclude the tab strip and footer from the content check.
-        ((origin.0 + cw / 20, origin.1 + ch / 10), cw * 9 / 10, ch * 8 / 10)
-    } else {
-        (origin, cw, ch)
-    };
-    let mut problems = Vec::new();
-    let mut accepted = None;
-    for gdi in [switched, !switched] {
-        let (kind, capture) = if gdi {
-            ("gdi", capture_dialog_gdi_rgba(hwnd))
-        } else {
-            ("dwm", capture_dialog_dwm_rgba(hwnd))
-        };
-        accepted = try_capture(kind, capture, origin, (cw, ch), &mut problems);
-        if accepted.is_some() {
-            break;
-        }
-    }
-    if accepted.is_none() {
-        accepted = try_capture(
-            "screen",
-            yukines_desktop::native_ui::win32::capture_screen_rect_rgba(wx, wy, ww, wh),
-            origin,
-            (cw, ch),
-            &mut problems,
-        );
-    }
-    match accepted {
-        Some((width, height, rgba)) => {
-            if let Err(error) = save_rgba_png(path, width, height, &rgba) {
-                report.check(&name, false, error);
-            } else {
-                report.check(&name, true, String::new());
-                report.check(
-                    &format!("{label}.png_written"),
-                    path.exists(),
-                    format!("{path:?} missing"),
-                );
-            }
-        }
-        None => report.check(&name, false, problems.join(" | ")),
-    }
-}
-
-
-/// Accepts a capture only when the client area is actually painted.
-fn try_capture(
-    kind: &str,
-    capture: Result<(u32, u32, Vec<u8>), String>,
-    origin: (i32, i32),
-    client: (i32, i32),
-    problems: &mut Vec<String>,
-) -> Option<(u32, u32, Vec<u8>)> {
-    match capture {
-        Ok((width, height, rgba)) => {
-            if width <= 200 || height <= 150 {
-                problems.push(format!("{kind}: {width}x{height} is too small"));
-                return None;
-            }
-            match painted_stats(&rgba, width, height, origin, client) {
-                Ok(stats) if stats.painted() => Some((width, height, rgba)),
-                Ok(stats) => {
-                    problems.push(format!("{kind}: {}", stats.describe()));
-                    None
-                }
-                Err(error) => {
-                    problems.push(format!("{kind}: {error}"));
-                    None
-                }
-            }
-        }
-        Err(error) => {
-            problems.push(format!("{kind}: {error}"));
-            None
+pub(super) fn write_capture(
+    dialog: &Dialog,
+    path: &Path,
+    hidden: bool,
+    switched: bool,
+) -> Result<(), String> {
+    match probe::capture_dialog(dialog, hidden, switched)? {
+        Image::Rgba((width, height, rgba)) => save_rgba_png(path, width, height, &rgba),
+        Image::Png(bytes) => {
+            require(bytes.len() > 1024, "Empty window capture")?;
+            std::fs::write(path, bytes).map_err(|error| error.to_string())
         }
     }
 }
 
-struct PaintStats {
-    mean_luma: f64,
-    spread: i32,
-    black_fraction: f64,
-    sampled: usize,
+fn capture_and_check(report: &mut Report, dialog: &Dialog, path: &Path, label: &str) {
+    let result = write_capture(
+        dialog,
+        path,
+        false,
+        label.starts_with("window.settings.tab"),
+    );
+    report.check(
+        &format!("{label}.screenshot"),
+        result.is_ok(),
+        result.err().unwrap_or_default(),
+    );
+    report.check(
+        &format!("{label}.png_written"),
+        path.exists(),
+        format!("{path:?} missing"),
+    );
 }
 
-impl PaintStats {
-    fn painted(&self) -> bool {
-        self.mean_luma >= 40.0 && self.spread >= 30 && self.black_fraction < 0.5
-    }
-
-    fn describe(&self) -> String {
-        format!(
-            "mean luma {:.1}, spread {}, black {:.0}% of {} samples",
-            self.mean_luma,
-            self.spread,
-            self.black_fraction * 100.0,
-            self.sampled
-        )
-    }
-}
-
-/// Samples the client area of a captured window and reports how much of it was
-/// painted (luminance mean/spread + pure-black fraction).
-fn painted_stats(
-    rgba: &[u8],
-    width: u32,
-    height: u32,
-    origin: (i32, i32),
-    client: (i32, i32),
-) -> Result<PaintStats, String> {
-    if rgba.len() < (width as usize) * (height as usize) * 4 {
-        return Err("captured buffer is smaller than the image".to_string());
-    }
-    let (ox, oy) = origin;
-    let (cw, ch) = client;
-    if cw <= 4 || ch <= 4 {
-        return Err(format!("client area {cw}x{ch} is empty"));
-    }
-    let x0 = ox.max(0) as u32 + 2;
-    let y0 = oy.max(0) as u32 + 2;
-    let x1 = ((ox + cw) as u32).min(width.saturating_sub(2));
-    let y1 = ((oy + ch) as u32).min(height.saturating_sub(2));
-    if x1 <= x0 || y1 <= y0 {
-        return Err(format!(
-            "client area {cw}x{ch} at ({ox},{oy}) is outside the capture {width}x{height}"
-        ));
-    }
-    let mut sum = 0.0f64;
-    let mut count = 0usize;
-    let mut black = 0usize;
-    let mut min = 255i32;
-    let mut max = 0i32;
-    let step = 4u32;
-    let mut y = y0;
-    while y < y1 {
-        let mut x = x0;
-        while x < x1 {
-            let index = ((y as usize) * (width as usize) + x as usize) * 4;
-            let r = i32::from(rgba[index]);
-            let g = i32::from(rgba[index + 1]);
-            let b = i32::from(rgba[index + 2]);
-            let luma = (r * 30 + g * 59 + b * 11) / 100;
-            sum += f64::from(luma);
-            count += 1;
-            if luma < 8 {
-                black += 1;
-            }
-            min = min.min(luma);
-            max = max.max(luma);
-            x += step;
-        }
-        y += step;
-    }
-    if count == 0 {
-        return Err("no client-area samples".to_string());
-    }
-    Ok(PaintStats {
-        mean_luma: sum / count as f64,
-        spread: max - min,
-        black_fraction: black as f64 / count as f64,
-        sampled: count,
-    })
-}
-
-fn window_checks(report: &mut Report, out_dir: &Path, work: &Path) {
-    report.section("Live windows: screenshots + IsDialogMessage traversal");
-    let host = match create_probe_host_window("YukiNES M4 UI probe", 1000, 700) {
-        Ok(host) => host,
-        Err(error) => {
-            report.check("window.host", false, error);
-            return;
-        }
-    };
-    bring_to_front(host, false);
-    pump_messages(None);
+fn window_checks(
+    report: &mut Report,
+    out_dir: &Path,
+    work: &Path,
+    host: WindowId,
+    tools: &dyn ControlInspector,
+) {
+    report.section("Native control readback, focus and keyboard traversal");
+    tools.activate(host);
 
     let specs = preview::all_specs(work);
     for (name, spec) in &specs {
         let (tx, _rx) = mpsc::channel::<UiEvent>();
-        let dialog = match PseudoModalDialog::open(
-            1,
-            host,
-            &[],
-            spec,
-            None,
-            false,
-            tx,
-        ) {
+        let dialog = match Dialog::modal(1, host, &[], spec, None, false, tx) {
             Ok(dialog) => dialog,
             Err(error) => {
                 report.check(&format!("window.{name}.open"), false, error);
                 continue;
             }
         };
-        activate_window(dialog.hwnd());
-        pump_messages(Some(dialog.hwnd()));
-        bring_to_front(dialog.hwnd(), false);
-        pump_messages(Some(dialog.hwnd()));
-        let clipped = dialog.verify_no_clipping();
+        tools.activate(dialog.window());
+        tools.pump(dialog.window());
+        let clipped = tools.clipping(&dialog);
         report.check(
             &format!("window.{name}.no_clipping"),
             clipped.is_ok(),
@@ -1049,75 +979,125 @@ fn window_checks(report: &mut Report, out_dir: &Path, work: &Path) {
         );
         if *name == "History" {
             use yukines_desktop::ui::history_dialog::{POSITION, PREVIEW};
-            let pixels: Vec<_> = (0..256*240).flat_map(|n| {
-                let x = n % 256;
-                let y = n / 256;
-                if (x/16+y/16)%2 == 0 { [38, 98, 168, 255] } else { [48, 147, 193, 255] }
-            }).collect();
-            dialog.set_frame_preview(PREVIEW, (256,240), &pixels);
-            let long_range = dialog.read_values().iter().any(|(id,v)| *id==POSITION && v.as_int()==108178);
+            let pixels: Vec<_> = (0..256 * 240)
+                .flat_map(|n| {
+                    let x = n % 256;
+                    let y = n / 256;
+                    if (x / 16 + y / 16) % 2 == 0 {
+                        [38, 98, 168, 255]
+                    } else {
+                        [48, 147, 193, 255]
+                    }
+                })
+                .collect();
+            dialog.set_frame_preview(PREVIEW, (256, 240), &pixels);
+            let long_range = tools
+                .values(&dialog)
+                .iter()
+                .any(|(id, v)| *id == POSITION && v.as_int() == 108178);
             report.check("history.32_bit_timeline", long_range, "30 minute trackbar");
-            let controls = dialog.control_rects();
+            let controls = tools.rects(&dialog);
             let width = |id| controls.iter().find(|c| c.0 == id).map_or(0, |c| c.1.w);
-            report.check("history.full_width", width(POSITION) > 0 && width(POSITION) == width(PREVIEW),
-                "the timeline should fill the width of the preview");
-            pump_messages(Some(dialog.hwnd()));
+            report.check(
+                "history.full_width",
+                width(POSITION) > 0 && width(POSITION) == width(PREVIEW),
+                "the timeline should fill the width of the preview",
+            );
+            tools.pump(dialog.window());
         }
         let shot = out_dir.join(format!("ui_{}.png", name.to_ascii_lowercase()));
-        capture_and_check(report, dialog.hwnd(), &shot, &format!("window.{name}"));
+        capture_and_check(report, &dialog, &shot, &format!("window.{name}"));
         if *name == "Cheats" {
             use yukines_desktop::ui::cheat_finder::{CheatFinder, Filter, RESULTS, STATUS, WRAM};
             let mut finder = CheatFinder::default();
-            finder.scan(|a| if a == 0x42 || a == 0x6123 { 3 } else { 0 }, true, Filter::Equal(3));
+            finder.scan(
+                |a| if a == 0x42 || a == 0x6123 { 3 } else { 0 },
+                true,
+                Filter::Equal(3),
+            );
             finder.scan(|a| if a == 0x42 { 2 } else { 1 }, true, Filter::Decreased);
-            let show_results = |window: &PseudoModalDialog| {
+            let show_results = |window: &Dialog| {
                 window.select_tab(1);
                 window.set_list_items(RESULTS, &finder.items(), 1);
                 window.set_control_text(STATUS, &finder.status());
                 window.click_control(WRAM);
-                pump_messages(Some(window.hwnd()));
+                tools.pump(window.window());
             };
             show_results(&dialog);
-            report.check("cheats.finder_selection", dialog.current_tab() == 1 &&
-                dialog.read_values().contains(&(RESULTS, DialogValue::Index(1))), "second result");
-            capture_and_check(report, dialog.hwnd(), &out_dir.join("ui_cheat_finder.png"), "window.cheat_finder");
+            report.check(
+                "cheats.finder_selection",
+                dialog.current_tab() == 1
+                    && tools
+                        .values(&dialog)
+                        .contains(&(RESULTS, DialogValue::Index(1))),
+                "second result",
+            );
+            capture_and_check(
+                report,
+                &dialog,
+                &out_dir.join("ui_cheat_finder.png"),
+                "window.cheat_finder",
+            );
             let (tx, _rx) = mpsc::channel();
-            match PseudoModalDialog::open_with_options(
-                32, dialog.hwnd(), &[], spec, None,
-                DialogOptions { forced_dpi: Some(192), ..DialogOptions::default() }, tx,
+            match Dialog::show(
+                32,
+                dialog.window(),
+                &[],
+                spec,
+                None,
+                DialogOptions {
+                    forced_dpi: Some(192),
+                    ..DialogOptions::default()
+                },
+                tx,
             ) {
                 Ok(large) => {
                     show_results(&large);
-                    let height = large.control_rects().into_iter()
-                        .find(|c| c.0 == RESULTS).map_or(0, |c| c.1.h);
+                    let height = tools
+                        .rects(&large)
+                        .into_iter()
+                        .find(|c| c.0 == RESULTS)
+                        .map_or(0, |c| c.1.h);
                     let minimum = 2 * cheats_dialog::MIN_LIST_HEIGHT_DIP;
-                    report.check("cheats.finder_fit@192",
-                        large.fits_monitor_work_area() && large.verify_no_clipping().is_ok()
-                            && height >= minimum && (!large.page_has_scrollbar(1) || height == minimum),
-                        format!("list height {height}, viewport {:?}", large.page_viewport(1)));
-                    capture_and_check(report, large.hwnd(), &out_dir.join("ui_cheat_finder_192.png"),
-                        "window.cheat_finder@192");
+                    report.check(
+                        "cheats.finder_fit@192",
+                        tools.fits(&large)
+                            && tools.clipping(&large).is_ok()
+                            && height >= minimum
+                            && (!large.page_has_scrollbar(1) || height == minimum),
+                        format!(
+                            "list height {height}, viewport {:?}",
+                            tools.viewport(&large, 1)
+                        ),
+                    );
+                    capture_and_check(
+                        report,
+                        &large,
+                        &out_dir.join("ui_cheat_finder_192.png"),
+                        "window.cheat_finder@192",
+                    );
                 }
                 Err(error) => report.check("cheats.finder_fit@192", false, error),
             }
             dialog.select_tab(0);
         }
 
-        // Custom controls keep their state in GWLP_USERDATA: a missing
-        // WM_CREATE handler would leave them empty without failing anything
-        // that only looks at screenshots.
+        // Read back native state as well as checking the rendered pixels.
         if *name == "PaletteEditor" {
-            let colors = dialog
-                .grid_colors(palette_dialog::ids::GRID)
+            let colors = tools
+                .colors(&dialog, palette_dialog::ids::GRID)
                 .unwrap_or([0u32; 64]);
-            let populated = colors.iter().filter(|color| **color & 0x00FF_FFFF != 0).count();
+            let populated = colors
+                .iter()
+                .filter(|color| **color & 0x00FF_FFFF != 0)
+                .count();
             report.check(
                 "window.paletteeditor.grid_populated",
                 populated >= 32,
                 format!("{populated}/64 swatches are black"),
             );
-            let hex = dialog
-                .read_values()
+            let hex = tools
+                .values(&dialog)
                 .into_iter()
                 .find(|(id, _)| *id == palette_dialog::ids::HEX)
                 .map(|(_, value)| value.as_text().to_string())
@@ -1129,7 +1109,7 @@ fn window_checks(report: &mut Report, out_dir: &Path, work: &Path) {
             );
         }
         if *name == "InputConfig" {
-            let values = dialog.read_values();
+            let values = tools.values(&dialog);
             let binding = values
                 .iter()
                 .find(|(id, _)| *id == input_dialog::ids::PAD1_KEY_BASE)
@@ -1154,7 +1134,10 @@ fn window_checks(report: &mut Report, out_dir: &Path, work: &Path) {
             report.check(
                 "window.inputconfig.gamepad_capture_armed",
                 active == Some(control),
-                format!("active capture {active:?}, focused window {}", focus_hwnd()),
+                format!(
+                    "active capture {active:?}, focused control {:?}",
+                    tools.focus(&dialog)
+                ),
             );
             let mut input = InputState::new(&Config::default(), "probe.nes");
             let devices = [GamepadState {
@@ -1173,8 +1156,8 @@ fn window_checks(report: &mut Report, out_dir: &Path, work: &Path) {
             }
             let (pads, _) = claim_gamepads(&mut input.config, &devices, false);
             let (live, _) = InputRouter::default().update(&input.config, pads, true);
-            let native_binding = dialog
-                .read_values()
+            let native_binding = tools
+                .values(&dialog)
                 .into_iter()
                 .find(|(id, _)| *id == control);
             report.check(
@@ -1188,8 +1171,8 @@ fn window_checks(report: &mut Report, out_dir: &Path, work: &Path) {
         if name == &"Settings" {
             // Live audio mixer: every channel must be bound in the native tab.
             dialog.select_tab(settings::TAB_AUDIO);
-            pump_messages(Some(dialog.hwnd()));
-            let values = dialog.read_values();
+            tools.pump(dialog.window());
+            let values = tools.values(&dialog);
             let missing: Vec<u16> = (0..=settings::EPSM_CHANNEL as u16)
                 .flat_map(|channel| {
                     [
@@ -1207,113 +1190,100 @@ fn window_checks(report: &mut Report, out_dir: &Path, work: &Path) {
             dialog.select_tab(0);
             for tab in 0..dialog.tab_count() {
                 dialog.select_tab(tab);
-                pump_messages(Some(dialog.hwnd()));
-                let clipped = dialog.verify_no_clipping();
+                tools.pump(dialog.window());
+                let clipped = tools.clipping(&dialog);
                 report.check(
                     &format!("window.settings.tab{tab}.no_clipping"),
                     clipped.is_ok(),
                     clipped.err().unwrap_or_default(),
                 );
                 let shot = out_dir.join(format!("ui_settings_tab{tab}.png"));
-                capture_and_check(
-                    report,
-                    dialog.hwnd(),
-                    &shot,
-                    &format!("window.settings.tab{tab}"),
-                );
+                capture_and_check(report, &dialog, &shot, &format!("window.settings.tab{tab}"));
             }
             dialog.select_tab(0);
         }
     }
 
-    keyboard_checks(report, out_dir, host, work);
-    modeless_checks(report, host, work);
-    focus_scroll_checks(report, host, work);
-    nested_button_checks(report, host, work);
-    shader_parameter_checks(report, host, out_dir);
-    destroy_window(host);
-    pump_messages(None);
-    let _ = out_dir;
+    keyboard_checks(report, out_dir, host, work, tools);
+    modeless_checks(report, host, work, tools);
+    focus_scroll_checks(report, host, work, tools);
+    nested_button_checks(report, host, work, tools);
+    shader_parameter_checks(report, host, out_dir, tools);
 }
 
-fn keyboard_checks(report: &mut Report, out_dir: &Path, host: isize, work: &Path) {
+fn keyboard_checks(
+    report: &mut Report,
+    out_dir: &Path,
+    host: WindowId,
+    work: &Path,
+    tools: &dyn ControlInspector,
+) {
     let settings = SettingsState::new(&Config::default(), false, None, work).spec();
     let (tx, rx) = mpsc::channel::<UiEvent>();
-    let dialog = match PseudoModalDialog::open(9, host, &[], &settings, None, false, tx) {
+    let dialog = match Dialog::modal(9, host, &[], &settings, None, false, tx) {
         Ok(dialog) => dialog,
         Err(error) => {
             report.check("keyboard.open", false, error);
             return;
         }
     };
-    activate_window(dialog.hwnd());
-    pump_messages(Some(dialog.hwnd()));
+    tools.activate(dialog.window());
+    tools.pump(dialog.window());
     // Focus a concrete control so the traversal starts from a known tab stop.
     dialog.focus_control(settings::ids::PAUSE_BACKGROUND);
-    pump_messages(Some(dialog.hwnd()));
+    tools.pump(dialog.window());
     report.check(
         "keyboard.focus_inside_dialog",
-        is_descendant(dialog.hwnd(), focus_hwnd()),
+        tools.focus(&dialog).is_some(),
         format!(
             "focus {:?} is not inside dialog {:?}",
-            focus_hwnd(),
-            dialog.hwnd()
+            tools.focus(&dialog),
+            dialog.window()
         ),
     );
 
-    // `WM_KEYDOWN` always arrives at the focused control in real dispatch.
-    let tab_target = |dialog_hwnd: isize| {
-        let focused = focus_hwnd();
-        if focused != 0 {
-            focused
-        } else {
-            dialog_hwnd
-        }
-    };
-
     let mut visited = Vec::new();
-    visited.push(focus_hwnd());
+    visited.push(tools.focus(&dialog));
     report.check(
         "keyboard.initial_focus",
-        visited[0] != 0 && visited[0] != dialog.hwnd(),
+        visited[0].is_some(),
         format!("focus={:?}", visited[0]),
     );
     for step in 0..4 {
-        post_vk_to_window(tab_target(dialog.hwnd()), VK_TAB);
-        pump_messages(Some(dialog.hwnd()));
-        let focus = focus_hwnd();
+        tools.navigate(&dialog, Navigation::Next);
+        tools.pump(dialog.window());
+        let focus = tools.focus(&dialog);
         let moved = visited.last() != Some(&focus);
         report.check(
             &format!("keyboard.tab{step}"),
-            moved && focus != 0,
-            format!("focus stayed on {focus}"),
+            moved && focus.is_some(),
+            format!("focus stayed on {focus:?}"),
         );
         visited.push(focus);
     }
 
-    // Shift+Tab must walk backwards. `IsDialogMessageW` reads
-    // `GetKeyState(VK_SHIFT)` from the current thread, so set that state
-    // directly instead of relying on injected hardware input.
-    let before = focus_hwnd();
-    set_thread_shift_state(true);
-    post_vk_to_window(tab_target(dialog.hwnd()), VK_TAB);
-    pump_messages(Some(dialog.hwnd()));
-    set_thread_shift_state(false);
-    pump_messages(Some(dialog.hwnd()));
-    let after = focus_hwnd();
+    let before = tools.focus(&dialog);
+    tools.navigate(&dialog, Navigation::Previous);
+    let after = tools.focus(&dialog);
     report.check(
         "keyboard.shift_tab",
         after != before && visited.contains(&after),
-        format!("shift+tab moved {before} -> {after}"),
+        format!("shift+tab moved {before:?} -> {after:?}"),
     );
 
     // Enter activates the default OK button, Esc cancels.
-    post_vk_to_window(tab_target(dialog.hwnd()), VK_RETURN);
+    tools.navigate(&dialog, Navigation::Accept);
     let mut accepted = false;
     for _ in 0..24 {
-        pump_messages(Some(dialog.hwnd()));
+        tools.pump(dialog.window());
         while let Ok(event) = rx.try_recv() {
-            if matches!(event, UiEvent::DialogClosed { dialog_id: 9, accepted: true }) {
+            if matches!(
+                event,
+                UiEvent::DialogClosed {
+                    dialog_id: 9,
+                    accepted: true
+                }
+            ) {
                 accepted = true;
             }
         }
@@ -1321,14 +1291,24 @@ fn keyboard_checks(report: &mut Report, out_dir: &Path, host: isize, work: &Path
             break;
         }
     }
-    report.check("keyboard.enter_accepts", accepted, "Enter did not raise IDOK");
+    report.check(
+        "keyboard.enter_accepts",
+        accepted,
+        "Enter did not accept the dialog",
+    );
 
-    post_vk_to_window(tab_target(dialog.hwnd()), VK_ESCAPE);
+    tools.navigate(&dialog, Navigation::Cancel);
     let mut cancelled = false;
     for _ in 0..24 {
-        pump_messages(Some(dialog.hwnd()));
+        tools.pump(dialog.window());
         while let Ok(event) = rx.try_recv() {
-            if matches!(event, UiEvent::DialogClosed { dialog_id: 9, accepted: false }) {
+            if matches!(
+                event,
+                UiEvent::DialogClosed {
+                    dialog_id: 9,
+                    accepted: false
+                }
+            ) {
                 cancelled = true;
             }
         }
@@ -1336,13 +1316,17 @@ fn keyboard_checks(report: &mut Report, out_dir: &Path, host: isize, work: &Path
             break;
         }
     }
-    report.check("keyboard.esc_cancels", cancelled, "Esc did not raise IDCANCEL");
+    report.check(
+        "keyboard.esc_cancels",
+        cancelled,
+        "Esc did not cancel the dialog",
+    );
     // Drop the 96 DPI dialog before the 200% DPI one so they never overlap.
     drop(dialog);
 
     // 200% DPI capture of the settings window for visual inspection.
     let (tx, _rx) = mpsc::channel::<UiEvent>();
-    if let Ok(high) = PseudoModalDialog::open_with_options(
+    match Dialog::show(
         10,
         host,
         &[],
@@ -1354,52 +1338,52 @@ fn keyboard_checks(report: &mut Report, out_dir: &Path, host: isize, work: &Path
         },
         tx,
     ) {
-        activate_window(high.hwnd());
-        pump_messages(Some(high.hwnd()));
-        bring_to_front(high.hwnd(), false);
-        pump_messages(Some(high.hwnd()));
-        let clipped = high.verify_no_clipping();
-        report.check(
-            "window.settings@192.no_clipping",
-            clipped.is_ok(),
-            clipped.err().unwrap_or_default(),
-        );
-        capture_and_check(
-            report,
-            high.hwnd(),
-            &out_dir.join("ui_settings_192dpi.png"),
-            "window.settings@192",
-        );
+        Ok(high) => {
+            tools.activate(high.window());
+            tools.pump(high.window());
+            let clipped = tools.clipping(&high);
+            report.check(
+                "window.settings@192.no_clipping",
+                clipped.is_ok(),
+                clipped.err().unwrap_or_default(),
+            );
+            capture_and_check(
+                report,
+                &high,
+                &out_dir.join("ui_settings_192dpi.png"),
+                "window.settings@192",
+            );
+        }
+        Err(error) => report.check("window.settings@192.open", false, error),
     }
 }
 
-fn modeless_checks(report: &mut Report, host: isize, work: &Path) {
+fn modeless_checks(
+    report: &mut Report,
+    host: WindowId,
+    _work: &Path,
+    tools: &dyn ControlInspector,
+) {
     let mut state = LogState::new(200);
     state.append("first line");
     let (tx, _rx) = mpsc::channel::<UiEvent>();
-    let dialog = match PseudoModalDialog::open_modeless(
-        11,
-        host,
-        &state.spec(),
-        DialogOptions::default(),
-        tx,
-    ) {
+    let dialog = match Dialog::modeless(11, host, &state.spec(), tx) {
         Ok(dialog) => dialog,
         Err(error) => {
             report.check("log.open_modeless", false, error);
             return;
         }
     };
-    pump_messages(Some(dialog.hwnd()));
+    tools.pump(dialog.window());
     report.check(
         "log.owner_stays_enabled",
-        is_window_enabled(host) && is_window_enabled(dialog.hwnd()),
+        tools.enabled(host) && tools.enabled(dialog.window()),
         "the modeless Log window must not disable the owner",
     );
 
-    let appended = dialog
-        .control_hwnd(log_ids::TEXT)
-        .map(|hwnd| window_text_of(hwnd).contains("first line"))
+    let appended = tools
+        .text(&dialog, log_ids::TEXT)
+        .map(|text| text.contains("first line"))
         .unwrap_or(false);
     report.check(
         "log.initial_content",
@@ -1410,83 +1394,93 @@ fn modeless_checks(report: &mut Report, host: isize, work: &Path) {
     // Live append through the same path the desktop uses.
     state.append("live append line");
     dialog.write_values(&state.model);
-    pump_messages(Some(dialog.hwnd()));
-    let live = dialog
-        .control_hwnd(log_ids::TEXT)
-        .map(|hwnd| window_text_of(hwnd).contains("live append line"))
+    tools.pump(dialog.window());
+    let live = tools
+        .text(&dialog, log_ids::TEXT)
+        .map(|text| text.contains("live append line"))
         .unwrap_or(false);
-    report.check("log.live_append", live, "appended line missing from the view");
+    report.check(
+        "log.live_append",
+        live,
+        "appended line missing from the view",
+    );
 
     state.clear();
     dialog.write_values(&state.model);
-    pump_messages(Some(dialog.hwnd()));
-    let cleared = dialog
-        .control_hwnd(log_ids::TEXT)
-        .map(|hwnd| window_text_of(hwnd).is_empty())
+    tools.pump(dialog.window());
+    let cleared = tools
+        .text(&dialog, log_ids::TEXT)
+        .map(|text| text.is_empty())
         .unwrap_or(false);
     report.check("log.clear", cleared, "Clear did not empty the view");
-    let _ = work;
     drop(dialog);
     report.check(
         "log.owner_reenabled",
-        is_window_enabled(host),
+        tools.enabled(host),
         "closing the Log window left the owner disabled",
     );
 }
 
-fn focus_scroll_checks(report: &mut Report, host: isize, work: &Path) {
+fn focus_scroll_checks(
+    report: &mut Report,
+    host: WindowId,
+    _work: &Path,
+    tools: &dyn ControlInspector,
+) {
     // `AutoSize` means the real StereoSetup no longer scrolls, so squeeze this
     // instance (compact height) to exercise focus-reveal + wheel scrolling
     // end-to-end through a genuinely overflowed page viewport.
     let mut spec = StereoState::new(&Config::default()).spec();
     spec.height_dip = 280;
     let (tx, _rx) = mpsc::channel::<UiEvent>();
-    let dialog = match PseudoModalDialog::open(12, host, &[], &spec, None, false, tx) {
+    let dialog = match Dialog::modal(12, host, &[], &spec, None, false, tx) {
         Ok(dialog) => dialog,
         Err(error) => {
             report.check("focus_scroll.open", false, error);
             return;
         }
     };
-    bring_to_front(dialog.hwnd(), false);
-    pump_messages(Some(dialog.hwnd()));
+    tools.activate(dialog.window());
+    tools.pump(dialog.window());
 
     let last_pan = CHANNEL_BASE + 11 * stereo_dialog::CHANNEL_STRIDE + 2;
-    let before = dialog.control_pane_offset(last_pan).unwrap_or(0);
+    let before = tools.offset(&dialog, last_pan).unwrap_or(0);
     let focused = dialog.focus_control(last_pan);
     for _ in 0..8 {
-        pump_messages(Some(dialog.hwnd()));
+        tools.pump(dialog.window());
     }
-    let after = dialog.control_pane_offset(last_pan).unwrap_or(0);
+    let after = tools.offset(&dialog, last_pan).unwrap_or(0);
     report.check(
         "focus_scroll.below_the_fold_reveals",
         focused && after > before && after > 0,
-        format!("offset {before} -> {after}"),
+        format!("offset {before:?} -> {after:?}"),
     );
 
     // Mouse-wheel scrolling moves the same pane.
-    dialog.set_control_pane_offset(last_pan, 0);
-    pump_messages(Some(dialog.hwnd()));
-    let wheel_before = dialog.control_pane_offset(last_pan).unwrap_or(0);
-    let wheel_after = dialog
-        .wheel_control_pane(last_pan, -120)
-        .unwrap_or(wheel_before);
+    tools.scroll_to(&dialog, last_pan, 0);
+    tools.pump(dialog.window());
+    let wheel_before = tools.offset(&dialog, last_pan).unwrap_or(0);
+    let wheel_after = tools.wheel(&dialog, last_pan, -120).unwrap_or(wheel_before);
     report.check(
         "focus_scroll.mouse_wheel",
         wheel_before == 0 && wheel_after > 0,
         format!("wheel offset {wheel_before} -> {wheel_after}"),
     );
     drop(dialog);
-    let _ = work;
 }
 
 /// Verifies that clicking buttons and checkboxes inside tabbed ScrollPanes bubbles
-/// `WM_COMMAND` up to the dialog and that nested secondary dialogs disable/re-enable
+/// control actions to the dialog and that nested secondary dialogs disable/re-enable
 /// their parent dialog cleanly.
-fn nested_button_checks(report: &mut Report, host: isize, work: &Path) {
+fn nested_button_checks(
+    report: &mut Report,
+    host: WindowId,
+    work: &Path,
+    tools: &dyn ControlInspector,
+) {
     let settings = SettingsState::new(&Config::default(), false, None, work);
     let (tx, rx) = mpsc::channel::<UiEvent>();
-    let dialog = match PseudoModalDialog::open(13, host, &[], &settings.spec(), None, false, tx) {
+    let dialog = match Dialog::modal(13, host, &[], &settings.spec(), None, false, tx) {
         Ok(dialog) => dialog,
         Err(error) => {
             report.check("nested.settings_open", false, error);
@@ -1494,8 +1488,8 @@ fn nested_button_checks(report: &mut Report, host: isize, work: &Path) {
         }
     };
     dialog.write_values(&settings.model);
-    activate_window(dialog.hwnd());
-    pump_messages(Some(dialog.hwnd()));
+    tools.activate(dialog.window());
+    tools.pump(dialog.window());
     // Drain any stray events (there should be none thanks to suppress_events).
     let spurious: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
     report.check(
@@ -1506,9 +1500,9 @@ fn nested_button_checks(report: &mut Report, host: isize, work: &Path) {
 
     // Click "Palette editor..." on the Video tab.
     dialog.select_tab(settings::TAB_VIDEO);
-    pump_messages(Some(dialog.hwnd()));
+    tools.pump(dialog.window());
     let clicked_pal = dialog.click_control(settings::ids::PALETTE_EDITOR);
-    pump_messages(Some(dialog.hwnd()));
+    tools.pump(dialog.window());
     let mut got_palette = false;
     while let Ok(ev) = rx.try_recv() {
         if matches!(
@@ -1529,10 +1523,10 @@ fn nested_button_checks(report: &mut Report, host: isize, work: &Path) {
 
     // Click "Stereo Setup..." and "Enable audio" checkbox on the Audio tab.
     dialog.select_tab(settings::TAB_AUDIO);
-    pump_messages(Some(dialog.hwnd()));
+    tools.pump(dialog.window());
     let clicked_stereo = dialog.click_control(settings::ids::STEREO_SETUP);
     let clicked_check = dialog.click_control(settings::ids::ENABLE_AUDIO);
-    pump_messages(Some(dialog.hwnd()));
+    tools.pump(dialog.window());
     let mut got_stereo = false;
     let mut got_audio_check = false;
     while let Ok(ev) = rx.try_recv() {
@@ -1563,24 +1557,349 @@ fn nested_button_checks(report: &mut Report, host: isize, work: &Path) {
     // Open a real nested secondary dialog (PaletteEditor) owned by Settings.
     let (ntx, _nrx) = mpsc::channel::<UiEvent>();
     let palette_spec = PaletteState::new(palette_preset(0).unwrap_or_default()).spec();
-    let nested = PseudoModalDialog::open(14, dialog.hwnd(), &[], &palette_spec, None, false, ntx);
+    let nested = Dialog::modal(14, dialog.window(), &[], &palette_spec, None, false, ntx);
     match nested {
         Ok(child) => {
-            pump_messages(Some(child.hwnd()));
+            tools.pump(child.window());
             report.check(
                 "nested.child_disables_parent",
-                !is_window_enabled(dialog.hwnd()) && is_window_enabled(child.hwnd()),
+                !tools.enabled(dialog.window()) && tools.enabled(child.window()),
                 "nested secondary dialog must disable Settings while staying enabled",
             );
             drop(child);
-            pump_messages(Some(dialog.hwnd()));
+            tools.pump(dialog.window());
             report.check(
                 "nested.parent_reenabled_after_close",
-                is_window_enabled(dialog.hwnd()),
+                tools.enabled(dialog.window()),
                 "closing secondary dialog must re-enable Settings",
             );
         }
         Err(error) => report.check("nested.child_open", false, error),
     }
     drop(dialog);
+}
+
+fn patch_spec(out: &Path) -> Result<DialogSpec, String> {
+    let rom = out.join("patch-picker.nes");
+    for (ext, data) in [
+        ("nes", preview::synthetic_ines()),
+        ("ips", b"PATCHEOF".to_vec()),
+        ("bps", b"BPS1".to_vec()),
+    ] {
+        std::fs::write(rom.with_extension(ext), data).map_err(|e| e.to_string())?;
+    }
+    let mut boot = Config::default().boot(out);
+    boot.auto_patch = true;
+    let prepared = crate::app_session::PreparedMedia::read(rom, &boot, false)?;
+    require(prepared.patches().len() == 2, "Sidecar discovery failed")?;
+    Ok(PatchPicker::new(prepared, None).spec())
+}
+
+fn expect(host: &Host, expected: UiEvent) -> Result<(), String> {
+    let events = host.rx.try_iter().collect::<Vec<_>>();
+    require(
+        events.contains(&expected),
+        format!("Expected {expected:?}, got {events:?}"),
+    )
+}
+
+fn controls(
+    host: &Host,
+    dialog: &Dialog,
+    name: &str,
+    pause: &PauseWakeHandle,
+    hidden: bool,
+) -> Result<(), String> {
+    let change = |control_id, value| {
+        expect(
+            host,
+            UiEvent::DialogValueChanged {
+                dialog_id: 1,
+                control_id,
+                value,
+            },
+        )
+    };
+    match name {
+        "ShaderParameters" => {
+            let last = yukines_desktop::ui::shader_parameters::ShaderParameterState::value_id(39);
+            require(
+                dialog.focus_control(last) && dialog.control_visible(last),
+                "Last shader row is inaccessible",
+            )?;
+        }
+        "PatchPicker" => {
+            use yukines_desktop::ui::dialogs::PATCH_LIST;
+            require(dialog.select_item(PATCH_LIST, 1), "Patch row selection")?;
+            change(PATCH_LIST, DialogValue::Index(1))?;
+        }
+        "DipSwitches" => {
+            require(dialog.click_control(dip_dialog::DIP_BIT_BASE), "DIP toggle")?;
+            change(dip_dialog::DIP_BIT_BASE, DialogValue::Bool(false))?;
+        }
+        "ColorTuning" => {
+            let id = color_dialog::ids::HUE;
+            require(dialog.move_trackbar(id, 42), "Color slider")?;
+            change(id, DialogValue::Int(42))?;
+        }
+        "InputConfig" => {
+            use input_dialog::ids::*;
+            dialog.select_tab(input_dialog::TAB_SHORTCUTS);
+            require(
+                dialog.focus_control(TURBO_PERIOD) && dialog.control_visible(TURBO_PERIOD),
+                "Shortcut list cannot scroll to the last field",
+            )?;
+            for (tab, id, text) in [
+                (input_dialog::TAB_PAD1, PAD1_KEY_BASE, "A"),
+                (
+                    input_dialog::TAB_SHORTCUTS,
+                    SHORTCUT_BASE,
+                    probe::modified_letter(),
+                ),
+            ] {
+                dialog.select_tab(tab);
+                require(dialog.click_control(id), "Keyboard capture not started")?;
+                let key = if tab == input_dialog::TAB_PAD1 {
+                    BindingKey::Letter
+                } else {
+                    BindingKey::ModifiedLetter
+                };
+                probe::binding_key(dialog, id, key)?;
+                change(id, DialogValue::Text(text.to_owned()))?;
+            }
+            dialog.select_tab(0);
+            require(
+                dialog.click_control(GAMEPAD_BINDING_BASE)
+                    && dialog.active_gamepad_capture() == Some(GAMEPAD_BINDING_BASE),
+                "Gamepad capture not started",
+            )?;
+            probe::binding_key(dialog, GAMEPAD_BINDING_BASE, BindingKey::Clear)?;
+            change(
+                GAMEPAD_BINDING_BASE,
+                DialogValue::Int(yukines_native_ui::sdl_input::UNBOUND_GAMEPAD_BUTTON),
+            )?;
+            require(
+                dialog.active_gamepad_capture().is_none(),
+                "Gamepad capture stuck",
+            )?;
+            require(
+                dialog.enter_control_text(DEAD_ZONE, "62"),
+                "Spin editing failed",
+            )?;
+            change(DEAD_ZONE, DialogValue::Int(62))?;
+        }
+        "Settings" => {
+            use yukines_desktop::ui::settings;
+            dialog.select_tab(settings::TAB_GENERAL);
+            require(
+                dialog.select_item(settings::ids::DATA_KIND, 1),
+                "Data folder selection",
+            )?;
+            change(settings::ids::DATA_KIND, DialogValue::Index(1))?;
+            let nested = Dialog::show(
+                2,
+                dialog.window(),
+                &[],
+                &dip_dialog::DipState::new(0, false).spec(),
+                Some(pause.clone()),
+                DialogOptions {
+                    hidden,
+                    ..Default::default()
+                },
+                host.tx.clone(),
+            )?;
+            if hidden {
+                check_background()?;
+            }
+            require(
+                nested.click_control(dialog_ids::CANCEL),
+                "Cancel nested dialog",
+            )?;
+            expect(
+                host,
+                UiEvent::DialogClosed {
+                    dialog_id: 2,
+                    accepted: false,
+                },
+            )?;
+            drop(nested);
+            require(pause.is_paused(), "Nested dialog unpaused owner")?;
+            require(
+                probe::perform_command(host.window.window()?, &host.menu, menu_ids::OPEN),
+                "Menu target not installed",
+            )?;
+            require(
+                host.rx
+                    .try_iter()
+                    .all(|ev| ev != UiEvent::MenuCommand(menu_ids::OPEN)),
+                "Modal menu leaked",
+            )?;
+        }
+        _ => return Ok(()),
+    }
+    require(
+        dialog.click_control(dialog_ids::OK),
+        format!("{name} OK button"),
+    )?;
+    expect(
+        host,
+        UiEvent::DialogClosed {
+            dialog_id: 1,
+            accepted: true,
+        },
+    )
+}
+
+fn live_checks(
+    host: &mut Host,
+    out: &Path,
+    hidden: bool,
+    report: &mut Report,
+    cases: &mut Cases,
+) -> Result<(), String> {
+    let owner = host.window.window()?;
+    let (game, status) = host.normal.sync_layout();
+    require(
+        game.w > 0 && game.h > 0 && status.is_some(),
+        "Missing game viewport or status row",
+    )?;
+    let pause = PauseWakeHandle::new();
+    let handle = host.menu.handle();
+    let callback = handle.clone();
+    let snapshot = menus::MenuSnapshot {
+        has_media: true,
+        paused: true,
+        slot: 3,
+        recent: vec!["A & B.nes".to_owned()],
+        ..Default::default()
+    };
+    let _guard = WindowEvents::install(
+        owner,
+        pause.clone(),
+        host.tx.clone(),
+        &host.menu,
+        Some(Box::new(move |popup| {
+            let _ = menus::apply_snapshot(&snapshot, &callback, popup);
+        })),
+    )?;
+    for language in ["en", "zh", "ja"] {
+        i18n::set_language(language)?;
+        let spec = menus::build_menu(&menus::MenuSnapshot::default(), false);
+        host.menu.replace(owner, &spec, true)?;
+        for id in menus::collect_submenus(&spec) {
+            require(
+                host.menu.submenu_handle(id).is_some(),
+                format!("Missing menu {id}"),
+            )?;
+        }
+        for id in [menu_ids::EMU_ROOT, menu_ids::RECENT, menu_ids::SLOT] {
+            require(probe::refresh_menu(owner, &host.menu, id), "Missing popup")?;
+        }
+        require(
+            probe::checked(&handle, menu_ids::PAUSE) == Some(true),
+            "Pause check not refreshed",
+        )?;
+        require(
+            probe::checked(&handle, menu_ids::SLOT_ITEM + 3) == Some(true),
+            "State slot not refreshed",
+        )?;
+        require(
+            probe::perform_command(owner, &host.menu, menu_ids::RECENT_ITEM),
+            "Dynamic item not enabled",
+        )?;
+        expect(host, UiEvent::MenuCommand(menu_ids::RECENT_ITEM))?;
+        let extra = format!("native.shortcuts.{language}");
+        if let Some(press) = probe::menu_shortcuts() {
+            for (shortcut, id) in [
+                (Shortcut::Open, menu_ids::OPEN),
+                (Shortcut::Preferences, menu_ids::SETTINGS_GENERAL),
+                (Shortcut::Fullscreen, menu_ids::FULLSCREEN),
+            ] {
+                press(owner, shortcut)?;
+                expect(host, UiEvent::MenuCommand(id))?;
+            }
+            cases.pass(&extra, "System menu shortcuts");
+        } else {
+            cases.skip(&extra, "No additional system menu shortcuts");
+            report.lines.push(format!(
+                "SKIP  {language} additional system menu shortcuts unavailable"
+            ));
+        }
+        cases.pass(
+            &format!("ui.menu.{language}"),
+            "Dynamic commands and checked state",
+        );
+        report.check(&format!("menu.{language}.refresh"), true, "");
+        let mut specs = preview::all_specs(out);
+        specs.push(("DipSwitches", dip_dialog::DipState::new(0x55, true).spec()));
+        specs.push(("PatchPicker", patch_spec(out)?));
+        specs.push((
+            "ShaderParameters",
+            preview::shader_parameter_demo(40).spec(),
+        ));
+        for (name, spec) in specs {
+            for dpi in [96, 144, 192] {
+                for tab in layout_check::validate_spec(&spec, dpi) {
+                    require(
+                        tab.ok(),
+                        format!("{language} {name} {dpi} {}: {:?}", tab.tab, tab.problems),
+                    )?;
+                }
+            }
+            {
+                let dialog = Dialog::show(
+                    1,
+                    owner,
+                    &[],
+                    &spec,
+                    Some(pause.clone()),
+                    DialogOptions {
+                        hidden,
+                        clear_modal_on_drop: true,
+                        ..Default::default()
+                    },
+                    host.tx.clone(),
+                )?;
+                require(pause.load() & pause_bits::MODAL != 0, "Modal pause missing")?;
+                for page in 0..dialog.tab_count() {
+                    dialog.select_tab(page);
+                    host.pump(Some(dialog.window()));
+                    require(dialog.current_tab() == page, "Tab selection failed")?;
+                    if hidden {
+                        check_background()?;
+                    }
+                    write_capture(
+                        &dialog,
+                        &out.join(format!("{language}-{name}-{page}.png")),
+                        hidden,
+                        page > 0,
+                    )?;
+                    require(dialog.current_tab() == page, "Tab changed during capture")?;
+                }
+                require(
+                    host.rx
+                        .try_iter()
+                        .all(|e| !matches!(e, UiEvent::DialogValueChanged { .. })),
+                    format!("Unsolicited edits in {name}"),
+                )?;
+                controls(host, &dialog, name, &pause, hidden)?;
+                if hidden {
+                    check_background()?;
+                }
+            }
+            require(
+                pause.load() & pause_bits::MODAL == 0,
+                "Modal pause not released",
+            )?;
+            report.check(&format!("dialog.{language}.{name}"), true, "");
+            println!("PASS {language} {name}");
+        }
+    }
+    require(
+        host.rx
+            .try_iter()
+            .all(|e| !matches!(e, UiEvent::DialogValueChanged { .. })),
+        "Unsolicited model edits",
+    )?;
+    Ok(())
 }

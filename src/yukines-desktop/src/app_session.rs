@@ -353,9 +353,7 @@ impl AppSession {
         let patched = selected.map(|index| apply_sidecar(&raw, &patches[index])).transpose()?;
         let save_dir = match &self.save_dir {
             Some(dir) => dir.clone(),
-            None => std::env::current_exe()
-                .map_err(|e| e.to_string())?
-                .with_file_name("Save"),
+            None => crate::installation::Installation::current()?.data.join("Save"),
         };
         let paths = Arc::new(MediaPaths::new(config, &save_dir, &path, &battery_filename(&path, &raw)));
         let mut media = MediaStatus {

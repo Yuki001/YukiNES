@@ -355,7 +355,7 @@ impl InputState {
         ))];
         for (index, (action, _)) in SHORTCUTS.iter().enumerate() {
             let id = ids::SHORTCUT_BASE + index as u16;
-            let control = DialogControlSpec::key_capture(id, self.model.text_at(id));
+            let control = DialogControlSpec::shortcut_capture(id, self.model.text_at(id));
             rows.push(DialogLayoutSpec::row_w(
                 KEY_LABEL_DIP + 95,
                 DialogControlSpec::label(

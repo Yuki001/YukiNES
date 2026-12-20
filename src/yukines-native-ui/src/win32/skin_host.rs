@@ -1,5 +1,5 @@
 use crate::win32::{set_window_rect_screen, to_wide_null, window_dpi, window_rect_screen};
-use crate::{RectI32, SkinGeometrySpec, SkinHitResult, SkinHostMode, UiEvent};
+use crate::{skin::SkinSpec, RectI32, SkinGeometrySpec, SkinHitResult, UiEvent};
 use std::ptr::null_mut;
 use std::sync::mpsc::Sender;
 use std::sync::Once;
@@ -72,8 +72,8 @@ fn ensure_skin_classes(hinst: HINSTANCE) {
     });
 }
 
-#[derive(Default)]
-pub struct SkinClickStats {
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct SkinClickStats {
     pub artwork_clicks: u32,
     pub menu_button_clicks: u32,
     pub right_clicks: u32,
@@ -106,6 +106,8 @@ struct SkinArtState {
     last_vp_alpha: Option<u8>,
     last_vp_visible: Option<bool>,
     layered_updates: u64,
+    // Only an explicitly instrumented probe window retains the uploaded pixels.
+    probe_pixels: Option<std::cell::RefCell<Vec<u8>>>,
     event_tx: Sender<UiEvent>,
     clicks: std::sync::Arc<std::sync::Mutex<SkinClickStats>>,
 }
@@ -555,24 +557,23 @@ pub struct SkinHostWindow {
     viewport_design: RectI32,
 }
 
-pub struct SkinCreateParams {
-    pub mode: SkinHostMode,
-    pub geometry: SkinGeometrySpec,
-    pub skin_scale: f64,
-    pub max_scale: f64,
-    pub viewport_opacity: f64,
-    pub skin_opacity: f64,
-    pub pos_x: i32,
-    pub pos_y: i32,
-    /// Adapter `max_texture_dimension_2d` (or an injected test limit). The scaled skin canvas and
-    /// its viewport must both fit, otherwise the caller falls back to the normal window.
-    pub max_texture_dim: u32,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkinHostMode {
+    /// Single HWND using Premultiplied DirectComposition + SetWindowRgn synced with alpha & visible viewport.
+    OptionASingleHwndDcompRgn,
+    /// Dual-host: per-pixel WS_EX_LAYERED artwork HWND + owned uniform-alpha/opaque viewport HWND synced via DeferWindowPos.
+    OptionBDualHostLayered,
 }
-
 impl SkinHostWindow {
-    pub fn create(params: SkinCreateParams, event_tx: Sender<UiEvent>) -> Result<Self, String> {
-        let SkinCreateParams {
-            mode,
+    pub fn create(params: SkinSpec, event_tx: Sender<UiEvent>) -> Result<Self, String> {
+        Self::create_for_mode(SkinHostMode::OptionBDualHostLayered, params, event_tx)
+    }
+
+    /// Only the native diagnostics compare alternate presentation paths.
+    pub(crate) fn create_for_mode(
+        mode: SkinHostMode, params: SkinSpec, event_tx: Sender<UiEvent>,
+    ) -> Result<Self, String> {
+        let SkinSpec {
             geometry,
             skin_scale,
             max_scale,
@@ -642,6 +643,7 @@ impl SkinHostWindow {
             last_vp_alpha: None,
             last_vp_visible: None,
             layered_updates: 0,
+            probe_pixels: None,
             event_tx: event_tx.clone(),
             clicks: std::sync::Arc::clone(&clicks),
         }));
@@ -781,14 +783,6 @@ impl SkinHostWindow {
         self.skin_opacity
     }
 
-    pub fn set_scale(&mut self, scale: f64) -> Result<(), String> {
-        self.apply_visual_and_region(scale, self.viewport_opacity, self.skin_opacity)
-    }
-
-    pub fn set_opacities(&mut self, viewport: f64, skin: f64) -> Result<(), String> {
-        self.apply_visual_and_region(self.scale, viewport, skin)
-    }
-
     /// Constant alpha applied by the layered-window compositor. `255` means the GPU viewport
     /// layer performs the single `viewportOpacity` multiply instead (premultiplied swapchain).
     pub fn set_viewport_window_alpha(&mut self, alpha: u8) -> Result<(), String> {
@@ -865,19 +859,56 @@ impl SkinHostWindow {
         }
     }
 
-    pub fn mode(&self) -> SkinHostMode {
+    pub(crate) fn mode(&self) -> SkinHostMode {
         self.mode
     }
 
-    pub fn artwork_hwnd(&self) -> isize {
+    pub(crate) fn artwork_hwnd(&self) -> isize {
         self.artwork_hwnd as isize
     }
 
-    pub fn render_surface_hwnd(&self) -> isize {
+    pub(crate) fn render_surface_hwnd(&self) -> isize {
         match self.mode {
             SkinHostMode::OptionASingleHwndDcompRgn => self.artwork_hwnd as isize,
             SkinHostMode::OptionBDualHostLayered => self.viewport_hwnd as isize,
         }
+    }
+
+    pub fn input_scale(&self) -> f64 {
+        self.scale * f64::from(window_dpi(self.artwork_hwnd())) / 96.0
+    }
+
+    pub fn viewport_input_rect(&self) -> RectI32 {
+        self.viewport_rect_client()
+    }
+
+    pub fn hit_test(&self, x: i32, y: i32) -> SkinHitResult {
+        let (left, top) = self.artwork_position();
+        let pos = super::pack_lparam(x + left, y + top);
+        match unsafe { SendMessageW(self.artwork_hwnd, WM_NCHITTEST, 0, pos) } as u32 {
+            HTCAPTION => SkinHitResult::Drag,
+            HTCLIENT => SkinHitResult::Client,
+            _ => SkinHitResult::Transparent,
+        }
+    }
+
+    pub(crate) fn observe_artwork(&mut self) -> Result<(), String> {
+        let ptr = unsafe { GetWindowLongPtrW(self.artwork_hwnd, GWLP_USERDATA) as *mut SkinArtState };
+        let state = unsafe { ptr.as_mut() }.ok_or("Missing skin window")?;
+        state.probe_pixels = Some(Default::default());
+        state.layered_initialized = false;
+        Ok(())
+    }
+
+    pub(crate) fn artwork_rgba(&self) -> Result<crate::probe::Pixels, String> {
+        let ptr = unsafe { GetWindowLongPtrW(self.artwork_hwnd, GWLP_USERDATA) as *const SkinArtState };
+        let state = unsafe { ptr.as_ref() }.ok_or("Missing skin window")?;
+        let pixels = state.probe_pixels.as_ref().ok_or("Artwork observation is disabled")?.borrow();
+        let (w, h) = self.artwork_size();
+        if pixels.len() != w as usize * h as usize * 4 {
+            return Err("No matching artwork upload".into());
+        }
+        Ok((w as u32, h as u32, pixels.clone()))
     }
 
     pub fn viewport_rect_client(&self) -> RectI32 {
@@ -904,21 +935,14 @@ impl SkinHostWindow {
         }
     }
 
-    pub fn click_stats(&self) -> (u32, u32, u32, u32) {
+    pub(super) fn click_stats(&self) -> Result<SkinClickStats, String> {
         self.clicks
             .lock()
-            .map(|c| {
-                (
-                    c.artwork_clicks,
-                    c.menu_button_clicks,
-                    c.right_clicks,
-                    c.viewport_clicks,
-                )
-            })
-            .unwrap_or_default()
+            .map(|counts| *counts)
+            .map_err(|_| "Skin click counts poisoned".into())
     }
 
-    pub fn apply_visual_and_region(
+    fn apply_visual_and_region(
         &mut self,
         skin_scale: f64,
         viewport_opacity: f64,
@@ -1245,6 +1269,17 @@ fn update_layered_artwork(hwnd: HWND, state: &SkinArtState) -> Result<(), String
             SourceConstantAlpha: (state.skin_opacity * 255.0).round() as u8,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
+        if let Some(probe) = &state.probe_pixels {
+            let mut rgba = probe.borrow_mut();
+            rgba.clear();
+            rgba.extend_from_slice(px_slice);
+            for pixel in rgba.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+                for value in pixel {
+                    *value = ((u16::from(*value) * u16::from(blend.SourceConstantAlpha) + 127) / 255) as u8;
+                }
+            }
+        }
         let ok = UpdateLayeredWindow(
             hwnd,
             screen_dc,
@@ -1265,33 +1300,6 @@ fn update_layered_artwork(hwnd: HWND, state: &SkinArtState) -> Result<(), String
         }
     }
     Ok(())
-}
-
-/// Drives the caption mouse messages on the probe's UI thread without moving the system cursor.
-pub fn probe_caption_drag(hwnd: isize, from: (i32, i32), to: (i32, i32)) -> bool {
-    let before = window_rect_screen(hwnd);
-    let hwnd = super::hwnd_from_isize(hwnd);
-    let from = super::pack_lparam(from.0, from.1);
-    unsafe {
-        if SendMessageW(hwnd, WM_NCHITTEST, 0, from) != HTCAPTION as isize {
-            return false;
-        }
-        SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, from);
-        if GetCapture() != hwnd {
-            return false;
-        }
-
-        let client_at_destination = || {
-            let mut pt = POINT { x: to.0, y: to.1 };
-            ScreenToClient(hwnd, &mut pt);
-            super::pack_lparam(pt.x, pt.y)
-        };
-        const MK_LBUTTON: WPARAM = 1;
-        SendMessageW(hwnd, WM_MOUSEMOVE, MK_LBUTTON, client_at_destination());
-        let moved = window_rect_screen(hwnd as isize) != before;
-        SendMessageW(hwnd, WM_LBUTTONUP, 0, client_at_destination());
-        moved && GetCapture() != hwnd
-    }
 }
 
 /// Helper used by the separate child process in M0 Gate 3 to verify real OS cross-process click-through.
@@ -1367,7 +1375,6 @@ pub fn run_click_target_window(
         RegisterClassExW(&wc);
     });
 
-    let _ = std::fs::write(out_file, "READY\n");
     let state_ptr = Box::into_raw(Box::new(TargetState {
         clicks: Vec::new(),
         out_path: out_file.to_path_buf(),
@@ -1394,6 +1401,7 @@ pub fn run_click_target_window(
         unsafe { drop(Box::from_raw(state_ptr)) };
         return Err("Failed to create target window".to_string());
     }
+    std::fs::write(out_file, "READY\n").map_err(|e| format!("click target: {e}"))?;
     unsafe {
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

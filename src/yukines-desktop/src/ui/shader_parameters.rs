@@ -3,6 +3,7 @@ use crate::config::ParameterValues;
 use crate::i18n::t;
 use serde::Serialize;
 use std::path::{Component, Path, PathBuf};
+use yukines_native_ui::system::component_eq;
 use yukines_native_ui::{DialogControlSpec as Control, DialogLayoutSpec as Layout};
 use yukines_native_ui::{DialogModel, DialogSpec};
 
@@ -358,16 +359,6 @@ fn normalize_path(path: &Path) -> Result<PathBuf, String> {
         }
     }
     Ok(normalized)
-}
-
-fn component_eq(a: &Component<'_>, b: &Component<'_>) -> bool {
-    if cfg!(windows) {
-        a.as_os_str()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
-    } else {
-        a == b
-    }
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {

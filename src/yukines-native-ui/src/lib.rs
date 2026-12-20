@@ -1,13 +1,27 @@
+pub mod installation;
+pub mod system;
+pub mod host;
+pub mod graphics;
+pub mod probe;
+pub mod skin;
 pub mod layout;
+pub mod dialog_layout;
+#[cfg(any(windows, target_os = "macos"))]
+pub mod text_layer;
+
+#[cfg(windows)]
+use win32 as backend;
+#[cfg(target_os = "macos")]
+use macos as backend;
 pub mod model;
 pub mod sdl_host;
 
 #[cfg(target_os = "windows")]
-pub mod win32;
+mod win32;
 #[cfg(target_os = "macos")]
-pub mod macos;
+mod macos;
 #[cfg(target_os = "linux")]
-pub mod linux;
+mod linux;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -23,7 +37,7 @@ pub mod dialog_ids {
     pub const APPLY: u16 = 3;
 }
 
-/// Pause reason bits shared lock-free between Win32 modal/menu subclass callbacks and the emulator thread.
+/// Pause reasons shared by native UI callbacks and the emulation thread.
 pub mod pause_bits {
     pub const USER: u32 = 1 << 0;
     pub const BACKGROUND: u32 = 1 << 1;
@@ -101,12 +115,15 @@ pub enum MouseBtn {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiEvent {
     QuitRequested,
+    OpenFile(std::path::PathBuf),
     CloseRequested,
     MenuCommand(u16),
     MenuOpened,
     MenuClosed,
     SizeMoveEntered,
     SizeMoveExited,
+    WindowExposed,
+    SkinScaleChanged,
     WindowResized { width: u32, height: u32 },
     DpiChanged { dpi: u32 },
     FocusGained,
@@ -217,6 +234,8 @@ pub enum DialogControlKind {
     },
     KeyCapture {
         value: DialogValue,
+        /// Shortcuts support modifier chords. Controller buttons take one key.
+        shortcut: bool,
     },
 }
 
@@ -418,11 +437,18 @@ impl DialogControlSpec {
     }
 
     pub fn key_capture(id: u16, text: impl Into<String>) -> Self {
-        let text = text.into();
+        Self::keyboard_capture(id, text.into(), false)
+    }
+
+    pub fn shortcut_capture(id: u16, text: impl Into<String>) -> Self {
+        Self::keyboard_capture(id, text.into(), true)
+    }
+
+    fn keyboard_capture(id: u16, text: String, shortcut: bool) -> Self {
         let mut spec = Self::base(
             id,
             text.clone(),
-            DialogControlKind::KeyCapture { value: DialogValue::Text(text) },
+            DialogControlKind::KeyCapture { value: DialogValue::Text(text), shortcut },
         );
         spec.pref_w_dip = 120;
         spec
@@ -432,7 +458,7 @@ impl DialogControlSpec {
         Self::base(
             id,
             String::new(),
-            DialogControlKind::KeyCapture { value: DialogValue::Int(button) },
+            DialogControlKind::KeyCapture { value: DialogValue::Int(button), shortcut: false },
         )
         .with_width(120)
     }
@@ -708,12 +734,5 @@ impl SkinGeometrySpec {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SkinHostMode {
-    /// Single HWND using Premultiplied DirectComposition + SetWindowRgn synced with alpha & visible viewport.
-    OptionASingleHwndDcompRgn,
-    /// Dual-host: per-pixel WS_EX_LAYERED artwork HWND + owned uniform-alpha/opaque viewport HWND synced via DeferWindowPos.
-    OptionBDualHostLayered,
-}
 pub mod sdl_audio;
 pub mod sdl_input;

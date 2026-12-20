@@ -14,12 +14,14 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let index = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let path =
-            std::env::temp_dir().join(format!("yukines-config-{}-{nonce}", std::process::id()));
+            std::env::temp_dir().join(format!("yukines-config-{}-{nonce}-{index}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -275,4 +277,35 @@ fn serde_fixture() -> std::collections::BTreeMap<&'static str, &'static str> {
     ]
     .into_iter()
     .collect()
+}
+
+#[test]
+fn portable_executable_keeps_settings_and_assets_together() {
+    use yukines_desktop::installation::Installation;
+    let dir = TempDir::new();
+    let layout = Installation::for_executable(&dir.0.join("YukiNES"), None).unwrap();
+    assert_eq!(layout.data, dir.0);
+    assert_eq!(layout.resources, dir.0);
+    assert_eq!(layout.extra("Locales"), None);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_app_moves_without_losing_configuration_or_writing_into_its_bundle() {
+    use yukines_desktop::installation::Installation;
+    let root = TempDir::new();
+    let executable = root.0.join("验收 测试.app/Contents/MacOS/YukiNES");
+    let original = Installation::for_executable(&executable, Some(&root.0)).unwrap();
+    let moved = Installation::for_executable(Path::new("/Applications/YukiNES.app/Contents/MacOS/YukiNES"), Some(&root.0)).unwrap();
+    assert_eq!(original.resources, root.0.join("验收 测试.app/Contents/Resources"));
+    assert_eq!(original.data, root.0.join("Library/Application Support/YukiNES"));
+    assert_eq!(original.extra("Skins"), Some(original.data.join("Skins")));
+    assert_eq!(original.data, moved.data);
+    assert_ne!(original.resources, moved.resources);
+    let mut store = ConfigStore::open(original.data);
+    store.values.set("Language", "ja");
+    store.save().unwrap();
+    assert_eq!(ConfigStore::open(moved.data).values.text("Language", ""), "ja");
+    assert!(!original.resources.exists());
+    assert!(Installation::for_executable(&executable, None).is_err());
 }

@@ -1,8 +1,8 @@
-//! Full 5-level native `HMENU` declaration, dynamic refresh and status-bar state.
+//! Full 5-level native menu declaration, dynamic refresh and status-bar state.
 //!
 //! Pure data: the desktop layer fills a [`MenuSnapshot`] from `AppSession` + `Config`, this module
 //! renders it into a [`MenuSpec`] (initial build / skin popup) and can incrementally re-apply the
-//! snapshot to an existing native menu from `WM_INITMENUPOPUP`.
+//! snapshot to an existing native menu before a submenu opens.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use crate::config::{ShaderSource, DEFAULT_SHADER, RECENT_PRESET_LIMIT};
 use crate::i18n::{self, t, tf};
 use yukines_bridge::tools::{PALETTE_64_COUNT, PALETTE_PRESETS};
 use yukines_bridge::{DriveUnit, TapeStatus};
-use yukines_native_ui::win32::menu::{MenuHandle, MenuRegistry};
+use yukines_native_ui::host::{MenuCommands, MenuHandle, Popup};
 pub use yukines_native_ui::MenuItemSpec;
 use yukines_native_ui::MenuSpec;
 
@@ -1009,16 +1009,23 @@ fn dynamic_items(snapshot: &MenuSnapshot, id: u16) -> Option<Vec<MenuItemSpec>> 
     })
 }
 
-/// Re-applies `snapshot` to the popup about to be displayed (`WM_INITMENUPOPUP`).
+/// System menu roles shared by the live window and its probe.
+pub const SYSTEM_COMMANDS: MenuCommands = MenuCommands {
+    open: ids::OPEN,
+    preferences: ids::SETTINGS_GENERAL,
+    fullscreen: ids::FULLSCREEN,
+};
+
+/// Re-applies `snapshot` to the popup about to be displayed.
 ///
 /// Dynamic submenus are rebuilt in place; every other item is updated by command id through the
 /// registry that maps ids to their owning popup, so refresh never depends on recursive lookups.
 pub fn apply_snapshot(
     snapshot: &MenuSnapshot,
     handle: &MenuHandle,
-    popup_hmenu: isize,
+    popup: Popup,
 ) -> Result<(), String> {
-    if popup_hmenu == 0 || handle.popup_id(popup_hmenu) == Some(ids::EMU_ROOT) {
+    if popup.is_root() || handle.popup_id(popup) == Some(ids::EMU_ROOT) {
         handle.set_submenu_enabled(ids::FDS, snapshot.is_fds);
         let unit = snapshot.floppy.map(|d| d.unit);
         handle.set_submenu_enabled(ids::YUXING_DRIVE, unit == Some(DriveUnit::A));
@@ -1030,14 +1037,14 @@ pub fn apply_snapshot(
         );
         handle.set_submenu_enabled(ids::DATA_RECORDER, snapshot.has_data_recorder);
     }
-    if let Some(id) = handle.popup_id(popup_hmenu) {
+    if let Some(id) = handle.popup_id(popup) {
         if let Some(items) = dynamic_items(snapshot, id) {
-            handle.rebuild(popup_hmenu, &items)?;
+            handle.rebuild(popup, &items)?;
             return Ok(());
         }
     }
     for (id, text, checked, enabled) in fixed_states(snapshot) {
-        if popup_hmenu != 0 && handle.owner_of_item(id) != Some(popup_hmenu) {
+        if !popup.is_root() && handle.owner_of_item(id) != Some(popup) {
             continue;
         }
         match checked {
@@ -1238,9 +1245,4 @@ pub fn menu_depth(spec: &MenuSpec) -> usize {
             .unwrap_or(0)
     }
     walk(&spec.items)
-}
-
-/// Registry lookup helper for tests / probes.
-pub fn popup_id(registry: &MenuRegistry, hmenu: isize) -> Option<u16> {
-    registry.popup_id(hmenu)
 }

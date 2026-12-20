@@ -1,7 +1,70 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+// A probe can be run from a copied standalone build, away from the checkout.
+// Record the build's own revision. Source archives still build without Git.
+fn source_revision() {
+    fn git(args: &[&str]) -> Option<String> {
+        let output = std::process::Command::new("git")
+            .arg("--no-optional-locks")
+            .args(args)
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        Some(String::from_utf8(output.stdout).ok()?.trim().to_owned())
+    }
+    let Some(head) = git(&["rev-parse", "--verify", "HEAD"]) else {
+        return;
+    };
+    if !matches!(head.len(), 40 | 64) || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return;
+    }
+    let reference = git(&["symbolic-ref", "-q", "HEAD"]);
+    for name in ["HEAD", "packed-refs"]
+        .into_iter()
+        .chain(reference.as_deref())
+    {
+        if let Some(path) = git(&["rev-parse", "--git-path", name]) {
+            if Path::new(&path).is_file() {
+                println!("cargo:rerun-if-changed={path}");
+            }
+        }
+    }
+    let sources = [
+        "src",
+        "Cargo.toml",
+        "build.rs",
+        "../Cargo.toml",
+        "../Cargo.lock",
+        "../.cargo",
+        "app.manifest",
+        "app.ico",
+        "app.rc",
+        "../yukines-native-ui",
+        "../yukines-core",
+        "../yukines-bridge",
+    ];
+    for path in sources {
+        println!("cargo:rerun-if-changed={path}");
+    }
+    let mut status = vec!["status", "--porcelain", "--untracked-files=all", "--"];
+    status.extend(sources);
+    status.extend([
+        "Locales",
+        "Shaders",
+        "Skins",
+        ":(top,exclude,glob)**/.DS_Store",
+    ]);
+    if let Some(changes) = git(&status) {
+        println!("cargo:rustc-env=YUKINES_DIRTY={}", !changes.is_empty());
+    }
+    println!("cargo:rustc-env=YUKINES_REVISION={head}");
+}
+
 fn main() {
+    source_revision();
     println!("cargo:rerun-if-changed=app.manifest");
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 

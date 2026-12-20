@@ -13,12 +13,13 @@ use yukines_desktop::skin::definition::LoadedSkin;
 use yukines_desktop::skin::manager::{self, CanvasPlan};
 use yukines_desktop::video_frame::{RgbaFrame, NES_SIZE};
 use yukines_desktop::video_layout::FrameCrop;
-use yukines_native_ui::win32::skin_host::{SkinCreateParams, SkinHostWindow};
-use yukines_native_ui::{RectI32, SkinGeometrySpec, SkinHostMode, UiEvent};
+use yukines_native_ui::graphics::RenderTarget;
+use yukines_native_ui::skin::{SkinSpec, SkinWindow, ViewportBlend};
+use yukines_native_ui::{RectI32, SkinGeometrySpec, UiEvent};
 
 pub struct DesktopView {
     surface: Option<ActiveSurface>,
-    pub skin: Option<SkinHostWindow>,
+    pub skin: Option<SkinWindow>,
     display: LiveDisplay,
     context: PresentContext,
     pub layout: VideoLayout,
@@ -105,23 +106,23 @@ impl DesktopView {
 
     pub fn normal(
         &mut self,
-        hwnd: isize,
+        target: RenderTarget,
         width: u32,
         height: u32,
         vsync: bool,
     ) -> Result<(), String> {
-        // Release the surface before destroying the skin viewport HWND it references.
+        // Release the surface before destroying the skin viewport it references.
         self.surface = None;
         self.skin = None;
         self.plan = None;
-        self.attach_normal_surface(hwnd, width, height, vsync)
+        self.attach_normal_surface(target, width, height, vsync)
     }
 
-    /// Points the renderer at the ordinary game child HWND while *keeping* the skin host alive,
+    /// Points the renderer at the ordinary game viewport while *keeping* the skin host alive,
     /// which is what the skin -> fullscreen round-trip needs.
     pub fn attach_normal_surface(
         &mut self,
-        hwnd: isize,
+        target: RenderTarget,
         width: u32,
         height: u32,
         vsync: bool,
@@ -131,7 +132,7 @@ impl DesktopView {
         self.opacity = 1.0;
         self.surface = Some(
             self.context
-                .create_surface_for_hwnd(hwnd, width, height, false, vsync)?,
+                .create_surface(target, width, height, false, vsync)?,
         );
         self.last_revision = None;
         Ok(())
@@ -143,6 +144,17 @@ impl DesktopView {
         cfg: &Config,
         tx: Sender<UiEvent>,
         pos: (i32, i32),
+    ) -> Result<(), String> {
+        self.install_skin_with(skin, cfg, tx, pos, SkinWindow::create)
+    }
+
+    pub(crate) fn install_skin_with(
+        &mut self,
+        skin: &LoadedSkin,
+        cfg: &Config,
+        tx: Sender<UiEvent>,
+        pos: (i32, i32),
+        create: impl FnOnce(SkinSpec, Sender<UiEvent>) -> Result<SkinWindow, String>,
     ) -> Result<(), String> {
         let d = &skin.definition;
         let scale = cfg
@@ -165,9 +177,8 @@ impl DesktopView {
             w: r.width,
             h: r.height,
         };
-        let host = SkinHostWindow::create(
-            SkinCreateParams {
-                mode: SkinHostMode::OptionBDualHostLayered,
+        let host = create(
+            SkinSpec {
                 geometry: SkinGeometrySpec {
                     design_w: skin.width,
                     design_h: skin.height,
@@ -190,8 +201,8 @@ impl DesktopView {
         // The host rounds the viewport corners independently, so size the swapchain from the
         // measured client rect rather than the pre-computed plan.
         let vp = host.viewport_rect_client();
-        let surface = self.context.create_surface_for_hwnd(
-            host.render_surface_hwnd(),
+        let surface = self.context.create_surface(
+            host.render_target(),
             vp.w.max(1) as u32,
             vp.h.max(1) as u32,
             true,
@@ -203,12 +214,7 @@ impl DesktopView {
         self.opacity = opacity as f32;
         self.plan = Some(plan);
         if let Some(host) = self.skin.as_mut() {
-            // Single opacity multiply: GPU when premultiplied, layered-window compositor otherwise.
-            let alpha = if self.premultiplied {
-                255
-            } else {
-                (opacity.max(0.01) * 255.0).round() as u8
-            };
+            let alpha = ViewportBlend::new(opacity as f32, self.premultiplied).window_alpha;
             host.set_viewport_window_alpha(alpha)?;
         }
         self.last_revision = None;
@@ -226,41 +232,38 @@ impl DesktopView {
         skin_opacity: f64,
     ) -> Result<(), String> {
         if let Some(host) = self.skin.as_mut() {
-            self.opacity = viewport_opacity.clamp(0.0, 1.0) as f32;
-            let alpha = if self.premultiplied {
-                255
-            } else {
-                (self.opacity.max(0.01) * 255.0).round() as u8
-            };
+            let opacity = viewport_opacity.clamp(0.0, 1.0) as f32;
+            let alpha = ViewportBlend::new(opacity, self.premultiplied).window_alpha;
             host.set_visuals(scale, viewport_opacity, skin_opacity, alpha)?;
             let rect = host.viewport_rect_client();
             if let Some(plan) = &mut self.plan {
                 plan.viewport_w = rect.w;
                 plan.viewport_h = rect.h;
             }
+            // The menu can edit the hidden skin while fullscreen uses the normal view.
+            if self.surface.as_ref().is_some_and(|s| s.target != host.render_target()) {
+                return Ok(());
+            }
+            self.opacity = opacity;
             if let Some(surface) = &mut self.surface {
                 self.context.configure_surface(
                     surface,
                     rect.w.max(1) as u32,
                     rect.h.max(1) as u32,
                     true,
-                    false,
+                    self.config.flag("VideoVSync", false),
                 )?;
             } else {
-                let surface = self.context.create_surface_for_hwnd(
-                    host.render_surface_hwnd(),
+                let surface = self.context.create_surface(
+                    host.render_target(),
                     rect.w.max(1) as u32,
                     rect.h.max(1) as u32,
                     true,
-                    false,
+                    self.config.flag("VideoVSync", false),
                 )?;
                 self.premultiplied =
                     surface.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
-                let new_alpha = if self.premultiplied {
-                    255
-                } else {
-                    (self.opacity.max(0.01) * 255.0).round() as u8
-                };
+                let new_alpha = ViewportBlend::new(self.opacity, self.premultiplied).window_alpha;
                 if new_alpha != alpha {
                     host.set_viewport_window_alpha(new_alpha)?;
                 }
@@ -277,8 +280,8 @@ impl DesktopView {
             return Err("no active skin".to_string());
         };
         let rect = host.viewport_rect_client();
-        let surface = self.context.create_surface_for_hwnd(
-            host.render_surface_hwnd(),
+        let surface = self.context.create_surface(
+            host.render_target(),
             rect.w as u32,
             rect.h as u32,
             true,
@@ -289,11 +292,7 @@ impl DesktopView {
         self.opacity = cfg
             .number("Opacity", host.viewport_opacity())
             .clamp(0.0, 1.0) as f32;
-        let alpha = if self.premultiplied {
-            255
-        } else {
-            (self.opacity.max(0.01) * 255.0).round() as u8
-        };
+        let alpha = ViewportBlend::new(self.opacity, self.premultiplied).window_alpha;
         if let Some(host) = self.skin.as_mut() {
             host.set_viewport_window_alpha(alpha)?;
         }
@@ -313,7 +312,7 @@ impl DesktopView {
         };
         // Keep `surface` in place (marked `configured = false` on error) so `present()` skips
         // rendering while subsequent `resize()` / rollback calls can still reconfigure it.
-        let skin_surface = self.skin.as_ref().is_some_and(|skin| skin.render_surface_hwnd() == surface.hwnd);
+        let skin_surface = self.skin.as_ref().is_some_and(|skin| skin.render_target() == surface.target);
         self.context.configure_surface(surface, width, height, skin_surface, vsync)?;
         self.last_revision = None;
         self.update_layout();
@@ -321,8 +320,7 @@ impl DesktopView {
     }
 
     pub fn settings(&mut self, cfg: &Config, stretch: bool) -> Result<(), String> {
-        let dir = std::env::current_exe().map_err(|error| error.to_string())?;
-        self.settings_at(cfg, stretch, dir.parent().unwrap_or_else(|| Path::new(".")))
+        self.settings_at(cfg, stretch, &yukines_desktop::installation::Installation::current()?.data)
     }
 
     pub fn settings_at(&mut self, cfg: &Config, stretch: bool, dir: &Path) -> Result<(), String> {
@@ -449,8 +447,8 @@ impl DesktopView {
         })
     }
 
-    pub fn target_hwnd(&self) -> Option<isize> {
-        self.surface.as_ref().map(|surface| surface.hwnd)
+    pub fn render_target(&self) -> Option<RenderTarget> {
+        self.surface.as_ref().map(|surface| surface.target)
     }
 
     pub fn reload_shader(&mut self) -> Result<(), String> {
@@ -536,11 +534,7 @@ impl DesktopView {
     }
 
     fn render(&mut self, frame: Option<&RgbaFrame>, step: FrameStep, seed: FrameStep) -> Result<bool, String> {
-        let opacity = if self.premultiplied {
-            self.opacity
-        } else {
-            1.0
-        };
+        let opacity = ViewportBlend::new(self.opacity, self.premultiplied).shader_opacity;
         let Some(surface) = self.surface.as_ref() else {
             return Ok(false);
         };

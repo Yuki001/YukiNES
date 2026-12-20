@@ -151,27 +151,6 @@ pub fn choose_folder(
     }
 }
 
-pub fn choose_file(
-    owner: isize,
-    title: &str,
-    label: &str,
-    patterns: &str,
-    save: bool,
-) -> Result<Option<std::path::PathBuf>, String> {
-    choose_file_with_all_label(owner, title, label, patterns, "All files", save)
-}
-
-pub fn choose_file_with_all_label(
-    owner: isize,
-    title: &str,
-    label: &str,
-    patterns: &str,
-    all_files_label: &str,
-    save: bool,
-) -> Result<Option<std::path::PathBuf>, String> {
-    choose_file_in(owner, title, label, patterns, all_files_label, save, None)
-}
-
 pub fn choose_file_in(
     owner: isize,
     title: &str,
@@ -343,4 +322,12 @@ pub fn mouse_buttons() -> (bool, bool) {
     unsafe {
         (GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0, GetAsyncKeyState(i32::from(VK_RBUTTON)) < 0)
     }
+}
+
+pub fn open_folder(path: &Path) -> Result<(), String> {
+    std::process::Command::new("explorer.exe")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }

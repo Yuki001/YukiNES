@@ -29,13 +29,12 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
     InitCommonControlsEx, SetScrollInfo, ShowScrollBar, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX,
 };
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, SetFocus, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SHIFT, VK_UP,
+    GetKeyState, SetFocus, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClassNameW, GetClientRect, GetParent,
+    CreateWindowExW, DefWindowProcW, GetClassNameW, GetClientRect, GetParent,
     GetNextDlgTabItem, GetScrollInfo, GetWindowLongPtrW, GetWindowRect, LoadCursorW, PostMessageW,
     RegisterClassExW, ScrollWindowEx, SendMessageW, SetWindowLongPtrW,
     SetWindowTextW, ShowWindow, BM_CLICK, CREATESTRUCTW, GWL_STYLE, GWLP_USERDATA, IDC_ARROW,
@@ -123,7 +122,6 @@ pub const SCROLL_PANE_CLASS: &str = "YukiNES_ScrollPane";
 pub const WM_REVEAL_FOCUS: u32 = 0x0800 + 0x51;
 
 pub const DLGC_WANTARROWS: isize = 0x0001;
-pub const DLGC_WANTTAB: isize = 0x0002;
 pub const DLGC_WANTALLKEYS: isize = 0x0004;
 pub const DLGC_WANTCHARS: isize = 0x0080;
 pub const DLGC_BUTTON: isize = 0x2000;
@@ -1109,22 +1107,6 @@ pub fn create_scroll_pane(parent: HWND, id: u16, rect: RECT, white: bool) -> HWN
     hwnd
 }
 
-pub fn destroy(hwnd: HWND) {
-    if !hwnd.is_null() {
-        unsafe {
-            DestroyWindow(hwnd);
-        }
-    }
-}
-
-pub fn focus() -> HWND {
-    unsafe { GetFocus() }
-}
-
-pub fn dpi_of(hwnd: HWND) -> u32 {
-    unsafe { GetDpiForWindow(hwnd) }.max(96)
-}
-
 #[allow(dead_code)]
 pub fn set_text(hwnd: HWND, text: &str) {
     let wide = to_wide_null(text);
@@ -1140,8 +1122,4 @@ pub fn scroll_pane_scrollbar_present(pane: HWND) -> bool {
     info.fMask = SIF_RANGE | SIF_PAGE;
     let ok = unsafe { GetScrollInfo(pane, SB_VERT, &mut info) };
     ok != 0 && (info.nMax - info.nMin + 1) > info.nPage as i32
-}
-
-pub fn send_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    unsafe { SendMessageW(hwnd, msg, wparam, lparam) }
 }

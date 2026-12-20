@@ -5,7 +5,7 @@
 
 **English** | [简体中文](README_CN.md)
 
-**YukiNES** is a high-accuracy Nintendo Entertainment System / Famicom (NES / FC) emulator written in **pure Rust**, built for both hardware fidelity and everyday usability. It ships as a **native Windows desktop application (`yukines-desktop`)** powered by **wgpu + SDL3 + native Win32**, with SDL3 statically linked, and as a **standalone single-file Libretro core** for RetroArch — the **first NES Libretro core to support V.R. Technology VT (OneBus) ROMs**.
+**YukiNES** is a high-accuracy Nintendo Entertainment System / Famicom (NES / FC) emulator written in **pure Rust**, built for both hardware fidelity and everyday usability. Its **Windows and macOS desktop application** uses wgpu and statically linked SDL3, with native Win32 and AppKit interfaces. YukiNES also ships as a **standalone single-file Libretro core** for RetroArch — the **first NES Libretro core to support V.R. Technology VT (OneBus) ROMs**.
 
 Passing AccuracyCoin (147/147), `nestest`, and the full blargg CPU/PPU/APU suites, YukiNES covers **617 iNES / NES 2.0 cartridge mappers** (plus FDS), **all 213 UNIF boards**, and full **V.R. Technology VT01–VT369 (OneBus) SoC** hardware (including native `512×480` HiRes dynamic resolution) while delivering smooth, low-latency gameplay.
 
@@ -44,7 +44,7 @@ Passing AccuracyCoin (147/147), `nestest`, and the full blargg CPU/PPU/APU suite
 - **VT Audio, ALU & Sound CPU**: Includes OneBus dual APU & Raw PCM (VT02–VT09), VT32 delayed opcode decryption, dual-channel PCM/IMA-ADPCM & hardware multiply/divide ALU, and VT369 3× CPU / half-speed PPU-APU clock modes plus a dedicated **VT369 Sound CPU** (LLE with 9 custom opcodes, timer IRQ, hardware MAC & packet ADPCM, plus optional 3/4-channel firmware HLE) and deterministic v14 save states.
 
 ### Video, Shaders & Desktop Skins
-- **wgpu Hardware Rendering (DirectX 12 / OpenGL)**: Separate pure-DX12 (`yukines-desktop-dx.exe`) and pure-OpenGL/WGL (`yukines-desktop-gl.exe`) Windows builds with low DX12 memory footprint, 1×–6× integer scaling, resizable window, fullscreen (`Alt+Enter`), selectable aspect ratios (`1:1` / `8:7` / `5:4` / `11:8`), 0°/90°/180°/270° rotation & horizontal flip, independent per-edge overscan cropping, pixel-coverage sharp scaling or bilinear smoothing, VSync, background/sprite layer toggles, sprite limit removal (Off, Adaptive or Unlimited), and PPU overclock scanlines.
+- **wgpu hardware rendering** uses DirectX 12 or OpenGL/WGL on Windows and Metal on macOS. The DX12 build minimizes graphics memory use. Both platforms support 1×–6× integer scaling, resizable window, fullscreen (`Alt+Enter` on Windows, `⌃⌘F` on macOS), selectable aspect ratios (`1:1` / `8:7` / `5:4` / `11:8`), 0°/90°/180°/270° rotation & horizontal flip, independent per-edge overscan cropping, pixel-coverage sharp scaling or bilinear smoothing, VSync, background/sprite layer toggles, sprite limit removal (Off, Adaptive or Unlimited), and PPU overclock scanlines.
 - **Built-in & Custom RetroArch Slang Presets & WGSL Shaders**: Both DX12 and OpenGL builds ship with 7 built-in `.slangp` presets under `Shaders/slangp/` (`Scanline`, `Scanline (Diffusion)`, `CRT`, `CRT (Diffusion)`, plus pure-GPU pixel-art scalers **Scale2x**, **hq2x**, and **xBRZ**), support loading external multi-pass `.slangp` presets in the background (with nested `#reference`, external LUTs, frame history, pass feedback, and a native `Shader Parameters` window), and also support dropping custom single-pass `*.display.wgsl` shaders into `Shaders/` (with up to 8 levels of `#include` and non-destructive fallback).
 - **Palette System**: Built-in presets (Default, Sony CXA2025AS, Firebrandx Nostalgia / YUV, Monochrome, Green), external `.pal` import/export, and an interactive 64-color palette editor with live preview.
 - **Transparent Desktop Skins**: Borderless transparent desktop/TV-frame skins (bundled with `famicom-girl` and `snow-girl`) featuring cross-process click-through on transparent holes, GPU-scaled texture sampling, free dragging, 35%–150% scale presets, independent skin/viewport opacity (100% / 80% / 50% / 30%), per-skin settings & fixed PAR support, fullscreen round-trip, and custom JSON v1 skin packs.
@@ -68,7 +68,7 @@ Passing AccuracyCoin (147/147), `nestest`, and the full blargg CPU/PPU/APU suite
 - **Barcode Readers & Specialized Controllers**: Unified `Emulation > Barcode Reader...` dialog for **Bandai Datach** (Mapper 157) and **Sunsoft Barcode Battler**, alongside **NES Power Pad**, **Famicom Family Trainer**, **Oeka Kids Tablet**, **Bandai Hyper Shot**, **Konami Hyper Shot**, **Jissen Mahjong**, **Party Tap**, **Exciting Boxing**, **Coconuts Pachinko**, **Top Rider**, **Pokkun Moguraa**, and **Famicom Network System Controller** — auto-detected via NES 2.0 / embedded `nes20db` or manually configurable under `F12 > Input`.
 
 ### Native UI, Recording & Quality-of-Life Tools
-- **Native Win32 Interface & Multilingual Support**: Lightweight native menu bar, puNES-style segmented status bar, PerMonitorV2 DPI-aware dialogs (6-tab Settings, Input Config, Cheats, Palette Editor, Stereo Setup, iNES / NES 2.0 Header Editor, modeless Log, NSF Tracklist), and per-game configuration overrides. Menus, dialogs, and status text are loaded from external JSON packs under `Locales/` (bundled with **English**, **Simplified Chinese**, and **Japanese**), with live no-restart switching via `Options > Language` or `Settings > General`.
+- **Native Win32 and AppKit interfaces** with a multilingual menu bar, puNES-style segmented status bar, DPI-aware dialogs (6-tab Settings, Input Config, Cheats, Palette Editor, Stereo Setup, iNES / NES 2.0 Header Editor, modeless Log, NSF Tracklist), and per-game configuration overrides. Menus, dialogs, and status text are loaded from external JSON packs under `Locales/` (bundled with **English**, **Simplified Chinese**, and **Japanese**), with live no-restart switching via `Options > Language` or `Settings > General`.
 - **Save States & Rewind**: 10 quick-save slots (plus Save/Load State As), hold-to-rewind, fast-forward (hold or toggle, 2×–16× or unlimited), frame advance, and automatic battery `.sav` persistence.
 - **Patching & Cheats**: Automatic or manual **IPS / UPS / BPS** patching; **Game Genie** (including real Game Genie BIOS boot & passthrough), **Pro Action Replay**, RAM cheats, and `.cht` cheat files.
 - **Offscreen Async Recording & Screenshots**: Capture presented or raw 1× PNG screenshots, record AVI video at native resolution or 2× nearest-neighbor (independent of presentation shaders), and record continuous mono/stereo WAV audio. AVI uses built-in lossless ZMBV by default. Select uncompressed RGB24 under `Settings > Video > AVI codec` if needed. Recording continues while minimized or switching fullscreen or skin modes. AVI files split at 3.8 GB or when the resolution changes.
@@ -181,11 +181,24 @@ When upgrading, replace both the core and its `.info` file so RetroArch can reco
 
 ### Prerequisites
 
-- **OS**: Windows (DirectX 12 or OpenGL 3.3+ capable GPU)
-- **Rust Toolchain**: Rust 1.88 or newer (MSVC toolchain + Visual Studio Build Tools)
+- **Windows** requires a DirectX 12 or OpenGL 3.3+ GPU, Visual Studio Build Tools with MSVC, and the Windows SDK.
+- **macOS** requires a Metal-capable GPU and Xcode Command Line Tools.
+- **Rust** 1.88.0 is pinned in `src/rust-toolchain.toml`.
 - **CMake**: Required when building `yukines-desktop` (statically compiles SDL3 via `sdl3-sys`)
 
 ### 1. Build & Run the Pure Rust Desktop App (Recommended)
+
+#### macOS (Metal)
+
+```sh
+cd src
+cargo +1.88.0 build --release -p yukines-desktop --no-default-features --features metal --locked
+./target/release/yukines-desktop-mac "path/to/rom.nes"
+```
+
+Use `⌘O` to open a ROM, `⌘,` for Settings and `⌃⌘F` for fullscreen. Keep `Shaders/`, `Skins/` and `Locales/` beside the executable. The Cargo build stores configuration there. An app bundle uses `~/Library/Application Support/YukiNES/`. See the [macOS guide (Chinese)](src/yukines-desktop/MACOS.md) for resource paths and diagnostic commands.
+
+#### Windows (DirectX 12 / OpenGL)
 
 ```powershell
 # Run from the repository root

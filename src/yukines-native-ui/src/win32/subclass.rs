@@ -1,38 +1,38 @@
 use crate::win32::{window_dpi, window_rect_screen};
 use crate::{pause_bits, PauseWakeHandle, RectI32, UiEvent};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::ptr::null_mut;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi;
-use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows_sys::Win32::UI::Shell::{
+    DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetClientRect, GetWindowRect, SendMessageW, SC_KEYMENU, SM_CXMINTRACK,
-    SM_CYMINTRACK, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT,
-    WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WM_COMMAND, WM_DPICHANGED, WM_ENTERMENULOOP,
-    WM_ENTERSIZEMOVE, WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_INITMENUPOPUP, WM_NCDESTROY, WM_SIZING,
-    WM_SYSCOMMAND,
+    SM_CYMINTRACK, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP,
+    WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WM_COMMAND, WM_DPICHANGED, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE,
+    WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_INITMENUPOPUP, WM_NCDESTROY, WM_SIZING, WM_SYSCOMMAND,
 };
 
-pub type MenuOpeningFn = Box<dyn FnMut(isize) + 'static>;
+pub type MenuOpeningFn = Box<dyn FnMut(crate::host::Popup) + 'static>;
 
 struct SubclassData {
     pause_wake: PauseWakeHandle,
     event_tx: Sender<UiEvent>,
     menu_ids: Arc<Mutex<HashSet<u16>>>,
-    on_menu_opening: Option<MenuOpeningFn>,
-    game_aspect: Rc<Cell<Option<(f64, isize)>>>,
+    on_menu_opening: RefCell<Option<MenuOpeningFn>>,
+    game_aspect: Cell<Option<(f64, isize)>>,
+    installed: Cell<bool>,
 }
 
 const PARENT_SUBCLASS_ID: usize = 0x5955_4B49;
 
 pub struct ParentSubclassGuard {
     hwnd: HWND,
-    installed: bool,
-    game_aspect: Rc<Cell<Option<(f64, isize)>>>,
+    data: Rc<SubclassData>,
 }
 
 impl ParentSubclassGuard {
@@ -43,15 +43,29 @@ impl ParentSubclassGuard {
         menu_ids: Arc<Mutex<HashSet<u16>>>,
         on_menu_opening: Option<MenuOpeningFn>,
     ) -> Result<Self, String> {
-        let game_aspect = Rc::new(Cell::new(None));
-        let data = Box::new(SubclassData {
+        let mut existing = 0;
+        if unsafe {
+            GetWindowSubclass(
+                hwnd as HWND,
+                Some(parent_subclass_proc),
+                PARENT_SUBCLASS_ID,
+                &mut existing,
+            )
+        } != 0
+        {
+            return Err("Window already has event hooks".into());
+        }
+        let data = Rc::new(SubclassData {
             pause_wake,
             event_tx,
             menu_ids,
-            on_menu_opening,
-            game_aspect: Rc::clone(&game_aspect),
+            on_menu_opening: RefCell::new(on_menu_opening),
+            game_aspect: Cell::new(None),
+            installed: Cell::new(true),
         });
-        let raw = Box::into_raw(data);
+        // One reference belongs to the registered procedure until it is
+        // uninstalled, whether the window or its guard is dropped first.
+        let raw = Rc::into_raw(Rc::clone(&data));
         let ok = unsafe {
             SetWindowSubclass(
                 hwnd as HWND,
@@ -61,19 +75,20 @@ impl ParentSubclassGuard {
             )
         };
         if ok == 0 {
-            unsafe { drop(Box::from_raw(raw)) };
+            unsafe { drop(Rc::from_raw(raw)) };
             return Err("SetWindowSubclass failed on parent HWND".to_string());
         }
         Ok(Self {
             hwnd: hwnd as HWND,
-            installed: true,
-            game_aspect,
+            data,
         })
     }
 
     /// Locks the game area while allowing the non-client frame and status bar to keep their size.
     pub fn set_game_aspect(&self, ratio: Option<f64>, status_hwnd: isize) {
-        self.game_aspect.set(ratio.map(|ratio| (ratio, status_hwnd)));
+        self.data
+            .game_aspect
+            .set(ratio.map(|ratio| (ratio, status_hwnd)));
     }
 
     /// Sends the same sizing message Windows uses during a drag, without moving the window.
@@ -103,11 +118,14 @@ impl ParentSubclassGuard {
 
 impl Drop for ParentSubclassGuard {
     fn drop(&mut self) {
-        if self.installed && !self.hwnd.is_null() {
-            unsafe {
-                RemoveWindowSubclass(self.hwnd, Some(parent_subclass_proc), PARENT_SUBCLASS_ID);
-            }
-            self.installed = false;
+        if self.data.installed.get()
+            && unsafe {
+                RemoveWindowSubclass(self.hwnd, Some(parent_subclass_proc), PARENT_SUBCLASS_ID)
+            } != 0
+        {
+            self.data.installed.set(false);
+            // This is the reference transferred to SetWindowSubclass.
+            unsafe { drop(Rc::from_raw(Rc::as_ptr(&self.data))) };
         }
     }
 }
@@ -124,7 +142,10 @@ unsafe extern "system" fn parent_subclass_proc(
     if data_ptr.is_null() {
         return DefSubclassProc(hwnd, msg, wparam, lparam);
     }
-    let data = &mut *data_ptr;
+    // A menu callback can synchronously re-enter the window procedure or
+    // destroy its owner. Keep the hook alive until this invocation returns.
+    Rc::increment_strong_count(data_ptr);
+    let data = Rc::from_raw(data_ptr);
 
     match msg {
         WM_ENTERMENULOOP => {
@@ -155,8 +176,10 @@ unsafe extern "system" fn parent_subclass_proc(
             }
         }
         WM_INITMENUPOPUP => {
-            if let Some(cb) = data.on_menu_opening.as_mut() {
-                cb(wparam as isize);
+            if let Ok(mut opening) = data.on_menu_opening.try_borrow_mut() {
+                if let Some(cb) = opening.as_mut() {
+                    cb(crate::host::Popup::new(wparam as isize));
+                }
             }
         }
         WM_COMMAND => {
@@ -189,11 +212,9 @@ unsafe extern "system" fn parent_subclass_proc(
         }
         WM_NCDESTROY => {
             RemoveWindowSubclass(hwnd, Some(parent_subclass_proc), uid_subclass);
-            let boxed = Box::from_raw(data_ptr);
-            let _ = null_mut::<core::ffi::c_void>();
-            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
-            drop(boxed);
-            return res;
+            if data.installed.replace(false) {
+                drop(Rc::from_raw(data_ptr));
+            }
         }
         _ => {}
     }
@@ -234,7 +255,10 @@ unsafe fn constrain_game_area(
         .max(f64::from(min_h.max(1)))
         .max((f64::from(min_w) / ratio).ceil())
         .round();
-    let (w, h) = ((height * ratio).round() as i32 + frame_w, height as i32 + frame_h);
+    let (w, h) = (
+        (height * ratio).round() as i32 + frame_w,
+        height as i32 + frame_h,
+    );
     if matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) {
         rect.left = rect.right - w;
     } else {

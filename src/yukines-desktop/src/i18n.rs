@@ -92,12 +92,10 @@ pub fn locate_locales_dir(override_dir: Option<&Path>) -> Option<PathBuf> {
             return Some(dir.to_path_buf());
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            let beside = parent.join("Locales");
-            if has_locale_files(&beside) {
-                return Some(beside);
-            }
+    if let Ok(install) = crate::installation::Installation::current() {
+        let beside = install.resources.join("Locales");
+        if has_locale_files(&beside) {
+            return Some(beside);
         }
     }
     let cwd = PathBuf::from("Locales");
@@ -120,10 +118,20 @@ fn has_locale_files(dir: &Path) -> bool {
         .any(|entry| entry.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json")))
 }
 
+// A user-installed translation supplements the signed app catalog. An
+// explicit locale directory chosen by a probe or test stays self-contained.
+fn catalog_dirs(dir: Option<&Path>) -> impl Iterator<Item = PathBuf> {
+    let bundled = crate::installation::Installation::current().ok().and_then(|install| {
+        let user = install.extra("Locales")?;
+        (dir == Some(user.as_path())).then(|| install.resources.join("Locales"))
+    });
+    dir.map(Path::to_owned).into_iter().chain(bundled)
+}
+
 /// Discovers available language packs from `dir` (falling back to embedded packs when empty).
 pub fn discover_languages_in(dir: Option<&Path>) -> Vec<LanguageInfo> {
     let mut found: Vec<LanguageInfo> = Vec::new();
-    if let Some(dir) = dir {
+    for dir in catalog_dirs(dir) {
         if let Ok(entries) = fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -189,7 +197,7 @@ pub fn discover_languages_in(dir: Option<&Path>) -> Vec<LanguageInfo> {
 /// Loads the catalog for `code`, reading the external JSON file first and falling back to embedded data.
 pub fn load_catalog_from(dir: Option<&Path>, code: &str) -> Result<Catalog, String> {
     let normalized = normalize_tag(code);
-    if let Some(dir) = dir {
+    for dir in catalog_dirs(dir) {
         let direct = dir.join(format!("{normalized}.json"));
         if direct.is_file() {
             return load_catalog_file(&direct);
@@ -348,15 +356,11 @@ pub fn tf(key: &str, args: &[(&str, &str)]) -> String {
 
 /// Syncs localized labels into custom controls inside `yukines-native-ui`.
 pub fn sync_native_control_labels() {
-    #[cfg(target_os = "windows")]
-    {
-        let press_key = t("common.press_key");
-        let press_button = t("common.press_button");
-        let default_label = t("common.default");
-        yukines_native_ui::win32::controls::set_key_capture_labels(
-            &press_key,
-            &press_button,
-            &default_label,
-        );
-    }
+    yukines_native_ui::system::set_control_labels(
+        &t("common.ok"),
+        &t("common.cancel"),
+        &t("common.press_key"),
+        &t("common.press_button"),
+        &t("common.default"),
+    );
 }

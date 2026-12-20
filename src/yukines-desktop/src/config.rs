@@ -7,10 +7,10 @@ pub(crate) use paths::MediaPaths;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+pub use yukines_native_ui::system::atomic_write;
 use std::time::Duration;
 use yukines_bridge::config::resolve_epsm_adpcm_path;
 use yukines_bridge::{
@@ -162,11 +162,7 @@ pub fn preset_parameter_key(dir: &Path, path: &Path) -> String {
     };
     let portable = crate::skin::manager::config_path(dir, &path);
     let key = portable.components().collect::<PathBuf>();
-    if cfg!(windows) {
-        key.to_string_lossy().replace('\\', "/").to_lowercase()
-    } else {
-        key.to_string_lossy().into_owned()
-    }
+    yukines_native_ui::system::path_key(&key)
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -293,34 +289,6 @@ impl ConfigStore {
             &serde_json::to_vec_pretty(&values)?,
         )
     }
-}
-
-pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let mut temp_name = path.file_name().unwrap_or_default().to_os_string();
-    temp_name.push(format!(
-        ".{}.{}.tmp",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let temp = path.with_file_name(temp_name);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)?;
-    let result = (|| {
-        file.write_all(data)?;
-        file.sync_all()?;
-        drop(file);
-        #[cfg(windows)]
-        return yukines_native_ui::win32::platform::replace_file(&temp, path);
-        #[cfg(not(windows))]
-        fs::rename(&temp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
 }
 
 fn read_config(path: &Path) -> io::Result<Option<Config>> {
@@ -910,12 +878,7 @@ fn shader_name(name: &str) -> String {
 }
 
 pub fn dip_game_key(path: &Path) -> String {
-    let raw = path.to_string_lossy().replace('\\', "/");
-    if cfg!(windows) {
-        raw.to_lowercase()
-    } else {
-        raw
-    }
+    yukines_native_ui::system::path_key(path).replace('\\', "/")
 }
 
 pub fn parse_composite_mode(name: &str) -> CompositeVideoMode {

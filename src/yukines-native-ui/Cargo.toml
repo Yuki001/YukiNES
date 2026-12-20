@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 raw-window-handle = "0.6"
+wgpu-types = { version = "30.0.2", default-features = false, features = ["std"] }
 sdl3-sys = { version = "0.7.3", features = ["build-from-source-static"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -36,3 +37,25 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGContext", "CGGeometry", "CGImage", "CGWindow"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "CAMetalLayer", "CATransaction", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std", "NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSGeometry",
+    "NSDate", "NSIndexSet", "NSNotification", "NSObject", "NSProcessInfo", "NSRunLoop", "NSString", "NSURL",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "block2", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "NSFontDescriptor", "NSTableHeaderView",
+    "NSUserInterfaceItemIdentification", "NSAlert", "NSApplication", "NSAttributedString", "NSBezierPath", "NSBitmapImageRep",
+    "NSBox", "NSButton", "NSButtonCell", "NSCell", "NSClipView", "NSColor", "NSControl",
+    "NSCursor", "NSEvent", "NSFont", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep",
+    "NSImageView", "NSLayoutConstraint", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel",
+    "NSParagraphStyle", "NSPasteboard", "NSPopUpButton", "NSResponder", "NSRunningApplication",
+    "NSSavePanel", "NSScreen", "NSScrollView", "NSScroller", "NSSegmentedControl", "NSSlider", "NSStepper",
+    "NSStringDrawing", "NSTabView", "NSTabViewItem", "NSTableColumn", "NSTableView",
+    "NSText", "NSTextField", "NSTextView", "NSView", "NSWindow", "NSWorkspace",
+] }
+dispatch2 = "0.3"

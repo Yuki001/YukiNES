@@ -697,7 +697,7 @@ fn qd_battery_path_is_separate_from_fds_and_dip_dialog_has_unique_ids() {
     assert_eq!(dip.value(), 0x5A);
     let spec = dip.spec();
     let mut seen = HashSet::new();
-    for tab in yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, 96) {
+    for tab in yukines_desktop::native_ui::dialog_layout::measure_spec(&spec, 96) {
         for control in tab.controls {
             if control.id != 0 {
                 assert!(seen.insert(control.id), "duplicate control id {}", control.id);
@@ -733,11 +733,11 @@ fn qd_battery_path_is_separate_from_fds_and_dip_dialog_has_unique_ids() {
     // on the real Emulation popup menu, and FDS/NSF disables it again.
     #[cfg(windows)]
     {
-        use yukines_desktop::native_ui::win32::menu::MenuBarHost;
+        use yukines_desktop::native_ui::host::MenuBar;
         use yukines_desktop::ui::menus;
 
         let empty = MenuSnapshot::default();
-        let host = MenuBarHost::build(&menus::build_menu(&empty, false)).unwrap();
+        let host = MenuBar::build(&menus::build_menu(&empty, false)).unwrap();
         let handle = host.handle();
         let emu_popup = host.submenu_handle(ids::EMU_ROOT).unwrap();
         assert_eq!(handle.item_enabled(ids::DIP_SWITCHES), Some(false));

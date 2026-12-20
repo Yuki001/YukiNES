@@ -14,12 +14,7 @@ use yukines_desktop::video_layout::FrameCrop;
 use yukines_native_ui::PauseWakeHandle;
 
 fn probe_command(tool: &str) -> Command {
-    let mut command = Command::new(tool);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
+    let mut command = yukines_native_ui::system::background_command(tool);
     command.args(["-v", "error", "-threads", "1"]);
     command
 }
@@ -220,7 +215,10 @@ fn probe_native_resolution(
     Ok(())
 }
 
-pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
+pub fn run_avi_probe(
+    out_dir: &Path,
+    cases: &mut yukines_desktop::probe_report::Cases,
+) -> Result<(), String> {
     let avi_dir = out_dir.join("avi");
     if avi_dir.exists() {
         let _ = fs::remove_dir_all(&avi_dir);
@@ -281,6 +279,10 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
             audit.strf_chunk_size,
             audit.idx1_size
         ));
+        cases.pass(
+            &format!("recording.{tag}"),
+            format!("RGB24 and ZMBV decoded at {ew}x{eh}"),
+        );
     }
 
     // 2. Multi-volume split (>= 3 volumes, >= 2 boundaries), collision avoidance (_part002.avi pre-created -> _part003.avi),
@@ -332,6 +334,10 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
         ));
     }
 
+    cases.pass(
+        "recording.split",
+        "Collision avoidance and volume boundaries",
+    );
     // 3. Simulated disk-full mid-stream abort: wakes emulator via CANCEL_RECORD_WAIT and reports exact first_unwritten_seq
     let fail_disk_base = avi_dir.join("fail_disk.avi");
     let pw = PauseWakeHandle::new();
@@ -377,6 +383,10 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
         disk_sum.aborted_first_unwritten_seq, disk_sum.failure_reason
     ));
 
+    cases.pass(
+        "recording.disk",
+        "Disk-full cancellation, first unwritten frame",
+    );
     // 4. Simulated GPU DeviceLost during offscreen export
     let devlost_base = avi_dir.join("fail_devlost.avi");
     let pw2 = PauseWakeHandle::new();
@@ -417,6 +427,7 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
         dl_sum.aborted_first_unwritten_seq
     ));
 
+    cases.pass("recording.device", "Lost device, wakeup and cancellation");
     // 5. Pause screenshot preserves presented snapshot deterministically while emu stays paused
     let mut gpu = OffscreenGpu::new()?;
     let paused_frame = generate_deterministic_frame(42);
@@ -441,6 +452,10 @@ pub fn run_avi_probe(out_dir: &Path) -> Result<(), String> {
 
     probe_native_resolution(&avi_dir, &mut gpu, &mut report)?;
 
+    cases.pass(
+        "recording.screenshot",
+        "Paused frame capture and native resolution changes",
+    );
     let report_path = out_dir.join("avi_report.txt");
     fs::write(&report_path, &report).map_err(|e| format!("write {report_path:?}: {e}"))?;
     println!("{report}");

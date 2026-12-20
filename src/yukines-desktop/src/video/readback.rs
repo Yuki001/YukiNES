@@ -5,8 +5,7 @@ use crate::video::shader_lib::{
     load_display_shader_with_fallback, locate_shaders_dir,
 };
 use crate::video::wgpu_renderer::{
-    block_on, capture_device_errors, configure_instance_desc, device_limits_for,
-    device_memory_hints, frame_texture,
+    active_gpu_backend, block_on, capture_device_errors, frame_texture,
 };
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -151,7 +150,7 @@ pub struct FrameGpu {
 
 impl OffscreenGpu {
     pub fn new() -> Result<Self, String> {
-        let desc = configure_instance_desc(false)?;
+        let desc = active_gpu_backend().instance_descriptor(false)?;
         let instance = wgpu::Instance::new(desc);
         let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -160,13 +159,14 @@ impl OffscreenGpu {
             apply_limit_buckets: false,
         }))
         .map_err(|e| format!("offscreen request_adapter failed: {e:?}"))?;
+        super::wgpu_renderer::check_adapter(&adapter)?;
 
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("yukines_offscreen_device"),
             required_features: wgpu::Features::empty(),
-            required_limits: device_limits_for(&adapter),
+            required_limits: active_gpu_backend().device_limits(adapter.limits()),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: device_memory_hints(),
+            memory_hints: active_gpu_backend().device_memory_hints(),
             trace: wgpu::Trace::Off,
         }))
         .map_err(|e| format!("offscreen request_device failed: {e:?}"))?;

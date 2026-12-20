@@ -301,10 +301,9 @@ pub fn discover_shader_presets() -> Vec<String> {
     let mut presets = vec![DEFAULT_SHADER.to_string()];
     presets.extend(crate::config::BUILTIN_SLANGP_SHADERS.map(str::to_owned));
     let mut dirs = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            dirs.push(parent.join("Shaders"));
-        }
+    if let Ok(install) = crate::installation::Installation::current() {
+        dirs.push(install.resources.join("Shaders"));
+        dirs.extend(install.extra("Shaders"));
     }
     dirs.push(std::path::PathBuf::from("Shaders"));
     for dir in dirs {
@@ -2247,6 +2246,8 @@ impl SettingsState {
     }
 
     fn about_page(&self) -> DialogLayoutSpec {
+        let platform_text = |key: &str| t(&yukines_native_ui::system::toolkit_label(key));
+        let fullscreen_settings = yukines_native_ui::system::fullscreen_and_preferences_hint();
         let mut labels = label_builder();
         let identity = DialogLayoutSpec::group(
             GROUP_BASE + 50,
@@ -2286,13 +2287,13 @@ impl SettingsState {
                             )),
                             DialogLayoutSpec::Control(DialogControlSpec::label(
                                 ids::ABOUT_BUILD,
-                                t("settings.about.build"),
+                                platform_text("settings.about.build"),
                             )),
                         ],
                         vec![
                             DialogLayoutSpec::Control(DialogControlSpec::label(
                                 labels.alloc(),
-                                t("settings.about.toolkit"),
+                                platform_text("settings.about.toolkit"),
                             )),
                             DialogLayoutSpec::Control(DialogControlSpec::label(
                                 labels.alloc(),
@@ -2329,7 +2330,7 @@ impl SettingsState {
                     key_row(&mut labels, t("settings.about.key_pause_frame"), "P / ."),
                     key_row(&mut labels, t("settings.about.key_ff"), "` / Tab"),
                     key_row(&mut labels, t("settings.about.key_rewind"), "Backspace"),
-                    key_row(&mut labels, t("settings.about.key_fullscreen_settings"), "Alt+Enter / F12"),
+                    key_row(&mut labels, t("settings.about.key_fullscreen_settings"), fullscreen_settings),
                 ],
             ),
         );
@@ -2341,7 +2342,7 @@ impl SettingsState {
                 vec![
                     DialogLayoutSpec::Control(DialogControlSpec::hint(
                         labels.alloc(),
-                        t("settings.about.diagnostics_hint"),
+                        platform_text("settings.about.diagnostics_hint"),
                     )),
                     DialogLayoutSpec::hstack(
                         8,
@@ -2360,7 +2361,7 @@ impl SettingsState {
                     ),
                     DialogLayoutSpec::Control(DialogControlSpec::hint(
                         labels.alloc(),
-                        t("settings.about.portable_hint"),
+                        platform_text("settings.about.portable_hint"),
                     )),
                 ],
             ),

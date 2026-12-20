@@ -1,3 +1,4 @@
+use crate::host::Popup;
 use crate::win32::{hwnd_from_isize, to_wide_null};
 use crate::{pause_bits, MenuItemSpec, MenuSpec, PauseWakeHandle};
 use std::collections::{HashMap, HashSet};
@@ -5,7 +6,7 @@ use std::ptr::null_mut;
 use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CheckMenuItem, CreateMenu, CreatePopupMenu, DeleteMenu, DestroyMenu, DrawMenuBar,
+    AppendMenuW, CreateMenu, CreatePopupMenu, DeleteMenu, DestroyMenu, DrawMenuBar,
     EnableMenuItem, GetMenuItemCount, GetMenuItemRect, GetMenuState, GetMenuStringW, GetSubMenu, ModifyMenuW, PostMessageW,
     SetForegroundWindow, SetMenu, TrackPopupMenuEx, HMENU, MF_BYCOMMAND, MF_BYPOSITION, MF_CHECKED,
     MF_DISABLED, MF_ENABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
@@ -16,17 +17,17 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// Populated while building the native menu so `WM_INITMENUPOPUP` can refresh exactly the
 /// popup that is about to be displayed without relying on recursive `MF_BYCOMMAND` lookups.
 #[derive(Default)]
-pub struct MenuRegistry {
+struct MenuRegistry {
     owner: HashMap<u16, isize>,
     popup_ids: HashMap<isize, u16>,
 }
 
 impl MenuRegistry {
-    pub fn popup_id(&self, hmenu: isize) -> Option<u16> {
+    fn popup_id(&self, hmenu: isize) -> Option<u16> {
         self.popup_ids.get(&hmenu).copied()
     }
 
-    pub fn owner_of(&self, id: u16) -> Option<isize> {
+    fn owner_of(&self, id: u16) -> Option<isize> {
         self.owner.get(&id).copied()
     }
 }
@@ -35,28 +36,31 @@ impl MenuRegistry {
 /// without touching the owning `MenuBarHost` (which lives on the UI thread elsewhere).
 #[derive(Clone)]
 pub struct MenuHandle {
-    root: isize,
+    _ui_thread: std::marker::PhantomData<std::rc::Rc<()>>,
     ids: Arc<Mutex<HashSet<u16>>>,
     registry: Arc<Mutex<MenuRegistry>>,
 }
 
 impl MenuHandle {
-    pub fn raw_hmenu(&self) -> isize {
-        self.root
-    }
-
-    pub fn popup_id(&self, hmenu: isize) -> Option<u16> {
+    pub fn popup_id(&self, popup: Popup) -> Option<u16> {
         self.registry
             .lock()
             .ok()
-            .and_then(|registry| registry.popup_id(hmenu))
+            .and_then(|registry| registry.popup_id(popup.raw()))
     }
 
-    pub fn owner_of_item(&self, id: u16) -> Option<isize> {
+    pub fn owner_of_item(&self, id: u16) -> Option<Popup> {
         self.registry
             .lock()
             .ok()
             .and_then(|registry| registry.owner_of(id))
+            .map(Popup::new)
+    }
+
+    pub fn item_checked(&self, id: u16) -> Option<bool> {
+        let menu = self.owner_of(id)?;
+        let flags = unsafe { GetMenuState(menu, u32::from(id), MF_BYCOMMAND) };
+        (flags != u32::MAX).then_some(flags & MF_CHECKED != 0)
     }
 
     pub fn item_enabled(&self, id: u16) -> Option<bool> {
@@ -116,39 +120,11 @@ impl MenuHandle {
         }
     }
 
-    pub fn set_checked(&self, id: u16, checked: bool) {
-        let Some(menu) = self.owner_of(id) else {
-            return;
-        };
-        unsafe {
-            CheckMenuItem(
-                menu,
-                id as u32,
-                MF_BYCOMMAND | if checked { MF_CHECKED } else { MF_UNCHECKED },
-            );
-        }
-    }
-
-    pub fn set_enabled(&self, id: u16, enabled: bool) {
-        let Some(menu) = self.owner_of(id) else {
-            return;
-        };
-        unsafe {
-            EnableMenuItem(
-                menu,
-                id as u32,
-                MF_BYCOMMAND | if enabled { MF_ENABLED } else { MF_GRAYED },
-            );
-        }
-    }
-
     /// Replaces the entire content of one popup (used for Recent ROMs / Skins / Shaders /
     /// FDS sides). Called from `WM_INITMENUPOPUP`, which is the documented place to mutate
     /// the popup that is about to become visible.
-    pub fn rebuild(&self, hmenu: isize, items: &[MenuItemSpec]) -> Result<(), String> {
-        if hmenu == 0 {
-            return Err("rebuild called with null popup".to_string());
-        }
+    pub fn rebuild(&self, popup: Popup, items: &[MenuItemSpec]) -> Result<(), String> {
+        let hmenu = popup.raw();
         let mut ids = self
             .ids
             .lock()
@@ -157,6 +133,9 @@ impl MenuHandle {
             .registry
             .lock()
             .map_err(|_| "menu registry poisoned".to_string())?;
+        if !registry.popup_ids.contains_key(&hmenu) {
+            return Err("Unknown submenu".into());
+        }
         unsafe {
             while GetMenuItemCount(hmenu as HMENU) > 0 {
                 DeleteMenu(hmenu as HMENU, 0, MF_BYPOSITION);
@@ -214,65 +193,41 @@ impl MenuBarHost {
         })
     }
 
-    pub fn registered_ids(&self) -> Arc<Mutex<HashSet<u16>>> {
+    pub(crate) fn registered_ids(&self) -> Arc<Mutex<HashSet<u16>>> {
         Arc::clone(&self.registered_ids)
-    }
-
-    pub fn registry(&self) -> Arc<Mutex<MenuRegistry>> {
-        Arc::clone(&self.registry)
     }
 
     pub fn handle(&self) -> MenuHandle {
         MenuHandle {
-            root: self.hmenu as isize,
+            _ui_thread: std::marker::PhantomData,
             ids: Arc::clone(&self.registered_ids),
             registry: Arc::clone(&self.registry),
         }
     }
 
-    pub fn raw_hmenu(&self) -> isize {
+    pub(crate) fn raw_hmenu(&self) -> isize {
         self.hmenu as isize
     }
 
-    pub fn submenu_handle(&self, id: u16) -> Option<isize> {
-        self.submenus_by_id.get(&id).map(|&h| h as isize)
+    pub fn submenu_handle(&self, id: u16) -> Option<Popup> {
+        self.submenus_by_id.get(&id).map(|&h| Popup::new(h as isize))
     }
 
-    pub fn attach(&self, parent_hwnd: isize) {
+    pub(crate) fn attach(&self, parent_hwnd: isize) {
         unsafe {
             SetMenu(hwnd_from_isize(parent_hwnd), self.hmenu);
             DrawMenuBar(hwnd_from_isize(parent_hwnd));
         }
     }
 
-    pub fn detach(&self, parent_hwnd: isize) {
+    pub(crate) fn detach(&self, parent_hwnd: isize) {
         unsafe {
             SetMenu(hwnd_from_isize(parent_hwnd), null_mut());
             DrawMenuBar(hwnd_from_isize(parent_hwnd));
         }
     }
 
-    pub fn set_checked(&self, id: u16, checked: bool) {
-        unsafe {
-            CheckMenuItem(
-                self.hmenu,
-                id as u32,
-                MF_BYCOMMAND | if checked { MF_CHECKED } else { MF_UNCHECKED },
-            );
-        }
-    }
-
-    pub fn set_enabled(&self, id: u16, enabled: bool) {
-        unsafe {
-            EnableMenuItem(
-                self.hmenu,
-                id as u32,
-                MF_BYCOMMAND | if enabled { MF_ENABLED } else { MF_GRAYED },
-            );
-        }
-    }
-
-    pub fn item_text(&self, submenu_id: u16, position: i32) -> Option<String> {
+    pub(crate) fn item_text(&self, submenu_id: u16, position: i32) -> Option<String> {
         let sub = *self.submenus_by_id.get(&submenu_id)?;
         let count = unsafe { GetMenuItemCount(sub) };
         if position < 0 || position >= count {
@@ -294,7 +249,7 @@ impl MenuBarHost {
         Some(String::from_utf16_lossy(&buf[..len as usize]))
     }
 
-    pub fn bar_item_screen_rect(&self, parent_hwnd: isize, index: u32) -> Option<(i32, i32, i32, i32)> {
+    pub(crate) fn bar_item_screen_rect(&self, parent_hwnd: isize, index: u32) -> Option<(i32, i32, i32, i32)> {
         let mut r = RECT {
             left: 0,
             top: 0,
@@ -309,17 +264,9 @@ impl MenuBarHost {
         }
     }
 
-    pub fn set_action_text(&self, id: u16, text: &str, enabled: bool) {
-        let w = to_wide_null(text);
-        let flags = MF_BYCOMMAND | MF_STRING | if enabled { MF_ENABLED } else { MF_GRAYED };
-        unsafe {
-            ModifyMenuW(self.hmenu, id as u32, flags, id as usize, w.as_ptr());
-        }
-    }
-
     /// Rebuilds the entire menu bar in place (preserving the underlying `HMENU` and shared
     /// `registered_ids`/`registry` handles used by `ParentSubclassGuard` and `MenuHandle`).
-    pub fn rebuild_all(
+    pub(crate) fn rebuild_all(
         &mut self,
         parent_hwnd: isize,
         spec: &MenuSpec,

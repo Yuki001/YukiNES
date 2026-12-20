@@ -4,10 +4,8 @@ use std::path::{Component, Path, PathBuf};
 
 pub fn locate_shaders_dir() -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("Shaders"));
-        }
+    if let Ok(install) = yukines_desktop::installation::Installation::current() {
+        candidates.push(install.resources.join("Shaders"));
     }
     candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Shaders"));
     if let Ok(cwd) = std::env::current_dir() {
@@ -60,10 +58,40 @@ fn read_shader_depth(shaders_dir: &Path, name: &str, depth: usize) -> Result<Str
     Ok(out)
 }
 
-pub use yukines_desktop::config::resolve_builtin_slangp;
+fn extra_shaders(dir: &Path) -> Option<PathBuf> {
+    let install = yukines_desktop::installation::Installation::current().ok()?;
+    let extra = install.extra("Shaders")?;
+    (install.resources.join("Shaders") == dir).then_some(extra)
+}
+
+pub fn preset_dir(dir: &Path, name: &str) -> PathBuf {
+    extra_shaders(dir)
+        .filter(|extra| {
+            name.ends_with(".display.wgsl")
+                && Path::new(name).file_name() == Some(name.as_ref())
+                && extra.join(name).is_file()
+        })
+        .unwrap_or_else(|| dir.to_owned())
+}
+
+pub fn resolve_builtin_slangp(dir: &Path, name: &str) -> Option<PathBuf> {
+    use yukines_desktop::config::resolve_builtin_slangp as resolve;
+    extra_shaders(dir)
+        .and_then(|base| resolve(&base, name))
+        .filter(|path| path.is_file())
+        .or_else(|| resolve(dir, name))
+}
 
 pub fn discover_display_presets(shaders_dir: &Path) -> Vec<String> {
-    yukines_desktop::config::discover_shader_presets_in(shaders_dir)
+    let mut presets = yukines_desktop::config::discover_shader_presets_in(shaders_dir);
+    if let Some(extra) = extra_shaders(shaders_dir) {
+        for name in yukines_desktop::config::discover_shader_presets_in(&extra) {
+            if !presets.contains(&name) {
+                presets.push(name);
+            }
+        }
+    }
+    presets
 }
 
 pub fn compile_wgsl_validated(

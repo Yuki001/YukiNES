@@ -62,6 +62,11 @@ impl RecordQueueShared {
         }
     }
 
+    /// Includes the frame held outside the eight queue slots until stop.
+    pub fn last_produced(&self) -> u64 {
+        self.inner.lock().map_or(0, |g| g.last_produced_seq)
+    }
+
     pub fn len_and_ninth(&self) -> (usize, bool) {
         self.inner
             .lock()
@@ -120,8 +125,10 @@ impl EmuWorker {
         let _ = self.cmd_tx.send(cmd);
         self.pause_wake.unpark_emulator();
     }
+}
 
-    pub fn shutdown(mut self) {
+impl Drop for EmuWorker {
+    fn drop(&mut self) {
         let _ = self.cmd_tx.send(EmuCmd::Shutdown);
         self.pause_wake.clear_bits(pause_bits::ANY_PAUSE);
         self.pause_wake.set_bits(pause_bits::CANCEL_RECORD_WAIT);

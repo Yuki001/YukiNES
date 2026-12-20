@@ -93,7 +93,7 @@ fn settings_has_six_tabs_and_all_items() {
         }
         assert!(validate_footer(&spec, dpi).is_empty());
     }
-    let total: usize = yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, 96)
+    let total: usize = yukines_desktop::native_ui::dialog_layout::measure_spec(&spec, 96)
         .iter()
         .map(|tab| tab.controls.len())
         .sum();
@@ -456,7 +456,7 @@ fn community_import_appends_and_invalid_files_leave_list_intact() {
 
 #[test]
 fn cheats_spec_is_consistent_across_dpis() {
-    use yukines_desktop::native_ui::win32::dialog::{measure_spec_in_client, MeasuredTab};
+    use yukines_desktop::native_ui::dialog_layout::{measure_spec_in_client, MeasuredTab};
     use yukines_desktop::ui::cheat_finder::RESULTS;
 
     let dir = TempDirGuard::new("m4-cheats-spec");
@@ -565,7 +565,7 @@ fn palette_spec_contains_grid_and_sliders() {
     for dpi in DPIS {
         for tab in validate_spec(&spec, dpi) {
             assert!(tab.ok(), "palette at {dpi}: {:?}", tab.problems);
-            let measured = &yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, dpi)[0];
+            let measured = &yukines_desktop::native_ui::dialog_layout::measure_spec(&spec, dpi)[0];
             let ids: Vec<u16> = measured.controls.iter().map(|control| control.id).collect();
             assert!(ids.contains(&palette_dialog::ids::GRID));
             assert!(ids.contains(&palette_dialog::ids::RED));
@@ -716,7 +716,7 @@ fn palette_editor_preserves_512_color_emphasis_banks_across_rgb_and_hex_edits() 
 }
 
 fn assert_epsm_aligned(
-    tab: &yukines_desktop::native_ui::win32::dialog::MeasuredTab,
+    tab: &yukines_desktop::native_ui::dialog_layout::MeasuredTab,
     study_box: (u16, u16),
     epsm: (u16, u16),
 ) {
@@ -739,7 +739,7 @@ fn stereo_spec_lists_all_channels() {
     for dpi in DPIS {
         for tab in validate_spec(&spec, dpi) {
             assert!(tab.ok(), "stereo at {dpi}: {:?}", tab.problems);
-            let measured = &yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, dpi)[0];
+            let measured = &yukines_desktop::native_ui::dialog_layout::measure_spec(&spec, dpi)[0];
             let study = CHANNEL_BASE + 11 * stereo_dialog::CHANNEL_STRIDE;
             assert_epsm_aligned(
                 measured,
@@ -1007,7 +1007,7 @@ fn layout_detects_overflow_and_overlap() {
 fn every_window_reports_measurable_controls() {
     let dir = TempDirGuard::new("m4-measure");
     for (name, spec) in preview::all_specs(dir.path()) {
-        let tabs = yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, 144);
+        let tabs = yukines_desktop::native_ui::dialog_layout::measure_spec(&spec, 144);
         let controls: usize = tabs.iter().map(|tab| tab.controls.len()).sum();
         let total = controls + spec.footer_buttons.len();
         assert!(total >= 4, "{name} exposes only {total} controls");
@@ -1029,7 +1029,7 @@ fn settings_audio_tab_has_twelve_channel_mixer() {
     let spec = state.spec();
     for dpi in DPIS {
         let tabs =
-            yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, dpi);
+            yukines_desktop::native_ui::dialog_layout::measure_spec(&spec, dpi);
         let audio = &tabs[settings::TAB_AUDIO];
         assert_epsm_aligned(
             audio,
@@ -1148,7 +1148,7 @@ fn settings_shortcuts_list_is_tall() {
     let spec = state.spec();
     for dpi in DPIS {
         let tabs =
-            yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, dpi);
+            yukines_desktop::native_ui::dialog_layout::measure_spec(&spec, dpi);
         let list = tabs[settings::TAB_SHORTCUTS]
             .controls
             .iter()
@@ -1221,7 +1221,7 @@ fn settings_video_has_screen_effect_preset() {
     assert_eq!(state.shader_items()[4], "CRT (Diffusion)");
     let spec = state.spec();
     for dpi in DPIS {
-        let tabs = yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, dpi);
+        let tabs = yukines_desktop::native_ui::dialog_layout::measure_spec(&spec, dpi);
         let video = &tabs[settings::TAB_VIDEO];
         assert!(
             video.controls.iter().any(|control| {
@@ -1271,7 +1271,7 @@ fn settings_all_six_tabs_fit_without_scrolling_and_use_gpl2() {
     let state = settings_state(dir.path());
     let spec = state.spec();
     for dpi in DPIS {
-        let tabs = yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, dpi);
+        let tabs = yukines_desktop::native_ui::dialog_layout::measure_spec(&spec, dpi);
         assert_eq!(tabs.len(), 6);
         for tab in &tabs {
             assert!(
@@ -1301,7 +1301,7 @@ fn settings_microphone_lives_on_the_input_tab() {
     let dir = TempDirGuard::new("m4-settings-mic");
     let state = settings_state(dir.path());
     let spec = state.spec();
-    let tabs = yukines_desktop::native_ui::win32::dialog::measure_spec(&spec, 96);
+    let tabs = yukines_desktop::native_ui::dialog_layout::measure_spec(&spec, 96);
     let audio = &tabs[settings::TAB_AUDIO];
     assert!(audio.controls.iter().any(|control|
         control.id == settings::ids::EPSM_VOLUME && control.kind == "trackbar"));
@@ -1438,4 +1438,15 @@ fn new_64_color_presets_keep_original_ids_and_export_rgb_triplets() {
     // These presets retain their own colors even if the default palette changes.
     assert_eq!(crc32(&[&palette_preset(4).unwrap().to_pal_bytes()]), 0x7EC7D8EF);
     assert_eq!(crc32(&[&palette_preset(5).unwrap().to_pal_bytes()]), 0x509042EC);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn appkit_titles_preserve_literal_ampersands_and_shortcut_hints() {
+    use yukines_desktop::native_ui::probe::menu_title;
+    assert_eq!(menu_title("&Open ROM...\tCtrl+O"), "Open ROM...    Ctrl+O");
+    assert_eq!(menu_title("打开 ROM(&O)..."), "打开 ROM...");
+    assert_eq!(menu_title("ファイル(&F)"), "ファイル");
+    assert_eq!(menu_title("A && B.nes"), "A & B.nes");
+    assert_eq!(menu_title("Color && Composite..."), "Color & Composite...");
 }

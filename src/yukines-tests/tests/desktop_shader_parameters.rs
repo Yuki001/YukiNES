@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use yukines_desktop::config::{Config, ConfigStore, ParameterValues};
-use yukines_desktop::native_ui::win32::dialog::measure_spec_in_client;
+use yukines_desktop::native_ui::dialog_layout::measure_spec_in_client;
 use yukines_desktop::ui::menus::{build_menu, collect_items, ids, MenuSnapshot};
 use yukines_desktop::ui::preview::shader_parameter_demo;
 use yukines_desktop::ui::shader_parameters::{
@@ -42,7 +42,12 @@ fn persisted_overrides_use_portable_keys_and_preserve_case() {
     assert_eq!(restored.preset_parameters(&dir, relative), saved);
     let moved = dir.join("moved");
     assert_eq!(restored.preset_parameters(&moved, &moved.join(relative)), saved);
-    assert_eq!(restored.preset_parameter_overrides().keys().next().unwrap(), "shaders/便携 presets/bloom.slangp");
+    let key = if cfg!(windows) {
+        "shaders/便携 presets/bloom.slangp"
+    } else {
+        "shaders/便携 Presets/bloom.slangp"
+    };
+    assert_eq!(restored.preset_parameter_overrides().keys().next().unwrap(), key);
     assert_eq!(std::fs::read(&preset).unwrap(), b"fixture contents");
     restored.set_preset_parameters(&dir, relative, &ParameterValues::new());
     assert!(restored.preset_parameter_overrides().is_empty());

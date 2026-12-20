@@ -16,6 +16,10 @@ yukines-bridge = { path = "../yukines-bridge" }
 yukines-libretro = { path = "../yukines-libretro" }
 
 [dev-dependencies]
+proc-macro2 = "1"
+quote = "1"
+static_assertions = "1"
+syn = { version = "2", features = ["full"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 librashader = { version = "=0.12.1", default-features = false, features = ["runtime-wgpu", "presets"] }
 zip = { workspace = true }

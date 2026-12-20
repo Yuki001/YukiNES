@@ -3,6 +3,7 @@ pub mod dialog;
 pub mod frame_deadline;
 pub mod menu;
 pub mod pump;
+pub mod probe;
 pub mod skin_host;
 pub mod status_bar;
 pub mod subclass;
@@ -36,7 +37,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_RIGHTUP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetClientRect, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+    FindWindowW, GetClientRect, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
     PostMessageW, PW_RENDERFULLCONTENT, SC_KEYMENU, SendMessageW, SetCursorPos,
     SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, WindowFromPoint, GWL_EXSTYLE,
     GWLP_HWNDPARENT, HTCAPTION, HTMENU, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
@@ -65,16 +66,18 @@ pub struct SurfaceHostHandle {
 impl SurfaceHostHandle {
     pub fn from_hwnd(hwnd: isize) -> Option<Self> {
         let nz = NonZeroIsize::new(hwnd)?;
+        // The SDL UI thread owns both the normal child and the skin viewport.
+        // Reject stale or foreign handles before passing either one to wgpu.
+        let owner = unsafe { GetWindowThreadProcessId(hwnd as HWND, std::ptr::null_mut()) };
+        if owner != unsafe { GetCurrentThreadId() } {
+            return None;
+        }
         let hinst: HMODULE = unsafe { GetModuleHandleW(std::ptr::null()) };
         let hinstance = NonZeroIsize::new(hinst as isize);
         Some(Self {
             hwnd: nz,
             hinstance,
         })
-    }
-
-    pub fn raw_hwnd(&self) -> isize {
-        self.hwnd.get()
     }
 }
 
@@ -194,10 +197,6 @@ pub fn client_rect_screen(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
 
 pub fn current_focus_hwnd() -> isize {
     unsafe { GetFocus() as isize }
-}
-
-pub fn current_foreground_hwnd() -> isize {
-    unsafe { GetForegroundWindow() as isize }
 }
 
 pub fn is_topmost(hwnd: isize) -> bool {
@@ -487,24 +486,6 @@ pub fn send_vk_tap(vk: u16) {
     }
 }
 
-pub fn send_vk_down(vk: u16, down: bool) {
-    unsafe {
-        let input = INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: vk,
-                    wScan: 0,
-                    dwFlags: if down { 0 } else { KEYEVENTF_KEYUP },
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        };
-        SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
-    }
-}
-
 /// Capture composed screen pixels (including layered & DirectComposition windows) as RGBA8.
 pub fn capture_screen_rect_rgba(x: i32, y: i32, w: i32, h: i32) -> Result<(u32, u32, Vec<u8>), String> {
     if w <= 0 || h <= 0 {
@@ -566,17 +547,6 @@ pub fn flush_window_paint(hwnd: isize) {
         std::thread::yield_now();
     }
     let _ = unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
-}
-
-/// Captures a dialog preferring the DWM-composed image
-/// (`PW_RENDERFULLCONTENT`) so screenshots carry the modern Windows 10/11 flat
-/// chrome instead of the legacy Basic title bar.
-pub fn capture_dialog_rgba(hwnd: isize) -> Result<(u32, u32, Vec<u8>), String> {
-    flush_window_paint(hwnd);
-    match capture_window_rgba_inner(hwnd, false) {
-        Ok(capture) => Ok(capture),
-        Err(_) => capture_window_print(hwnd),
-    }
 }
 
 /// Captures a **GDI dialog** by sending `WM_PRINT` (`PrintWindow` with flag 0).
@@ -769,62 +739,6 @@ pub fn set_clipboard_text(text: &str) {
     }
 }
 
-/// Creates a plain top-level owner window for the automated UI probe.
-pub fn create_probe_host_window(title: &str, width: i32, height: i32) -> Result<isize, String> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, LoadCursorW, RegisterClassExW, ShowWindow,
-        WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE, SW_SHOWNA, IDC_ARROW,
-    };
-    use windows_sys::Win32::Graphics::Gdi::{GetSysColorBrush, COLOR_WINDOW};
-    use std::ptr::null_mut;
-    unsafe {
-        let hinst = GetModuleHandleW(std::ptr::null());
-        let class_name = to_wide_null("YukiNES_ProbeHost");
-        let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: 0,
-            lpfnWndProc: Some(DefWindowProcW),
-            cbClsExtra: 0,
-            cbWndExtra: 0,
-            hInstance: hinst,
-            hIcon: null_mut(),
-            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            hbrBackground: GetSysColorBrush(COLOR_WINDOW),
-            lpszMenuName: std::ptr::null(),
-            lpszClassName: class_name.as_ptr(),
-            hIconSm: null_mut(),
-        };
-        RegisterClassExW(&wc);
-        let text = to_wide_null(title);
-        let hwnd = CreateWindowExW(
-            0,
-            class_name.as_ptr(),
-            text.as_ptr(),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            80,
-            80,
-            width,
-            height,
-            null_mut(),
-            null_mut(),
-            hinst,
-            std::ptr::null(),
-        );
-        if hwnd.is_null() {
-            return Err("could not create the probe host window".to_string());
-        }
-        ShowWindow(hwnd, SW_SHOWNA);
-        Ok(hwnd as isize)
-    }
-}
-
-pub fn destroy_window(hwnd: isize) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
-    unsafe {
-        DestroyWindow(hwnd_from_isize(hwnd));
-    }
-}
-
 /// Win32-only message pump used by the automated UI probe (no SDL needed).
 pub fn pump_messages(active_dialog: Option<isize>) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -850,13 +764,6 @@ pub fn pump_messages(active_dialog: Option<isize>) {
 pub fn is_window_enabled(hwnd: isize) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
     unsafe { IsWindowEnabled(hwnd_from_isize(hwnd)) != 0 }
-}
-
-pub fn class_name_of(hwnd: isize) -> String {
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
-    let mut buffer = [0u16; 128];
-    let len = unsafe { GetClassNameW(hwnd_from_isize(hwnd), buffer.as_mut_ptr(), buffer.len() as i32) };
-    String::from_utf16_lossy(&buffer[..len.max(0) as usize])
 }
 
 pub fn window_text_of(hwnd: isize) -> String {

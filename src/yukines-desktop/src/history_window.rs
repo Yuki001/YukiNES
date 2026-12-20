@@ -89,7 +89,7 @@ impl Desktop {
         let (start, end) = (state.first - 1, state.last);
         self.show_history_frame(id)?;
         if control == viewer::EXPORT {
-            let owner = self.native_hwnd(id).ok_or_else(|| t("history.empty"))?;
+            let owner = self.dialog_window(id).ok_or_else(|| t("history.empty"))?;
             if let Some(path) = choose_file_with_all_label(
                 owner,
                 &t("history.export"),

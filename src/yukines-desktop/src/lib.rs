@@ -7,9 +7,11 @@ pub use yukines_native_ui as native_ui;
 pub mod audio_effects;
 pub mod config;
 pub mod i18n;
+pub use yukines_native_ui::installation;
 pub mod input;
 pub mod history;
 pub mod movie;
+pub mod probe_report;
 pub mod video_frame;
 
 pub mod app_session;

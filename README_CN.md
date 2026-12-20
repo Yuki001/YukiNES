@@ -5,7 +5,7 @@
 
 [English](README.md) | **简体中文**
 
-**YukiNES** 是一款使用 **纯 Rust** 打造、注重硬件还原度与日常体验的 FC / NES（红白机）模拟器，提供基于 **wgpu + SDL3 + 原生 Win32** 的 **Windows 原生桌面端（`yukines-desktop`）**（静态链接 SDL3）以及面向 RetroArch 的 **独立单文件 Libretro 核心**（**首个支持 V.R. Technology VT / OneBus ROM 的 NES Libretro 核心**）。
+**YukiNES** 是一款使用 **纯 Rust** 打造、注重硬件还原度与日常体验的 FC / NES（红白机）模拟器。**Windows 和 macOS 桌面端**共用 wgpu 和静态链接的 SDL3，分别采用 Win32 和 AppKit 原生界面。项目还提供面向 RetroArch 的 **独立单文件 Libretro 核心**（**首个支持 V.R. Technology VT / OneBus ROM 的 NES Libretro 核心**）。
 
 YukiNES 通过了 AccuracyCoin（147/147）、`nestest` 及全套 blargg CPU/PPU/APU 精度测试，现已完整覆盖 **617 个 iNES / NES 2.0 卡带 Mapper**（另含 FDS）、**全部 213 个 UNIF 板卡** 以及完整的 **V.R. Technology VT01–VT369（OneBus）整机硬件**（含原生 `512×480` HiRes 动态分辨率），在保证高精度的同时提供流畅低延迟的游玩体验。
 
@@ -44,7 +44,7 @@ YukiNES 通过了 AccuracyCoin（147/147）、`nestest` 及全套 blargg CPU/PPU
 - **VT 音频、硬件 ALU 与独立声音副 CPU**：支持 OneBus 双 APU 与 Raw PCM（VT02–VT09）、VT32 延迟指令解密、双声道 PCM/IMA-ADPCM 与硬件乘除 ALU，以及 VT369 3× CPU / 半速 PPU-APU 时钟组合、独立 **VT369 Sound CPU**（LLE 含 9 条自定义指令、Timer IRQ、硬件乘加与数据包 ADPCM，及可选 3/4 通道固件 HLE）与确定性 v14 即时存档。
 
 ### 视频、着色器与透明桌面皮肤
-- **wgpu 硬件渲染（DirectX 12 / OpenGL）**：原生 Windows 硬件加速渲染，分别提供纯 DX12（`yukines-desktop-dx.exe`）与纯 OpenGL/WGL（`yukines-desktop-gl.exe`）独立构建（含 DX12 低显存/内存调优），支持 1×–6× 整数缩放、窗口自适应与全屏（`Alt+Enter`），支持 1:1 / 8:7 / 5:4 / 11:8 宽高比、0°/90°/180°/270° 旋转与水平翻转、四边独立过扫描裁剪、像素覆盖率锐利缩放或双线性平滑、VSync、背景/精灵图层开关、解除精灵限制（关闭、自适应、无限制）与 PPU 超频扫描线。
+- **wgpu 硬件渲染**在 Windows 上使用 DirectX 12 或 OpenGL/WGL，在 macOS 上使用 Metal。DX12 版针对显存和内存占用做了优化。两个平台均支持 1×–6× 整数缩放、窗口自适应与全屏（Windows 用 `Alt+Enter`，macOS 用 `⌃⌘F`）、 1:1 / 8:7 / 5:4 / 11:8 宽高比、0°/90°/180°/270° 旋转与水平翻转、四边独立过扫描裁剪、像素覆盖率锐利缩放或双线性平滑、VSync、背景/精灵图层开关、解除精灵限制（关闭、自适应、无限制）与 PPU 超频扫描线。
 - **内置与自定义 RetroArch Slang 预设及外置 WGSL 着色器**：DX12 与 OpenGL 两个版本均内置 7 套 `.slangp` 预设（`Shaders/slangp/` 下的 `Scanline`、`Scanline (Diffusion)`、`CRT`、`CRT (Diffusion)` 以及纯 GPU 像素缩放预设 **Scale2x**、**hq2x**、**xBRZ**），并支持后台异步加载外部 `.slangp` 预设、嵌套 `#reference`、外部 LUT、历史帧、pass 反馈以及原生 `Shader Parameters` 调参窗口；同时仍支持向 `Shaders/` 目录添加自定义单 pass `*.display.wgsl` 着色器（支持 8 层 `#include` 与无损回退）。
 - **调色板系统**：内置 Default、Sony CXA2025AS、Firebrandx Nostalgia / YUV、单色/绿屏等预设，支持导入导出外部 `.pal` 文件及内置 64 色调色板实时编辑与预览。
 - **透明桌面皮肤**：支持无边框透明电视/角色皮肤（内置 `famicom-girl` 与 `snow-girl`），透明空洞支持跨进程点击穿透，GPU 缩放纹理采样，可自由拖动、35%–150% 缩放预设、独立调节皮肤与视口透明度（100% / 80% / 50% / 30%）、每皮肤独立配置与固定 PAR 锁定、全屏无损往返，并支持按 JSON v1 规范制作自定义皮肤。
@@ -68,7 +68,7 @@ YukiNES 通过了 AccuracyCoin（147/147）、`nestest` 及全套 blargg CPU/PPU
 - **条码读取器与日系专用外设**：通过统一的 `模拟 > 条码读取器...` 弹窗同时支持 **Bandai Datach**（Mapper 157）与 **Sunsoft 条码战士（Barcode Battler）**；并支持 **NES Power Pad**、**Famicom Family Trainer**、**Oeka Kids 画板**、**Bandai Hyper Shot**、**Konami Hyper Shot**、**实战麻将**、**Party Tap**、**Exciting Boxing**、**Coconuts 柏青哥**、**Top Rider**、**Pokkun Moguraa** 与 **FC 网络系统控制器**——默认通过 NES 2.0 与内嵌 `nes20db` 自动识别，也可在 `F12 > 输入` 中自由手动选配。
 
 ### 原生界面、异步录制与实用工具
-- **原生 Win32 界面与多语言支持**：轻量原生顶栏菜单、puNES 式分段状态栏、支持 PerMonitorV2 高 DPI 自适应的 8 个原生业务窗口（6 页设置、按键配置、金手指、调色板编辑器、12 声道立体声设置、iNES / NES 2.0 文件头编辑器、非模态日志、NSF 曲目列表），以及按游戏独立保存的 Per-Game 配置覆盖。界面文本从外置 `Locales/` JSON 资源包读取（内置 **English**、**简体中文**、**日本語**），支持在 `Options > Language` 或 `Settings > General` 中免重启实时切换。
+- **Win32 和 AppKit 原生界面**提供多语言菜单、puNES 式分段状态栏、支持高 DPI 的对话框（6 页设置、按键配置、金手指、调色板编辑器、12 声道立体声设置、iNES / NES 2.0 文件头编辑器、非模态日志、NSF 曲目列表），以及按游戏独立保存的 Per-Game 配置覆盖。界面文本从外置 `Locales/` JSON 资源包读取（内置 **English**、**简体中文**、**日本語**），支持在 `Options > Language` 或 `Settings > General` 中免重启实时切换。
 - **即时存档与回退**：提供 10 个快速存档槽位（另支持任意文件另存/读取）、按住即用的实时回退（Rewind）、快进（按住或切换，2×–16× 或无上限）、逐帧步进与电池 `.sav` 自动保存。
 - **补丁与金手指**：支持 `.ips` / `.ups` / `.bps` 补丁自动或手动应用；支持 **Game Genie**（含原版 Game Genie BIOS 启动透传）、**Pro Action Replay**、RAM 金手指与 `.cht` 金手指文件。
 - **离屏异步录制与截图**：支持当前呈现画面或 1× 原始 PNG 截图、原生分辨率或 2× 最近邻缩放 AVI 录像（独立于屏幕着色器），以及单/双声道连续 WAV 录音。AVI 默认使用内置 ZMBV 无损压缩，可在“设置 > 视频 > AVI 编码”切换到未压缩的 RGB24。AVI 在 3.8 GB 或分辨率变化时自动分卷，窗口最小化或切换全屏/皮肤模式期间录制不中断。
@@ -181,11 +181,24 @@ YukiNES 提供独立单文件 Libretro 核心，无需额外运行库，也是**
 
 ### 环境要求
 
-- **操作系统**：Windows（需支持 DirectX 12 或 OpenGL 3.3+ 的显卡）
-- **Rust 工具链**：Rust 1.88 或更高版本（MSVC 工具链 + Visual Studio Build Tools）
+- **Windows** 需要支持 DirectX 12 或 OpenGL 3.3+ 的显卡、Visual Studio Build Tools（MSVC）和 Windows SDK。
+- **macOS** 需要支持 Metal 的 GPU 和 Xcode Command Line Tools。
+- **Rust** 版本由 `src/rust-toolchain.toml` 固定为 1.88.0。
 - **CMake**：编译 `yukines-desktop` 时用于通过 `sdl3-sys` 静态编入 SDL3
 
 ### 1. 编译并运行纯 Rust 桌面端（推荐）
+
+#### macOS (Metal)
+
+```sh
+cd src
+cargo +1.88.0 build --release -p yukines-desktop --no-default-features --features metal --locked
+./target/release/yukines-desktop-mac "path/to/rom.nes"
+```
+
+用 `⌘O` 打开 ROM，`⌘,` 打开设置，`⌃⌘F` 切换全屏。请保留程序同级的 `Shaders/`、`Skins/` 和 `Locales/`。直接运行 Cargo 生成的程序时，配置保存在程序同级目录。应用包使用 `~/Library/Application Support/YukiNES/`。资源路径和自检命令见 [macOS 桌面指南](src/yukines-desktop/MACOS.md)。
+
+#### Windows (DirectX 12 / OpenGL)
 
 ```powershell
 # 在仓库根目录执行

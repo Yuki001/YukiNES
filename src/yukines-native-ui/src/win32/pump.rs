@@ -32,7 +32,7 @@ pub(super) fn raw_mouse_active() -> bool {
 
 /// Foreground mouse registration without disabling ordinary pointer messages.
 #[derive(Default)]
-pub struct RawMouse(bool);
+pub struct RawMouse(bool, std::marker::PhantomData<std::rc::Rc<()>>);
 
 impl RawMouse {
     pub fn set_enabled(&mut self, enabled: bool) -> Result<(), String> {

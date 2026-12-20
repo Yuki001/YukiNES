@@ -60,7 +60,10 @@ fn assert_near_rgb(actual: [u8; 4], expected: [u8; 3], label: &str) -> Result<()
     Ok(())
 }
 
-pub fn run_sampling_probe(out_dir: &Path) -> Result<(), String> {
+pub fn run_sampling_probe(
+    out_dir: &Path,
+    cases: &mut yukines_desktop::probe_report::Cases,
+) -> Result<(), String> {
     fs::create_dir_all(out_dir).map_err(|e| format!("create out_dir {out_dir:?}: {e}"))?;
     let mut gpu = OffscreenGpu::new()?;
     let mut report = String::new();
@@ -76,6 +79,20 @@ pub fn run_sampling_probe(out_dir: &Path) -> Result<(), String> {
     }
     report.push_str(&format!("[PASS] Preset discovery found: {presets:?}\n"));
 
+    // The install tree may be read-only or code-signed. Keep temporary WGSL
+    // alongside the probe output, including a copy of the fallback shaders.
+    let originals = gpu.shaders_dir.clone();
+    let scratch = out_dir.join("sampling-shaders");
+    fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+    for file in fs::read_dir(&originals).map_err(|e| e.to_string())? {
+        let file = file.map_err(|e| e.to_string())?;
+        if file.path().extension().is_some_and(|ext| ext == "wgsl") {
+            fs::copy(file.path(), scratch.join(file.file_name())).map_err(|e| e.to_string())?;
+        }
+    }
+    gpu.shaders_dir = scratch;
+
+    cases.pass("video.presets", "Shader preset discovery");
     // 2. Include depth > 8 and local-path enforcement
     let inc_err = read_shader(&gpu.shaders_dir, "../display.wgsl");
     if inc_err.is_ok() {
@@ -98,6 +115,7 @@ pub fn run_sampling_probe(out_dir: &Path) -> Result<(), String> {
         }
     }
 
+    cases.pass("video.include", "Include depth and path validation");
     // 3. Asymmetric Y-axis + 0/90/180/270 rotation + flip_horizontal + downscale shrink
     let quad = generate_quadrant_frame();
     let test_w = 200u32; // shrink (< 256x240)
@@ -163,6 +181,7 @@ pub fn run_sampling_probe(out_dir: &Path) -> Result<(), String> {
     assert_near_rgb(sample_rgba_at(&out_90, 256, 30, 210), [240, 240, 240], "rot=90 BL")?;
     report.push_str("[PASS] Top-down UV convention, 200x180 downscale, flip_horizontal, and rot=90 verified\n");
 
+    cases.pass("video.orientation", "Rotation, mirroring and downscaling");
     // 4. PixelSamplingProbe full sweep: analytical per-pixel coverage across 4 sizes x 4 rotations x 2 crops x 8 phases (tol <= 1)
     let sizes = [(512u32, 480u32), (640, 480), (428, 321), (356, 267)];
     let mut stripe_frames = Vec::with_capacity(8);
@@ -254,6 +273,10 @@ pub fn run_sampling_probe(out_dir: &Path) -> Result<(), String> {
         "[PASS] PixelSampling 4x4x2x8 analytical per-pixel coverage sweep ({total_checks} renders, max error={max_err}/255 <= 1)\n"
     ));
 
+    cases.pass(
+        "video.pixels",
+        format!("{total_checks} renders, max error {max_err}/255"),
+    );
     // 5. Temporary DisplayAbiV1 triad/opacity shader verifies viewport_origin invariance & opacity
     let tmp_triad_name = "_m1_tmp_triad.display.wgsl";
     let tmp_triad_path = gpu.shaders_dir.join(tmp_triad_name);
@@ -393,6 +416,7 @@ struct VsOut {
     triad_probe_res?;
     report.push_str("[PASS] DisplayAbiV1 triad local viewport_origin invariance and opacity verified\n");
 
+    cases.pass("video.opacity", "Viewport origin and opacity");
     // 6. Custom temporary *.display.wgsl using @binding(2) nearest_sampler vs @binding(1) linear_sampler
     // Use separate shaders for linear vs nearest so the test stays valid on OpenGL (which allows
     // at most one sampler statically paired with a texture per shader) as well as DX12.
@@ -501,6 +525,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {{
         "[PASS] Custom *.display.wgsl verified distinct @binding(1) linear vs @binding(2) nearest (edge diff={boundary_diff:?})\n"
     ));
 
+    cases.pass("video.samplers", "Linear and nearest samplers");
     // 7. Invalid WGSL fallback to display.wgsl cleanly without modifying persisted state
     let broken_path = gpu.shaders_dir.join("_m1_broken.display.wgsl");
     fs::write(&broken_path, "@fragment fn fs_main() -> @location(0) vec4<f32> { SYNTAX_ERR; }\n")
@@ -533,6 +558,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {{
         fb_msg.unwrap_or_default()
     ));
 
+    cases.pass("video.fallback", "Invalid shader fallback");
     // 8. Valid WGSL module that fails backend pipeline creation (e.g. two samplers on one texture
     // under OpenGL) must fall back cleanly without panicking.
     let multi_path = gpu.shaders_dir.join("_m1_multi_sampler.display.wgsl");
@@ -588,28 +614,36 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         [240, 20, 20],
         "multi-sampler shader TL",
     )?;
-    if crate::video::wgpu_renderer::active_gpu_backend() == crate::video::wgpu_renderer::GpuBackend::Gl {
+    if !crate::video::wgpu_renderer::active_gpu_backend().supports_multiple_samplers() {
         let reason = multi_msg.as_deref().unwrap_or_default();
         if !multi_fb || !reason.contains("WGSL display ABI") {
             return Err(format!(
-                "Expected OpenGL backend to fall back during pipeline creation on multi-sampler shader (fb={multi_fb}, reason={reason:?})"
+                "Expected the single-sampler backend to fall back during pipeline creation on multi-sampler shader (fb={multi_fb}, reason={reason:?})"
             ));
         }
         report.push_str(&format!(
-            "[PASS] Valid WGSL failing GL backend pipeline creation fell back cleanly to display.wgsl (reason={reason})\n"
+            "[PASS] Valid WGSL failing single-sampler pipeline creation fell back cleanly to display.wgsl (reason={reason})\n"
         ));
     } else {
         if multi_fb {
             return Err(format!(
-                "Expected DX12 backend to render multi-sampler DisplayAbiV1 shader directly without fallback (reason={multi_msg:?})"
+                "Expected backend to render multi-sampler DisplayAbiV1 shader directly without fallback (reason={multi_msg:?})"
             ));
         }
-        report.push_str("[PASS] Multi-sampler DisplayAbiV1 shader rendered directly on DX12\n");
+        report.push_str(&format!(
+            "[PASS] Multi-sampler DisplayAbiV1 shader rendered directly on {:?}\n",
+            crate::video::wgpu_renderer::active_gpu_backend()
+        ));
     }
 
+    cases.pass(
+        "video.multisampler",
+        "Multiple samplers or capability-based fallback",
+    );
     // 9. Built-in pixel-art .slangp presets (Scale2x, hq2x, xBRZ): real GPU render pixel checks
-    verify_pixel_art_slangp_presets(&gpu.shaders_dir, &mut report)?;
+    verify_pixel_art_slangp_presets(&originals, &mut report)?;
 
+    cases.pass("video.pixel-art", "Scale2x, hq2x and xBRZ GPU pixel checks");
     let report_path = out_dir.join("sampling_report.txt");
     fs::write(&report_path, &report).map_err(|e| format!("write {report_path:?}: {e}"))?;
     println!("{report}");

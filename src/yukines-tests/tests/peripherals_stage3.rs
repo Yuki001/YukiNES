@@ -404,7 +404,7 @@ fn city_patrolman_latches_interleaved_aim_and_two_buttons_on_out1() {
 fn stage3_settings_options_are_localized_and_fit_at_high_dpi() {
     let _locale = super::LocaleGuard::acquire();
     use yukines_desktop::i18n;
-    use yukines_desktop::native_ui::win32::{dialog::measure_spec, measure_text_width};
+    use yukines_desktop::native_ui::{dialog_layout::measure_spec, system::measure_text_width};
     use yukines_desktop::native_ui::DialogValue;
     use yukines_desktop::ui::layout_check::validate_spec;
     use yukines_desktop::ui::settings::{ids, SettingsState};

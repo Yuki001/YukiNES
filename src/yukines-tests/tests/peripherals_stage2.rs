@@ -537,7 +537,7 @@ fn desktop_peripheral_controls_fit_and_apply_in_all_locales() {
     let _locale = super::LocaleGuard::acquire();
     use std::path::Path;
     use yukines_desktop::i18n;
-    use yukines_desktop::native_ui::win32::{dialog::measure_spec, measure_text_width};
+    use yukines_desktop::native_ui::{dialog_layout::measure_spec, system::measure_text_width};
     use yukines_desktop::native_ui::DialogValue;
     use yukines_desktop::ui::{
         layout_check::validate_spec,

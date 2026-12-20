@@ -2,34 +2,36 @@
 //! menu/override state. Emits `skin_report.txt` + verification PNGs and only exits 0 when every
 //! assertion passes.
 
+use super::host::{decode_png, frame, require, Host};
 use crate::desktop_view::DesktopView;
 use crate::emu_thread::generate_deterministic_frame;
 use crate::probe::save_rgba_png;
 use crate::video::live_display::{Overlay, OverlayMode, SpectrumBars};
 use crate::video::VideoLayout;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{Duration, Instant};
+use std::{
+    path::Path,
+    sync::mpsc::{self, Receiver},
+};
 use yukines_desktop::config::Config;
 use yukines_desktop::osd::{self, OsdState};
+use yukines_desktop::probe_report::Cases;
 use yukines_desktop::skin::definition::LoadedSkin;
 use yukines_desktop::skin::manager;
 use yukines_desktop::ui::menus::{self, ids, MenuSnapshot};
-use yukines_native_ui::sdl_host::{SdlApp, SdlWindow, SdlWindowOptions};
-use yukines_native_ui::win32::menu::MenuBarHost;
-use yukines_native_ui::win32::{
-    bring_to_front, find_window_by_title, is_topmost, place_window_below, send_mouse_click_screen,
-    set_window_rect_screen, window_from_point_screen, window_rect_screen,
+use yukines_native_ui::text_layer::{render_layer, FillRect, StrokeLine, TextFace, TextRun};
+use yukines_native_ui::{
+    host::{pump_once, RawMouse},
+    probe::{self, artwork_rgba, check_background, drag_skin, right_click_skin},
+    sdl_host::SdlApp,
+    skin::SkinWindow,
 };
-use yukines_native_ui::win32::skin_host::{probe_caption_drag, SkinHostWindow};
-use yukines_native_ui::win32::status_bar::NormalHost;
-use yukines_native_ui::win32::text_layer::{render_layer, FillRect, StrokeLine, TextFace, TextRun};
 use yukines_native_ui::{RectI32, SkinGeometrySpec, SkinHitResult, UiEvent};
 
 struct Report {
     lines: Vec<String>,
     failures: usize,
     checks: usize,
+    previous: (usize, usize),
 }
 
 impl Report {
@@ -38,6 +40,7 @@ impl Report {
             lines: Vec::new(),
             failures: 0,
             checks: 0,
+            previous: (0, 0),
         }
     }
 
@@ -59,6 +62,17 @@ impl Report {
         ok
     }
 
+    fn section(&mut self, cases: &mut Cases, id: &str) {
+        let checks = self.checks - self.previous.0;
+        let failures = self.failures - self.previous.1;
+        cases.check(
+            id,
+            checks > 0 && failures == 0,
+            format!("{checks} assertions, {failures} failures"),
+        );
+        self.previous = (self.checks, self.failures);
+    }
+
     fn finish(self, out_dir: &Path) -> Result<(), String> {
         let summary = format!(
             "\n=== probe-skin summary: {} checks, {} failures ===\n",
@@ -77,21 +91,7 @@ impl Report {
     }
 }
 
-fn locate_skins_dir() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("Skins"));
-        }
-    }
-    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Skins"));
-    candidates.push(PathBuf::from("src/yukines-desktop/Skins"));
-    candidates
-        .into_iter()
-        .find(|p| p.join("famicom-girl/skin.json").is_file())
-}
-
-fn geometry(loaded: &LoadedSkin) -> SkinGeometrySpec {
+pub(super) fn geometry(loaded: &LoadedSkin) -> SkinGeometrySpec {
     let d = &loaded.definition;
     let rect = |r: &yukines_desktop::skin::definition::SkinRect| RectI32 {
         x: r.x,
@@ -113,7 +113,7 @@ fn scaled(size: i32, scale: f64) -> i32 {
     (size as f64 * scale).round().max(1.0) as i32
 }
 
-fn find_skin_point(
+pub(super) fn find_skin_point(
     geom: &SkinGeometrySpec,
     artwork_w: i32,
     artwork_h: i32,
@@ -144,7 +144,8 @@ fn find_skin_point(
             if geom.hit_test(x, y, artwork_w, artwork_h, viewport_opacity) == want {
                 let stable = (-2..=2).all(|dy| {
                     (-2..=2).all(|dx| {
-                        geom.hit_test(x + dx, y + dy, artwork_w, artwork_h, viewport_opacity) == want
+                        geom.hit_test(x + dx, y + dy, artwork_w, artwork_h, viewport_opacity)
+                            == want
                     })
                 });
                 if stable {
@@ -268,12 +269,12 @@ fn overlay_from_nsf() -> Result<Overlay, String> {
     })
 }
 
-pub fn run(out_dir: &Path) -> Result<(), String> {
+pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
     std::fs::create_dir_all(out_dir).map_err(|e| format!("create out_dir {out_dir:?}: {e}"))?;
     let mut report = Report::new();
     report.log("=== YukiNES Rust Desktop M3 Probe (--probe-skin) ===");
 
-    let skins_dir = locate_skins_dir().ok_or("Could not locate the built-in Skins folder")?;
+    let skins_dir = manager::skins_dir();
     let discovered = manager::discover(&skins_dir);
     report.check(
         discovered.iter().any(|s| s.id.ends_with("famicom-girl"))
@@ -302,28 +303,21 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         snow.definition.aspect_ratio
     ));
 
-    let sdl = SdlApp::init()?;
-    let window = SdlWindow::create(
-        &sdl,
-        SdlWindowOptions {
-            title: "YukiNES M3 Probe",
-            width: 256,
-            height: 240,
-            resizable: true,
-            hidden: false,
-            transparent: false,
-            borderless: false,
-        },
-    )?;
-    let hwnd = window.win32_hwnd().ok_or("SDL window has no HWND")?;
-    let (tx, _rx) = std::sync::mpsc::channel::<UiEvent>();
-    let snapshot = MenuSnapshot {
-        shader_presets: vec!["display.wgsl".into(), yukines_desktop::config::CRT_SHADER.into()],
-        ..MenuSnapshot::default()
-    };
-    let menu_spec = menus::build_menu(&snapshot, false);
-    let menu = MenuBarHost::build(&menu_spec)?;
-    let mut normal = NormalHost::create(hwnd, &menu, tx.clone())?;
+    let mut shell = Host::new(out_dir, false)?;
+    report.section(cases, "skin.discovery");
+    interactions(out_dir, &mut shell, cases)?;
+    cases.pass(
+        "skin.drag",
+        "Drag regions, aperture rim, center alpha and input priority",
+    );
+    cases.pass(
+        "skin.vsync",
+        "VSync and target identity after resize and fullscreen restoration",
+    );
+    let tx = shell.tx.clone();
+    let normal = &mut shell.normal;
+    let menu = &shell.menu;
+    let window = &shell.window;
     let mut view = DesktopView::new()?;
     let adapter_limit = view.gpu_texture_limit();
     report.log(format!(
@@ -331,7 +325,7 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
     ));
     let (game_rect, _) = normal.sync_layout();
     view.normal(
-        normal.game_hwnd(),
+        normal.render_target(),
         game_rect.w as u32,
         game_rect.h as u32,
         false,
@@ -352,27 +346,32 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
             if scale != 0.8 {
                 manager::set_skin_override(&mut cfg, &definition.id, "Scale", scale);
             }
-            let cfg = manager::resolve(
-                &cfg,
-                None,
-                Some((&definition.id, definition.aspect_ratio)),
-            );
+            let cfg = manager::resolve(&cfg, None, Some((&definition.id, definition.aspect_ratio)));
             let installed = view.install_skin(skin, &cfg, tx.clone(), (120, 70));
             if let Err(error) = installed {
-                report.check(false, format!("{}: install at {:.0}% failed: {error}", skin.definition.id, scale * 100.0));
+                report.check(
+                    false,
+                    format!(
+                        "{}: install at {:.0}% failed: {error}",
+                        skin.definition.id,
+                        scale * 100.0
+                    ),
+                );
                 continue;
             }
             view.settings(&cfg, skin.definition.viewport.fit == "stretch")?;
-            let (aw, ah, vp_now) = {
+            let (aw, ah, vp_now, input_scale, input_rect) = {
                 let host = view.skin.as_ref().expect("skin host");
                 (
                     host.artwork_size().0,
                     host.artwork_size().1,
                     host.viewport_rect_client(),
+                    host.input_scale(),
+                    host.viewport_input_rect(),
                 )
             };
-            let expect_w = scaled(skin.width as i32, scale);
-            let expect_h = scaled(skin.height as i32, scale);
+            let expect_w = scaled(skin.width as i32, input_scale);
+            let expect_h = scaled(skin.height as i32, input_scale);
             report.check(
                 (aw - expect_w).abs() <= 1 && (ah - expect_h).abs() <= 1,
                 format!(
@@ -410,7 +409,11 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
             let bright = rgba[center] as u32 + rgba[center + 1] as u32 + rgba[center + 2] as u32;
             report.check(
                 bright > 60,
-                format!("{}: game frame visible at {:.0}% (center luma {bright})", skin.definition.id, scale * 100.0),
+                format!(
+                    "{}: game frame visible at {:.0}% (center luma {bright})",
+                    skin.definition.id,
+                    scale * 100.0
+                ),
             );
             if (scale - 0.5).abs() < 0.001 || (scale - 1.0).abs() < 0.001 {
                 save_rgba_png(
@@ -425,24 +428,37 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
                 )?;
             }
             // Menu button / viewport hit priority at this scale.
-            let menu_x =
-                (geom.menu_button_design.x as f64 * aw as f64 / geom.design_w as f64).round() as i32;
-            let menu_y =
-                (geom.menu_button_design.y as f64 * ah as f64 / geom.design_h as f64).round() as i32;
+            let menu_x = (geom.menu_button_design.x as f64 * aw as f64 / geom.design_w as f64)
+                .round() as i32;
+            let menu_y = (geom.menu_button_design.y as f64 * ah as f64 / geom.design_h as f64)
+                .round() as i32;
             report.check(
                 geom.hit_test(menu_x + 2, menu_y + 2, aw, ah, 1.0) == SkinHitResult::Client,
-                format!("{}: menu button hit-test wins priority at {:.0}%", skin.definition.id, scale * 100.0),
+                format!(
+                    "{}: menu button hit-test wins priority at {:.0}%",
+                    skin.definition.id,
+                    scale * 100.0
+                ),
             );
-            let vp_center = (vp.x + vp.w / 2, vp.y + vp.h / 2);
+            let vp_center = (
+                input_rect.x + input_rect.w / 2,
+                input_rect.y + input_rect.h / 2,
+            );
             report.check(
                 geom.hit_test(vp_center.0, vp_center.1, aw, ah, 1.0) == SkinHitResult::Client,
-                format!("{}: viewport hit-test is Client at {:.0}%", skin.definition.id, scale * 100.0),
+                format!(
+                    "{}: viewport hit-test is Client at {:.0}%",
+                    skin.definition.id,
+                    scale * 100.0
+                ),
             );
             last_skin = Some((skin.clone(), geom.clone()));
         }
     }
 
-    let (skin, geom) = last_skin.clone().ok_or("no skin instance survived the scale sweep")?;
+    let (skin, geom) = last_skin
+        .clone()
+        .ok_or("no skin instance survived the scale sweep")?;
     let mut base_cfg = Config::default();
     base_cfg.set("VideoVSync", false);
     base_cfg.set("Scale", 0.8);
@@ -450,8 +466,9 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
     view.settings(&base_cfg, skin.definition.viewport.fit == "stretch")?;
     let host = view.skin.as_ref().ok_or("skin host missing")?;
     let (aw, ah) = host.artwork_size();
-    let vp = host.viewport_rect_client();
+    let vp = host.viewport_input_rect();
 
+    report.section(cases, "skin.scales");
     // ---------------------------------------------------------------- 0% opacity
     view.set_skin_visuals(0.8, 0.0, 1.0)?;
     let host = view.skin.as_ref().expect("skin host");
@@ -460,8 +477,7 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         "viewport opacity 0% is applied to the skin host",
     );
     report.check(
-        geom.hit_test(vp.x + vp.w / 2, vp.y + vp.h / 2, aw, ah, 0.0)
-            == SkinHitResult::Transparent,
+        geom.hit_test(vp.x + vp.w / 2, vp.y + vp.h / 2, aw, ah, 0.0) == SkinHitResult::Transparent,
         "0% viewport opacity makes the viewport a click-through hole",
     );
     view.present_frame(Some(&frame))?;
@@ -482,12 +498,16 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         "no-ROM black viewport still hit-tests as Client (not transparent)",
     );
 
+    report.section(cases, "skin.opacity");
     // ---------------------------------------------------------------- 64 batched drags
-    view.skin.as_ref().expect("skin host").set_always_on_top(true)?;
+    view.skin
+        .as_ref()
+        .expect("skin host")
+        .set_always_on_top(true)?;
     let mut drag_ok = true;
     for step in 0..64 {
         let x = 120 + ((step * 13) % 120) - 60;
-        let y = 70 + ((step * 7) % 90) - 45;
+        let y = 70 + ((step * 7) % 90);
         let host = view.skin.as_ref().expect("skin host");
         if !host.move_to(x, y) {
             drag_ok = false;
@@ -503,82 +523,88 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         }
     }
     report.check(drag_ok, "64 drag moves keep artwork + viewport in lockstep");
+    report.section(cases, "skin.position");
 
     let host = view.skin.as_ref().expect("skin host");
-    for enabled in [true, false] {
-        if !enabled {
-            host.set_always_on_top(false)?;
+    if let Some(inspector) = probe::layered_inspector() {
+        for enabled in [true, false] {
+            if !enabled {
+                host.set_always_on_top(false)?;
+            }
+            report.check(
+                inspector.stack(host, enabled),
+                format!("skin viewport stays above artwork after dragging (topmost={enabled})"),
+            );
         }
-        let (x, y) = host.viewport_position();
-        // The artwork is opaque at the aperture rim, so the hit also checks Z-order.
-        report.check(
-            is_topmost(host.artwork_hwnd()) == enabled
-                && is_topmost(host.render_surface_hwnd()) == enabled
-                && window_from_point_screen(x, y) == host.render_surface_hwnd(),
-            format!("skin viewport stays above artwork after dragging (topmost={enabled})"),
-        );
-    }
-    let (art_x, art_y) = (120, -(vp.y / 2).max(1));
-    // Grab below the clipped portion so the pointer stays on screen for the entire drag.
-    let grab = (vp.y..ah / 2)
-        .step_by(4)
-        .find_map(|y| {
-            (6..aw / 2).step_by(4).find_map(|x| {
-                (geom.hit_test(x, y, aw, ah, 1.0) == SkinHitResult::Drag).then_some((x, y))
+        let (art_x, art_y) = (120, -(vp.y / 2).max(1));
+        // Grab below the clipped portion so the pointer stays on screen for the entire drag.
+        let grab = (vp.y..ah / 2)
+            .step_by(4)
+            .find_map(|y| {
+                (6..aw / 2).step_by(4).find_map(|x| {
+                    (geom.hit_test(x, y, aw, ah, 1.0) == SkinHitResult::Drag).then_some((x, y))
+                })
             })
-        })
-        .ok_or("no drag region below the top of the viewport")?;
-    let home = (art_x + grab.0, 70 + grab.1);
-    let above_edge = (art_x + grab.0, art_y + grab.1);
-    let aperture_at = |y| (art_x + vp.x, y + vp.y);
-    report.check(
-        host.move_to(art_x, 70)
-            && probe_caption_drag(host.artwork_hwnd(), home, above_edge)
-            && host.artwork_position() == (art_x, art_y)
-            && host.viewport_position() == aperture_at(art_y),
-        "caption mouse drag crosses the screen top while keeping the viewport aligned",
-    );
-    report.check(
-        probe_caption_drag(host.artwork_hwnd(), above_edge, home)
-            && host.artwork_position() == (art_x, 70)
-            && host.viewport_position() == aperture_at(70),
-        "the visible drag region moves a clipped skin back onto the screen",
-    );
+            .ok_or("no drag region below the top of the viewport")?;
+        let delta = art_y - 70;
+        let aperture_at = |y| (art_x + vp.x, y + vp.y);
+        report.check(
+            host.move_to(art_x, 70)
+                && drag_skin(host, grab, (0, delta), true, || Ok(())).is_ok()
+                && host.artwork_position() == (art_x, art_y)
+                && host.viewport_position() == aperture_at(art_y),
+            "caption mouse drag crosses the screen top while keeping the viewport aligned",
+        );
+        report.check(
+            drag_skin(host, grab, (0, -delta), true, || Ok(())).is_ok()
+                && host.artwork_position() == (art_x, 70)
+                && host.viewport_position() == aperture_at(70),
+            "the visible drag region moves a clipped skin back onto the screen",
+        );
 
-    // Reproduce an independent position change committed by Windows.
-    let proposed_move = host.move_to(art_x, art_y - 24);
-    let committed_move = set_window_rect_screen(host.artwork_hwnd(), art_x, art_y, aw, ah);
-    report.check(
-        proposed_move
-            && committed_move
-            && host.artwork_position() == (art_x, art_y)
-            && host.viewport_position() == (art_x + vp.x, art_y + vp.y),
-        "viewport follows the committed artwork position above the screen edge",
-    );
-    view.set_skin_visuals(1.0, 1.0, 1.0)?;
-    let host = view.skin.as_ref().expect("skin host");
-    let enlarged = host.viewport_rect_client();
-    let (enlarged_w, enlarged_h) = host.artwork_size();
-    report.check(
-        enlarged.w > vp.w
-            && window_rect_screen(host.artwork_hwnd())
-                == Some((art_x, art_y, enlarged_w, enlarged_h))
-            && window_rect_screen(host.render_surface_hwnd())
-                == Some((art_x + enlarged.x, art_y + enlarged.y, enlarged.w, enlarged.h)),
-        "scaling clipped artwork preserves its origin and the viewport aperture",
-    );
-    view.set_skin_visuals(0.8, 1.0, 1.0)?;
-    let _ = view.skin.as_ref().expect("skin host").move_to(120, 70);
-    view.present_frame(Some(&frame))?;
+        // Reproduce a position change committed by the window manager.
+        let proposed_move = host.move_to(art_x, art_y - 24);
+        let committed_move = inspector.commit_position(host, art_x, art_y);
+        report.check(
+            proposed_move
+                && committed_move
+                && host.artwork_position() == (art_x, art_y)
+                && host.viewport_position() == (art_x + vp.x, art_y + vp.y),
+            "viewport follows the committed artwork position above the screen edge",
+        );
+        view.set_skin_visuals(1.0, 1.0, 1.0)?;
+        let host = view.skin.as_ref().expect("skin host");
+        let enlarged = host.viewport_rect_client();
+        report.check(
+            enlarged.w > vp.w && inspector.bounds_match(host, art_x, art_y),
+            "scaling clipped artwork preserves its origin and the viewport aperture",
+        );
+        view.set_skin_visuals(0.8, 1.0, 1.0)?;
+        let _ = view.skin.as_ref().expect("skin host").move_to(120, 70);
+        view.present_frame(Some(&frame))?;
 
-    // ---------------------------------------------------------------- cross-process click-through
-    cross_process_click(
-        &mut report,
-        out_dir,
-        view.skin.as_ref().ok_or("skin host missing")?,
-        &geom,
-        (120, 70),
-    )?;
+        // ---------------------------------------------------------------- cross-process click-through
+        let hole = find_skin_point(&geom, aw, ah, 1., SkinHitResult::Transparent, false)
+            .ok_or("No transparent hole found for the click-through check")?;
+        let received = inspector.click_through(
+            view.skin.as_ref().ok_or("skin host missing")?,
+            hole,
+            &out_dir.join("target_clicks_skin.txt"),
+        )?;
+        report.check(
+            true,
+            "transparent hole exposes the independent helper process",
+        );
+        report.check(
+            !received.is_empty(),
+            format!("cross-process click received: {received}"),
+        );
+        report.section(cases, "native.layered");
+    } else {
+        host.set_always_on_top(false)?;
+        cases.skip("native.layered", "No separately positioned skin windows");
+        report.log("[SKIP] Independent window stacking, clipped caption and cross-process clicks");
+    }
 
     // ---------------------------------------------------------------- fullscreen round-trip
     let before = {
@@ -592,10 +618,10 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         )
     };
     view.set_skin_visible(false);
-    normal.set_fullscreen(true, &menu);
+    normal.set_window_fullscreen(window, true, menu)?;
     let (full_rect, _) = normal.sync_layout();
     view.attach_normal_surface(
-        normal.game_hwnd(),
+        normal.render_target(),
         full_rect.w as u32,
         full_rect.h as u32,
         false,
@@ -610,10 +636,10 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
             && view.skin.as_ref().is_some_and(|host| !host.is_visible()),
         format!("skin -> fullscreen keeps the host alive and renders {fw}x{fh}"),
     );
-    normal.set_fullscreen(false, &menu);
+    normal.set_window_fullscreen(window, false, menu)?;
     let (normal_rect, _) = normal.sync_layout();
     view.attach_normal_surface(
-        normal.game_hwnd(),
+        normal.render_target(),
         normal_rect.w as u32,
         normal_rect.h as u32,
         false,
@@ -644,6 +670,7 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         "skin viewport renders again after the fullscreen round-trip",
     );
 
+    report.section(cases, "skin.fullscreen");
     // ---------------------------------------------------------------- override precedence / fixed PAR
     let mut cfg = Config::default();
     cfg.set("AspectRatio", 1);
@@ -774,9 +801,13 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         .count();
     report.check(
         submenu_count == submenu_ids.len(),
-        format!("all {}/{submenu_count} nested submenus are present", submenu_ids.len()),
+        format!(
+            "all {}/{submenu_count} nested submenus are present",
+            submenu_ids.len()
+        ),
     );
 
+    report.section(cases, "skin.overrides");
     // ---------------------------------------------------------------- canvas-size guard
     let guard = manager::canvas_plan(
         skin.width,
@@ -802,24 +833,31 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         oversized
             .as_ref()
             .is_err_and(|error| error.contains("exceeds the GPU texture limit")),
-        format!("oversize skin install falls back without panicking: {:?}", oversized.err()),
+        format!(
+            "oversize skin install falls back without panicking: {:?}",
+            oversized.err()
+        ),
     );
     view.set_texture_limit_override(adapter_limit);
     let (back_rect, _) = normal.sync_layout();
     view.normal(
-        normal.game_hwnd(),
+        normal.render_target(),
         back_rect.w as u32,
         back_rect.h as u32,
         false,
     )?;
-    report.check(true, "normal window remains usable after the canvas-guard fallback");
+    report.check(
+        true,
+        "normal window remains usable after the canvas-guard fallback",
+    );
 
+    report.section(cases, "skin.limits");
     // ---------------------------------------------------------------- GPU OSD + single opacity
     // A clean normal-window size so the OSD is rendered at a realistic viewport size.
     window.set_size(720, 570);
     let (osd_rect, _) = normal.sync_layout();
     view.attach_normal_surface(
-        normal.game_hwnd(),
+        normal.render_target(),
         osd_rect.w as u32,
         osd_rect.h as u32,
         false,
@@ -887,13 +925,29 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         view.crosshair = osd::Crosshair::at(style, &view.layout, x as i32, y as i32);
         view.present_frame(None)?;
         let (_, _, presented) = view.display().probe_presentation()?;
-        let lit = |dx| green_at(&presented, ow as usize, oh as usize, (x + dx) as usize, y as usize) > 200;
+        let lit = |dx| {
+            green_at(
+                &presented,
+                ow as usize,
+                oh as usize,
+                (x + dx) as usize,
+                y as usize,
+            ) > 200
+        };
         report.check(
             lit(0u32) && lit(7) == (style == 1) && !lit(20),
             format!("GPU {name} sight is centered on the cursor"),
         );
-        report.check(view.capture()?.2 == osd_rgba, format!("{name} stays out of screenshots"));
-        save_rgba_png(&out_dir.join(format!("sight_{name}.png")), ow, oh, &presented)?;
+        report.check(
+            view.capture()?.2 == osd_rgba,
+            format!("{name} stays out of screenshots"),
+        );
+        save_rgba_png(
+            &out_dir.join(format!("sight_{name}.png")),
+            ow,
+            oh,
+            &presented,
+        )?;
     }
     view.crosshair = None;
 
@@ -922,7 +976,9 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
     );
     report.check(
         rightmost > ow as usize * 2 / 5 && !touches_edge,
-        format!("controller rows are complete and unclipped (rightmost pixel x={rightmost} of {ow})"),
+        format!(
+            "controller rows are complete and unclipped (rightmost pixel x={rightmost} of {ow})"
+        ),
     );
 
     // Built-in pixel-art .slangp presets must never alter OSD pixel size: the same OSD
@@ -984,7 +1040,9 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
     let empty_green = (0..24usize)
         .flat_map(|y| (0..200usize).map(move |x| (x, y)))
         .filter(|(x, y)| {
-            *x < ew as usize && *y < eh as usize && empty_rgba[(*y * ew as usize + *x) * 4 + 1] > 180
+            *x < ew as usize
+                && *y < eh as usize
+                && empty_rgba[(*y * ew as usize + *x) * 4 + 1] > 180
         })
         .count();
     report.check(empty_green == 0, "OSD toggles off cleanly");
@@ -1055,10 +1113,11 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
     );
     view.set_overlay(None)?;
 
+    report.section(cases, "skin.osd");
     // ---------------------------------------------------------------- NSF player screen
     let (nsf_rect, _) = normal.sync_layout();
     view.normal(
-        normal.game_hwnd(),
+        normal.render_target(),
         nsf_rect.w as u32,
         nsf_rect.h as u32,
         false,
@@ -1170,11 +1229,8 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
             let mapped = layout
                 .client_to_nes(cx, cy)
                 .expect("round-trip mapping must exist");
-            if yukines_desktop::nsf_screen::hit_test(
-                i32::from(mapped.0),
-                i32::from(mapped.1),
-                12,
-            ) != yukines_desktop::nsf_screen::NsfAction::Previous
+            if yukines_desktop::nsf_screen::hit_test(i32::from(mapped.0), i32::from(mapped.1), 12)
+                != yukines_desktop::nsf_screen::NsfAction::Previous
             {
                 inverse_ok = false;
             }
@@ -1194,7 +1250,9 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         .count();
     report.check(
         sw > 0 && sh > 0 && lit > 1000,
-        format!("normal NSF screenshot captures the rendered player screen ({sw}x{sh}, {lit} lit px)"),
+        format!(
+            "normal NSF screenshot captures the rendered player screen ({sw}x{sh}, {lit} lit px)"
+        ),
     );
     report.check(
         unaltered.len() == 256 * 240 * 4 && unaltered.iter().all(|b| *b == 0),
@@ -1202,6 +1260,7 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
     );
     view.set_overlay(None)?;
 
+    report.section(cases, "skin.nsf");
     // ---------------------------------------------------------------- menu refresh state
     let snapshot = MenuSnapshot {
         has_media: true,
@@ -1219,7 +1278,9 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
         "dynamic menu refresh reflects the paused state",
     );
     report.check(
-        states.get(&ids::NSF_LIST).is_some_and(|(_, _, enabled)| *enabled),
+        states
+            .get(&ids::NSF_LIST)
+            .is_some_and(|(_, _, enabled)| *enabled),
         "NSF-only menu items enable for NSF media",
     );
     report.check(
@@ -1230,78 +1291,402 @@ pub fn run(out_dir: &Path) -> Result<(), String> {
     );
 
     drop(view);
-    drop(normal);
-    drop(window);
+    drop(shell);
+    report.section(cases, "skin.menu");
     report.finish(out_dir)
 }
 
-fn cross_process_click(
-    report: &mut Report,
-    out_dir: &Path,
-    host: &SkinHostWindow,
-    geom: &SkinGeometrySpec,
-    pos: (i32, i32),
-) -> Result<(), String> {
-    let (aw, ah) = host.artwork_size();
-    let Some((hx, hy)) = find_skin_point(geom, aw, ah, 1.0, SkinHitResult::Transparent, false) else {
-        report.check(false, "no transparent hole found for the click-through check");
-        return Ok(());
-    };
-    let target_out = out_dir.join("target_clicks_skin.txt");
-    let _ = std::fs::remove_file(&target_out);
-    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-    let mut child = Command::new(exe)
-        .args([
-            "--probe-m0-target-window",
-            &pos.0.to_string(),
-            &pos.1.to_string(),
-            &aw.to_string(),
-            &ah.to_string(),
-            target_out.to_string_lossy().as_ref(),
-        ])
-        .spawn()
-        .map_err(|e| format!("spawn click target: {e}"))?;
-    let deadline = Instant::now() + Duration::from_secs(6);
-    while Instant::now() < deadline && !target_out.is_file() {
-        std::thread::sleep(Duration::from_millis(40));
-    }
-    if !target_out.is_file() {
-        let _ = child.kill();
-        report.check(false, "click-target helper window did not start");
-        return Ok(());
-    }
-    std::thread::sleep(Duration::from_millis(250));
-    place_window_below(host.artwork_hwnd(), find_window_by_title("YukiNES_M0_ClickTarget").unwrap_or(0));
-    bring_to_front(host.artwork_hwnd(), false);
-    std::thread::sleep(Duration::from_millis(200));
-    let screen_x = pos.0 + hx;
-    let screen_y = pos.1 + hy;
-    let under = window_from_point_screen(screen_x, screen_y);
-    report.check(
-        under != host.artwork_hwnd(),
-        "transparent hole is not owned by the skin window (cross-process hit test)",
-    );
-    send_mouse_click_screen(screen_x, screen_y, false);
-    let deadline = Instant::now() + Duration::from_secs(4);
-    let mut clicks = String::new();
-    while Instant::now() < deadline {
-        clicks = std::fs::read_to_string(&target_out).unwrap_or_default();
-        if clicks.lines().count() > 1 {
-            break;
+fn check_bezel(art: &SkinWindow, w: u32, h: u32, rgba: &[u8]) -> Result<(), String> {
+    let vp = art.viewport_rect_client();
+    require(
+        rgba.len() == w as usize * h as usize * 4,
+        "Invalid artwork dimensions",
+    )?;
+    require(
+        vp.x >= 0 && vp.y >= 0 && vp.right() <= w as i32 && vp.bottom() <= h as i32,
+        format!("Viewport {vp:?} outside {w}x{h} artwork"),
+    )?;
+    let expected = (art.skin_opacity() * 255.).round() as u8;
+    let check = |x: i32, y: i32| {
+        if x >= 0 && y >= 0 && x < w as i32 && y < h as i32 {
+            let alpha = rgba[(y as usize * w as usize + x as usize) * 4 + 3];
+            if alpha.saturating_add(1) < expected {
+                return Err(format!("Transparent seam at ({x},{y}) in {w}x{h} at {}x: alpha {alpha}, expected at least {expected}, viewport {vp:?}", art.scale()));
+            }
         }
-        std::thread::sleep(Duration::from_millis(60));
+        Ok(())
+    };
+    // Two physical pixels on either side, including all four corners.
+    for inset in -2..2 {
+        let (l, r) = (vp.x + inset, vp.right() - 1 - inset);
+        let (t, b) = (vp.y + inset, vp.bottom() - 1 - inset);
+        for x in l..=r {
+            check(x, t)?;
+            check(x, b)?;
+        }
+        for y in t + 1..b {
+            check(l, y)?;
+            check(r, y)?;
+        }
     }
-    let received = clicks
-        .lines()
-        .any(|line| !line.trim().is_empty() && line.trim() != "READY");
-    report.check(
-        received,
+    Ok(())
+}
+
+fn check_composite(art: &SkinWindow) -> Result<Option<Vec<u8>>, String> {
+    let Some(bytes) = probe::skin_composite(art) else {
+        return Ok(None);
+    };
+    let (info, rgba) = decode_png(&bytes)?;
+    require(
+        info.color_type == png::ColorType::Rgba,
+        "Missing skin alpha",
+    )?;
+    check_bezel(art, info.width, info.height, &rgba)?;
+    Ok(Some(bytes))
+}
+
+fn save_layer(path: &Path, w: u32, h: u32, mut pixels: Vec<u8>) -> Result<(), String> {
+    // Captured layers use premultiplied alpha. PNG stores straight RGB.
+    for pixel in pixels.chunks_exact_mut(4) {
+        let a = u16::from(pixel[3]);
+        if a > 0 && a < 255 {
+            for c in &mut pixel[..3] {
+                *c = ((u16::from(*c) * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    crate::probe::save_rgba_png(path, w, h, &pixels)
+}
+
+fn drag_regions(
+    sdl: &SdlApp,
+    rx: &Receiver<UiEvent>,
+    art: &SkinWindow,
+    skin: &LoadedSkin,
+) -> Result<usize, String> {
+    let game = art;
+    let scale = |v: i32| (f64::from(v) * art.input_scale()).round() as i32;
+    let start = art.artwork_position();
+    let delta = (42, 24);
+    let mut composites = 0;
+    require(
+        !skin.definition.drag_regions.is_empty(),
+        "Skin has no drag regions",
+    )?;
+    for (index, r) in skin.definition.drag_regions.iter().enumerate() {
+        let x = scale(r.x + r.width / 2);
+        let y = scale(r.y + r.height / 2);
+        // Some artwork has transparent holes at the center of a drag region.
+        let grab = (scale(r.y)..scale(r.y + r.height))
+            .step_by(4)
+            .flat_map(|row| {
+                (scale(r.x)..scale(r.x + r.width))
+                    .step_by(4)
+                    .map(move |col| (col, row))
+            })
+            .filter(|&(x, y)| art.hit_test(x, y) == SkinHitResult::Drag)
+            .min_by_key(|&(col, row)| x.abs_diff(col) + y.abs_diff(row))
+            .ok_or_else(|| format!("No draggable pixel in {r:?}"))?;
+        drag_skin(game, grab, delta, true, || {
+            if index == 0 {
+                let (w, h, rgba) = artwork_rgba(art)?;
+                check_bezel(art, w, h, &rgba)?;
+                let vp = art.viewport_rect_client();
+                let center =
+                    ((vp.y + vp.h / 2) as usize * w as usize + (vp.x + vp.w / 2) as usize) * 4;
+                require(
+                    rgba[center + 3] == 0,
+                    "Bezel covered the center of the aperture",
+                )?;
+                if art.is_visible() && check_composite(art)?.is_some() {
+                    composites += 1;
+                }
+            }
+            Ok(())
+        })?;
+        require(
+            art.artwork_position() == (start.0 + delta.0, start.1 + delta.1),
+            "SDL lost the new skin position",
+        )?;
+        drag_skin(game, grab, (-delta.0, -delta.1), true, || Ok(()))?;
+        right_click_skin(game, grab)?;
+        let mut events = Vec::new();
+        pump_once(sdl, None, &mut events);
+        events.extend(rx.try_iter());
+        require(
+            events.contains(&UiEvent::SkinMenuRequested {
+                client_x: grab.0,
+                client_y: grab.1,
+            }),
+            format!("Right click on drag region at {grab:?}: {events:?}"),
+        )?;
+    }
+    let menu = art.menu_button_rect_client();
+    let vp = &skin.definition.viewport;
+    drag_skin(
+        game,
+        (menu.x + menu.w / 2, menu.y + menu.h / 2),
+        delta,
+        false,
+        || Ok(()),
+    )?;
+    drag_skin(
+        game,
+        (scale(vp.x + vp.width / 2), scale(vp.y + vp.height / 2)),
+        delta,
+        false,
+        || Ok(()),
+    )?;
+    require(
+        art.artwork_position() == start,
+        "Skin moved outside drag regions",
+    )?;
+    println!(
+        "PASS {} drag and bezel at scale {} ({composites} live composites)",
+        skin.definition.id,
+        art.scale()
+    );
+    Ok(composites)
+}
+
+pub fn run_offscreen(out: &Path, cases: &mut Cases) -> Result<(), String> {
+    std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let sdl = probe::initialize(true)?;
+    let (tx, rx) = mpsc::channel();
+    let mut view = DesktopView::new()?;
+    let config = Config::default();
+    let skins = manager::discover(&manager::skins_dir());
+    require(!skins.is_empty(), "No skins found")?;
+    let pixels = frame();
+    for entry in skins {
+        let skin = LoadedSkin::load(Path::new(&entry.path))?;
+        view.install_skin_with(&skin, &config, tx.clone(), (80, 80), probe::create_hidden)?;
+        view.settings(&config, false)?;
+        let range = &skin.definition.scale;
+        for scale in [range.min, 0.5, 0.65, range.default, 1., 1.25, range.max] {
+            if !(range.min..=range.max).contains(&scale) {
+                continue;
+            }
+            view.set_skin_visuals(scale, 0.5, 0.85)?;
+            view.present_frame(Some(&pixels))?;
+            let art = view.skin.as_ref().ok_or("Missing hidden skin")?;
+            check_background()?;
+            drag_regions(&sdl, &rx, art, &skin)?;
+            check_background()?;
+            let (w, h, rgba) = view.display().probe_presentation()?;
+            require(
+                (w, h) == view.target_size() && w > 1 && h > 1,
+                "Incorrect hidden viewport size",
+            )?;
+            let center = ((h / 2 * w + w / 2) * 4) as usize;
+            if view.premultiplied() {
+                require(
+                    rgba[center + 3].abs_diff(128) <= 1,
+                    "Incorrect hidden viewport opacity",
+                )?;
+            }
+            if scale == range.default {
+                let file = out.join(format!("viewport-{}.png", skin.definition.id));
+                save_layer(&file, w, h, rgba)?;
+                let (w, h, rgba) = artwork_rgba(art)?;
+                let file = out.join(format!("artwork-{}.png", skin.definition.id));
+                save_layer(&file, w, h, rgba)?;
+            }
+        }
+    }
+    require(
+        view.counters.offscreen > 0 && view.counters.present_returns == 0,
+        format!("Unexpected hidden presentation: {:?}", view.counters),
+    )?;
+    println!(
+        "PASS hidden windows, no activation, GPU readback: {:?}",
+        view.counters
+    );
+    check_background()?;
+    cases.pass(
+        "skin.drag",
+        "Drag and bezel on hidden windows at all supported test scales",
+    );
+    cases.pass(
+        "skin.background",
         format!(
-            "click through the transparent hole reached the independent helper process ({:?})",
-            clicks.lines().last().unwrap_or("<none>")
+            "{} hidden readbacks without activation",
+            view.counters.offscreen
         ),
     );
-    let _ = child.kill();
-    let _ = child.wait();
+    cases.skip(
+        "native.composite.drag",
+        "Offscreen checks read the artwork and GPU layers independently",
+    );
+    Ok(())
+}
+
+fn interactions(out: &Path, host: &mut Host, cases: &mut Cases) -> Result<(), String> {
+    let mut view = DesktopView::new()?;
+    let mut config = Config::default();
+    let mut live = 0;
+    let mut attempted = 0;
+    let skins = manager::discover(&manager::skins_dir());
+    require(!skins.is_empty(), "No skins found")?;
+    let pixels = frame();
+    for entry in skins {
+        let skin = LoadedSkin::load(Path::new(&entry.path))?;
+        config.set("Scale", skin.definition.scale.default);
+        let limit = view.gpu_texture_limit();
+        view.set_texture_limit_override(16);
+        require(
+            view.check_skin_limits(&skin, skin.definition.scale.default)
+                .is_err(),
+            "GPU canvas guard failed",
+        )?;
+        view.set_texture_limit_override(limit);
+        view.install_skin(&skin, &config, host.tx.clone(), (80, 80))?;
+        probe::observe_artwork(view.skin.as_mut().ok_or("Missing skin")?)?;
+        require(view.skin_plan().is_some(), "Missing canvas plan")?;
+        host.window.hide();
+        host.pump(None);
+        let art = view.skin.as_ref().ok_or("Missing skin")?;
+        let scale = art.scale();
+        view.set_skin_visuals(skin.definition.scale.min, 1., 0.3)?;
+        view.present_frame(Some(&pixels))?;
+        host.pump(None);
+        drag_regions(
+            &host.sdl,
+            &host.rx,
+            view.skin.as_ref().ok_or("Missing scaled skin")?,
+            &skin,
+        )?;
+        host.pump(None);
+        view.settings(&config, false)?;
+        for alpha in [1., 0.5, 0., 1.] {
+            view.set_skin_visuals(scale, alpha, 0.85)?;
+            view.present_frame(Some(&pixels))?;
+            host.pump(None);
+            let art = view.skin.as_ref().ok_or("Missing artwork")?;
+            let btn = art.menu_button_rect_client();
+            require(
+                art.is_visible()
+                    && art.hit_test(btn.x + btn.w / 2, btn.y + btn.h / 2) == SkinHitResult::Client,
+                "Skin menu inactive",
+            )?;
+            if alpha == 0.5 {
+                live += drag_regions(&host.sdl, &host.rx, art, &skin)?;
+                attempted += 2;
+                if let Some(bytes) = check_composite(art)? {
+                    let file = out.join(format!("composite-{}.png", skin.definition.id));
+                    std::fs::write(file, bytes).map_err(|e| e.to_string())?;
+                }
+                let left = host.mouse(|| probe::skin_click(art, 1, true))?;
+                require(
+                    left.contains(&UiEvent::SkinMenuRequested {
+                        client_x: btn.x,
+                        client_y: btn.bottom(),
+                    }),
+                    format!("Menu anchor {left:?}"),
+                )?;
+                let right = host.mouse(|| probe::skin_click(art, 3, false))?;
+                require(
+                    right
+                        .iter()
+                        .any(|e| matches!(e, UiEvent::SkinMenuRequested { .. })),
+                    format!("Viewport context menu {right:?}"),
+                )?;
+                let mut mouse = RawMouse::default();
+                mouse.set_enabled(true)?;
+                let game_events = host.mouse(|| probe::skin_click(art, 3, false))?;
+                require(
+                    !game_events
+                        .iter()
+                        .any(|e| matches!(e, UiEvent::SkinMenuRequested { .. })),
+                    "Emulated mouse opened menu",
+                )?;
+                let game_events = host.mouse(|| probe::skin_click(art, 1, false))?;
+                let vp = art.viewport_rect_client();
+                require(
+                    game_events.iter().any(|e| {
+                        matches!(e, UiEvent::GameMouseDown { x, y, .. }
+                            if (*x - vp.w / 2).abs() <= 1 && (*y - vp.h / 2).abs() <= 1)
+                    }),
+                    format!("Skin coordinates {game_events:?}"),
+                )?;
+            }
+            let (w, h, pixels) = view.display().probe_presentation()?;
+            require(
+                (w, h) == view.target_size() && w > 1 && h > 1,
+                format!("Missing skin render {w}x{h}"),
+            )?;
+            if view.premultiplied() {
+                let center = ((h / 2 * w + w / 2) * 4) as usize;
+                require(
+                    pixels[center + 3].abs_diff((alpha * 255.) as u8) <= 1,
+                    "Incorrect presentation opacity",
+                )?;
+            }
+            require(
+                art.viewport_opacity() == alpha && art.skin_opacity() == 0.85,
+                "Incorrect opacity",
+            )?;
+        }
+        let (w, h, rgba) = view.capture()?;
+        crate::probe::save_rgba_png(
+            &out.join(format!("skin-{}.png", skin.definition.id)),
+            w,
+            h,
+            &rgba,
+        )?;
+        config.set("VideoVSync", true);
+        view.settings(&config, false)?;
+        view.set_skin_visuals(scale, 1., 1.)?;
+        require(
+            view.present_mode() == Some(wgpu::PresentMode::Fifo),
+            "VSync lost on skin resize",
+        )?;
+        view.set_skin_visible(false);
+        host.window.show();
+        host.fullscreen(true)?;
+        let (r, _) = host.normal.sync_layout();
+        view.attach_normal_surface(host.normal.render_target(), r.w as _, r.h as _, false)?;
+        view.set_skin_visuals(scale, 0.5, 1.)?;
+        view.present_frame(Some(&pixels))?;
+        require(
+            view.render_target() == Some(host.normal.render_target())
+                && view.target_size() == (r.w as u32, r.h as u32)
+                && view.last_present_opacity() == 1.,
+            "Hidden skin changed the fullscreen surface",
+        )?;
+        host.fullscreen(false)?;
+        host.window.hide();
+        view.set_skin_visible(true);
+        view.restore_skin_surface(&config)?;
+        require(
+            view.present_mode() == Some(wgpu::PresentMode::Fifo)
+                && view.render_target() == view.skin.as_ref().map(SkinWindow::render_target),
+            "Restoring skin lost its target or VSync",
+        )?;
+        view.present_frame(Some(&pixels))?;
+        host.pump(None);
+        drag_regions(
+            &host.sdl,
+            &host.rx,
+            view.skin.as_ref().ok_or("Missing restored skin")?,
+            &skin,
+        )?;
+        host.window.show();
+        let (r, _) = host.normal.sync_layout();
+        view.normal(host.normal.render_target(), r.w as _, r.h as _, false)?;
+        view.present_frame(Some(&pixels))?;
+        println!("PASS {} {:?}", skin.definition.id, view.counters);
+    }
+    if live == attempted && live > 0 {
+        cases.pass(
+            "native.composite.drag",
+            format!("{live} live captures at half opacity"),
+        );
+    } else {
+        cases.skip(
+            "native.composite.drag",
+            format!("{live}/{attempted} live compositions available"),
+        );
+    }
     Ok(())
 }

@@ -38,16 +38,13 @@ use yukines_desktop::ui::settings::{self, SettingsState};
 use yukines_desktop::ui::stereo_dialog::StereoState;
 use yukines_native_ui::sdl_host::{SdlApp, SdlWindow, SdlWindowOptions};
 use yukines_native_ui::sdl_input::{GamepadState, Gamepads};
-use yukines_native_ui::win32::dialog::{DialogOptions, PseudoModalDialog};
-use yukines_native_ui::win32::menu::{show_popup_menu, MenuBarHost};
-use yukines_native_ui::win32::platform::{
-    choose_file_in, choose_file_with_all_label, choose_folder, client_to_screen, confirm, has_foreground, mouse_buttons, pointer_client,
-    show_notice,
+use yukines_native_ui::host::{
+    choose_file_in, choose_file_with_all_label, choose_folder, confirm, mouse_buttons, pump_once,
+    set_keyboard_passthrough, show_notice, Dialog, DialogOptions, GameWindow, MenuBar,
+    RawMouse, WindowEvents, WindowId,
 };
-use yukines_native_ui::win32::pump::{pump_once, set_keyboard_passthrough, RawMouse};
-use yukines_native_ui::win32::status_bar::NormalHost;
-use yukines_native_ui::win32::subclass::ParentSubclassGuard;
-use yukines_native_ui::win32::text_layer::{render_layer, FillRect, StrokeLine, TextFace, TextRun};
+use yukines_native_ui::graphics::RenderTarget;
+use yukines_native_ui::text_layer::{render_layer, FillRect, StrokeLine, TextFace, TextRun};
 use yukines_native_ui::{
     pause_bits, DialogModel, DialogSpec, DialogValue, PauseWakeHandle, UiEvent,
 };
@@ -87,17 +84,20 @@ impl Startup {
 }
 
 struct Desktop {
+    dialogs: Vec<OpenWindow>,
     view: DesktopView,
-    normal: NormalHost,
-    menu: MenuBarHost,
+    normal: GameWindow,
+    menu: MenuBar,
     snapshot: Arc<Mutex<MenuSnapshot>>,
     shader_popup_snapshot: Arc<Mutex<MenuSnapshot>>,
     worker: SessionWorker,
     store: ConfigStore,
     dir: PathBuf,
     bios_dir: PathBuf,
+    // The renderer releases its targets first. Keep callbacks alive through window teardown.
     sdl_window: SdlWindow,
-    hwnd: isize,
+    window_events: WindowEvents,
+    main_window: WindowId,
     tx: Sender<UiEvent>,
     skin: Option<LoadedSkin>,
     router: InputRouter,
@@ -112,7 +112,6 @@ struct Desktop {
     last_revision: u64,
     overlay_key: Option<u64>,
     log: Vec<String>,
-    dialogs: Vec<OpenWindow>,
     next_dialog_id: u32,
     log_window: Option<u32>,
     cached_skins: Vec<SkinEntry>,
@@ -120,7 +119,6 @@ struct Desktop {
     cached_slots_used: [bool; 10],
     menu_dirty: bool,
     last_snapshot_refresh: Instant,
-    parent_subclass: ParentSubclassGuard,
 }
 
 /// One open native business window plus its declarative view-model.
@@ -128,7 +126,7 @@ struct OpenWindow {
     id: u32,
     parent: Option<u32>,
     window: BusinessWindow,
-    native: Option<PseudoModalDialog>,
+    native: Option<Dialog>,
 }
 
 /// Native business windows share the same lifecycle contract.
@@ -316,14 +314,9 @@ impl BusinessWindow {
 }
 
 pub fn run(start: Startup) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    let dir = exe
-        .parent()
-        .ok_or("Executable has no parent directory")?
-        .to_owned();
-    let bios_dir = std::env::var_os("APPDATA")
-        .filter(|path| !path.is_empty())
-        .map_or_else(|| dir.clone(), |path| PathBuf::from(path).join("YukiNES"));
+    let installation = yukines_desktop::installation::Installation::current()?;
+    let bios_dir = installation.bios_directory();
+    let dir = installation.data;
     let sdl = SdlApp::init()?;
     let mut gamepads = Gamepads::open().ok();
     let (mut app, rx) = create_desktop(&sdl, start, dir, bios_dir)?;
@@ -331,7 +324,7 @@ pub fn run(start: Startup) -> Result<(), String> {
     let mut running = true;
     let mut raw_mouse = RawMouse::default();
     let mut keyboard_device = None;
-    while running {
+    sdl.run_loop(|| {
         if app.menu_dirty || app.last_snapshot_refresh.elapsed() >= Duration::from_millis(250) {
             app.refresh_menu_snapshot(false);
         }
@@ -340,7 +333,7 @@ pub fn run(start: Startup) -> Result<(), String> {
             .dialogs
             .last()
             .and_then(|window| window.native.as_ref())
-            .map(PseudoModalDialog::hwnd);
+            .map(Dialog::window);
         let media = app.media();
         if keyboard_device != media.keyboard_device {
             app.router.set_keyboard_connected(false);
@@ -374,7 +367,7 @@ pub fn run(start: Startup) -> Result<(), String> {
             }
         }
         if !running {
-            break;
+            return false;
         }
         if audio_device_changed
             && app.store.values.flag("EnableAudio", true)
@@ -403,14 +396,14 @@ pub fn run(start: Startup) -> Result<(), String> {
         } else {
             app.view.skin.as_ref().map_or_else(
                 || app.sdl_window.has_keyboard_focus(),
-                |skin| has_foreground(skin.artwork_hwnd()),
+                |skin| skin.window().has_foreground(),
             )
         };
         let mut aim = None;
         if !focused {
             app.router.clear();
-        } else if let Some(target) = app.view.target_hwnd() {
-            if let Some(((x, y), down)) = pointer_client(target) {
+        } else if let Some(target) = app.view.render_target() {
+            if let Some(((x, y), down)) = target.pointer() {
                 app.router.pointer = app.view.pointer(x, y);
                 if media.has_light_gun && !media.movie_playing {
                     aim = osd::Crosshair::at(app.store.values.crosshair_style(), &app.view.layout, x, y);
@@ -431,8 +424,8 @@ pub fn run(start: Startup) -> Result<(), String> {
         let crosshair = aim.filter(|_| gameplay_focus);
         let aim_changed = app.view.crosshair != crosshair;
         app.view.crosshair = crosshair;
-        yukines_native_ui::win32::platform::set_game_cursor_hidden(
-            app.view.target_hwnd().filter(|_| crosshair.is_some()),
+        RenderTarget::hide_cursor_over(
+            app.view.render_target().filter(|_| crosshair.is_some()),
         );
         let (mut input, actions) = app.router.update_with_ports(
             &app.store.values,
@@ -474,7 +467,8 @@ pub fn run(start: Startup) -> Result<(), String> {
         }
         app.update_status();
         sdl.delay_precise(2_000_000);
-    }
+        true
+    });
     set_keyboard_passthrough(false);
     app.stop_recordings()
 }
@@ -503,14 +497,12 @@ fn create_desktop(
             borderless: false,
         },
     )?;
-    let hwnd = window
-        .win32_hwnd()
-        .ok_or("SDL did not expose a Win32 window")?;
+    let main_window = window.window()?;
     window.set_always_on_top(store.values.always_on_top())?;
     let (tx, rx) = mpsc::channel();
     let pause = PauseWakeHandle::new();
 
-    let initial_skins = manager::discover(&manager::skins_dir());
+    let initial_skins = manager::available_skins();
     let initial_shaders =
         crate::video::shader_lib::discover_display_presets(&shader_dir_or_default());
     let snapshot = Arc::new(Mutex::new(MenuSnapshot::default()));
@@ -519,25 +511,28 @@ fn create_desktop(
     if let Ok(mut guard) = snapshot.lock() {
         *guard = menu_snapshot.clone();
     }
-    let menu = MenuBarHost::build(&menus::build_menu(&menu_snapshot, false))?;
+    let menu = MenuBar::application(
+        &menus::build_menu(&menu_snapshot, false),
+        menus::SYSTEM_COMMANDS,
+    )?;
     let shader_popup_snapshot = Arc::new(Mutex::new(menu_snapshot));
     let callback_handle = menu.handle();
     let callback_snapshot = Arc::clone(&snapshot);
     let callback_shader_popup = Arc::clone(&shader_popup_snapshot);
-    let parent_subclass = ParentSubclassGuard::install(
-        hwnd,
+    let window_events = WindowEvents::install(
+        main_window,
         pause.clone(),
         tx.clone(),
-        menu.registered_ids(),
-        Some(Box::new(move |hmenu| {
+        &menu,
+        Some(Box::new(move |popup| {
             let Ok(mut snapshot) = callback_snapshot.lock() else {
                 return;
             };
             // Discover skins/shaders from disk on demand when opening those popups rather than
             // polling the filesystem every frame in the main loop.
-            match callback_handle.popup_id(hmenu) {
+            match callback_handle.popup_id(popup) {
                 Some(ids::SKIN_ROOT) => {
-                    snapshot.skins = manager::discover(&manager::skins_dir());
+                    snapshot.skins = manager::available_skins();
                 }
                 Some(ids::SHADER) => {
                     snapshot.shader_presets =
@@ -552,15 +547,15 @@ fn create_desktop(
                 }
                 _ => {}
             }
-            if menus::apply_snapshot(&snapshot, &callback_handle, hmenu).is_ok()
-                && callback_handle.popup_id(hmenu) == Some(ids::SHADER)
+            if menus::apply_snapshot(&snapshot, &callback_handle, popup).is_ok()
+                && callback_handle.popup_id(popup) == Some(ids::SHADER)
             {
                 *callback_shader_popup.lock().expect("shader popup snapshot") = snapshot.clone();
             }
         })),
     )?;
-    let normal = NormalHost::create(hwnd, &menu, tx.clone())?;
-    let worker = SessionWorker::start(pause, false)?;
+    let normal = GameWindow::attach(main_window, &menu, tx.clone())?;
+    let worker = SessionWorker::start(pause, false, &dir)?;
     let mut app = Desktop {
         view: DesktopView::new()?,
         normal,
@@ -572,7 +567,7 @@ fn create_desktop(
         dir,
         bios_dir,
         sdl_window: window,
-        hwnd,
+        main_window,
         tx,
         skin: None,
         router: InputRouter::default(),
@@ -595,12 +590,12 @@ fn create_desktop(
         cached_slots_used: [false; 10],
         menu_dirty: true,
         last_snapshot_refresh: Instant::now(),
-        parent_subclass,
+        window_events,
     };
     app.show_normal()?;
     app.update_status();
     if let Some(issue) = app.store.issue() {
-        show_notice(hwnd, &t("dialog.notice.preferences_title"), issue);
+        show_notice(main_window, &t("dialog.notice.preferences_title"), issue);
     }
     let skin = app.store.values.text("SkinPath", "").to_owned();
     if !skin.is_empty() {
@@ -671,6 +666,7 @@ impl Desktop {
             UiEvent::QuitRequested | UiEvent::CloseRequested | UiEvent::MenuCommand(ids::EXIT) => {
                 return Ok(!self.can_discard_floppy()? || !self.stop_data_recorder()?);
             }
+            UiEvent::OpenFile(path) => self.begin_open(path, false, None)?,
             UiEvent::MenuCommand(id) => {
                 if id == ids::SKIN_EXIT {
                     return Ok(!self.can_discard_floppy()? || !self.stop_data_recorder()?);
@@ -682,17 +678,20 @@ impl Desktop {
             }
             UiEvent::SkinMenuRequested { client_x, client_y } => {
                 let owner = self.owner();
-                let (x, y) = client_to_screen(owner, client_x, client_y);
                 self.clear_input();
                 let snapshot = self.build_snapshot(true);
                 let spec = menus::build_menu(&snapshot, true);
-                if let Some(id) = show_popup_menu(owner, x, y, &spec, Some(&self.worker.pause))? {
+                if let Some(id) = owner.popup(client_x, client_y, &spec, Some(&self.worker.pause))? {
                     if id == ids::EXIT || id == ids::SKIN_EXIT {
                         return Ok(!self.can_discard_floppy()? || !self.stop_data_recorder()?);
                     }
                     self.dispatch_menu(id, snapshot.shader_selection(id))?;
                     self.menu_dirty = true;
                 }
+            }
+            UiEvent::WindowExposed => self.present(true)?,
+            UiEvent::SkinScaleChanged if self.skin.is_some() && !self.fullscreen => {
+                self.apply_skin_visuals()?;
             }
             UiEvent::WindowResized { .. } | UiEvent::DpiChanged { .. }
                 if self.skin.is_none() || self.fullscreen =>
@@ -785,10 +784,10 @@ impl Desktop {
         self.window_index(id).map(|index| &self.dialogs[index])
     }
 
-    fn native_hwnd(&self, id: u32) -> Option<isize> {
+    fn dialog_window(&self, id: u32) -> Option<WindowId> {
         self.window_of(id)
             .and_then(|window| window.native.as_ref())
-            .map(PseudoModalDialog::hwnd)
+            .map(Dialog::window)
     }
 
     fn window_of_kind(&self, name: &str) -> Option<u32> {
@@ -809,7 +808,7 @@ impl Desktop {
         };
         for window in self.dialogs.iter_mut().rev() {
             let Some(native) = &window.native else { continue };
-            if !has_foreground(native.hwnd()) {
+            if !native.window().has_foreground() {
                 continue;
             }
             if let Some(control) = native.active_gamepad_capture() {
@@ -856,35 +855,25 @@ impl Desktop {
         let spec = window.spec();
         let name = window.name();
         // Keep the simulation running while adjusting temporal presets.
-        let pause = (!matches!(window, BusinessWindow::ShaderParameters(_)))
+        let pause = (!modeless && !matches!(window, BusinessWindow::ShaderParameters(_)))
             .then(|| self.worker.pause.clone());
         let owner = parent
-            .and_then(|parent_id| self.native_hwnd(parent_id))
+            .and_then(|parent_id| self.dialog_window(parent_id))
             .unwrap_or_else(|| self.owner());
-        let extra: Vec<isize> = if self.skin.is_some() && !self.fullscreen {
-            vec![self.hwnd]
+        let extra: Vec<WindowId> = if !modeless && self.skin.is_some() && !self.fullscreen {
+            vec![self.main_window]
         } else {
             Vec::new()
         };
-        let native = if modeless {
-            PseudoModalDialog::open_modeless(
-                id,
-                owner,
-                &spec,
-                DialogOptions::default(),
-                self.tx.clone(),
-            )?
-        } else {
-            PseudoModalDialog::open(
-                id,
-                owner,
-                &extra,
-                &spec,
-                pause,
-                parent.is_none(),
-                self.tx.clone(),
-            )?
-        };
+        let native = Dialog::show(
+            id, owner, &extra, &spec, pause,
+            DialogOptions {
+                modeless,
+                clear_modal_on_drop: !modeless && parent.is_none(),
+                ..Default::default()
+            },
+            self.tx.clone(),
+        )?;
         native.write_values(window.model());
         native.set_apply_enabled(false);
         self.dialogs.push(OpenWindow {
@@ -1006,7 +995,7 @@ impl Desktop {
         Ok(())
     }
 
-    fn enable_finder_actions(native: &PseudoModalDialog, has_matches: bool) {
+    fn enable_finder_actions(native: &Dialog, has_matches: bool) {
         for control in [finder::INCREASED, finder::DECREASED, finder::UNCHANGED, finder::FREEZE, finder::ADD] {
             native.set_control_enabled(control, has_matches);
         }
@@ -1135,8 +1124,8 @@ impl Desktop {
 
     fn open_log(&mut self) -> Result<(), String> {
         if let Some(existing) = self.log_window {
-            if let Some(native) = self.native_hwnd(existing) {
-                yukines_native_ui::win32::bring_to_front(native, false);
+            if let Some(native) = self.dialog_window(existing) {
+                native.activate();
                 return Ok(());
             }
             self.log_window = None;
@@ -1346,7 +1335,7 @@ impl Desktop {
                 self.close_dialog(dialog_id, false)?;
             }
             ("PeripheralGuide", peripheral_guide::COPY) => {
-                yukines_native_ui::win32::set_clipboard_text(&peripheral_guide::guide_text());
+                yukines_native_ui::system::set_clipboard_text(&peripheral_guide::guide_text());
             }
             ("InputConfig", input_dialog::ids::DEFAULTS | input_dialog::ids::UNSET_ALL) => {
                 self.set_dialog_value(dialog_id, control, DialogValue::Bool(true));
@@ -1472,7 +1461,7 @@ impl Desktop {
                 if let Some(BusinessWindow::Settings(state)) =
                     self.window_of(dialog_id).map(|w| &w.window)
                 {
-                    let owner = self.native_hwnd(dialog_id).unwrap_or_else(|| self.owner());
+                    let owner = self.dialog_window(dialog_id).unwrap_or_else(|| self.owner());
                     let initial = self.dir.join(state.model.text_at(settings::ids::DATA_PATH).trim());
                     let kind = DataDirectory::ALL[state.model.index_at(settings::ids::DATA_KIND, 0)];
                     if let Some(path) = choose_folder(owner, &t(kind.label()), &initial)? {
@@ -1520,7 +1509,7 @@ impl Desktop {
                             "*.wgsl",
                         )
                     };
-                    let owner = self.native_hwnd(dialog_id).unwrap_or_else(|| self.owner());
+                    let owner = self.dialog_window(dialog_id).unwrap_or_else(|| self.owner());
                     choose_file_with_all_label(
                         owner,
                         &title,
@@ -1744,7 +1733,7 @@ impl Desktop {
                     Some(BusinessWindow::Log(state)) => state.text(),
                     _ => String::new(),
                 };
-                yukines_native_ui::win32::set_clipboard_text(&text);
+                yukines_native_ui::system::set_clipboard_text(&text);
             }
             ("Log", log_ids::CLEAR) => {
                 if let Some(BusinessWindow::Log(state)) =
@@ -1945,8 +1934,8 @@ impl Desktop {
             self.log_window = None;
         }
         if let Some(parent_id) = window.parent {
-            if let Some(native) = self.native_hwnd(parent_id) {
-                yukines_native_ui::win32::bring_to_front(native, false);
+            if let Some(native) = self.dialog_window(parent_id) {
+                native.activate();
             }
         }
         drop(window);
@@ -2005,7 +1994,7 @@ impl Desktop {
                 SessionAction::OpenSettings(tab) => self.open_settings(tab)?,
                 SessionAction::SelectNsfSong(song) => self.select_nsf_song(song)?,
                 SessionAction::CopyToClipboard(text) => {
-                    yukines_native_ui::win32::set_clipboard_text(&text);
+                    yukines_native_ui::system::set_clipboard_text(&text);
                 }
                 SessionAction::Status(message) => self.log(message),
             }
@@ -2015,11 +2004,7 @@ impl Desktop {
 
     fn open_config_folder(&mut self) -> Result<(), String> {
         std::fs::create_dir_all(&self.dir).map_err(|error| error.to_string())?;
-        std::process::Command::new("explorer.exe")
-            .arg(&self.dir)
-            .spawn()
-            .map_err(|error| error.to_string())?;
-        Ok(())
+        yukines_native_ui::system::open_folder(&self.dir)
     }
 
     fn reload_media(&mut self) -> Result<(), String> {
@@ -2134,8 +2119,8 @@ impl Desktop {
         if let Ok(mut guard) = self.snapshot.lock() {
             *guard = snapshot.clone();
         }
-        self.menu.rebuild_all(
-            self.hwnd,
+        self.menu.replace(
+            self.main_window,
             &menus::build_menu(&snapshot, false),
             !self.fullscreen && self.skin.is_none(),
         )?;
@@ -2150,7 +2135,7 @@ impl Desktop {
             let active_tab = self
                 .window_index(settings_id)
                 .and_then(|idx| self.dialogs[idx].native.as_ref())
-                .map_or(0, PseudoModalDialog::current_tab);
+                .map_or(0, Dialog::current_tab);
             let _ = self.close_dialog(settings_id, false);
             let _ = self.open_settings(active_tab);
         }
@@ -2215,13 +2200,7 @@ impl Desktop {
                     })?;
                 }
             }
-            ids::CONFIG_FOLDER => {
-                std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
-                std::process::Command::new("explorer.exe")
-                    .arg(&self.dir)
-                    .spawn()
-                    .map_err(|e| e.to_string())?;
-            }
+            ids::CONFIG_FOLDER => self.open_config_folder()?,
             ids::PAUSE => self.toggle_pause(),
             ids::FRAME_ADVANCE => {
                 self.worker.pause.set_bits(pause_bits::USER);
@@ -2692,7 +2671,7 @@ impl Desktop {
             }
             ids::SKIN_ITEM..=ids::SKIN_ITEM_END => {
                 let index = (id - ids::SKIN_ITEM) as usize;
-                let skins = manager::discover(&manager::skins_dir());
+                let skins = manager::available_skins();
                 if let Some(entry) = skins.get(index) {
                     self.show_skin(Path::new(&entry.path))?;
                 }
@@ -2750,6 +2729,8 @@ impl Desktop {
 
     fn shortcut(&mut self, action: &str) -> Result<(), String> {
         let id = match action {
+            "Open" => ids::OPEN,
+            "Settings" => ids::SETTINGS_GENERAL,
             "Fullscreen" => ids::FULLSCREEN,
             "Pause" => ids::PAUSE,
             "SoftReset" => ids::SOFT_RESET,
@@ -2789,17 +2770,17 @@ impl Desktop {
             .is_some_and(|skin| skin.definition.aspect_ratio.is_some())
     }
 
-    fn owner(&self) -> isize {
+    fn owner(&self) -> WindowId {
         self.view
             .skin
             .as_ref()
             .filter(|skin| skin.is_visible())
-            .map_or(self.hwnd, |skin| skin.artwork_hwnd())
+            .map_or(self.main_window, |skin| skin.window())
     }
 
-    fn set_log_owner(&self, owner: isize) {
-        if let Some(log) = self.log_window.and_then(|id| self.native_hwnd(id)) {
-            yukines_native_ui::win32::set_popup_owner(log, owner);
+    fn set_log_owner(&self, owner: WindowId) {
+        if let Some(log) = self.log_window.and_then(|id| self.dialog_window(id)) {
+            log.set_owner(owner);
         }
     }
 
@@ -3103,8 +3084,12 @@ impl Desktop {
     }
 
     fn show_skin(&mut self, saved: &Path) -> Result<(), String> {
-        let path = manager::resolve_path(&self.dir, saved);
+        let resources = yukines_desktop::installation::Installation::current()?.resources;
+        let path = manager::resolve_path(&resources, saved);
         let skin = LoadedSkin::load(&path)?;
+        if self.fullscreen {
+            self.toggle_fullscreen()?;
+        }
         let cfg = self.media().effective(
             &self.store.values,
             Some((&skin.definition.id, skin.definition.aspect_ratio)),
@@ -3115,9 +3100,9 @@ impl Desktop {
             .as_ref()
             .map(|host| host.artwork_position())
             .unwrap_or((140, 90));
-        // Replacing a skin destroys its HWND and any popup it still owns.
+        // Replacing a skin destroys its window and any popup it still owns.
         if self.view.skin.is_some() {
-            self.set_log_owner(self.hwnd);
+            self.set_log_owner(self.main_window);
         }
         match self
             .view
@@ -3134,7 +3119,7 @@ impl Desktop {
             }
         }
         self.skin = Some(skin);
-        let saved = manager::config_path(&self.dir, &path);
+        let saved = manager::config_path(&resources, &path);
         let saved = saved.to_string_lossy();
         if self.store.values.text("SkinPath", "") != saved {
             self.store.values.set("SkinPath", &saved);
@@ -3148,11 +3133,11 @@ impl Desktop {
     }
 
     fn show_normal(&mut self) -> Result<(), String> {
-        self.set_log_owner(self.hwnd);
+        self.set_log_owner(self.main_window);
         self.set_host_fullscreen(false)?;
         let (rect, _) = self.normal.sync_layout();
         self.view.normal(
-            self.normal.game_hwnd(),
+            self.normal.render_target(),
             rect.w as u32,
             rect.h as u32,
             self.store.values.flag("VideoVSync", false),
@@ -3207,8 +3192,8 @@ impl Desktop {
         let (frame_w, frame_h) = self.view.display_size();
         let aspect = frame_w / frame_h;
         let windowed = self.skin.is_none() && !self.fullscreen;
-        self.parent_subclass
-            .set_game_aspect(windowed.then_some(aspect), self.normal.status_hwnd());
+        self.window_events
+            .set_game_aspect(windowed.then_some(aspect), &self.normal);
         if !windowed {
             return Ok(());
         }
@@ -3235,8 +3220,8 @@ impl Desktop {
         if let Some(skin) = &self.view.skin {
             skin.set_always_on_top(enabled)?;
         }
-        if let Some(log) = self.log_window.and_then(|id| self.native_hwnd(id)) {
-            yukines_native_ui::win32::set_topmost(log, enabled)?;
+        if let Some(log) = self.log_window.and_then(|id| self.dialog_window(id)) {
+            log.set_topmost(enabled)?;
         }
         Ok(())
     }
@@ -3262,7 +3247,7 @@ impl Desktop {
                 let res = self.set_host_fullscreen(true).and_then(|()| {
                     let (rect, _) = self.normal.sync_layout();
                     self.view.attach_normal_surface(
-                        self.normal.game_hwnd(),
+                        self.normal.render_target(),
                         rect.w as u32,
                         rect.h as u32,
                         vsync,
@@ -3294,7 +3279,7 @@ impl Desktop {
                     let _ = self.set_host_fullscreen(true);
                     let (rect, _) = self.normal.sync_layout();
                     let rollback = self.view.attach_normal_surface(
-                        self.normal.game_hwnd(),
+                        self.normal.render_target(),
                         rect.w as u32,
                         rect.h as u32,
                         vsync,
@@ -3323,7 +3308,7 @@ impl Desktop {
             let (rect, _) = self.normal.sync_layout();
             let rollback = self.view.resize(rect.w as u32, rect.h as u32, vsync).or_else(|_| {
                 self.view.attach_normal_surface(
-                    self.normal.game_hwnd(),
+                    self.normal.render_target(),
                     rect.w as u32,
                     rect.h as u32,
                     vsync,
@@ -3435,7 +3420,7 @@ impl Desktop {
     fn build_snapshot(&mut self, refresh_disk: bool) -> MenuSnapshot {
         let media = self.media();
         if refresh_disk {
-            self.cached_skins = manager::discover(&manager::skins_dir());
+            self.cached_skins = manager::available_skins();
             self.cached_shaders =
                 crate::video::shader_lib::discover_display_presets(&shader_dir_or_default());
             self.cached_slots_used = media.slots_used();

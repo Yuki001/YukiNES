@@ -17,29 +17,25 @@ struct Options {
     png: bool,
 }
 
-pub fn run(args: &[String]) -> Result<(), String> {
-    if args == ["--list-builtin"] {
-        for name in fixtures::PRESETS {
-            println!("{name}");
-        }
-        return Ok(());
-    }
+pub fn run(
+    args: &[String],
+    out: &Path,
+    cases: &mut yukines_desktop::probe_report::Cases,
+) -> Result<(), String> {
     let mut options = Options {
-        out_dir: PathBuf::from("target/slang-poc"),
+        out_dir: out.to_path_buf(),
         presets: Vec::new(),
         png: false,
     };
     let mut args = args.iter();
     while let Some(option) = args.next() {
         match option.as_str() {
-            "--out-dir" | "--preset" => {
-                let path = args.next().filter(|arg| !arg.starts_with("--"))
-                    .ok_or_else(|| format!("missing path after {option}"))?;
-                if option == "--preset" {
-                    options.presets.push(PathBuf::from(path));
-                } else {
-                    options.out_dir = PathBuf::from(path);
-                }
+            "--preset" => {
+                let path = args
+                    .next()
+                    .filter(|arg| !arg.starts_with("--"))
+                    .ok_or("missing path after --preset")?;
+                options.presets.push(PathBuf::from(path));
             }
             "--png" => options.png = true,
             _ => return Err(format!("unknown Slang PoC option {option}")),
@@ -52,6 +48,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Ok(result) => result,
         Err(error) => (json!({ "passed": false, "startup_error": error }), false),
     };
+    if let Some(builtin) = report["built_in"].as_object() {
+        for (id, item) in builtin {
+            cases.check(
+                &format!("slang.{id}"),
+                item["passed"] == true,
+                item["error"].as_str().unwrap_or(id),
+            );
+        }
+    }
     let report = serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;
     println!("{report}");
     std::fs::write(&report_path, report).map_err(|error| format!("{report_path:?}: {error}"))?;
@@ -151,8 +156,8 @@ fn device_report(context: &PresentContext) -> Value {
         "adapter_limits": limits(adapter.limits()),
         "device_limits": limits(context.device.limits()),
         "adapter_formats": formats,
-        "dx12_cbv_srv_uav_heap_slots": (context.backend_name == "Dx12")
-            .then(|| context.device.limits().max_non_sampler_bindings),
+        "dx12_cbv_srv_uav_heap_slots": crate::video::wgpu_renderer::active_gpu_backend()
+            .binding_heap_slots(&context.device.limits()),
         "descriptor_workload": "reflected binding estimate; live heap occupancy unavailable",
     })
 }

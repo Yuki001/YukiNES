@@ -1,4 +1,4 @@
-//! Data folders use the executable directory as their base. They are never
+//! Data folders use the configuration directory as their base. They are never
 //! resolved against the last file picker's working directory.
 use super::Config;
 use std::ffi::OsStr;

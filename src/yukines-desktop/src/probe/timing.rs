@@ -1,6 +1,5 @@
 use crate::desktop_view::DesktopView;
 use crate::emu_thread::session_worker::{Engine, SessionWorker};
-use yukines_desktop::input::InputState;
 use crate::recording;
 use crate::video::readback::OffscreenRecorder;
 use std::fmt::Write as _;
@@ -10,11 +9,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use yukines_bridge::tools::Palette;
 use yukines_bridge::{BootConfig, LiveConfig};
 use yukines_desktop::config::Config;
+use yukines_desktop::input::InputState;
 use yukines_desktop::skin::{definition::LoadedSkin, manager};
+use yukines_native_ui::host::{pump_once, GameWindow, MenuBar};
 use yukines_native_ui::sdl_host::{SdlApp, SdlWindow, SdlWindowOptions};
-use yukines_native_ui::win32::menu::MenuBarHost;
-use yukines_native_ui::win32::pump::pump_once;
-use yukines_native_ui::win32::status_bar::NormalHost;
 use yukines_native_ui::{pause_bits, MenuSpec, PauseWakeHandle, UiEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +52,7 @@ impl Case {
 
 struct Harness<'a> {
     view: DesktopView,
-    host: NormalHost,
+    host: GameWindow,
     sdl: &'a SdlApp,
     window: &'a SdlWindow,
     worker: SessionWorker,
@@ -65,7 +63,16 @@ struct Harness<'a> {
     measured_hz: Option<f32>,
 }
 
-pub fn run(rom: &Path, out: &Path) -> Result<(), String> {
+pub fn run(
+    rom: &Path,
+    out: &Path,
+    cases: &mut yukines_desktop::probe_report::Cases,
+) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let mut source = std::fs::File::open(rom).map_err(|e| format!("{rom:?}: {e}"))?;
+    let mut digest = Sha256::new();
+    std::io::copy(&mut source, &mut digest).map_err(|e| e.to_string())?;
+    cases.pass("timing.rom", format!("{:x}", digest.finalize()));
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let report_path = out.join("timing_report.txt");
     let timestamp = SystemTime::now()
@@ -78,7 +85,7 @@ pub fn run(rom: &Path, out: &Path) -> Result<(), String> {
         "YukiNES M2 timing probe\nROM: {}\nAVI files: {}\nThe 60/144 Hz rows schedule display attempts at those cadences. VSync uses the actual window monitor.\n",
         rom.display(), artifacts.display()
     );
-    let result = run_matrix(rom, artifacts, &mut report, &report_path);
+    let result = run_matrix(rom, artifacts, &mut report, &report_path, cases);
     if let Err(error) = &result {
         let _ = writeln!(report, "\nFAIL: {error}");
     } else {
@@ -94,6 +101,7 @@ fn run_matrix(
     out: PathBuf,
     report: &mut String,
     report_path: &Path,
+    cases: &mut yukines_desktop::probe_report::Cases,
 ) -> Result<(), String> {
     let sdl = SdlApp::init()?;
     let window = SdlWindow::create(
@@ -108,12 +116,10 @@ fn run_matrix(
             borderless: false,
         },
     )?;
-    let hwnd = window
-        .win32_hwnd()
-        .ok_or("SDL did not expose a Win32 window")?;
-    let menu = MenuBarHost::build(&MenuSpec { items: Vec::new() })?;
+    yukines_native_ui::probe::timing_window(&window)?;
+    let menu = MenuBar::build(&MenuSpec { items: Vec::new() })?;
     let (tx, rx) = mpsc::channel();
-    let host = NormalHost::create(hwnd, &menu, tx.clone())?;
+    let host = GameWindow::attach(window.window()?, &menu, tx.clone())?;
     let pause = PauseWakeHandle::new();
     pause.set_bits(pause_bits::USER);
     let mut harness = Harness {
@@ -121,7 +127,7 @@ fn run_matrix(
         host,
         sdl: &sdl,
         window: &window,
-        worker: SessionWorker::start(pause, true)?,
+        worker: SessionWorker::start(pause, true, &out)?,
         tx,
         rx,
         rom: std::path::absolute(rom).map_err(|e| e.to_string())?,
@@ -151,7 +157,21 @@ fn run_matrix(
                             mode,
                             hz,
                         };
-                        if let Err(error) = harness.case(case, report) {
+                        let id = format!(
+                            "timing.{}.{hz}.audio-{audio}.vsync-{vsync}.{mode:?}",
+                            case.region()
+                        );
+                        let result = harness.case(case, report);
+                        cases.check(
+                            &id,
+                            result.is_ok(),
+                            result
+                                .as_ref()
+                                .err()
+                                .cloned()
+                                .unwrap_or_else(|| format!("{case:?}")),
+                        );
+                        if let Err(error) = result {
                             failures += 1;
                             let _ = writeln!(report, "  FAILED {case:?}: {error}");
                         }
@@ -161,7 +181,17 @@ fn run_matrix(
             }
         }
     }
-    if let Err(error) = harness.long_skin_run(report) {
+    let result = harness.long_skin_run(report);
+    cases.check(
+        "timing.skin",
+        result.is_ok(),
+        result
+            .as_ref()
+            .err()
+            .cloned()
+            .unwrap_or_else(|| "62s skin and audio restart".into()),
+    );
+    if let Err(error) = result {
         failures += 1;
         let _ = writeln!(report, "  FAILED long skin / device restart: {error}");
     }
@@ -225,7 +255,7 @@ impl Harness<'_> {
         let (rect, _) = self.host.sync_layout();
         if self.view.skin.is_some() || self.view.layout.target_w == 1 {
             self.view.normal(
-                self.host.game_hwnd(),
+                self.host.render_target(),
                 rect.w as u32,
                 rect.h as u32,
                 case.vsync,
@@ -360,6 +390,31 @@ impl Harness<'_> {
             case.region(), case.hz, case.audio, case.vsync, case.mode, elapsed.as_secs_f64(), stats.completed,
             stats.published, self.view.counters.submissions, self.view.counters.present_returns, stats.core_discontinuities, stats.record_blocked,
             stats.intervals.len(), stats.wait_backend, stats.scheduling);
+        if self.view.counters.offscreen > 0 {
+            let _ = writeln!(report, "  offscreen={}", self.view.counters.offscreen);
+        }
+        if case.mode == Mode::Normal {
+            // Separate scheduler jitter from the time spent in the core.
+            let percentile = |mut times: Vec<Duration>| {
+                times.sort_unstable();
+                times
+                    .len()
+                    .checked_sub(1)
+                    .map(|_| milliseconds(times[(times.len() * 95).div_ceil(100) - 1]))
+            };
+            let wake = percentile(
+                stats
+                    .intervals
+                    .iter()
+                    .filter_map(|f| f.wake_lateness)
+                    .collect(),
+            );
+            let sim = percentile(stats.intervals.iter().map(|f| f.simulation).collect());
+            let _ = writeln!(
+                report,
+                "  wake_late_p95_ms={wake:?} simulation_p95_ms={sim:?}"
+            );
+        }
         for frame in over_limit {
             let _ = writeln!(report,
                 "  gap ending_frame={} elapsed_ms={:.3} wake_late_ms={:?} start_late_ms={:.3} sim_ms={:.3} previous_post_ms={:.3}",
@@ -493,7 +548,7 @@ impl Harness<'_> {
         }
         self.worker.pause.set_bits(pause_bits::USER);
         let (stats, audio) = self.worker.take_stats()?;
-        let _ = writeln!(report, "Long Option B skin: elapsed={:.3}s sim={} published={} display_submits={} present_returns={} audio={audio:?}",
+        let _ = writeln!(report, "Long skin run: elapsed={:.3}s sim={} published={} display_submits={} present_returns={} audio={audio:?}",
             started.elapsed().as_secs_f64(), stats.completed, stats.published, self.view.counters.submissions, self.view.counters.present_returns);
         if !restarted
             || audio.opens == 0

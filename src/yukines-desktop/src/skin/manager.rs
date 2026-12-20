@@ -13,11 +13,23 @@ use yukines_desktop::config::{
 use yukines_desktop::ui::menus::SkinEntry;
 
 pub fn skins_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| PathBuf::from("."))
+    crate::installation::Installation::current()
+        .map_or_else(|_| PathBuf::from("."), |install| install.resources)
         .join("Skins")
+}
+
+pub fn available_skins() -> Vec<SkinEntry> {
+    let mut skins = discover(&skins_dir());
+    if let Some(extra) = crate::installation::Installation::current().ok().and_then(|i| i.extra("Skins")) {
+        for entry in discover(&extra) {
+            if let Some(current) = skins.iter_mut().find(|s| s.id == entry.id) {
+                *current = entry;
+            } else {
+                skins.push(entry);
+            }
+        }
+    }
+    skins
 }
 
 pub fn default_shader(name: Option<&str>) -> ShaderSource {

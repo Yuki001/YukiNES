@@ -9,6 +9,9 @@ use std::ffi::CStr;
 use std::fmt::Write;
 use std::ptr::NonNull;
 
+pub use winforms_key as binding_key;
+pub use winforms_vk_name as binding_key_name;
+
 pub fn winforms_key(name: &str) -> Option<u32> {
     let n = name.trim().to_ascii_lowercase();
     let key = match n.as_str() {
@@ -445,5 +448,18 @@ pub fn key_modifier_group(keycode: u32) -> u8 {
         Key::LCTRL | Key::RCTRL => 2,
         Key::LALT | Key::RALT => 4,
         _ => 0,
+    }
+}
+
+/// Win32 menu captions only display accelerators. AppKit dispatches its own
+/// key equivalents through the native menu instead.
+pub fn menu_shortcut(keycode: u32, modifiers: u8) -> Option<&'static str> {
+    if !cfg!(windows) {
+        return None;
+    }
+    match (Key(keycode), modifiers) {
+        (Key::F12, 0) => Some("Settings"),
+        (Key::O, 2) => Some("Open"),
+        _ => None,
     }
 }

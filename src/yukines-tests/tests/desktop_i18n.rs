@@ -3,7 +3,7 @@
 //! - First-launch OS locale matching + persistence vs subsequent config-driven startup
 //! - External file loading from a custom `Locales/` directory
 //! - Menu / Settings / Dialog live switching
-//! - Win32 GDI layout validation across all 3 languages at 96 / 144 / 192 DPI
+//! - Native font layout validation across all 3 languages at 96 / 144 / 192 DPI
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -327,6 +327,14 @@ fn menu_and_settings_switch_between_en_zh_ja() {
         let dlg = settings.spec();
         assert_eq!(dlg.title, expected_settings_title);
         assert_eq!(dlg.tabs[0].title, expected_tab0);
+        #[cfg(target_os = "macos")]
+        {
+            let tabs = yukines_desktop::native_ui::dialog_layout::measure_spec(&dlg, 96);
+            let about = &tabs[settings::TAB_ABOUT].controls;
+            assert!(about.iter().any(|row| row.text.contains("Metal") && row.text.contains("SDL3")));
+            assert!(about.iter().any(|row| row.text.contains("AppKit")));
+            assert!(about.iter().all(|row| !row.text.contains("Win32")));
+        }
     }
 
     // Changing Language in Settings emits SessionAction::SetLanguage and writes config.
@@ -345,7 +353,6 @@ fn menu_and_settings_switch_between_en_zh_ja() {
         .any(|action| matches!(action, SessionAction::SetLanguage(code) if code == "ja")));
 }
 
-#[cfg(windows)]
 #[test]
 fn all_dialogs_fit_without_clipping_in_en_zh_ja_across_dpis() {
     let _lock = I18N_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -391,7 +398,7 @@ fn all_dialogs_fit_without_clipping_in_en_zh_ja_across_dpis() {
 #[cfg(windows)]
 #[test]
 fn native_menu_bar_rebuilds_in_place_on_language_switch() {
-    use yukines_desktop::native_ui::win32::menu::MenuBarHost;
+    use yukines_desktop::native_ui::{host::MenuBar, probe};
 
     let _lock = I18N_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _guard = LanguageGuard;
@@ -399,19 +406,19 @@ fn native_menu_bar_rebuilds_in_place_on_language_switch() {
 
     i18n::set_language("en").unwrap();
     let mut snapshot = MenuSnapshot::default();
-    let mut host = MenuBarHost::build(&menus::build_menu(&snapshot, false)).expect("build menu");
+    let mut host = MenuBar::build(&menus::build_menu(&snapshot, false)).expect("build menu");
     let handle = host.handle();
-    let raw_before = host.raw_hmenu();
-    assert_eq!(host.item_text(menu_ids::FILE_ROOT, 0).as_deref(), Some("&Open ROM...\tCtrl+O"));
+    let before = probe::menu_identity(&host);
+    assert_eq!(probe::menu_text(&host, menu_ids::FILE_ROOT, 0).as_deref(), Some("&Open ROM...\tCtrl+O"));
 
     // Switch to Chinese and rebuild in place: same HMENU handle, shared registry updated.
     i18n::set_language("zh").unwrap();
     snapshot.active_language = "zh".to_string();
-    host.rebuild_all(0, &menus::build_menu(&snapshot, false), false)
+    probe::rebuild_detached(&mut host, &menus::build_menu(&snapshot, false))
         .expect("rebuild menu in zh");
-    assert_eq!(host.raw_hmenu(), raw_before);
+    assert_eq!(probe::menu_identity(&host), before);
     assert_eq!(
-        host.item_text(menu_ids::FILE_ROOT, 0).as_deref(),
+        probe::menu_text(&host, menu_ids::FILE_ROOT, 0).as_deref(),
         Some("打开 ROM(&O)...\tCtrl+O")
     );
     assert!(handle.owner_of_item(menu_ids::LANGUAGE_ITEM).is_some());
@@ -419,10 +426,10 @@ fn native_menu_bar_rebuilds_in_place_on_language_switch() {
     // Switch to Japanese and rebuild in place.
     i18n::set_language("ja").unwrap();
     snapshot.active_language = "ja".to_string();
-    host.rebuild_all(0, &menus::build_menu(&snapshot, false), false)
+    probe::rebuild_detached(&mut host, &menus::build_menu(&snapshot, false))
         .expect("rebuild menu in ja");
     assert_eq!(
-        host.item_text(menu_ids::FILE_ROOT, 0).as_deref(),
+        probe::menu_text(&host, menu_ids::FILE_ROOT, 0).as_deref(),
         Some("ROMを開く(&O)...\tCtrl+O")
     );
     assert!(handle.owner_of_item(menu_ids::LANGUAGE_ITEM).is_some());

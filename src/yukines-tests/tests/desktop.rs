@@ -2,6 +2,7 @@
 
 mod desktop_config;
 mod desktop_history;
+mod desktop_host;
 mod desktop_hotkeys;
 mod desktop_m3;
 mod desktop_m4;

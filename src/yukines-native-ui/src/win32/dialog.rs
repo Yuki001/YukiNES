@@ -10,7 +10,8 @@
 
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use crate::layout::{compute_layout, scale_dip, LayoutNode, PlacedControl, RectI32};
+pub use crate::dialog_layout::*;
+use crate::layout::{scale_dip, PlacedControl, RectI32};
 use crate::win32::controls::{
     create_color_grid, create_key_capture, create_scroll_pane, ensure_custom_controls,
     grid_colors, grid_selected, install_focus_reveal, install_groupbox_background,
@@ -20,7 +21,7 @@ use crate::win32::controls::{
 use crate::win32::{hwnd_from_isize, to_wide_null, window_dpi, window_rect_screen};
 use crate::{
     pause_bits, DialogControlKind, DialogControlSpec, DialogLayoutSpec, DialogModel, DialogSpec,
-    DialogValue, PauseWakeHandle, RectI32 as UiRect, UiEvent,
+    DialogValue, PauseWakeHandle, UiEvent,
 };
 use std::collections::HashMap;
 use std::ptr::null_mut;
@@ -46,8 +47,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetFocus, SetActiveWindow, SetFocus,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetParent, GetWindowLongPtrW,
-    GetWindowRect, IsWindowVisible, LoadCursorW, MoveWindow, RegisterClassExW, SendMessageW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW,
+    GetWindowRect, LoadCursorW, MoveWindow, RegisterClassExW, SendMessageW,
     SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
     BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_GROUPBOX, BS_PUSHBUTTON, CBS_DROPDOWNLIST,
     CREATESTRUCTW, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, ES_WANTRETURN,
@@ -100,9 +101,6 @@ struct NmUpDown {
 
 static REGISTER_DIALOG_CLASSES: Once = Once::new();
 
-/// Gutter reserved for the vertical scrollbar (DIP).
-pub const SCROLLBAR_DIP: i32 = 18;
-
 fn ensure_dialog_classes(hinst: HINSTANCE) {
     REGISTER_DIALOG_CLASSES.call_once(|| unsafe {
         let icc = INITCOMMONCONTROLSEX {
@@ -129,50 +127,6 @@ fn ensure_dialog_classes(hinst: HINSTANCE) {
         };
         RegisterClassExW(&wc_dlg);
     });
-}
-
-/// Resolves the physical client size of a dialog.
-///
-/// A `height_dip <= 0` requests WinForms `AutoSize = GrowAndShrink` behaviour:
-/// the client height is derived from the measured (DPI-scaled) content height,
-/// clamped to the work area (scrolling engages above that).
-pub fn dialog_client_size(spec: &DialogSpec, dpi: u32) -> (i32, i32) {
-    let dpi = dpi.max(72);
-    let margin = scale_dip(10, dpi);
-    let footer_h = scale_dip(34, dpi);
-    let client_w = scale_dip(spec.width_dip, dpi).max(320);
-    if spec.height_dip > 0 {
-        return (client_w, scale_dip(spec.height_dip, dpi).max(240));
-    }
-    let show_tabs = spec.tabs.len() > 1 || spec.tabs.first().is_some_and(|tab| !tab.title.is_empty());
-    // The tab control also leaves a gap above the footer (see open_with_options).
-    let tab_extra = if show_tabs { scale_dip(32, dpi) + margin } else { 0 };
-    let page_w = if show_tabs {
-        (client_w - margin * 2 - 12).max(160)
-    } else {
-        (client_w - margin * 2).max(200)
-    };
-    let pad = scale_dip(8, dpi);
-    let gutter = scale_dip(SCROLLBAR_DIP, dpi);
-    let avail_w = (page_w - pad * 2 - gutter).max(120);
-    let mut content_h = 0;
-    for tab in &spec.tabs {
-        let mut meta: HashMap<u16, DialogControlSpec> = HashMap::new();
-        let node = convert_layout(&tab.layout, dpi, &mut meta);
-        content_h = content_h.max(compute_layout(&node, pad, pad, avail_w).content_size.h + pad * 2);
-    }
-    let page_h = content_h.max(scale_dip(80, dpi));
-    let screen_h = unsafe {
-        windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
-            windows_sys::Win32::UI::WindowsAndMessaging::SM_CYSCREEN,
-        )
-    }
-    .max(600);
-    let max_h = (f64::from(screen_h) * 0.92) as i32;
-    let client_h = (page_h + margin * 2 + footer_h + tab_extra)
-        .min(max_h)
-        .max(200);
-    (client_w, client_h)
 }
 
 fn monitor_work_rect(hwnd: isize) -> Option<RECT> {
@@ -238,17 +192,6 @@ struct DialogWndState {
     suppress_events: bool,
 }
 
-/// Options for opening a dialog.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct DialogOptions {
-    /// Simulated target DPI for `--probe-ui` layout verification (100%/150%/200%).
-    pub forced_dpi: Option<u32>,
-    /// Modeless windows (Log / NSF list style) never disable the owner.
-    pub modeless: bool,
-    /// When true, clears the modal pause bit on drop (top-most dialog only).
-    pub clear_modal_on_drop: bool,
-}
-
 pub struct PseudoModalDialog {
     pub dialog_id: u32,
     hwnd: HWND,
@@ -260,41 +203,14 @@ pub struct PseudoModalDialog {
     clear_modal_on_drop: bool,
     tab_hwnd: HWND,
     page_hwnds: Vec<HWND>,
-    page_content: Vec<(i32, i32)>,
     controls: Vec<ControlEntry>,
-    spec: DialogSpec,
+    tab_count: usize,
     modeless: bool,
     mono_font: HFONT,
 }
 
 impl PseudoModalDialog {
-    /// Opens a pseudo-modal dialog, disabling the owner (and any skin viewport)
-    /// for the lifetime of the window.
-    pub fn open(
-        dialog_id: u32,
-        primary_owner: isize,
-        extra_disable_hwnds: &[isize],
-        spec: &DialogSpec,
-        pause_wake: Option<PauseWakeHandle>,
-        clear_modal_on_drop: bool,
-        event_tx: Sender<UiEvent>,
-    ) -> Result<Self, String> {
-        Self::open_with_options(
-            dialog_id,
-            primary_owner,
-            extra_disable_hwnds,
-            spec,
-            pause_wake,
-            DialogOptions {
-                forced_dpi: None,
-                modeless: false,
-                clear_modal_on_drop,
-            },
-            event_tx,
-        )
-    }
-
-    pub fn open_with_options(
+    pub(crate) fn open_with_options(
         dialog_id: u32,
         primary_owner: isize,
         extra_disable_hwnds: &[isize],
@@ -304,6 +220,9 @@ impl PseudoModalDialog {
         event_tx: Sender<UiEvent>,
     ) -> Result<Self, String> {
         let hinst = unsafe { GetModuleHandleW(std::ptr::null()) };
+        if options.hidden {
+            return Err("Hidden dialogs are unsupported. Run the visible probe on an isolated desktop.".into());
+        }
         ensure_dialog_classes(hinst);
         ensure_custom_controls();
 
@@ -346,7 +265,9 @@ impl PseudoModalDialog {
         let mut disabled_owners = Vec::new();
         if !options.modeless {
             for &h in std::iter::once(&primary_owner).chain(extra_disable_hwnds.iter()) {
-                if h != 0 {
+                // Only restore owners disabled by this dialog. An outer modal
+                // dialog may already own the main window's disabled state.
+                if h != 0 && crate::win32::is_window_enabled(h) {
                     unsafe { EnableWindow(hwnd_from_isize(h), 0) };
                     disabled_owners.push(hwnd_from_isize(h));
                 }
@@ -397,7 +318,6 @@ impl PseudoModalDialog {
         let mono_font = create_mono_font(dpi);
         let mut controls = Vec::new();
         let mut page_hwnds = Vec::new();
-        let mut page_content = Vec::new();
 
         let show_tabs = spec.tabs.len() > 1 || spec.tabs.first().is_some_and(|t| !t.title.is_empty());
         // Themed WinForms tab pages are white; standalone dialogs keep the
@@ -470,7 +390,7 @@ impl PseudoModalDialog {
                     },
                     page_white,
                 );
-                let (content_h, content_w) = build_page(
+                build_page(
                     page,
                     page_w,
                     page_h,
@@ -485,7 +405,6 @@ impl PseudoModalDialog {
                     page_white,
                 );
                 page_hwnds.push(page);
-                page_content.push((content_h, content_w));
                 unsafe {
                     ShowWindow(page, if idx == 0 { SW_SHOW } else { SW_HIDE });
                 }
@@ -511,7 +430,7 @@ impl PseudoModalDialog {
                 page_white,
             );
             if let Some(page_spec) = spec.tabs.first() {
-                let (content_h, content_w) = build_page(
+                build_page(
                     page,
                     page_w,
                     page_h,
@@ -525,7 +444,6 @@ impl PseudoModalDialog {
                     &mut controls,
                     page_white,
                 );
-                page_content.push((content_h, content_w));
             }
             page_hwnds.push(page);
             null_mut()
@@ -629,45 +547,22 @@ impl PseudoModalDialog {
             clear_modal_on_drop: options.clear_modal_on_drop && !options.modeless,
             tab_hwnd,
             page_hwnds,
-            page_content,
             controls,
-            spec: spec.clone(),
+            tab_count: spec.tabs.len(),
             modeless: options.modeless,
             mono_font,
         })
     }
 
-    /// Opens a modeless window (Log / NSF track list): the owner keeps running.
-    pub fn open_modeless(
-        dialog_id: u32,
-        owner: isize,
-        spec: &DialogSpec,
-        options: DialogOptions,
-        event_tx: Sender<UiEvent>,
-    ) -> Result<Self, String> {
-        Self::open_with_options(
-            dialog_id,
-            owner,
-            &[],
-            spec,
-            None,
-            DialogOptions {
-                modeless: true,
-                ..options
-            },
-            event_tx,
-        )
-    }
-
-    pub fn hwnd(&self) -> isize {
+    pub(crate) fn hwnd(&self) -> isize {
         self.hwnd as isize
     }
 
-    pub fn dpi(&self) -> u32 {
+    pub(crate) fn dpi(&self) -> u32 {
         self.dpi
     }
 
-    pub fn fits_monitor_work_area(&self) -> bool {
+    pub(crate) fn fits_monitor_work_area(&self) -> bool {
         let Some(area) = monitor_work_rect(self.hwnd()) else { return false };
         window_rect_screen(self.hwnd()).is_some_and(|(x, y, w, h)| {
             x >= area.left && y >= area.top && x + w <= area.right && y + h <= area.bottom
@@ -678,10 +573,6 @@ impl PseudoModalDialog {
         self.page_hwnds.get(index).is_some_and(|&pane| {
             crate::win32::controls::scroll_pane_scrollbar_present(pane)
         })
-    }
-
-    pub fn spec(&self) -> &DialogSpec {
-        &self.spec
     }
 
     pub fn is_modeless(&self) -> bool {
@@ -700,7 +591,7 @@ impl PseudoModalDialog {
     }
 
     pub fn tab_count(&self) -> usize {
-        self.spec.tabs.len()
+        self.tab_count
     }
 
     pub fn current_tab(&self) -> usize {
@@ -711,29 +602,15 @@ impl PseudoModalDialog {
         if sel < 0 { 0 } else { sel as usize }
     }
 
-    pub fn page_viewport(&self, idx: usize) -> Option<(i32, i32)> {
+    pub(crate) fn page_viewport(&self, idx: usize) -> Option<(i32, i32)> {
         let page = *self.page_hwnds.get(idx)?;
         let mut rect: RECT = unsafe { std::mem::zeroed() };
         unsafe { GetClientRect(page, &mut rect) };
         Some((rect.right - rect.left, rect.bottom - rect.top))
     }
 
-    pub fn page_content_size(&self, idx: usize) -> (i32, i32) {
-        self.page_content.get(idx).copied().unwrap_or((0, 0))
-    }
-
-    pub fn page_scroll_offset(&self, idx: usize) -> i32 {
-        self.page_hwnds.get(idx).map_or(0, |&page| scroll_offset(page))
-    }
-
-    pub fn set_page_scroll_offset(&self, idx: usize, offset: i32) {
-        if let Some(&page) = self.page_hwnds.get(idx) {
-            set_scroll_offset(page, offset);
-        }
-    }
-
     /// Scrolls the given control into view (focus-scroll assertion support).
-    pub fn reveal_control(&self, id: u16) -> bool {
+    pub(crate) fn reveal_control(&self, id: u16) -> bool {
         let Some(entry) = self.controls.iter().find(|c| c.id == id) else {
             return false;
         };
@@ -771,8 +648,33 @@ impl PseudoModalDialog {
         self.controls.iter().find(|c| c.id == id)
     }
 
-    pub fn control_hwnd(&self, id: u16) -> Option<isize> {
+    pub(crate) fn control_hwnd(&self, id: u16) -> Option<isize> {
         self.entry(id).map(|c| c.hwnd as isize)
+    }
+
+    pub fn control_visible(&self, id: u16) -> bool {
+        let Some(entry) = self.entry(id) else { return false };
+        let Some((x, y, w, h)) = window_rect_screen(entry.hwnd as isize) else { return false };
+        let Some((px, py, pw, ph)) = super::client_rect_screen(entry.pane as isize) else { return false };
+        x >= px && y >= py && x + w <= px + pw && y + h <= py + ph
+    }
+
+    /// Programmatic selection alone sends no change event. Exercise the same
+    /// command the parent receives on a user selection.
+    pub fn select_item(&self, id: u16, index: usize) -> bool {
+        let Some(entry) = self.entry(id) else { return false };
+        let message = match entry.tag {
+            ControlTag::Combo => CB_SETCURSEL,
+            ControlTag::List => LB_SETCURSEL,
+            _ => return false,
+        };
+        unsafe {
+            if SendMessageW(entry.hwnd, message, index, 0) < 0 {
+                return false;
+            }
+            SendMessageW(self.hwnd, WM_COMMAND, (1 << 16) | usize::from(id), entry.hwnd as LPARAM);
+        }
+        true
     }
 
     /// Sets a native slider and routes the same notification as a thumb drag.
@@ -827,7 +729,7 @@ impl PseudoModalDialog {
     }
 
     /// Whether the scroll pane hosting `id` currently has an active vertical scrollbar.
-    pub fn control_pane_has_scrollbar(&self, id: u16) -> bool {
+    pub(crate) fn control_pane_has_scrollbar(&self, id: u16) -> bool {
         self.entry(id)
             .is_some_and(|entry| crate::win32::controls::scroll_pane_scrollbar_present(entry.pane))
     }
@@ -848,7 +750,7 @@ impl PseudoModalDialog {
         }
     }
 
-    pub fn grid_colors(&self, id: u16) -> Option<[u32; 64]> {
+    pub(crate) fn grid_colors(&self, id: u16) -> Option<[u32; 64]> {
         self.entry(id).map(|c| grid_colors(c.hwnd))
     }
 
@@ -859,14 +761,14 @@ impl PseudoModalDialog {
     }
 
     /// Sets the scroll offset of the pane hosting `id` (test/probe helper).
-    pub fn set_control_pane_offset(&self, id: u16, offset: i32) -> Option<i32> {
+    pub(crate) fn set_control_pane_offset(&self, id: u16, offset: i32) -> Option<i32> {
         let entry = self.entry(id)?;
         set_scroll_offset(entry.pane, offset);
         Some(scroll_offset(entry.pane))
     }
 
     /// Sends a mouse-wheel delta to the pane hosting `id`, returning the offset.
-    pub fn wheel_control_pane(&self, id: u16, delta: i32) -> Option<i32> {
+    pub(crate) fn wheel_control_pane(&self, id: u16, delta: i32) -> Option<i32> {
         let entry = self.entry(id)?;
         let wparam = (((delta as i16 as u16) as usize) << 16) as WPARAM;
         unsafe {
@@ -876,12 +778,12 @@ impl PseudoModalDialog {
     }
 
     /// Scroll offset of the pane hosting the given control (focus-scroll assertions).
-    pub fn control_pane_offset(&self, id: u16) -> Option<i32> {
+    pub(crate) fn control_pane_offset(&self, id: u16) -> Option<i32> {
         self.entry(id).map(|entry| scroll_offset(entry.pane))
     }
 
     /// Reads every interactive control into a `(id, value)` list.
-    pub fn read_values(&self) -> Vec<(u16, DialogValue)> {
+    pub(crate) fn read_values(&self) -> Vec<(u16, DialogValue)> {
         self.controls
             .iter()
             .filter(|c| c.tag.is_value() && !c.hwnd.is_null())
@@ -988,7 +890,7 @@ impl PseudoModalDialog {
     }
 
     /// All laid-out controls as `(id, content rect, page, is_group)`.
-    pub fn control_rects(&self) -> Vec<(u16, RectI32, usize, bool)> {
+    pub(crate) fn control_rects(&self) -> Vec<(u16, RectI32, usize, bool)> {
         self.controls
             .iter()
             .map(|c| {
@@ -1002,29 +904,9 @@ impl PseudoModalDialog {
             .collect()
     }
 
-    pub fn control_tag(&self, id: u16) -> Option<&'static str> {
-        self.entry(id).map(|c| match c.tag {
-            ControlTag::Label => "label",
-            ControlTag::Hint => "hint",
-            ControlTag::Check => "check",
-            ControlTag::Button => "button",
-            ControlTag::Edit => "edit",
-            ControlTag::Combo => "combo",
-            ControlTag::Spin => "spin",
-            ControlTag::FloatSpin => "floatspin",
-            ControlTag::TrackBar => "trackbar",
-            ControlTag::List | ControlTag::Table => "list",
-            ControlTag::MultiLine => "multiline",
-            ControlTag::FramePreview => "preview",
-            ControlTag::Grid => "grid",
-            ControlTag::KeyCapture => "keycapture",
-            ControlTag::Group => "group",
-        })
-    }
-
     /// Verifies every child control: positive size, inside its page content,
     /// and no unintended sibling overlap.
-    pub fn verify_no_clipping(&self) -> Result<usize, String> {
+    pub(crate) fn verify_no_clipping(&self) -> Result<usize, String> {
         let mut checked = 0usize;
         for entry in &self.controls {
             checked += 1;
@@ -1070,70 +952,6 @@ impl PseudoModalDialog {
         }
         Ok(checked)
     }
-
-    /// Ensures every control has a name and the spec/`DialogModel` agree.
-    pub fn assert_model_alignment(&self, model: &DialogModel) -> Result<(), String> {
-        for entry in self.controls.iter().filter(|c| c.tag.is_value()) {
-            if model.get(entry.id).is_none() {
-                return Err(format!(
-                    "Control {} is live but missing from the dialog model",
-                    entry.id
-                ));
-            }
-        }
-        for id in model.ids() {
-            if self.entry(*id).is_none() {
-                return Err(format!("Model id {id} has no native control"));
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Lists already scroll internally. In a short viewport, give up some visible
-/// rows before making the whole page scroll. Only vertical stacks and group
-/// frames pass a height reduction directly to their parent.
-fn arrange_page(
-    mut node: LayoutNode,
-    controls: &HashMap<u16, DialogControlSpec>,
-    dpi: u32,
-    pad: i32,
-    width: i32,
-    height: i32,
-) -> crate::layout::LayoutResult {
-    fn shrink_lists(
-        node: &mut LayoutNode,
-        controls: &HashMap<u16, DialogControlSpec>,
-        dpi: u32,
-        excess: &mut i32,
-    ) {
-        match node {
-            LayoutNode::Control { id, pref_h, .. } => {
-                let Some(control) = controls.get(id) else { return };
-                if let DialogControlKind::ListView { min_height_dip: Some(min), .. }
-                    | DialogControlKind::Table { min_height_dip: Some(min), .. } = control.kind
-                {
-                    let reduction = (*pref_h - scale_dip(min, dpi)).clamp(0, *excess);
-                    *pref_h -= reduction;
-                    *excess -= reduction;
-                }
-            }
-            LayoutNode::VStack { children, .. } => {
-                for child in children {
-                    if *excess == 0 { break; }
-                    shrink_lists(child, controls, dpi, excess);
-                }
-            }
-            LayoutNode::GroupBox { child, .. } => shrink_lists(child, controls, dpi, excess),
-            _ => {}
-        }
-    }
-
-    let mut excess = node.measure(width).h + 2 * pad - height;
-    if excess > 0 {
-        shrink_lists(&mut node, controls, dpi, &mut excess);
-    }
-    compute_layout(&node, pad, pad, width)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1150,7 +968,7 @@ fn build_page(
     event_tx: &Sender<UiEvent>,
     controls: &mut Vec<ControlEntry>,
     white: bool,
-) -> (i32, i32) {
+) {
     let hinst = unsafe { GetModuleHandleW(std::ptr::null()) };
     let pad = scale_dip(8, dpi);
     let mut meta: HashMap<u16, DialogControlSpec> = HashMap::new();
@@ -1297,7 +1115,6 @@ fn build_page(
     }
 
     set_content_height(page, content_h, content_w);
-    (content_h, content_w)
 }
 
 
@@ -1572,100 +1389,6 @@ pub(super) fn create_message_font_for_dpi(dpi: u32) -> HFONT {
         null_mut()
     }
 }
-
-fn convert_layout(
-    spec: &DialogLayoutSpec,
-    dpi: u32,
-    meta_map: &mut HashMap<u16, DialogControlSpec>,
-) -> LayoutNode {
-    match spec {
-        DialogLayoutSpec::Control(c) => {
-            meta_map.insert(c.id, c.clone());
-            LayoutNode::Control {
-                id: c.id,
-                pref_w: scale_dip(c.pref_w_dip, dpi),
-                pref_h: scale_dip(c.pref_h_dip, dpi),
-                expand_x: c.expand_x,
-            }
-        }
-        DialogLayoutSpec::VStack {
-            spacing_dip,
-            children,
-        } => LayoutNode::VStack {
-            spacing: scale_dip(*spacing_dip, dpi),
-            children: children
-                .iter()
-                .map(|c| convert_layout(c, dpi, meta_map))
-                .collect(),
-        },
-        DialogLayoutSpec::HStack {
-            spacing_dip,
-            children,
-        } => LayoutNode::HStack {
-            spacing: scale_dip(*spacing_dip, dpi),
-            children: children
-                .iter()
-                .map(|c| convert_layout(c, dpi, meta_map))
-                .collect(),
-        },
-        DialogLayoutSpec::TwoColumn {
-            left_percent,
-            col_spacing_dip,
-            row_spacing_dip,
-            left,
-            right,
-        } => LayoutNode::TwoColumn {
-            left_percent: *left_percent,
-            col_spacing: scale_dip(*col_spacing_dip, dpi),
-            row_spacing: scale_dip(*row_spacing_dip, dpi),
-            left: left
-                .iter()
-                .map(|c| convert_layout(c, dpi, meta_map))
-                .collect(),
-            right: right
-                .iter()
-                .map(|c| convert_layout(c, dpi, meta_map))
-                .collect(),
-        },
-        DialogLayoutSpec::Spacer => LayoutNode::Spacer,
-        DialogLayoutSpec::GroupBox {
-            id,
-            title,
-            padding_dip,
-            child,
-        } => {
-            meta_map.insert(
-                *id,
-                DialogControlSpec {
-                    id: *id,
-                    text: title.clone(),
-                    kind: DialogControlKind::Button { is_default: false },
-                    pref_w_dip: 100,
-                    pref_h_dip: 40,
-                    expand_x: true,
-                },
-            );
-            LayoutNode::GroupBox {
-                id: *id,
-                padding: scale_dip(*padding_dip, dpi),
-                header_h: scale_dip(16, dpi),
-                child: Box::new(convert_layout(child, dpi, meta_map)),
-            }
-        }
-        DialogLayoutSpec::Scrollable {
-            id,
-            viewport_h_dip,
-            child,
-        } => LayoutNode::Scrollable {
-            id: *id,
-            viewport_h: scale_dip(*viewport_h_dip, dpi),
-            spacing: scale_dip(4, dpi),
-            scrollbar_w: scale_dip(SCROLLBAR_DIP, dpi),
-            child: Box::new(convert_layout(child, dpi, meta_map)),
-        },
-    }
-}
-
 
 /// True when the current focus belongs to `parent` (pseudo-modal dialogs must
 /// always own the keyboard focus while open).
@@ -2103,7 +1826,7 @@ fn create_control(
             );
             (hwnd, null_mut(), ControlTag::Grid)
         }
-        DialogControlKind::KeyCapture { value } => {
+        DialogControlKind::KeyCapture { value, .. } => {
             let hwnd = create_key_capture(
                 parent,
                 ctrl.id,
@@ -2374,153 +2097,5 @@ fn write_control(entry: &ControlEntry, value: &DialogValue) {
     }
 }
 
-/// The 64 NES palette swatches used by the editor grid.
-pub fn window_is_visible(hwnd: isize) -> bool {
-    unsafe { IsWindowVisible(hwnd_from_isize(hwnd)) != 0 }
-}
-
-pub fn parent_of(hwnd: isize) -> isize {
-    unsafe { GetParent(hwnd_from_isize(hwnd)) as isize }
-}
-
-/// Measurement helper for the UI probe: client rect of a dialog.
-pub fn client_size(hwnd: isize) -> (i32, i32) {
-    let mut rect: RECT = unsafe { std::mem::zeroed() };
-    unsafe { GetClientRect(hwnd_from_isize(hwnd), &mut rect) };
-    (rect.right - rect.left, rect.bottom - rect.top)
-}
-
-/// Measurement helper: screen rect of a dialog.
-pub fn screen_rect(hwnd: isize) -> Option<UiRect> {
-    window_rect_screen(hwnd).map(|(x, y, w, h)| UiRect { x, y, w, h })
-}
-
 #[allow(dead_code)]
 fn _unused() {}
-
-/// One laid-out control produced by the headless measurement pass.
-#[derive(Debug, Clone)]
-pub struct MeasuredControl {
-    pub id: u16,
-    pub rect: RectI32,
-    /// Legal container for this control (the tab content rect, or the inner
-    /// content rect of the scroll region that hosts it).
-    pub container: RectI32,
-    pub text: String,
-    pub kind: &'static str,
-    pub is_group: bool,
-}
-
-/// Per-tab layout measurement (no HWND required) used by `--probe-ui`.
-#[derive(Debug, Clone)]
-pub struct MeasuredTab {
-    pub title: String,
-    pub controls: Vec<MeasuredControl>,
-    pub content_w: i32,
-    pub content_h: i32,
-    pub page_w: i32,
-    pub page_h: i32,
-}
-
-fn control_kind_tag(kind: &DialogControlKind) -> &'static str {
-    match kind {
-        DialogControlKind::Label => "label",
-        DialogControlKind::Hint => "hint",
-        DialogControlKind::CheckBox { .. } => "check",
-        DialogControlKind::Button { .. } => "button",
-        DialogControlKind::Edit { .. } => "edit",
-        DialogControlKind::ComboBox { .. } => "combo",
-        DialogControlKind::Spin { .. } => "spin",
-        DialogControlKind::FloatSpin { .. } => "floatspin",
-        DialogControlKind::TrackBar { .. } => "trackbar",
-        DialogControlKind::ListView { .. } | DialogControlKind::Table { .. } => "list",
-        DialogControlKind::MultiLineEdit { .. } => "multiline",
-        DialogControlKind::FramePreview => "preview",
-        DialogControlKind::ColorGrid64 { .. } => "grid",
-        DialogControlKind::KeyCapture { .. } => "keycapture",
-    }
-}
-
-/// Headless `Measure -> Arrange` for a whole dialog spec at a simulated DPI.
-pub fn measure_spec(spec: &DialogSpec, dpi: u32) -> Vec<MeasuredTab> {
-    measure_spec_in_client(spec, dpi, dialog_client_size(spec, dpi))
-}
-
-/// Measures a spec with a supplied client size, independent of screen metrics.
-pub fn measure_spec_in_client(spec: &DialogSpec, dpi: u32, client: (i32, i32)) -> Vec<MeasuredTab> {
-    let dpi = dpi.max(72);
-    let margin = scale_dip(10, dpi);
-    let footer_h = scale_dip(34, dpi);
-    let (client_w, client_h) = client;
-    let show_tabs = spec.tabs.len() > 1 || spec.tabs.first().is_some_and(|t| !t.title.is_empty());
-    let (page_w, page_h) = if show_tabs {
-        let tab_w = (client_w - margin * 2).max(200);
-        let tab_h = (client_h - margin * 3 - footer_h).max(120);
-        ((tab_w - 12).max(160), (tab_h - 28).max(80))
-    } else {
-        (
-            (client_w - margin * 2).max(200),
-            (client_h - margin * 2 - footer_h).max(120),
-        )
-    };
-    let pad = scale_dip(8, dpi);
-    let gutter = scale_dip(SCROLLBAR_DIP, dpi);
-    let full_w = (page_w - pad * 2).max(120);
-    spec.tabs
-        .iter()
-        .map(|tab| {
-            let mut meta: HashMap<u16, DialogControlSpec> = HashMap::new();
-            let node = convert_layout(&tab.layout, dpi, &mut meta);
-            let result = arrange_page(node, &meta, dpi, pad, (full_w - gutter).max(120), page_h);
-            let content_w = (page_w - pad - gutter).max(120);
-            let content_h = (result.content_size.h + pad * 2).max(page_h);
-            let mut controls = Vec::new();
-            for placed in &result.placed {
-                let Some(ctrl) = meta.get(&placed.id) else {
-                    continue;
-                };
-                let container = result
-                    .scroll_regions
-                    .iter()
-                    .find(|region| {
-                        placed.rect.x >= region.viewport.x
-                            && placed.rect.y >= region.viewport.y
-                            && placed.rect.right() <= region.viewport.right()
-                            && placed.rect.bottom() <= region.viewport.y + region.content_h
-                    })
-                    .map(|region| RectI32 {
-                        x: region.viewport.x,
-                        y: region.viewport.y,
-                        w: region.viewport.w,
-                        h: region.content_h,
-                    })
-                    .unwrap_or(RectI32 {
-                        x: 0,
-                        y: 0,
-                        w: content_w,
-                        h: content_h,
-                    });
-                controls.push(MeasuredControl {
-                    id: placed.id,
-                    rect: placed.rect,
-                    container,
-                    text: ctrl.text.clone(),
-                    kind: if placed.is_group {
-                        "group"
-                    } else {
-                        control_kind_tag(&ctrl.kind)
-                    },
-                    is_group: placed.is_group,
-                });
-            }
-            MeasuredTab {
-                title: tab.title.clone(),
-                controls,
-                content_w,
-                content_h,
-                page_w,
-                page_h,
-            }
-        })
-        .collect()
-}

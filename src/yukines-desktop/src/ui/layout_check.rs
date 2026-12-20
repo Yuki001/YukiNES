@@ -4,9 +4,9 @@
 //! * positive control extents,
 //! * containment inside the scrollable content rect,
 //! * no unintended sibling overlap,
-//! * text that fits the measured control width (real GDI text extents).
+//! * text that fits the measured control width using native font metrics.
 
-use yukines_native_ui::win32::dialog::{measure_spec, MeasuredTab};
+use yukines_native_ui::dialog_layout::{measure_spec, MeasuredTab};
 use yukines_native_ui::{DialogSpec, RectI32};
 
 /// Result of validating one tab of one dialog at one DPI.
@@ -78,7 +78,7 @@ pub fn validate_spec(spec: &DialogSpec, dpi: u32) -> Vec<TabCheck> {
                     && !control.text.contains("://"));
                 if fits_text {
                     let needed =
-                        yukines_native_ui::win32::measure_text_width(&control.text, dpi)
+                        yukines_native_ui::system::measure_text_width(&control.text, dpi)
                             + dpi_pad(control.kind, dpi);
                     if needed > control.rect.w {
                         problems.push(format!(
@@ -133,7 +133,7 @@ pub fn validate_spec(spec: &DialogSpec, dpi: u32) -> Vec<TabCheck> {
 pub fn validate_footer(spec: &DialogSpec, dpi: u32) -> Vec<String> {
     let scale = dpi as f64 / 96.0;
     let margin = (10.0 * scale).round() as i32;
-    let (client_w, client_h) = yukines_native_ui::win32::dialog::dialog_client_size(spec, dpi);
+    let (client_w, client_h) = yukines_native_ui::dialog_layout::dialog_client_size(spec, dpi);
     let mut problems = Vec::new();
     let button_h = ((26.0 + 8.0) * scale).round() as i32;
     let top = client_h - margin - (26.0 * scale).round() as i32;

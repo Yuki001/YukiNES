@@ -15,8 +15,7 @@ use yukines_desktop::{
     movie::{Movie, Sample},
 };
 use yukines_desktop::{video_frame::RgbaFrame, wav_writer::AudioFormat};
-use yukines_native_ui::win32::frame_deadline::{FrameDeadlineWaiter, WaitBackend};
-use yukines_native_ui::win32::platform::prevent_sleep;
+use yukines_native_ui::system::{prevent_sleep, FrameDeadlineWaiter, WaitBackend};
 use yukines_native_ui::{pause_bits, PauseWakeHandle};
 
 #[derive(Default)]
@@ -90,7 +89,8 @@ pub struct SessionWorker {
 }
 
 impl SessionWorker {
-    pub fn start(pause: PauseWakeHandle, measure: bool) -> Result<Self, String> {
+    pub fn start(pause: PauseWakeHandle, measure: bool, data_dir: &Path) -> Result<Self, String> {
+        let save_dir = data_dir.join("Save");
         let (tx, rx) = mpsc::channel();
         let queue = RecordQueueShared::new();
         let published = Arc::new(Mutex::new(Published::default()));
@@ -104,7 +104,7 @@ impl SessionWorker {
         let join = thread::Builder::new()
             .name("yukines-emulation".into())
             .spawn(move || {
-                Engine::new(worker_pause, worker_queue, frames, controls, measure).run(&rx)
+                Engine::new(worker_pause, worker_queue, frames, controls, measure, save_dir).run(&rx)
             })
             .map_err(|e| e.to_string())?;
         Ok(Self {
@@ -197,12 +197,13 @@ impl Engine {
         published: Arc<Mutex<Published>>,
         input: Arc<Mutex<InputState>>,
         measure: bool,
+        save_dir: PathBuf,
     ) -> Self {
         Self {
             history: History::default(),
             movie: None,
             pending_reset: 0,
-            app: AppSession::new(),
+            app: AppSession::with_save_dir(save_dir),
             audio: Audio::new(),
             fast_speed: 0,
             frame_advance: false,

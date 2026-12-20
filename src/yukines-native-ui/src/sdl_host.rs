@@ -1,5 +1,6 @@
 use crate::UiEvent;
 use sdl3_sys::events::*;
+#[cfg(windows)]
 use sdl3_sys::hints::{SDL_SetHint, SDL_HINT_WINDOWS_ENABLE_MESSAGELOOP};
 use sdl3_sys::init::{SDL_Init, SDL_QuitSubSystem, SDL_INIT_EVENTS, SDL_INIT_VIDEO};
 use sdl3_sys::keyboard::SDL_GetKeyboardFocus;
@@ -7,31 +8,48 @@ use sdl3_sys::properties::SDL_GetPointerProperty;
 use sdl3_sys::timer::SDL_DelayPrecise;
 use sdl3_sys::video::{
     SDL_CreateWindow, SDL_DestroyWindow, SDL_GetWindowFlags, SDL_GetWindowID,
-    SDL_GetWindowPosition, SDL_GetWindowProperties, SDL_GetWindowSize,
-    SDL_GetWindowSizeInPixels, SDL_HideWindow, SDL_SetWindowAlwaysOnTop, SDL_SetWindowFullscreen,
-    SDL_SetWindowPosition,
-    SDL_SetWindowSize, SDL_ShowWindow, SDL_Window, SDL_WindowFlags,
-    SDL_PROP_WINDOW_WIN32_HWND_POINTER, SDL_WINDOW_HIDDEN, SDL_WINDOW_RESIZABLE,
+    SDL_GetWindowPosition, SDL_GetWindowProperties, SDL_GetWindowSize, SDL_GetWindowSizeInPixels,
+    SDL_HideWindow, SDL_SetWindowAlwaysOnTop, SDL_SetWindowFullscreen, SDL_SetWindowPosition,
+    SDL_SetWindowSize, SDL_ShowWindow, SDL_Window, SDL_WindowFlags, SDL_WINDOW_HIDDEN,
+    SDL_WINDOW_RESIZABLE,
 };
 use std::ffi::{c_void, CString};
 
+/// SDL video initialization, pumping and shutdown belong to one UI thread.
 pub struct SdlApp {
-    _private: (),
+    _ui_thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
 impl SdlApp {
-    /// Initialize SDL3 with `SDL_HINT_WINDOWS_ENABLE_MESSAGELOOP = "0"` so Win32 owns the single pump.
+    /// SDL pumps Cocoa events directly. On Windows the native Win32 pump owns dispatch.
     pub fn init() -> Result<Self, String> {
         unsafe {
-            let zero = c"0".as_ptr();
-            if !SDL_SetHint(SDL_HINT_WINDOWS_ENABLE_MESSAGELOOP, zero) {
+            #[cfg(windows)]
+            if !SDL_SetHint(SDL_HINT_WINDOWS_ENABLE_MESSAGELOOP, c"0".as_ptr()) {
                 return Err("Failed to set SDL_HINT_WINDOWS_ENABLE_MESSAGELOOP=0".to_string());
             }
+            #[cfg(target_os = "macos")]
+            crate::macos::prepare_sdl()?;
             if !SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) {
                 return Err("SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) failed".to_string());
             }
         }
-        Ok(Self { _private: () })
+        Ok(Self {
+            _ui_thread: std::marker::PhantomData,
+        })
+    }
+
+    /// Bound temporary native objects to one iteration of the UI loop.
+    pub fn run_loop(&self, mut tick: impl FnMut() -> bool) {
+        loop {
+            #[cfg(target_os = "macos")]
+            let running = objc2::rc::autoreleasepool(|_| tick());
+            #[cfg(not(target_os = "macos"))]
+            let running = tick();
+            if !running {
+                break;
+            }
+        }
     }
 
     pub fn pump_and_drain(&self, out: &mut Vec<UiEvent>) {
@@ -43,6 +61,8 @@ impl SdlApp {
                 match et {
                     SDL_EventType::QUIT => out.push(UiEvent::QuitRequested),
                     SDL_EventType::WINDOW_CLOSE_REQUESTED => out.push(UiEvent::CloseRequested),
+                    #[cfg(target_os = "macos")]
+                    SDL_EventType::WINDOW_EXPOSED => out.push(UiEvent::WindowExposed),
                     SDL_EventType::WINDOW_RESIZED | SDL_EventType::WINDOW_PIXEL_SIZE_CHANGED => {
                         out.push(UiEvent::WindowResized {
                             width: ev.window.data1.max(0) as u32,
@@ -51,21 +71,55 @@ impl SdlApp {
                     }
                     SDL_EventType::WINDOW_FOCUS_GAINED => out.push(UiEvent::FocusGained),
                     SDL_EventType::WINDOW_FOCUS_LOST => out.push(UiEvent::FocusLost),
-                    SDL_EventType::AUDIO_DEVICE_ADDED | SDL_EventType::AUDIO_DEVICE_REMOVED if !ev.adevice.recording => out.push(UiEvent::AudioDeviceChanged),
+                    SDL_EventType::AUDIO_DEVICE_ADDED | SDL_EventType::AUDIO_DEVICE_REMOVED
+                        if !ev.adevice.recording =>
+                    {
+                        out.push(UiEvent::AudioDeviceChanged)
+                    }
                     SDL_EventType::KEY_DOWN | SDL_EventType::KEY_UP => {
                         let down = et == SDL_EventType::KEY_DOWN;
-                        let key = crate::sdl_input::international_key(ev.key.scancode).unwrap_or(ev.key.key);
-                        out.push(UiEvent::LogicalKey { keycode: key.0, modifiers: ev.key.r#mod.0, down, repeat: ev.key.repeat });
-                        if down {
-                        out.push(UiEvent::KeyDown {
-                            scancode: ev.key.scancode.0 as u32,
+                        let key = crate::sdl_input::international_key(ev.key.scancode)
+                            .unwrap_or(ev.key.key);
+                        out.push(UiEvent::LogicalKey {
+                            keycode: key.0,
+                            modifiers: ev.key.r#mod.0,
+                            down,
                             repeat: ev.key.repeat,
                         });
+                        if down {
+                            out.push(UiEvent::KeyDown {
+                                scancode: ev.key.scancode.0 as u32,
+                                repeat: ev.key.repeat,
+                            });
                         } else {
-                        out.push(UiEvent::KeyUp {
-                            scancode: ev.key.scancode.0 as u32,
-                        });
+                            out.push(UiEvent::KeyUp {
+                                scancode: ev.key.scancode.0 as u32,
+                            });
                         }
+                    }
+                    #[cfg(target_os = "macos")]
+                    SDL_EventType::MOUSE_MOTION
+                    | SDL_EventType::MOUSE_BUTTON_DOWN
+                    | SDL_EventType::MOUSE_BUTTON_UP => {
+                        crate::macos::pump::mouse_event(et, &ev, out);
+                    }
+                    #[cfg(target_os = "macos")]
+                    SDL_EventType::DROP_FILE if !ev.drop.data.is_null() => {
+                        use std::os::unix::ffi::OsStrExt;
+                        let bytes = std::ffi::CStr::from_ptr(ev.drop.data).to_bytes();
+                        out.push(UiEvent::OpenFile(std::ffi::OsStr::from_bytes(bytes).into()));
+                    }
+                    #[cfg(target_os = "macos")]
+                    SDL_EventType::WINDOW_DISPLAY_SCALE_CHANGED => {
+                        // A separate backing scale can change the skin even when the
+                        // logical game size stays constant.
+                        out.push(UiEvent::SkinScaleChanged);
+                        out.push(UiEvent::DpiChanged {
+                            dpi: (96.0
+                                * sdl3_sys::video::SDL_GetWindowDisplayScale(
+                                    sdl3_sys::video::SDL_GetWindowFromID(ev.window.windowID),
+                                )) as u32,
+                        });
                     }
                     _ => {}
                 }
@@ -89,7 +143,7 @@ impl Drop for SdlApp {
 }
 
 pub struct SdlWindow {
-    raw: *mut SDL_Window,
+    pub(crate) raw: *mut SDL_Window,
 }
 
 pub struct SdlWindowOptions<'a> {
@@ -104,8 +158,16 @@ pub struct SdlWindowOptions<'a> {
 
 impl SdlWindow {
     pub fn create(_app: &SdlApp, opts: SdlWindowOptions<'_>) -> Result<Self, String> {
+        Self::create_window(opts)
+    }
+
+    pub(crate) fn create_window(opts: SdlWindowOptions<'_>) -> Result<Self, String> {
         let c_title = CString::new(opts.title).map_err(|e| format!("invalid title: {e}"))?;
         let mut flags = SDL_WindowFlags(0);
+        #[cfg(target_os = "macos")]
+        {
+            flags |= SDL_WindowFlags::HIGH_PIXEL_DENSITY;
+        }
         if opts.resizable {
             flags |= SDL_WINDOW_RESIZABLE;
         }
@@ -125,15 +187,23 @@ impl SdlWindow {
         Ok(Self { raw })
     }
 
-    #[cfg(target_os = "windows")]
-    pub fn win32_hwnd(&self) -> Option<isize> {
+    #[cfg(windows)]
+    pub(crate) fn win32_hwnd(&self) -> Option<isize> {
+        self.native_handle()
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn native_handle(&self) -> Option<isize> {
+        #[cfg(target_os = "macos")]
+        use sdl3_sys::video::SDL_PROP_WINDOW_COCOA_WINDOW_POINTER as KEY;
+        #[cfg(windows)]
+        use sdl3_sys::video::SDL_PROP_WINDOW_WIN32_HWND_POINTER as KEY;
         unsafe {
             let props = SDL_GetWindowProperties(self.raw);
             if props == 0 {
                 return None;
             }
-            let ptr: *mut c_void =
-                SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, std::ptr::null_mut());
+            let ptr: *mut c_void = SDL_GetPointerProperty(props, KEY, std::ptr::null_mut());
             if ptr.is_null() {
                 None
             } else {
@@ -245,7 +315,9 @@ impl SdlWindow {
     pub fn refresh_rate(&self) -> Option<f32> {
         unsafe {
             let display = sdl3_sys::video::SDL_GetDisplayForWindow(self.raw);
-            sdl3_sys::video::SDL_GetCurrentDisplayMode(display).as_ref().map(|mode| mode.refresh_rate)
+            sdl3_sys::video::SDL_GetCurrentDisplayMode(display)
+                .as_ref()
+                .map(|mode| mode.refresh_rate)
         }
     }
 }

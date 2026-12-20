@@ -1,6 +1,6 @@
 use crate::win32::menu::MenuBarHost;
 use crate::win32::{hwnd_from_isize, to_wide_null, window_rect_screen};
-use crate::{MouseBtn, RectI32, UiEvent};
+use crate::{sdl_host::SdlWindow, MouseBtn, RectI32, UiEvent};
 use std::ptr::null_mut;
 use std::sync::mpsc::Sender;
 use std::sync::Once;
@@ -113,7 +113,6 @@ pub struct NormalHost {
     status_hwnd: HWND,
     game_child_hwnd: HWND,
     fullscreen: bool,
-    status_height: i32,
     last_parts_width: i32,
     last_part_count: usize,
     last_segments: Vec<String>,
@@ -121,7 +120,7 @@ pub struct NormalHost {
 }
 
 impl NormalHost {
-    pub fn create(
+    pub(crate) fn create(
         parent_hwnd: isize,
         menu: &MenuBarHost,
         event_tx: Sender<UiEvent>,
@@ -188,31 +187,21 @@ impl NormalHost {
             status_hwnd,
             game_child_hwnd,
             fullscreen: false,
-            status_height: 0,
             last_parts_width: -1,
             last_part_count: 0,
             last_segments: Vec::new(),
             status_write_count: 0,
         };
         host.sync_layout();
-        host.set_status_segments(&["No ROM loaded. File > Open ROM...", "", "", "Slot 1", "", ""]);
         Ok(host)
     }
 
-    pub fn game_hwnd(&self) -> isize {
+    pub(crate) fn game_hwnd(&self) -> isize {
         self.game_child_hwnd as isize
     }
 
-    pub fn status_hwnd(&self) -> isize {
+    pub(crate) fn status_hwnd(&self) -> isize {
         self.status_hwnd as isize
-    }
-
-    pub fn status_height(&self) -> i32 {
-        if self.fullscreen {
-            0
-        } else {
-            self.status_height
-        }
     }
 
     /// Number of actual Win32 `SB_SETPARTS` / `SB_SETTEXTW` writes issued since creation.
@@ -297,7 +286,7 @@ impl NormalHost {
 
     pub fn set_window_fullscreen(
         &mut self,
-        window: &crate::sdl_host::SdlWindow,
+        window: &SdlWindow,
         fullscreen: bool,
         menu: &MenuBarHost,
     ) -> Result<(), String> {
@@ -317,7 +306,7 @@ impl NormalHost {
         Ok(())
     }
 
-    pub fn set_fullscreen(&mut self, fullscreen: bool, menu: &MenuBarHost) {
+    fn set_fullscreen(&mut self, fullscreen: bool, menu: &MenuBarHost) {
         self.fullscreen = fullscreen;
         if fullscreen {
             menu.detach(self.parent_hwnd);
@@ -379,7 +368,6 @@ impl NormalHost {
         let ch = (cr.bottom - cr.top).max(1);
 
         if self.fullscreen {
-            self.status_height = 0;
             unsafe {
                 MoveWindow(self.game_child_hwnd, 0, 0, cw, ch, 1);
             }
@@ -401,7 +389,6 @@ impl NormalHost {
             .map(|r| r.3)
             .unwrap_or(22)
             .max(1);
-        self.status_height = sb_h;
         let game_h = (ch - sb_h).max(1);
         unsafe {
             MoveWindow(self.game_child_hwnd, 0, 0, cw, game_h, 1);
@@ -427,7 +414,7 @@ impl NormalHost {
         )
     }
 
-    pub fn verify_tiling(&self) -> Result<(RectI32, RectI32), String> {
+    pub(crate) fn verify_tiling(&self) -> Result<(RectI32, RectI32), String> {
         let parent_c = crate::win32::client_rect_screen(self.parent_hwnd)
             .ok_or_else(|| "parent client_rect_screen failed".to_string())?;
         let child_r = window_rect_screen(self.game_child_hwnd as isize)

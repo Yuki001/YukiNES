@@ -1,6 +1,6 @@
 //! GPU-composited OSD layout (FPS + controller input), in 256x240 NES pixel space.
 //!
-//! The layout is pure data; `yukines-native-ui::win32::text_layer` rasterizes it and
+//! The layout is pure data; `yukines-native-ui::text_layer` rasterizes it and
 //! `Shaders/osd.wgsl` composites the layer over the game frame on the GPU *before* the single
 //! `viewportOpacity` multiply in skin mode.
 

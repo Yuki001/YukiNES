@@ -8,25 +8,21 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use yukines_desktop::avi_recorder::strict_verify_avi_riff;
 use yukines_desktop::config::ParameterValues;
 use yukines_desktop::nsf_screen;
+use yukines_desktop::probe_report::Cases;
 use yukines_desktop::skin::definition::LoadedSkin;
 use yukines_desktop::ui::shader_parameters::{ShaderParameterState, RESET_ALL};
 use yukines_desktop::video_frame::{RgbaFrame, NES_SIZE};
 use yukines_desktop::video_layout::FrameCrop;
 use yukines_native_ui::{dialog_ids, pause_bits, sdl_host::SdlApp, DialogValue, MouseBtn, UiEvent};
 
-pub fn run(args: &[String]) -> Result<(), String> {
-    let out = match args {
-        [] => PathBuf::from("target/slang-probe"),
-        [flag, path] if flag == "--out-dir" => path.into(),
-        _ => return Err("Usage: --probe-slang [--out-dir <dir>]".into()),
-    };
+pub fn run(out: &Path, cases: &mut Cases) -> Result<(), String> {
     let out = std::path::absolute(out).map_err(|error| error.to_string())?;
     let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)
         .map_err(|error| error.to_string())?.as_millis();
     let dir = out.join(format!("run-{}-{timestamp}", std::process::id()));
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     let mut report = vec![format!("YukiNES desktop Slang probe ({})", env!("CARGO_BIN_NAME"))];
-    let result = run_cases(&dir, &mut report);
+    let result = run_cases(&dir, &mut report, cases);
     report.push(match &result {
         Ok(()) => "PASS".into(),
         Err(error) => format!("FAIL: {error}"),
@@ -38,7 +34,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     result.map_err(|error| format!("{error}. See {}", report_path.display()))
 }
 
-fn run_cases(dir: &Path, report: &mut Vec<String>) -> Result<(), String> {
+fn run_cases(dir: &Path, report: &mut Vec<String>, cases: &mut Cases) -> Result<(), String> {
     let presets = dir.join("Presets 预设");
     fixtures::write_desktop_cases(&presets)?;
     let rom = dir.join("hires.nes");
@@ -71,15 +67,37 @@ fn run_cases(dir: &Path, report: &mut Vec<String>) -> Result<(), String> {
     probe.app.save_screenshot(&dir.join("startup-fallback.png"), false)?;
     report.push("Startup failure fell back to display.wgsl and preserved the saved selection.".into());
 
+    cases.pass("slang.fallback", "Saved preset survives startup failure");
     probe.outputs(report)?;
+    cases.pass("slang.outputs", report.last().cloned().unwrap_or_default());
     probe.parameters(report)?;
+    cases.pass(
+        "slang.parameters",
+        report.last().cloned().unwrap_or_default(),
+    );
     probe.skin(report)?;
+    cases.pass("slang.skin", report.last().cloned().unwrap_or_default());
     probe.scissor(report)?;
+    cases.pass("slang.scissor", report.last().cloned().unwrap_or_default());
     probe.timeline(report)?;
+    cases.pass("slang.timeline", report.last().cloned().unwrap_or_default());
     probe.movie_history(report)?;
+    cases.pass(
+        "slang.movie_history",
+        report.last().cloned().unwrap_or_default(),
+    );
     probe.geometry_and_nsf(nsf, report)?;
+    cases.pass(
+        "slang.geometry_and_nsf",
+        report.last().cloned().unwrap_or_default(),
+    );
     probe.app.command(ids::TURN_OFF)?;
     probe.tick()?;
+    probe.native_settings(report, cases)?;
+    cases.pass(
+        "slang.settings",
+        "Live locale changes, Apply and tab persistence",
+    );
     Ok(())
 }
 
@@ -92,9 +110,70 @@ struct Probe<'a> {
 }
 
 impl Probe<'_> {
+    fn native_settings(
+        &mut self,
+        report: &mut Vec<String>,
+        cases: &mut Cases,
+    ) -> Result<(), String> {
+        use yukines_desktop::{i18n, ui::settings};
+        use yukines_native_ui::probe::{document_opener, menu_shortcuts, Shortcut};
+        if let Some(press) = menu_shortcuts() {
+            press(self.app.main_window, Shortcut::Preferences)?;
+        } else {
+            // An isolated desktop has no physical keyboard focus. Drive the
+            // same logical key and action dispatch as a focused game window.
+            let keycode = yukines_native_ui::sdl_input::binding_key("F12").ok_or("Missing F12")?;
+            for down in [true, false] {
+                self.app.event(UiEvent::LogicalKey {
+                    keycode, modifiers: 0, down, repeat: false,
+                })?;
+            }
+            let (_, actions) = self.app.router.update(&self.app.store.values, [None; 4], true);
+            require(actions == ["Settings"], "F12 did not request Settings")?;
+            self.app.shortcut(actions[0])?;
+        }
+        self.tick()?;
+        for code in ["zh", "ja", "en"] {
+            let lang = i18n::available_languages().iter().position(|l| l.code == code)
+                .ok_or_else(|| format!("Missing {code} catalog"))?;
+            let id = self.app.window_of_kind("Settings").ok_or("Settings did not open")?;
+            let dialog = self.app.window_of(id).and_then(|w| w.native.as_ref()).ok_or("Missing native settings")?;
+            dialog.select_tab(settings::TAB_GENERAL);
+            require(dialog.select_item(settings::ids::LANGUAGE, lang), "Language picker failed")?;
+            dialog.select_tab(settings::TAB_VIDEO);
+            self.tick()?;
+            self.click_dialog_button(id, dialog_ids::APPLY)?;
+            let saved = ConfigStore::open(self.dir.to_owned());
+            require(i18n::current_code() == code && saved.values.text("Language", "") == code,
+                "Language change was not applied and persisted")?;
+            let current = self.app.window_of_kind("Settings").ok_or("Settings closed on Apply")?;
+            let dialog = self.app.window_of(current).and_then(|w| w.native.as_ref()).ok_or("Missing refreshed settings")?;
+            require(dialog.current_tab() == settings::TAB_VIDEO, "Language change reset the active tab")?;
+            require(self.app.worker.pause.load() & pause_bits::MODAL != 0, "Settings lost modal pause")?;
+        }
+        let id = self.app.window_of_kind("Settings").ok_or("Missing Settings")?;
+        self.click_dialog_button(id, dialog_ids::CANCEL)?;
+        require(self.app.worker.pause.load() & pause_bits::MODAL == 0, "Settings leaked modal pause")?;
+        report.push("Settings, Apply, live language changes, tab and config persistence passed.".into());
+        let Some(open) = document_opener() else {
+            cases.skip("native.document", "Document-open event unavailable");
+            report.push("SKIP native document-open event unavailable".into());
+            return Ok(());
+        };
+        let path = self.dir.join("Open 文档 テスト.nes");
+        write(&path, fixtures::vt_rom())?;
+        open(&path)?;
+        self.tick()?;
+        require(self.app.media().path.as_deref() == Some(&path), "Native document event did not reach the session")?;
+        self.app.command(ids::TURN_OFF)?;
+        cases.pass("native.document", "Unicode media path opened");
+        report.push("SDL application delegate opened a Unicode media path.".into());
+        Ok(())
+    }
+
     fn tick(&mut self) -> Result<(), String> {
         let mut events = Vec::new();
-        let dialog = self.app.dialogs.last().and_then(|window| self.app.native_hwnd(window.id));
+        let dialog = self.app.dialogs.last().and_then(|window| self.app.dialog_window(window.id));
         pump_once(self.sdl, dialog, &mut events);
         events.extend(self.events.try_iter());
         for event in events {
@@ -230,10 +309,10 @@ impl Probe<'_> {
         self.tick()
     }
 
-    fn click_parameter_button(&mut self, dialog: u32, control: u16) -> Result<(), String> {
+    fn click_dialog_button(&mut self, dialog: u32, control: u16) -> Result<(), String> {
         let clicked = self.app.window_of(dialog).and_then(|window| window.native.as_ref())
             .is_some_and(|native| native.click_control(control));
-        require(clicked, "parameter dialog button is missing")?;
+        require(clicked, "dialog button is missing")?;
         self.tick()
     }
 
@@ -267,27 +346,27 @@ impl Probe<'_> {
         self.step_parameter(id, 0, 3)?;
         // The lower-case parameter is declared in an include before BLOOM.
         self.parameter_pixel(128, 255)?;
-        self.click_parameter_button(id, dialog_ids::CANCEL)?;
+        self.click_dialog_button(id, dialog_ids::CANCEL)?;
         self.parameter_pixel(128, 64)?;
         require(saved().is_empty(), "Cancel wrote an override")?;
 
         let id = self.open_parameters()?;
         self.step_parameter(id, 0, 2)?;
         self.type_parameter(id, 1, "1.0")?;
-        self.click_parameter_button(id, dialog_ids::APPLY)?;
+        self.click_dialog_button(id, dialog_ids::APPLY)?;
         let applied = ParameterValues::from([("bloom".into(), 0.75), ("BLOOM".into(), 1.0)]);
         require(self.app.window_of(id).is_some() && saved() == applied, "Apply did not save both cases and keep the editor open")?;
         self.type_parameter(id, 1, "0.0")?;
         self.parameter_pixel(0, 191)?;
-        self.click_parameter_button(id, dialog_ids::CANCEL)?;
+        self.click_dialog_button(id, dialog_ids::CANCEL)?;
         self.parameter_pixel(255, 191)?;
         self.reload_parameters()?;
         self.parameter_pixel(255, 191)?;
 
         let id = self.open_parameters()?;
-        self.click_parameter_button(id, ShaderParameterState::reset_id(1))?;
+        self.click_dialog_button(id, ShaderParameterState::reset_id(1))?;
         self.parameter_pixel(128, 191)?;
-        self.click_parameter_button(id, dialog_ids::OK)?;
+        self.click_dialog_button(id, dialog_ids::OK)?;
         let accepted = ParameterValues::from([("bloom".into(), 0.75)]);
         require(self.app.window_of(id).is_none() && saved() == accepted, "OK did not persist only the remaining non-default value")?;
         self.reload_parameters()?;
@@ -324,9 +403,9 @@ impl Probe<'_> {
         self.app.view.display().shader_parameter_editor()
             .ok_or("parameter editor missing for preset export")?
             .save_as_preset(&exported)?;
-        self.click_parameter_button(id, RESET_ALL)?;
+        self.click_dialog_button(id, RESET_ALL)?;
         self.parameter_pixel(128, 64)?;
-        self.click_parameter_button(id, dialog_ids::OK)?;
+        self.click_dialog_button(id, dialog_ids::OK)?;
         self.reload_parameters()?;
         self.parameter_pixel(128, 64)?;
         require(saved().is_empty() && fs::read(&path).map_err(|error| error.to_string())? == original,
@@ -368,7 +447,7 @@ impl Probe<'_> {
         self.app.save_screenshot(&self.dir.join("skin-viewport.png"), false)?;
         self.app.toggle_fullscreen()?;
         self.tick()?;
-        require(self.app.view.target_hwnd() == Some(self.app.normal.game_hwnd()), "fullscreen pointer target is still the skin HWND")?;
+        require(self.app.view.render_target() == Some(self.app.normal.render_target()), "fullscreen pointer target is still the skin viewport")?;
         self.app.toggle_fullscreen()?;
         self.app.command(ids::SKIN_NONE)?;
         self.app.command(ids::SHOW_INPUT)?;
@@ -395,11 +474,12 @@ impl Probe<'_> {
         self.app.resize_normal_client(Some(1))?;
         self.app.command(ids::RELOAD_SLANG)?;
         self.wait("scissor fixture at 1x", |p| p.is_active(fixtures::RESIZE_SCISSOR))?;
-        let presents = self.app.view.counters.present_returns;
+        let renders = |p: &Self| p.app.view.counters.present_returns + p.app.view.counters.offscreen;
+        let previous = renders(self);
         self.app.resize_normal_client(Some(2))?;
         self.wait("2x viewport exceeding the fixture's 320px feedback target", |p| {
             let viewport = p.app.view.layout.output_rect;
-            p.app.view.counters.present_returns > presents && viewport.w.max(viewport.h) > 320
+            renders(p) > previous && viewport.w.max(viewport.h) > 320
         })?;
         require(
             self.is_active(fixtures::RESIZE_SCISSOR),
@@ -520,7 +600,7 @@ impl Probe<'_> {
 
         let id = self.open_parameters()?;
         self.type_parameter(id, 0, "1.0")?;
-        self.click_parameter_button(id, dialog_ids::OK)?;
+        self.click_dialog_button(id, dialog_ids::OK)?;
         let previous = self.app.view.display().shader_generation();
         self.app.state(Some(state), false)?;
         self.wait("temporal rebuild with a saved parameter", |p| {

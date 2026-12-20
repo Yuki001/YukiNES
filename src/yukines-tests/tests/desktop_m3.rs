@@ -14,6 +14,21 @@ fn skins_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../yukines-desktop/Skins")
 }
 
+#[test]
+fn osd_clips_fills_before_blending_premultiplied_pixels() {
+    use yukines_desktop::native_ui::text_layer::{render_layer, FillRect};
+    let red = FillRect { x: -4, y: 0, w: 2, h: 2, color: [255, 0, 0, 255] };
+    let fills = [
+        red,
+        FillRect { x: 0, y: -4, ..red },
+        FillRect { x: i32::MAX, ..red },
+        FillRect { x: -1, y: -1, color: [0, 255, 0, 128], ..red },
+    ];
+    let image = render_layer(2, 2, &fills, &[], &[]).unwrap();
+    assert_eq!(image[..4], [0, 128, 0, 128]);
+    assert_eq!(image[4..], [0; 12]);
+}
+
 fn find_submenu(spec: &MenuSpecRef, id: u16) -> Option<&Vec<MenuItemSpec>> {
     for item in spec {
         if let MenuItemSpec::Submenu {
