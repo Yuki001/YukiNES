@@ -112,7 +112,12 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
                 record_error(!entry.desc_categorized.is_null());
                 record_error(!entry.info.is_null());
                 record_error(!entry.info_categorized.is_null());
-                record_error(!entry.default_value.is_null());
+                let key = unsafe { CStr::from_ptr(entry.key) }.to_bytes();
+                if entry.default_value.is_null() {
+                    record_error(false);
+                } else if key.starts_with(b"yukines_overscan_") {
+                    record_error(unsafe { CStr::from_ptr(entry.default_value) } == c"0");
+                }
                 record_error(entry.values.iter().any(|v| v.value.is_null()));
                 for val in &entry.values {
                     if val.value.is_null() {
@@ -463,7 +468,7 @@ fn mock_frontend_drives_complete_lifecycle() {
     let mut av = retro_system_av_info::default();
     retro_get_system_av_info(&mut av);
     assert_eq!(256, av.geometry.base_width);
-    assert_eq!(224, av.geometry.base_height);
+    assert_eq!(240, av.geometry.base_height);
     assert!(av.timing.fps > 60.0);
     assert_eq!(48_000.0, av.timing.sample_rate);
 
@@ -473,7 +478,7 @@ fn mock_frontend_drives_complete_lifecycle() {
     assert_eq!(10, VIDEO_CALLS.load(Ordering::Relaxed));
     assert!(AUDIO_FRAMES.load(Ordering::Relaxed) > 0);
     assert_eq!(256, LAST_WIDTH.load(Ordering::Relaxed));
-    assert_eq!(224, LAST_HEIGHT.load(Ordering::Relaxed));
+    assert_eq!(240, LAST_HEIGHT.load(Ordering::Relaxed));
     assert_eq!(1024, LAST_PITCH.load(Ordering::Relaxed));
 
     let serialize_size = retro_serialize_size();
@@ -655,7 +660,7 @@ unsafe extern "C" fn env_yukines_options(command: u32, data: *mut c_void) -> boo
             let key = unsafe { CStr::from_ptr(var.key) }.to_bytes();
             match key {
                 b"yukines_overscan_v" => {
-                    var.value = c"0".as_ptr();
+                    var.value = c"4".as_ptr();
                     true
                 }
                 b"yukines_palette" => {
@@ -731,9 +736,9 @@ fn yukines_options_and_custom_palette_take_effect() {
     retro_run();
     retro_run();
 
-    // yukines_overscan_v = "0" yields full 240-line output (default is 224).
+    // The legacy vertical option crops both edges by 4 px.
     assert_eq!(256, LAST_WIDTH.load(Ordering::Relaxed));
-    assert_eq!(240, LAST_HEIGHT.load(Ordering::Relaxed));
+    assert_eq!(232, LAST_HEIGHT.load(Ordering::Relaxed));
     // Custom yukines.pal color (0x12, 0x34, 0x56) -> XRGB8888 0x00123456.
     assert_eq!(0x0012_3456, LAST_FIRST_PIXEL.load(Ordering::Relaxed) & 0x00FF_FFFF);
 
@@ -756,7 +761,10 @@ unsafe extern "C" fn vt_environment(command: u32, data: *mut c_void) -> bool {
         }
         RETRO_ENVIRONMENT_GET_VARIABLE => {
             let variable = unsafe { &mut *data.cast::<retro_variable>() };
-            if unsafe { CStr::from_ptr(variable.key) } == c"yukines_overscan_h" {
+            if matches!(
+                unsafe { CStr::from_ptr(variable.key) }.to_bytes(),
+                b"yukines_overscan_h" | b"yukines_overscan_v"
+            ) {
                 variable.value = c"8".as_ptr();
                 true
             } else {
@@ -3143,7 +3151,7 @@ fn libretro_sprite_limit_values_preserve_legacy_unlimited_and_mask_only_in_adapt
         for _ in 0..5 { retro_run(); }
         let pixels = VT_VIDEO_PIXELS.lock().unwrap();
         for (row, visible) in [100usize, 120].into_iter().zip(ninth) {
-            let offset = (row - 8) * 256;
+            let offset = row * 256;
             assert_ne!(pixels[offset + 4], pixels[offset + 200]);
             assert_eq!(pixels[offset + 4] == pixels[offset + 68], visible, "mode {mode} row {row}");
         }

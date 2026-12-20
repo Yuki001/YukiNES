@@ -886,7 +886,7 @@ impl Ppu {
             return;
         }
         if (2..=257).contains(&self.dot) {
-            self.do_pixel_output::<VT>(cart, gg, regs);
+            self.do_pixel_output::<VT>(self.dot - 2, cart, gg, regs);
             self.clock_sprite_units::<VT>();
         }
 
@@ -1115,13 +1115,24 @@ impl Ppu {
         (self.at_byte >> (((self.v >> 4) & 4) | (self.v & 2))) & 3
     }
 
+    /// Ordinary snapshots omit the framebuffer. The seven CPU reset cycles
+    /// already advanced row zero by 21 dots (22 or 23 on PAL) in forced blank.
+    pub(crate) fn restore_reset_pixels(&mut self, cart: &mut Cartridge) {
+        if self.scanline != 0 || self.render_enabled() || !(21..=23).contains(&self.dot) {
+            return;
+        }
+        for dot in 2..=self.dot {
+            self.do_pixel_output::<false>(dot - 2, cart, None, None);
+        }
+    }
+
     fn do_pixel_output<const VT: bool>(
         &mut self,
+        pixel: i32,
         cart: &mut Cartridge,
         gg: Option<&GameGenieBios>,
         regs: Option<&VtRegFile>,
     ) {
-        let pixel = self.dot - 2;
         if !(0..=255).contains(&pixel) {
             return;
         }

@@ -131,7 +131,7 @@ const NSF_TRANSITION: &[ValueSpec] = &[
 const OVERSCAN_PX: &[ValueSpec] = &[
     val(c"0", c"0 px (None)", c"0 像素（不裁剪）", c"0 px（なし）"),
     val(c"4", c"4 px", c"4 像素", c"4 px"),
-    val(c"8", c"8 px (Standard)", c"8 像素（标准）", c"8 px（標準）"),
+    val(c"8", c"8 px", c"8 像素", c"8 px"),
     val(c"12", c"12 px", c"12 像素", c"12 px"),
     val(c"16", c"16 px", c"16 像素", c"16 px"),
 ];
@@ -621,7 +621,7 @@ pub const OPTIONS: &[OptionSpec] = &[
             c"画面上端からトリミングするピクセル数です（VT369 高解像度時は自動倍率適用）。",
         ),
         values: OVERSCAN_PX,
-        default_value: c"8",
+        default_value: c"0",
     },
     OptionSpec {
         key: c"yukines_overscan_bottom",
@@ -637,7 +637,7 @@ pub const OPTIONS: &[OptionSpec] = &[
             c"画面下端からトリミングするピクセル数です。",
         ),
         values: OVERSCAN_PX,
-        default_value: c"8",
+        default_value: c"0",
     },
     OptionSpec {
         key: c"yukines_overscan_left",

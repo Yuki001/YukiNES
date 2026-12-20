@@ -474,8 +474,8 @@ impl Default for CoreOptions {
             aspect_ratio: "4:3".to_string(),
             unlimited_sprites: false,
             adaptive_sprite_limit: false,
-            overscan_top: 8,
-            overscan_bottom: 8,
+            overscan_top: 0,
+            overscan_bottom: 0,
             overscan_left: 0,
             overscan_right: 0,
             profile: 0,
@@ -573,11 +573,11 @@ impl CoreOptions {
                     options.adaptive_sprite_limit = value == "adaptive";
                 }
                 b"yukines_overscan_top" => {
-                    options.overscan_top = value.parse().unwrap_or(8);
+                    options.overscan_top = value.parse().unwrap_or(0);
                     saw_top = true;
                 }
                 b"yukines_overscan_bottom" => {
-                    options.overscan_bottom = value.parse().unwrap_or(8);
+                    options.overscan_bottom = value.parse().unwrap_or(0);
                     saw_bottom = true;
                 }
                 b"yukines_overscan_left" => {

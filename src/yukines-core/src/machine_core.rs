@@ -106,6 +106,9 @@ impl MachineCore {
         let nmi = self.cpu.load_state(r)?;
         self.bus.ppu.nmi_asserted = nmi;
         self.bus.ppu.load_state(r, version)?;
+        if self.bus.vt_regs.is_none() {
+            self.bus.ppu.restore_reset_pixels(&mut self.bus.cart);
+        }
         self.bus.apu.load_state(r, version)?;
         self.bus.input.controller1.load_state(r)?;
         self.bus.input.controller2.load_state(r)?;
