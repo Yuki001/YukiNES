@@ -7,7 +7,7 @@
 
 **YukiNES** is a high-accuracy Nintendo Entertainment System / Famicom (NES / FC) emulator written in **pure Rust**, built for both hardware fidelity and everyday usability. Its **Windows and macOS desktop application** uses wgpu and statically linked SDL3, with native Win32 and AppKit interfaces. YukiNES also ships as a **standalone single-file Libretro core** for RetroArch — the **first NES Libretro core to support V.R. Technology VT (OneBus) ROMs**.
 
-Passing AccuracyCoin (147/147), `nestest`, and the full blargg CPU/PPU/APU suites, YukiNES covers **622 iNES / NES 2.0 cartridge mappers** (plus FDS), **all 213 UNIF boards**, and full **V.R. Technology VT01–VT369 (OneBus) SoC** hardware (including native `512×480` HiRes dynamic resolution) while delivering smooth, low-latency gameplay.
+Passing AccuracyCoin (147/147), `nestest`, and the full blargg CPU/PPU/APU suites, YukiNES covers **655 iNES / NES 2.0 cartridge mapper IDs** (plus FDS), **245 UNIF board names**, and full **V.R. Technology VT01–VT369 (OneBus) SoC** hardware (including native `512×480` HiRes dynamic resolution) while delivering smooth, low-latency gameplay.
 
 > [!WARNING]
 > *Most of this project was developed with AI-assisted coding, and real-world testing is not yet exhaustive. If you encounter any bugs or compatibility issues during testing, please open an issue.*
@@ -36,7 +36,7 @@ Passing AccuracyCoin (147/147), `nestest`, and the full blargg CPU/PPU/APU suite
 ### Accuracy, Regions & Hardware Coverage
 - **High-Accuracy Rust Core**: Passes all 147 automated checks in AccuracyCoin, `nestest`, and the full blargg CPU/PPU/APU test suites (**155/155** automatable accuracy ROMs passing, 0 failed).
 - **Multi-Region & Power-On Options**: Supports **NTSC**, **PAL**, and **Dendy** timing (auto-detected from headers or selectable manually), plus configurable CPU/PPU power-on alignment and initial RAM state (`0x00`, `0xFF`, or random).
-- **Full Mapper & UNIF Compatibility**: Covers **622 iNES / NES 2.0 cartridge mappers** (plus FDS) and **all 213 UNIF boards** (including 9 dedicated pure-UNIF `NO_INES` boards), with support for specialized hardware such as **OneBus / VT01–VT369 SoC**, **PIC16C54 MCU**, **93Cx6 / 24C04 EEPROM**, **SST 39SF Flash**, and **Game Doctor**.
+- **Mapper and UNIF support** covers **655 iNES / NES 2.0 cartridge mapper IDs** (plus FDS) and **245 UNIF board names** (including 9 UNIF-only implementations), with support for specialized hardware such as **OneBus / VT01–VT369 SoC**, **PIC16C54 MCU**, **93Cx6 / 24C04 EEPROM**, **SST 39SF Flash**, and **Game Doctor**.
 
 ### V.R. Technology VT Series (VT01–VT369 / OneBus)
 - **Full Console & OneBus Mapper Coverage**: Supports NES 2.0 Extended Console Types `$05`–`$0A` (**VT01 STN**, **VT02**, **VT03**, **VT09**, **VT32**, **VT369**) and all **13 OneBus mappers** (`256`, `270`, `296`, `407`, `408`, `419`, `423`, `424`, `425`, `426`, `427`, `436`, `496`), including continuous 4 KiB internal RAM (VT09/VT32/VT369) and GPIO serial peripherals (`SerialROM`, `InverterROM`, `24C04` EEPROM).
@@ -64,7 +64,7 @@ Passing AccuracyCoin (147/147), `nestest`, and the full blargg CPU/PPU/APU suite
 - **Light Guns, Paddles, Mice & Trackballs**: Covers **NES / Famicom / Dual Zapper**, **VS Zapper**, **City Patrolman Lightgun** (VT/OneBus), **NES / Famicom / Double Arkanoid Vaus Paddle**, **Subor Mouse** (8-bit & 24-bit 1P/2P), **SNES Mouse**, and **Hori Track** with rotation/flip-aware pointer mapping.
   - With automatic device selection, NES 2.0 IDs `$40` and `$46` connect the Subor and BBK keyboards with their PS/2 mice on port 2. `$48` selects the SNES mouse on port 2. `$43` and `$44` select the Yuxing mouse on port 1, with a Subor keyboard for `$44`. Mapper 169 has its own keyboard. Check **Settings > Input** for active devices and keyboard mode. Manual port and expansion selections override their respective defaults.
 - **Keyboards, Tape Recorder & External Storage**: Supports **Family BASIC**, **Subor**, **PEC-586**, **Bit-79**, and **Golden/Keda** keyboards with `Scroll Lock` **Keyboard Mode** passthrough; **Famicom Data Recorder** & **Sharp C1 Cassette** (`.tap` / `.wav` playback & recording under `Emulation > Data Recorder (Tape)`); and persistent external storage for **ASCII Turbo File** (8 KiB `.tf`) and **IGS Battle Box** (512 B `.battlebox.sav`).
-- **Yuxing computers (Mapper 169)** support the built-in keyboard, Yuxing mouse and drive A. Open the firmware, then use **Emulation → Yuxing Floppy Drive A** to swap disks, toggle write protection or export edits. The separate **SB-2000 Floppy Drive B** menu is enabled only for the SB-2000. Libretro can load a disk with `YUXING.BIN` in the system directory. Supply your own firmware and disk images.
+- **Yuxing computers (Mapper 169) and Bung MFC (Mapper 761)** use drive A. After opening the firmware, use **Emulation → Yuxing / Bung MFC Floppy Drive A** to swap disks, change write protection or export a copy. SB-2000 uses drive B. Yuxing also supports its built-in keyboard and mouse. In Libretro, opening a disk directly uses `YUXING.BIN` in the system directory. For Bung MFC, load the firmware first and insert a disk via Disk Control. Supply your own firmware and disk images.
 - **Barcode Readers & Specialized Controllers**: Unified `Emulation > Barcode Reader...` dialog for **Bandai Datach** (Mapper 157) and **Sunsoft Barcode Battler**, alongside **NES Power Pad**, **Famicom Family Trainer**, **Oeka Kids Tablet**, **Bandai Hyper Shot**, **Konami Hyper Shot**, **Jissen Mahjong**, **Party Tap**, **Exciting Boxing**, **Coconuts Pachinko**, **Top Rider**, **Pokkun Moguraa**, and **Famicom Network System Controller** — auto-detected via NES 2.0 / embedded `nes20db` or manually configurable under `F12 > Input`.
 
 ### Native UI, Recording & Quality-of-Life Tools
@@ -83,10 +83,11 @@ Passing AccuracyCoin (147/147), `nestest`, and the full blargg CPU/PPU/APU suite
   - Music & Educational Media: `.nsf` / `.nsfe`, `.studybox` (Fukutake Study Box cassettes with mono PCM WAV audio)
   - Archives: The Rust desktop app loads the first supported media file in archive order from `.zip` and `.7z`
 - **Mapper & Board Coverage**:
-  - **622 iNES / NES 2.0 cartridge mappers** (plus FDS at ID 20), covering official Nintendo MMC1–MMC5, Konami VRC1–VRC7, Namco 163, Sunsoft FME-7/5B, Bandai FCG, Tengen RAMBO-1, all 13 OneBus / VT01–VT369 SoC boards, Game Doctor, and extensive third-party/multicart boards.
-  - **All 213 UNIF boards** (204 mapped + 9 dedicated pure-UNIF `NO_INES` boards).
+  - **655 iNES / NES 2.0 cartridge mapper IDs** (plus FDS at ID 20), covering official Nintendo MMC1–MMC5, Konami VRC1–VRC7, Namco 163, Sunsoft FME-7/5B, Bandai FCG, Tengen RAMBO-1, all 13 OneBus / VT01–VT369 SoC boards, Game Doctor, and extensive third-party/multicart boards.
+  - **245 UNIF board names** include 236 entries mapped to numeric IDs and 9 UNIF-only implementations. This includes all 213 boards in the `libretro-fceumm` inventory.
+  - Legacy IDs 740–753 and 755–767 load directly. Memory layout distinguishes FlameCyclone from MXM-1 on 800.0 and Ling Tong from the FDS conversion test board on 767. Private ID 3927.0 requires the seven-game layout with 512 KiB each of PRG and CHR ROM. Identification still needs confirmation with original dumps.
 
-![Rust core mapper coverage. The grid shows IDs 0–640, with supported IDs in green, including FDS at 20. A separate row below lists 682, 800, 801, 3870 and 3872.](docs/images/mapper-coverage.png)
+![Rust core mapper IDs. The main grid covers 0–640 including FDS at 20. Additional IDs are 682, 740–753, 755–767, 800, 801, 3870, 3872 and 3927.](docs/images/mapper-coverage.png)
 
 ---
 

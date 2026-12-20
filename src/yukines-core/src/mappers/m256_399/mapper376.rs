@@ -1,13 +1,12 @@
-//! Mapper 376 — YY841155C (`boards/376.c`).
+//! Mapper 376 — YY841155C and NT-687 Super 3-in-1.
 //!
-//! Legacy `GenMMC3_*` board whose outer registers live at `$6000`/`$6001`
-//! (`EXPREGS[0]`/`[1]`), and whose `$6000-$7FFF` reads always return the last
-//! byte written to `$6003` (`EXPREGS[2]`, which doubles as the DIP value the
-//! reset button increments). `EXPREGS[0]` bit 7 swaps the MMC3 PRG windows for
-//! fixed 16/32 KiB banks built from `EXPREGS[0..1]`.
+//! D7 selects between fixed 16/32 KiB windows and the MMC3. NT-687
+//! reverses this selection, swaps two outer PRG lines and reads the
+//! solder pads only with A1 high. Its reset button clears the outer
+//! latches while leaving the ASIC's inner registers powered.
 
 use crate::error::EmuResult;
-use crate::mappers::common::nes2_mmc3::{ChrSrc, Nes2Mmc3Core, MMC3_TYPE_SHARP};
+use crate::mappers::common::nes2_mmc3::{Nes2Mmc3Core, MMC3_TYPE_AX5202P, MMC3_TYPE_SHARP};
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
 use crate::rom::CartData;
@@ -22,8 +21,7 @@ pub struct Mapper376 {
     exp1: u8,
     /// `EXPREGS[2]`: `$6000-$7FFF` readback and the reset-incremented DIP.
     exp2: u8,
-    /// The 1 KiB WRAM chip `GenMMC3_Init` installs; the `$6000-$7FFF` window
-    /// is taken over by `EXPREGS[2]`, so no access ever reaches it.
+    /// Reserved in the state layout. The outer register ports take priority.
     wram: Vec<u8>,
 }
 
@@ -37,15 +35,23 @@ impl Mapper376 {
             exp2: 0,
             wram: vec![0u8; 1024],
         };
+        if cart.submapper == 1 {
+            board.mmc3.mmc3_type = MMC3_TYPE_AX5202P;
+            board.mmc3.ax5202p = Some(Default::default());
+        }
         board.mmc3.chr_writable = cart.chr_is_ram;
         board.power(cart);
         board
     }
 
     fn power(&mut self, cart: &mut CartData) {
-        self.exp0 = 0;
+        self.exp0 = if cart.submapper == 1 { 0x80 } else { 0 };
         self.exp1 = 0;
-        self.exp2 = 0;
+        self.exp2 = if cart.submapper == 1 {
+            cart.dip_switch
+        } else {
+            0
+        };
         self.mmc3.reset_regs();
         self.sync(cart);
     }
@@ -64,36 +70,46 @@ impl Mapper376 {
     fn sync(&mut self, cart: &mut CartData) {
         let exp0 = self.exp0;
         let exp1 = self.exp1;
-        let chr_base =
-            if (exp0 & 0x40) != 0 { 0x080 } else { 0 } | if (exp1 & 0x01) != 0 { 0x100 } else { 0 };
-        for slot in 0..8u8 {
-            let bank = self.mmc3.chr_bank(slot) & 0x7F;
-            self.mmc3.chr1k[usize::from(slot)] = ChrSrc::Chip(chr_base | bank);
-        }
-        let base = i32::from(exp0 & 0x07)
-            | if (exp0 & 0x40) != 0 { 0x08 } else { 0 }
-            | if (exp1 & 0x01) != 0 { 0x10 } else { 0 };
-        if (exp0 & 0x80) != 0 {
-            if (exp0 & 0x20) != 0 {
+        let rev1 = cart.submapper == 1;
+        let base = if rev1 {
+            self.mmc3.sync_chr(0xFF, i32::from(exp0 & 0x40) << 2);
+            i32::from((exp0 & 7) | ((exp1 & 1) << 3) | ((exp0 & 0x40) >> 2))
+        } else {
+            self.mmc3.sync_chr(
+                0x7F,
+                (i32::from(exp0 & 0x40) << 1) | (i32::from(exp1 & 1) << 8),
+            );
+            i32::from((exp0 & 7) | ((exp0 & 0x40) >> 3) | ((exp1 & 1) << 4))
+        };
+        if (exp0 & 0x80 != 0) != rev1 {
+            if exp0 & 0x20 != 0 {
                 self.mmc3.set_prg32(base >> 1);
             } else {
                 self.mmc3.set_prg16(0x8000, base);
                 self.mmc3.set_prg16(0xC000, base);
             }
         } else {
-            for slot in 0..4u8 {
-                let bank = (self.mmc3.prg_bank(slot) & 0x0F) | (base << 1);
-                self.mmc3.prg8[usize::from(slot)] = bank;
-            }
+            let outer = if rev1 { (base << 1) & !15 } else { base << 1 };
+            self.mmc3.sync_prg(15, outer);
         }
         self.mmc3.sync_mirror(cart);
     }
 
-    fn read_low(&self, _addr: u16) -> u8 {
-        self.exp2
+    fn read_low(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if cart.submapper != 1 {
+            return self.exp2;
+        }
+        if addr & 2 != 0 {
+            cart.dip_switch
+        } else {
+            ctx.open_bus
+        }
     }
 
     fn write_low(&mut self, cart: &mut CartData, addr: u16, value: u8) {
+        if cart.submapper == 1 && addr & 2 != 0 {
+            return;
+        }
         if (addr & 1) == 0 {
             self.exp0 = value;
         } else {
@@ -114,6 +130,15 @@ impl Mapper376 {
 }
 
 impl Mapper for Mapper376 {
+    fn set_dip_switch(&mut self, cart: &mut CartData, value: u8) -> bool {
+        if cart.submapper != 1 {
+            return false;
+        }
+        self.exp2 = value;
+        cart.dip_switch = value;
+        true
+    }
+
     fn irq_line(&self) -> bool {
         self.mmc3.irq_asserted
     }
@@ -128,10 +153,12 @@ impl Mapper for Mapper376 {
 
     fn reset(&mut self, cart: &mut CartData) {
         self.mmc3.irq_asserted = false;
-        self.exp0 = 0;
+        self.exp0 = if cart.submapper == 1 { 0x80 } else { 0 };
         self.exp1 = 0;
-        self.exp2 = self.exp2.wrapping_add(1);
-        self.reset_regs();
+        if cart.submapper != 1 {
+            self.exp2 = self.exp2.wrapping_add(1);
+            self.reset_regs();
+        }
         self.sync(cart);
     }
 
@@ -144,7 +171,7 @@ impl Mapper for Mapper376 {
             return ctx.open_bus;
         }
         if addr < 0x8000 {
-            return self.read_low(addr);
+            return self.read_low(cart, addr, ctx);
         }
         self.mmc3.read_prg(cart, addr)
     }
@@ -154,7 +181,7 @@ impl Mapper for Mapper376 {
             return ctx.open_bus;
         }
         if addr < 0x8000 {
-            return self.read_low(addr);
+            return self.read_low(cart, addr, ctx);
         }
         self.mmc3.read_prg(cart, addr)
     }
@@ -170,8 +197,8 @@ impl Mapper for Mapper376 {
         self.write_rom(cart, addr, value);
     }
 
-    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        self.read_low(addr)
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.read_low(cart, addr, ctx)
     }
 
     fn cpu_write_wram(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
@@ -186,11 +213,16 @@ impl Mapper for Mapper376 {
         self.mmc3.write_chr(cart, &mut [], addr, value);
     }
 
-    fn ppu_clock(&mut self, _cart: &mut CartData, _addr_bus: u16, ctx: &PpuBusCtx) {
-        if !ctx.rendered_hblank() {
-            return;
-        }
-        self.mmc3.clock_irq_counter();
+    fn wants_cpu_tick(&self) -> bool {
+        self.mmc3.ax5202p.is_some()
+    }
+
+    fn cpu_tick(&mut self, _: &mut CartData, _: &CpuBusCtx) {
+        self.mmc3.tick_ax5202p();
+    }
+
+    fn ppu_clock(&mut self, _: &mut CartData, addr: u16, ctx: &PpuBusCtx) {
+        self.mmc3.clock_ppu(addr, ctx);
     }
 
     fn save_state(&self, w: &mut StateWriter) {
@@ -211,10 +243,14 @@ impl Mapper for Mapper376 {
         self.exp0 = r.read_u8()?;
         self.exp1 = r.read_u8()?;
         self.exp2 = r.read_u8()?;
+        if cart.submapper == 1 {
+            cart.dip_switch = self.exp2;
+        }
         let wram = r.read_sized_bytes()?.to_vec();
         if !self.wram.is_empty() {
             self.wram = wram;
         }
+        self.sync(cart);
         Ok(())
     }
 }

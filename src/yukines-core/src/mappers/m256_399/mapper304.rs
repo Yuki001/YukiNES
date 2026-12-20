@@ -1,4 +1,5 @@
-//! Mapper 304 — SMB2J (`09-034a.c`).
+//! SMB2J conversions. The 80 KiB board (311) switches the upper ROM
+//! and has a shorter one-shot timer than the original board (304).
 
 use crate::error::EmuResult;
 use crate::mappers::common::page_table::PageTable;
@@ -28,17 +29,23 @@ impl Mapper304 {
     }
 
     fn sync(&mut self, cart: &mut CartData) {
-        self.pages.set_prg8(0x6000, 4 | i32::from(self.reg));
-        self.pages.set_prg32(0x8000, 0);
+        if cart.mapper_number == 311 {
+            self.pages.set_prg4(0x5000, 17);
+            self.pages.set_prg8(0x6000, 9);
+            self.pages.set_prg32(0x8000, i32::from(self.reg));
+        } else {
+            self.pages.set_prg8(0x6000, 4 | i32::from(self.reg));
+            self.pages.set_prg32(0x8000, 0);
+        }
         self.pages.set_chr8(0);
         self.pages.apply_mirror(cart);
     }
 
-    fn tick_smb2j(&mut self) {
+    fn tick_smb2j(&mut self, limit: u16) {
         if self.irq_a == 0 {
             return;
         }
-        if self.irq_count < 5750 {
+        if self.irq_count < limit {
             self.irq_count += 1;
         } else {
             self.irq_a = 0;
@@ -89,11 +96,7 @@ impl Mapper for Mapper304 {
 
     fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if addr < 0x6000 {
-            if (0x4042..=0x4055).contains(&addr) {
-                0xFF
-            } else {
-                ctx.open_bus
-            }
+            self.peek_cpu_exp(cart, addr, ctx)
         } else {
             self.pages.read_prg(cart, addr)
         }
@@ -105,21 +108,21 @@ impl Mapper for Mapper304 {
         }
     }
 
-    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
-        if (0x4042..=0x4055).contains(&addr) {
-            0xFF
-        } else {
-            ctx.open_bus
+    fn peek_cpu_exp(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        match addr {
+            0x4042..=0x4055 => 0xFF,
+            0x5000..=0x5FFF if cart.mapper_number == 311 => self.pages.read_prg(cart, addr),
+            _ => ctx.open_bus,
         }
     }
 
     fn cpu_write_exp(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
-        match addr {
-            0x4027 => {
+        match (cart.mapper_number, addr) {
+            (304, 0x4027) | (311, 0x4022) => {
                 self.reg = value & 1;
                 self.sync(cart);
             }
-            0x4068 => {
+            (304, 0x4068) | (311, 0x4122) => {
                 self.irq_a = value & 1;
                 self.irq_count = 0;
                 self.irq = false;
@@ -132,8 +135,8 @@ impl Mapper for Mapper304 {
         self.pages.read_prg(cart, addr)
     }
 
-    fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {
-        self.tick_smb2j();
+    fn cpu_tick(&mut self, cart: &mut CartData, _ctx: &CpuBusCtx) {
+        self.tick_smb2j(if cart.mapper_number == 311 { 4096 } else { 5750 });
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {

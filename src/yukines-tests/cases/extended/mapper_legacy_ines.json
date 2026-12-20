@@ -1,0 +1,114 @@
+{
+  "batch": "Legacy iNES latch and TC-021A boards",
+  "cases": [
+    {
+      "name": "m039_study_prg_latch",
+      "mapper": 39,
+      "description": "D7 does not force PRG bit 3. Reset returns to page zero.",
+      "rom": {"mapper":39,"prg_16k":32,"chr_8k":2,"prg_ram_kb":8},
+      "steps": [
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"cpu_write","addr":"0x8000","val":131},
+        {"op":"cpu_read16","addr":"0x8000","expect":96},
+        {"op":"chr_read16","addr":"0x0000","expect":0},
+        {"op":"cpu_write","addr":"0x6000","val":152},
+        {"op":"cpu_read","addr":"0x6000","expect":152},
+        {"op":"cpu_read16","addr":"0x8000","expect":96},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"cpu_write","addr":"0xFFFF","val":15},
+        {"op":"cpu_read16","addr":"0xC000","expect":496}
+      ]
+    },
+    {
+      "name": "m054_novel_diamond",
+      "mapper": 54,
+      "description": "A0-A1 select PRG and A0-A2 select CHR independently of data.",
+      "rom": {"mapper":54,"prg_16k":16,"chr_8k":16},
+      "steps": [
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"chr_read16","addr":"0x0000","expect":0},
+        {"op":"cpu_write","addr":"0x800E","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":64},
+        {"op":"chr_read16","addr":"0x0000","expect":48},
+        {"op":"cpu_write","addr":"0xFFF9","val":255},
+        {"op":"cpu_read16","addr":"0x8000","expect":32},
+        {"op":"chr_read16","addr":"0x0000","expect":8},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":32}
+      ]
+    },
+    {
+      "name": "m135_tc021a_ports",
+      "mapper": 135,
+      "description": "A14 and A8 gate mirrored index/data writes. Four CHR pairs share the high latch.",
+      "rom": {"mapper":135,"prg_16k":32,"chr_8k":32},
+      "steps": [
+        {"op":"cpu_write","addr":"0x4100","val":5},
+        {"op":"cpu_write","addr":"0x4201","val":3},
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"cpu_write","addr":"0xC101","val":9},
+        {"op":"cpu_read16","addr":"0x8000","expect":288},
+        {"op":"cpu_write","addr":"0x5100","val":0},
+        {"op":"cpu_write","addr":"0x7101","val":1},
+        {"op":"cpu_write","addr":"0x4100","val":1},
+        {"op":"cpu_write","addr":"0x4101","val":2},
+        {"op":"cpu_write","addr":"0x4100","val":2},
+        {"op":"cpu_write","addr":"0x4101","val":3},
+        {"op":"cpu_write","addr":"0x4100","val":3},
+        {"op":"cpu_write","addr":"0x4101","val":4},
+        {"op":"cpu_write","addr":"0x4100","val":4},
+        {"op":"cpu_write","addr":"0x4101","val":1},
+        {"op":"chr_read16","addr":"0x0000","expect":36},
+        {"op":"chr_read16","addr":"0x0800","expect":42},
+        {"op":"chr_read16","addr":"0x1000","expect":44},
+        {"op":"chr_read16","addr":"0x1800","expect":50},
+        {"op":"cpu_write","addr":"0x4100","val":7},
+        {"op":"cpu_write","addr":"0x4101","val":2},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"cpu_write","addr":"0x4101","val":1},
+        {"op":"expect_mirror","val":"V"},
+        {"op":"chr_read16","addr":"0x1800","expect":38},
+        {"op":"cpu_write","addr":"0x4101","val":6},
+        {"op":"expect_mirror","val":"1"},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":288}
+      ]
+    },
+    {
+      "name": "m135_fixed_pattern_ram",
+      "mapper": 135,
+      "description": "Pattern RAM bypasses CHR banking.",
+      "rom": {"mapper":135,"prg_16k":8,"chr_8k":0,"chr_ram_kb":8},
+      "steps": [
+        {"op":"chr_write","addr":"0x1200","val":87},
+        {"op":"cpu_write","addr":"0x4100","val":2},
+        {"op":"cpu_write","addr":"0x4101","val":3},
+        {"op":"chr_read","addr":"0x1200","expect":87}
+      ]
+    },
+    {
+      "name": "m179_henggedianzi",
+      "mapper": 179,
+      "description": "$5xxx D7-D1 selects PRG. High writes change only mirroring.",
+      "rom": {"mapper":179,"prg_16k":32,"chr_8k":4},
+      "steps": [
+        {"op":"cpu_write","addr":"0x4FFF","val":7},
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"cpu_write","addr":"0x5000","val":7},
+        {"op":"cpu_read16","addr":"0x8000","expect":96},
+        {"op":"cpu_write","addr":"0x8000","val":0},
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_read16","addr":"0x8000","expect":96},
+        {"op":"cpu_write","addr":"0x5FFF","val":20},
+        {"op":"cpu_read16","addr":"0x8000","expect":320},
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_write","addr":"0xF123","val":1},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"chr_read16","addr":"0x0000","expect":0},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":320}
+      ]
+    }
+  ]
+}

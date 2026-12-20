@@ -554,7 +554,7 @@ impl LibretroCore {
                 342 => yukines_core::mappers::m256_399::mapper342::MAX_FLASH_PAYLOAD,
                 6 | 8 | 17 | 406 | 451 | 595 => pages(cart.prg_len),
                 12 if cart.submapper == 1 => pages(cart.prg_len),
-                169 | 602 => yukines_core::mappers::common::floppy::MAX_IMAGE
+                169 | 602 | 761 => yukines_core::mappers::common::floppy::MAX_IMAGE
                     .saturating_sub(self.session.floppy().map_or(0, |d| d.image().len())),
                 446 | 561 | 562 | 682 => {
                     pages(cart.prg_len) + if cart.chr_is_ram { 0 } else { pages(cart.chr_len) }

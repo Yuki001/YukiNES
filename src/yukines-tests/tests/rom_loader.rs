@@ -394,3 +394,62 @@ fn fm2_image_geometry_and_patch_identity() {
         None
     );
 }
+
+/// Exercise each distinct database layout with zero-filled chips. This
+/// checks container decoding and board construction independently of
+/// game code, CRC-specific fixes or external firmware.
+#[test]
+#[ignore = "streams over 6 GiB of synthetic chip data, run with --release"]
+fn nes20db_header_layouts_load_and_power_on() {
+    use std::collections::BTreeSet;
+    use yukines_core::rom::{header_db, loader};
+
+    fn bytes(low: u8, high: u8, unit: usize) -> usize {
+        if high == 15 {
+            (1usize << (low >> 2)) * usize::from(2 * (low & 3) + 1)
+        } else {
+            (usize::from(low) | (usize::from(high) << 8)) * unit
+        }
+    }
+
+    let database = include_bytes!("../../yukines-core/src/rom/nes20db.bin");
+    let mut layouts = BTreeSet::new();
+    let mut boards = BTreeSet::new();
+    let mut numbers = BTreeSet::new();
+    for row in database.chunks_exact(16) {
+        let crc = u32::from_le_bytes(row[..4].try_into().unwrap());
+        let h = header_db::lookup_header(crc).unwrap();
+        assert_eq!(h[4..], row[4..]);
+        if !layouts.insert(h) {
+            continue;
+        }
+        let prg = bytes(h[4], h[9] & 15, 16384);
+        let chr = bytes(h[5], h[9] >> 4, 8192);
+        let trainer = if h[6] & 4 == 0 { 0 } else { 512 };
+        // Byte 14 records only a count. Provide a dummy page for the
+        // auxiliary chips, whose lengths are board-specific.
+        let misc = if h[14] & 3 == 0 { 0 } else { 4096 };
+        let mut image = vec![0; 16 + trainer + prg + chr + misc];
+        image[..16].copy_from_slice(&h);
+        let mut cart = loader::load_from_bytes_with_battery(&image, "layout.nes", false)
+            .unwrap_or_else(|err| panic!("header for {crc:08X} {h:02X?}: {err}"));
+        drop(image);
+        cart.power_on();
+        let id = u16::from((h[6] >> 4) | (h[7] & 0xF0)) | (u16::from(h[8] & 15) << 8);
+        assert_eq!(cart.data.mapper_number, id);
+        assert_eq!(cart.data.submapper, h[8] >> 4);
+        let _ = cart.cpu_read(0xFFFC, &Default::default());
+        let _ = cart.ppu_read(0, &Default::default());
+        numbers.insert(id);
+        boards.insert((id, h[8] >> 4));
+    }
+    assert_eq!(database.len(), header_db::record_count() * 16);
+    assert!(!layouts.is_empty());
+    eprintln!(
+        "{} records, {} layouts, {} mappers, {} mapper/submapper pairs",
+        header_db::record_count(),
+        layouts.len(),
+        numbers.len(),
+        boards.len()
+    );
+}

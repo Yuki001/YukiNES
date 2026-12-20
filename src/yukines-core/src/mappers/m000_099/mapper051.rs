@@ -12,13 +12,15 @@ use crate::savestate::{StateReader, StateWriter};
 
 fn prg_page(cart: &CartData, page: i32, size: usize, addr: u16) -> u8 {
     let banks = i32::max(1, cart.prg.len() as i32 / size as i32);
-    let index = (page.rem_euclid(banks) * size as i32) as usize | usize::from(addr & (size as u16 - 1));
+    let index =
+        (page.rem_euclid(banks) * size as i32) as usize | usize::from(addr & (size as u16 - 1));
     cart.prg.get(index).copied().unwrap_or(0)
 }
 
 fn chr_page(cart: &CartData, page: i32, size: usize, addr: u16) -> u8 {
     let banks = i32::max(1, cart.chr.len() as i32 / size as i32);
-    let index = (page.rem_euclid(banks) * size as i32) as usize | usize::from(addr & (size as u16 - 1));
+    let index =
+        (page.rem_euclid(banks) * size as i32) as usize | usize::from(addr & (size as u16 - 1));
     cart.chr.get(index).copied().unwrap_or(0)
 }
 
@@ -32,16 +34,27 @@ fn write_chr(cart: &mut CartData, index: usize, value: u8) {
 pub struct Mapper051 {
     bank: u8,
     mode: u8,
+    header_mirror: Mirroring,
 }
 
 impl Mapper051 {
     /// Creates the board.
-    pub fn new(_cart: &mut CartData) -> Mapper051 {
-        Mapper051 { bank: 0, mode: 2 }
+    pub fn new(cart: &mut CartData) -> Mapper051 {
+        let board = Mapper051 {
+            bank: 0,
+            mode: 2,
+            header_mirror: cart.mirroring,
+        };
+        if cart.submapper == 1 {
+            board.update_mirror(cart);
+        }
+        board
     }
 
     fn update_mirror(&self, cart: &mut CartData) {
-        cart.mirroring = if self.mode == 0x12 {
+        cart.mirroring = if cart.submapper == 1 && self.mode & 2 == 0 {
+            self.header_mirror
+        } else if self.mode == 0x12 {
             Mirroring::Horizontal
         } else {
             Mirroring::Vertical
@@ -51,7 +64,7 @@ impl Mapper051 {
 
 impl Mapper for Mapper051 {
     fn power_on(&mut self, cart: &mut CartData) {
-        *self = Self::new(cart);
+        self.reset(cart);
     }
 
     fn wram_enabled(&self) -> bool {
@@ -59,7 +72,9 @@ impl Mapper for Mapper051 {
     }
 
     fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        let bank = if (self.mode & 2) != 0 {
+        let bank = if cart.submapper == 1 {
+            (i32::from(self.bank) << 1) | 0x23
+        } else if (self.mode & 2) != 0 {
             (i32::from(self.bank & 7) << 2) | 0x23
         } else {
             (i32::from(self.bank & 4) << 2) | 0x2F
@@ -74,28 +89,27 @@ impl Mapper for Mapper051 {
     }
 
     // M51Reset
-    fn reset(&mut self, _cart: &mut CartData) {
+    fn reset(&mut self, cart: &mut CartData) {
         self.bank = 0;
         self.mode = 2;
+        if cart.submapper == 1 {
+            self.update_mirror(cart);
+        }
     }
 
-    fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        if (self.mode & 2) != 0 {
-            let bit = i32::from(((addr >> 14) & 1) as u8);
-            return prg_page(cart, (i32::from(self.bank) << 1) | bit, 16384, addr);
-        }
-        if addr < 0xC000 {
-            return prg_page(
-                cart,
-                (i32::from(self.bank) << 1) | i32::from(self.mode >> 4),
-                16384,
-                addr,
-            );
-        }
-        prg_page(cart, (i32::from(self.bank & 0xC) << 1) | 7, 16384, addr)
+    fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_cpu(cart, addr, ctx)
     }
 
     fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+        if cart.submapper == 1 {
+            if self.mode & 2 != 0 {
+                return prg_page(cart, i32::from(self.bank >> 1), 32768, addr);
+            }
+            let outer = ((self.bank >> 2) & 0x10) | ((self.bank >> 1) & 8);
+            let inner = if addr < 0xC000 { self.bank & 7 } else { 7 };
+            return prg_page(cart, i32::from(outer | inner), 16384, addr);
+        }
         if (self.mode & 2) != 0 {
             let bit = i32::from(((addr >> 14) & 1) as u8);
             return prg_page(cart, (i32::from(self.bank) << 1) | bit, 16384, addr);
@@ -113,9 +127,13 @@ impl Mapper for Mapper051 {
 
     fn cpu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
         // M51WriteBank ($8000-$FFFF)
-        self.bank = value & 0x0F;
-        if (addr & 0x4000) != 0 {
-            self.mode = (self.mode & 2) | (value & 0x10);
+        if cart.submapper == 1 {
+            self.bank = value;
+        } else {
+            self.bank = value & 0x0F;
+            if addr & 0x4000 != 0 {
+                self.mode = (self.mode & 2) | (value & 0x10);
+            }
         }
         self.update_mirror(cart);
     }
@@ -135,12 +153,15 @@ impl Mapper for Mapper051 {
 
     fn load_state(
         &mut self,
-        _cart: &mut CartData,
+        cart: &mut CartData,
         r: &mut StateReader<'_>,
         _version: i32,
     ) -> EmuResult<()> {
         self.bank = r.read_u8()?;
         self.mode = r.read_u8()?;
+        if cart.submapper == 1 {
+            self.update_mirror(cart);
+        }
         Ok(())
     }
 }

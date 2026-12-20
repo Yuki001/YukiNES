@@ -1,0 +1,108 @@
+{
+  "batch": "JY-010, Maxi-15 prototype and 24-in-1 variants",
+  "cases": [
+    {
+      "name": "m051_rev1_outer_lines",
+      "mapper": 51,
+      "description": "D6 and D4 drive split mode. Mirroring returns to the solder pad.",
+      "rom": {"mapper":51,"prg_16k":32,"chr_8k":0,"chr_ram_kb":8,"submapper":1,"mirroring":"H"},
+      "steps": [
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_read16","addr":"0x6000","expect":280},
+        {"op":"cpu_write","addr":"0xC000","val":85},
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_read16","addr":"0x6000","expect":344},
+        {"op":"cpu_read16","addr":"0x8000","expect":320},
+        {"op":"cpu_read16","addr":"0xC000","expect":336},
+        {"op":"cpu_write","addr":"0x6000","val":0},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"cpu_read16","addr":"0x8000","expect":464},
+        {"op":"cpu_read16","addr":"0xC000","expect":496},
+        {"op":"cpu_write","addr":"0x6000","val":18},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"soft_reset"},
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"cpu_write","addr":"0x6000","val":0},
+        {"op":"cpu_write","addr":"0x8000","val":66},
+        {"op":"cpu_read16","addr":"0x8000","expect":288},
+        {"op":"cpu_read16","addr":"0xC000","expect":368}
+      ]
+    },
+    {
+      "name": "m234_prototype_read_window",
+      "mapper": 234,
+      "description": "The prototype samples the PRG bus for five CPU cycles after a qualified expansion read.",
+      "rom": {"mapper":234,"prg_16k":32,"chr_8k":64,"submapper":1,"patches":[{"region":"prg","offset":259,"bytes":[131]},{"region":"prg","offset":99089,"bytes":[32]}]},
+      "steps": [
+        {"op":"expect_mirror","val":"V"},
+        {"op":"open_bus","val":35},
+        {"op":"cpu_read","addr":"0x4181","expect":35},
+        {"op":"cpu_tick","cycles":4},
+        {"op":"cpu_read","addr":"0x8103","expect":131},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"cpu_tick","cycles":1},
+        {"op":"cpu_read16","addr":"0x8000","expect":96},
+        {"op":"chr_read16","addr":"0x0000","expect":96},
+        {"op":"open_bus","val":19},
+        {"op":"cpu_read","addr":"0x4300","expect":19},
+        {"op":"cpu_tick","cycles":3},
+        {"op":"cpu_read","addr":"0x8311","expect":32},
+        {"op":"cpu_tick","cycles":3},
+        {"op":"chr_read16","addr":"0x0000","expect":112},
+        {"op":"open_bus","val":16},
+        {"op":"cpu_read","addr":"0x4980","expect":16},
+        {"op":"cpu_tick","cycles":5},
+        {"op":"cpu_read","addr":"0x8000","expect":96},
+        {"op":"cpu_read16","addr":"0x8000","expect":96},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":0}
+      ]
+    },
+    {
+      "name": "m234_small_prototype",
+      "mapper": 234,
+      "description": "Small images retain header mirroring and clock the inner register from PRG data.",
+      "rom": {"mapper":234,"prg_16k":1,"chr_8k":4,"submapper":1,"mirroring":"H","patches":[{"region":"prg","offset":17,"bytes":[48]}]},
+      "steps": [
+        {"op":"expect_mirror","val":"H"},
+        {"op":"open_bus","val":18},
+        {"op":"cpu_read","addr":"0x4100","expect":18},
+        {"op":"cpu_read","addr":"0x8011","expect":48},
+        {"op":"cpu_tick","cycles":5},
+        {"op":"chr_read16","addr":"0x0000","expect":24}
+      ]
+    },
+    {
+      "name": "m235_fixed_upper_and_pattern_write",
+      "mapper": 235,
+      "description": "24-in-1 keeps the first 16 KiB of its group visible in the high window.",
+      "rom": {"mapper":235,"prg_16k":64,"chr_8k":0,"chr_ram_kb":8,"submapper":1},
+      "steps": [
+        {"op":"chr_write","addr":"0x0050","val":5},
+        {"op":"cpu_write","addr":"0xA010","val":0},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"chr_write","addr":"0x0050","val":6},
+        {"op":"chr_read","addr":"0x0050","expect":5},
+        {"op":"cpu_write","addr":"0xA01B","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":864},
+        {"op":"cpu_read16","addr":"0xC000","expect":768},
+        {"op":"chr_write","addr":"0x0050","val":7},
+        {"op":"chr_read","addr":"0x0050","expect":7},
+        {"op":"cpu_write","addr":"0xB81B","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":880},
+        {"op":"cpu_read16","addr":"0xC000","expect":768},
+        {"op":"cpu_write","addr":"0xA010","val":0},
+        {"op":"chr_write","addr":"0x0050","val":8},
+        {"op":"chr_read","addr":"0x0050","expect":7},
+        {"op":"cpu_write","addr":"0x8110","val":0},
+        {"op":"open_bus","val":49},
+        {"op":"cpu_read","addr":"0x8000","expect":49},
+        {"op":"cpu_read","addr":"0x8000","expect":49},
+        {"op":"cpu_write","addr":"0x801F","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":992},
+        {"op":"cpu_read16","addr":"0xC000","expect":896}
+      ]
+    }
+  ]
+}

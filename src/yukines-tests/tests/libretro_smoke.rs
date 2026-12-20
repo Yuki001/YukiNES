@@ -2901,6 +2901,44 @@ fn yuxing_firmware() -> Vec<u8> {
 }
 
 #[test]
+fn bung_mfc_reserves_room_for_an_inserted_floppy_before_loading_media() {
+    let _guard = TestSessionGuard::acquire();
+    retro_set_environment(Some(env_auto_insert_fds));
+    retro_init();
+    let rom = build(Spec { mapper: 761, chr_banks8k: 0, ..Spec::default() });
+    let mut info = retro_game_info {
+        path: c"mfc.nes".as_ptr(),
+        data: rom.as_ptr().cast(),
+        size: rom.len(),
+        meta: std::ptr::null(),
+    };
+    assert!(retro_load_game(&info));
+    let disk = FDS_DISK_INTERFACE.load(Ordering::Relaxed);
+    assert!(!disk.is_null());
+    let disk = unsafe { &*disk };
+    let mut state = vec![0; retro_serialize_size()];
+    let image = vec![0x59; 2880 * 1024];
+    info.path = c"test.img".as_ptr();
+    info.data = image.as_ptr().cast();
+    info.size = image.len();
+    assert!(unsafe { disk.set_eject_state.unwrap()(true) });
+    assert!(unsafe { disk.add_image_index.unwrap()() });
+    assert!(unsafe { disk.replace_image_index.unwrap()(0, &info) });
+    assert!(unsafe { disk.set_image_index.unwrap()(0) });
+    assert!(unsafe { disk.set_eject_state.unwrap()(false) });
+    let mut label = [0i8; 64];
+    assert!(unsafe { disk.get_image_label.unwrap()(0, label.as_mut_ptr(), label.len()) });
+    assert_eq!(unsafe { CStr::from_ptr(label.as_ptr()) }, c"Bung MFC A: [1] test.img");
+    assert_eq!(retro_serialize_size(), state.len());
+    assert!(retro_serialize(state.as_mut_ptr().cast(), state.len()));
+    assert!(unsafe { disk.set_eject_state.unwrap()(true) });
+    assert!(retro_unserialize(state.as_ptr().cast(), state.len()));
+    assert!(!unsafe { disk.get_eject_state.unwrap()() });
+    retro_unload_game();
+    retro_deinit();
+}
+
+#[test]
 fn yuxing_keyboard_mouse_empty_drive_append_swap_and_state_size() {
     let _guard = TestSessionGuard::acquire();
     retro_set_environment(Some(env_auto_insert_fds));

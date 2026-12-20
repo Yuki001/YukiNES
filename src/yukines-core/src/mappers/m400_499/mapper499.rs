@@ -1,4 +1,4 @@
-//! NES 2.0 mapper 499: FC-41 MMC1A multicart.
+//! FC-41 multicarts with MMC1A (499) or MMC1B (766).
 
 use crate::error::EmuResult;
 use crate::mappers::common::nes2_mmc1::Nes2Mmc1Core;
@@ -14,7 +14,7 @@ pub struct Mapper499 {
 impl Mapper499 {
     pub fn new(cart: &mut CartData) -> Mapper499 {
         let mut board = Mapper499 {
-            core: Nes2Mmc1Core::new(true, true),
+            core: Nes2Mmc1Core::new(true, cart.mapper_number != 766),
             reg_addr: 0,
         };
         board.sync(cart);
@@ -76,12 +76,20 @@ impl Mapper for Mapper499 {
         self.core.cpu_tick();
     }
 
-    fn peek_cpu_wram(&self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        0
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if self.core.is_mmc1a {
+            0
+        } else if self.core.wram_enabled() {
+            cart.wram[usize::from(addr & 0x1FFF)]
+        } else {
+            ctx.open_bus
+        }
     }
 
     fn cpu_write_wram(&mut self, cart: &mut CartData, addr: u16, _value: u8, _ctx: &CpuBusCtx) {
-        if self.core.wram_enabled() && self.reg_addr & 0x08 == 0 {
+        // Writes clock the outer latch even if the MMC1B disables RAM reads.
+        // The latch replaces the RAM write strobe and A3 locks it until reset.
+        if self.reg_addr & 0x08 == 0 {
             self.reg_addr = (addr & 0xFF) as u8;
             self.sync(cart);
         }

@@ -3,7 +3,7 @@
 //! Rust has no class inheritance, so shared hardware chips become explicit
 //! building blocks under [`common`], tightly-coupled multi-ID chip families
 //! live under [`families`], UNIF-only boards live under [`unif`], and
-//! individual mappers live under `m000_099`..`m500_640` or [`private`].
+//! individual mappers live in numbered ranges or [`private`].
 //! Mappers never hold a reference to `Bus`/`Cartridge`: everything they need
 //! arrives as `&CartData` plus a small `Copy` context value.
 
@@ -15,6 +15,8 @@ pub mod m200_255;
 pub mod m256_399;
 pub mod m400_499;
 pub mod m500_640;
+pub mod m700_799;
+pub mod m800_899;
 pub mod private;
 pub mod registry;
 pub mod unif;
@@ -83,6 +85,22 @@ impl PpuBusCtx {
     pub(crate) fn rendered_hblank(&self) -> bool {
         self.dot == 260 && self.render_enabled && (0..240).contains(&self.scanline)
     }
+}
+
+/// Source for an immediate mapper-controlled block transfer.
+#[derive(Clone, Copy)]
+pub enum TransferSource {
+    Cpu(u16),
+    Ppu(u16),
+    Fill(u8),
+}
+
+/// Direct bus addressing, independent of the CPU-facing PPU registers.
+pub struct BusTransfer {
+    pub source: TransferSource,
+    pub target: u16,
+    pub to_ppu: bool,
+    pub length: u16,
 }
 
 /// Cartridge board behaviour.
@@ -191,7 +209,7 @@ pub trait Mapper: Send {
         false
     }
     /// True when the board drives its own bus DMA engine
-    /// ([`Mapper::take_dma_request`] / [`Mapper::take_pcm_sample`]).
+    /// ([`Mapper::bus_transfer`], [`Mapper::take_dma_request`] or [`Mapper::take_pcm_sample`]).
     fn has_bus_engine(&self) -> bool {
         false
     }
@@ -347,6 +365,10 @@ pub trait Mapper: Send {
 
     // ---- CPU bus ----
     fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8;
+    /// A PRG read can also clock a latch that changes CIRAM wiring.
+    fn read_prg_bus(&mut self, cart: &mut CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.cpu_read(cart, addr, ctx)
+    }
     fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8;
     fn cpu_write(&mut self, cart: &mut CartData, addr: u16, val: u8, ctx: &CpuBusCtx);
     /// Reads through the VT register or PRG window with the full CPU address.
@@ -483,6 +505,10 @@ pub trait Mapper: Send {
     /// Transform applied to a fetched instruction opcode.
     fn decrypt_opcode(&mut self, opcode: u8) -> u8 {
         opcode
+    }
+    /// Snapshot a transfer triggered by this CPU write, before the first byte moves.
+    fn bus_transfer(&self, _trigger: u16) -> Option<BusTransfer> {
+        None
     }
     /// Next `(base, count, ppu register)` byte-move the bus must perform.
     fn take_dma_request(&mut self) -> Option<(u16, u16, u8)> {

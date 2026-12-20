@@ -1,0 +1,281 @@
+{
+  "batch": "Discrete and VRC legacy boards",
+  "cases": [
+    {
+      "name": "m740_n80",
+      "mapper": 740,
+      "description": "Only the low five data bits select ROMs. The menu maps three nametables to CIRAM page zero.",
+      "rom": {"mapper":740,"prg_16k":64,"chr_8k":64},
+      "steps": [
+        {"op":"nt_write","addr":"0x2000","val":3},
+        {"op":"nt_write","addr":"0x2C00","val":9},
+        {"op":"nt_read","addr":"0x2400","expect":3},
+        {"op":"nt_read","addr":"0x2800","expect":3},
+        {"op":"nt_read","addr":"0x2C00","expect":9},
+        {"op":"cpu_write","addr":"0x8080","val":66},
+        {"op":"cpu_read16","addr":"0x8000","expect":32},
+        {"op":"cpu_read16","addr":"0xC000","expect":48},
+        {"op":"chr_read16","addr":"0x0000","expect":16},
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_write","addr":"0xC000","val":227},
+        {"op":"cpu_read16","addr":"0xC000","expect":48},
+        {"op":"chr_read16","addr":"0x0000","expect":24},
+        {"op":"expect_mirror","val":"1"}
+      ]
+    },
+    {
+      "name": "m741_9052",
+      "mapper": 741,
+      "description": "A0-A1 select VRC4 outer PRG bits. The fixed pattern RAM ignores CHR register writes.",
+      "rom": {"mapper":741,"prg_16k":64,"chr_8k":0,"chr_ram_kb":8,"prg_ram_kb":2},
+      "steps": [
+        {"op":"cpu_read16","addr":"0xA000","expect":8},
+        {"op":"cpu_write","addr":"0x6005","val":92},
+        {"op":"cpu_read","addr":"0x7805","expect":92},
+        {"op":"cpu_write","addr":"0x9002","val":2},
+        {"op":"cpu_write","addr":"0x6005","val":34},
+        {"op":"open_bus","val":12},
+        {"op":"cpu_read","addr":"0x6005","expect":12},
+        {"op":"cpu_read16","addr":"0x8000","expect":112},
+        {"op":"cpu_write","addr":"0x9003","val":1},
+        {"op":"cpu_read16","addr":"0x8000","expect":112},
+        {"op":"cpu_write","addr":"0x9002","val":1},
+        {"op":"cpu_read","addr":"0x6005","expect":92},
+        {"op":"chr_write","addr":"0x0432","val":171},
+        {"op":"cpu_write","addr":"0x50FE","val":0},
+        {"op":"cpu_read16","addr":"0xE000","expect":376},
+        {"op":"cpu_write","addr":"0x8000","val":5},
+        {"op":"cpu_read16","addr":"0x8000","expect":296},
+        {"op":"cpu_write","addr":"0xB002","val":13},
+        {"op":"chr_read","addr":"0x0432","expect":171},
+        {"op":"cpu_write","addr":"0x5003","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":424},
+        {"op":"cpu_write","addr":"0x9001","val":3},
+        {"op":"expect_mirror","val":"1"},
+        {"op":"cpu_write","addr":"0xF000","val":14},
+        {"op":"cpu_write","addr":"0xF001","val":15},
+        {"op":"cpu_write","addr":"0xF002","val":6},
+        {"op":"cpu_tick","cycles":1},
+        {"op":"expect_irq","val":false},
+        {"op":"cpu_tick","cycles":1},
+        {"op":"expect_irq","val":true},
+        {"op":"cpu_write","addr":"0xF003","val":0},
+        {"op":"expect_irq","val":false},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":40},
+        {"op":"expect_mirror","val":"1"},
+        {"op":"chr_read","addr":"0x0432","expect":171}
+      ]
+    },
+    {
+      "name": "m742_fc40",
+      "mapper": 742,
+      "description": "First write locks the outer address. D4 controls single-screen only in data mode.",
+      "rom": {"mapper":742,"prg_16k":128,"chr_8k":0,"chr_ram_kb":8},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8012","val":16},
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_read16","addr":"0x8000","expect":192},
+        {"op":"cpu_write","addr":"0x8043","val":17},
+        {"op":"cpu_read16","addr":"0x8000","expect":224},
+        {"op":"soft_reset"},
+        {"op":"cpu_write","addr":"0x8030","val":23},
+        {"op":"cpu_read16","addr":"0x8000","expect":352},
+        {"op":"expect_mirror","val":"1"},
+        {"op":"cpu_write","addr":"0x8000","val":4},
+        {"op":"cpu_read16","addr":"0x8000","expect":256},
+        {"op":"expect_mirror","val":"0"},
+        {"op":"soft_reset"},
+        {"op":"cpu_write","addr":"0x8040","val":6},
+        {"op":"cpu_read16","addr":"0x8000","expect":704}
+      ]
+    },
+    {
+      "name": "m743_hn02",
+      "mapper": 743,
+      "description": "A3 selects the 16 KiB mirror.",
+      "rom": {"mapper":743,"prg_16k":32,"chr_8k":32},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8006","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":96},
+        {"op":"cpu_read16","addr":"0xC000","expect":112},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"cpu_write","addr":"0x800B","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":176},
+        {"op":"cpu_read16","addr":"0xC000","expect":176},
+        {"op":"chr_read16","addr":"0x0000","expect":88},
+        {"op":"expect_mirror","val":"V"}
+      ]
+    },
+    {
+      "name": "m744_et81",
+      "mapper": 744,
+      "description": "E and F pages latch upper and lower windows independently.",
+      "rom": {"mapper":744,"prg_16k":16,"chr_8k":16},
+      "steps": [
+        {"op":"cpu_write","addr":"0xE000","val":183},
+        {"op":"cpu_write","addr":"0xFFFF","val":5},
+        {"op":"cpu_read16","addr":"0x6000","expect":104},
+        {"op":"cpu_read16","addr":"0x8000","expect":96},
+        {"op":"chr_read16","addr":"0x0000","expect":56},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x6000","expect":64}
+      ]
+    },
+    {
+      "name": "m746_et82",
+      "mapper": 746,
+      "description": "Leave protected mode to change A6 and A7. Odd addresses select a repeated 16 KiB bank.",
+      "rom": {"mapper":746,"prg_16k":64,"chr_8k":0,"chr_ram_kb":8},
+      "steps": [
+        {"op":"chr_write","addr":"0x0080","val":55},
+        {"op":"cpu_write","addr":"0x80E3","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":48},
+        {"op":"cpu_read16","addr":"0xC000","expect":48},
+        {"op":"expect_mirror","val":"V"},
+        {"op":"chr_write","addr":"0x0080","val":99},
+        {"op":"chr_read","addr":"0x0080","expect":55},
+        {"op":"cpu_write","addr":"0x80C8","val":5},
+        {"op":"cpu_read16","addr":"0x8000","expect":720},
+        {"op":"cpu_read16","addr":"0xC000","expect":752},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"chr_write","addr":"0x0080","val":66},
+        {"op":"chr_read","addr":"0x0080","expect":66},
+        {"op":"cpu_write","addr":"0x8024","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":576},
+        {"op":"cpu_read16","addr":"0xC000","expect":592}
+      ]
+    },
+    {
+      "name": "m748_k3069",
+      "mapper": 748,
+      "description": "High address bits are not connected to PRG.",
+      "rom": {"mapper":748,"prg_16k":32,"chr_8k":16},
+      "steps": [
+        {"op":"cpu_write","addr":"0x80BB","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":96},
+        {"op":"cpu_read16","addr":"0xC000","expect":112},
+        {"op":"chr_read16","addr":"0x0000","expect":104},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"cpu_write","addr":"0x8050","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":32},
+        {"op":"cpu_read16","addr":"0xC000","expect":32},
+        {"op":"expect_mirror","val":"V"}
+      ]
+    },
+    {
+      "name": "m749_st32",
+      "mapper": 749,
+      "description": "The expansion and RAM windows latch separate registers on A8.",
+      "rom": {"mapper":749,"prg_16k":64,"chr_8k":64},
+      "steps": [
+        {"op":"cpu_write","addr":"0x4100","val":69},
+        {"op":"cpu_write","addr":"0x6100","val":37},
+        {"op":"cpu_read16","addr":"0x8000","expect":80},
+        {"op":"cpu_read16","addr":"0xC000","expect":80},
+        {"op":"chr_read16","addr":"0x0000","expect":40},
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_write","addr":"0x6000","val":1},
+        {"op":"chr_read16","addr":"0x0000","expect":40},
+        {"op":"cpu_write","addr":"0x5100","val":38},
+        {"op":"cpu_read16","addr":"0xC000","expect":624}
+      ]
+    },
+    {
+      "name": "m751_t215",
+      "mapper": 751,
+      "description": "A9 locks the UNROM group and A7 protects CHR RAM. A0 grounds PRG A14 in the low window.",
+      "rom": {"mapper":751,"prg_16k":32,"chr_8k":0,"chr_ram_kb":8,"prg_ram_kb":8},
+      "steps": [
+        {"op":"cpu_write","addr":"0x6000","val":91},
+        {"op":"cpu_read","addr":"0x6000","expect":91},
+        {"op":"chr_write","addr":"0x0078","val":61},
+        {"op":"cpu_write","addr":"0x82AF","val":0},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"cpu_read16","addr":"0x8000","expect":160},
+        {"op":"cpu_read16","addr":"0xC000","expect":240},
+        {"op":"cpu_write","addr":"0x8004","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":128},
+        {"op":"chr_write","addr":"0x0078","val":12},
+        {"op":"chr_read","addr":"0x0078","expect":61}
+      ]
+    },
+    {
+      "name": "m756_rocky_serial",
+      "mapper": 756,
+      "description": "Only D2 rising edges at C000 shift D0 into the PRG selector.",
+      "rom": {"mapper":756,"prg_16k":8,"chr_8k":0,"chr_ram_kb":8,"prg_ram_kb":8},
+      "steps": [
+        {"op":"cpu_read16","addr":"0xC000","expect":112},
+        {"op":"cpu_write","addr":"0xC001","val":5},
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"cpu_write","addr":"0xC000","val":5},
+        {"op":"cpu_read16","addr":"0x8000","expect":64},
+        {"op":"cpu_write","addr":"0xC000","val":4},
+        {"op":"cpu_read16","addr":"0x8000","expect":64},
+        {"op":"cpu_write","addr":"0xC000","val":0},
+        {"op":"cpu_write","addr":"0xC000","val":4},
+        {"op":"cpu_read16","addr":"0x8000","expect":32},
+        {"op":"cpu_write","addr":"0xC000","val":1},
+        {"op":"cpu_write","addr":"0xC000","val":5},
+        {"op":"cpu_read16","addr":"0x8000","expect":80},
+        {"op":"cpu_read16","addr":"0xC000","expect":112},
+        {"op":"cpu_write","addr":"0x6000","val":99},
+        {"op":"cpu_read","addr":"0x6000","expect":99}
+      ]
+    },
+    {
+      "name": "m759_5068",
+      "mapper": 759,
+      "description": "FE disconnects PRG. FF uses the write address to restore the outer lines.",
+      "rom": {"mapper":759,"prg_16k":32,"chr_8k":0,"chr_ram_kb":8},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8000","val":3},
+        {"op":"cpu_read16","addr":"0x8000","expect":48},
+        {"op":"cpu_read16","addr":"0xC000","expect":112},
+        {"op":"cpu_write","addr":"0xFE01","val":0},
+        {"op":"open_bus","val":33},
+        {"op":"cpu_read","addr":"0x8000","expect":33},
+        {"op":"open_bus","val":55},
+        {"op":"cpu_read","addr":"0xEFFF","expect":55},
+        {"op":"cpu_write","addr":"0xFF02","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":304},
+        {"op":"cpu_read16","addr":"0xC000","expect":496},
+        {"op":"cpu_write","addr":"0xF000","val":6},
+        {"op":"cpu_read16","addr":"0x8000","expect":352}
+      ]
+    },
+    {
+      "name": "m763_bsn032",
+      "mapper": 763,
+      "description": "CHR A13 follows CPU A6. Reset clears the address latch.",
+      "rom": {"mapper":763,"prg_16k":32,"chr_8k":64},
+      "steps": [
+        {"op":"cpu_write","addr":"0x83D7","val":0},
+        {"op":"chr_read16","addr":"0x0000","expect":56},
+        {"op":"cpu_read16","addr":"0xC000","expect":224},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"soft_reset"},
+        {"op":"chr_read16","addr":"0x0000","expect":0},
+        {"op":"cpu_read16","addr":"0xC000","expect":16}
+      ]
+    },
+    {
+      "name": "m764_43236",
+      "mapper": 764,
+      "description": "D5 controls horizontal mirroring even with D7 high.",
+      "rom": {"mapper":764,"prg_16k":32,"chr_8k":0,"chr_ram_kb":8},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8000","val":131},
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_read16","addr":"0x8000","expect":48},
+        {"op":"cpu_read16","addr":"0xC000","expect":112},
+        {"op":"cpu_write","addr":"0x8000","val":230},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"cpu_read16","addr":"0x8000","expect":96},
+        {"op":"cpu_read16","addr":"0xC000","expect":112}
+      ]
+    }
+  ]
+}

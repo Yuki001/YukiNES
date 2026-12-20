@@ -33,6 +33,11 @@ fn chr_set(cart: &mut CartData, index: usize, value: u8) {
     }
 }
 
+fn ram_len(cart: &CartData) -> usize {
+    let size = cart.prg_ram_size + cart.prg_ram_save_size;
+    cart.wram.len().min(if size == 0 { 4096 } else { size })
+}
+
 /// Mapper 55: Genius/Fly Mario bootleg board (no bank registers).
 pub struct Mapper055;
 
@@ -57,7 +62,7 @@ impl Mapper for Mapper055 {
             let offset = 8 * 4096 + (addr & 0x0FFF) as usize;
             return prg_at(cart, offset);
         }
-        let len = cart.wram.len();
+        let len = ram_len(cart);
         if len == 0 {
             0
         } else {
@@ -66,7 +71,7 @@ impl Mapper for Mapper055 {
     }
     fn cpu_write_wram(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
         if addr >= 0x7000 {
-            let len = cart.wram.len();
+            let len = ram_len(cart);
             if len > 0 {
                 cart.wram[(addr & 0x0FFF) as usize % len] = value;
             }

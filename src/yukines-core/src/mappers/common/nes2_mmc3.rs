@@ -2,6 +2,7 @@
 //! (`boards/mmc3.c` and `boards/asic_mmc3.c`).
 
 use crate::error::EmuResult;
+use crate::mappers::common::ax5202p::Ax5202pIrq;
 use crate::ppu::Mirroring;
 use crate::rom::CartData;
 use crate::savestate::{StateReader, StateWriter};
@@ -79,6 +80,7 @@ pub(crate) struct Nes2Mmc3Core {
     pub(crate) irq_count: u8,
     pub(crate) irq_reload: bool,
     pub(crate) irq_enabled: bool,
+    pub(crate) ax5202p: Option<Ax5202pIrq>,
     pub(crate) irq_asserted: bool,
     /// `isRevB` (`true` for Sharp/AX5202P, `false` for NEC).
     pub(crate) rev_b: bool,
@@ -107,6 +109,7 @@ impl Nes2Mmc3Core {
             irq_count: 0,
             irq_reload: false,
             irq_enabled: false,
+            ax5202p: None,
             irq_asserted: false,
             rev_b: mmc3_type != MMC3_TYPE_NEC,
             mmc3_type,
@@ -120,6 +123,9 @@ impl Nes2Mmc3Core {
 
     /// Resets the MMC3 register file to power-on defaults.
     pub(crate) fn reset_regs(&mut self) {
+        if let Some(irq) = &mut self.ax5202p {
+            *irq = Ax5202pIrq::default();
+        }
         self.cmd = 0;
         self.regs = [0, 2, 4, 5, 6, 7, 0, 1];
         self.a000b = 0;
@@ -157,6 +163,24 @@ impl Nes2Mmc3Core {
         }
     }
 
+    pub(crate) fn tick_ax5202p(&mut self) {
+        if let Some(irq) = &mut self.ax5202p {
+            irq.tick();
+        }
+    }
+
+    pub(crate) fn clock_ppu(&mut self, addr: u16, ctx: &crate::mappers::PpuBusCtx) {
+        if let Some(irq) = &mut self.ax5202p {
+            if irq.clock(addr, &mut self.irq_count, self.irq_latch, &mut self.irq_reload)
+                && self.irq_enabled
+            {
+                self.irq_asserted = true;
+            }
+        } else if ctx.rendered_hblank() {
+            self.clock_irq_counter();
+        }
+    }
+
     /// Standard `$8000-$BFFF` register write (`MMC3_CMDWrite`).
     pub(crate) fn write_cmd(&mut self, addr: u16, value: u8) {
         match addr & 0xE001 {
@@ -173,8 +197,12 @@ impl Nes2Mmc3Core {
         match addr & 0xE001 {
             0xC000 => self.irq_latch = value,
             0xC001 => {
-                self.irq_reload = true;
-                self.irq_count = 0;
+                if let Some(irq) = &mut self.ax5202p {
+                    irq.request(&mut self.irq_count);
+                } else {
+                    self.irq_reload = true;
+                    self.irq_count = 0;
+                }
             }
             0xE000 => {
                 self.irq_enabled = false;
@@ -404,6 +432,9 @@ impl Nes2Mmc3Core {
             }
         }
         w.write_u8(mirror_code(self.mirror));
+        if let Some(irq) = &self.ax5202p {
+            irq.save(w);
+        }
     }
 
     pub(crate) fn load(&mut self, cart: &mut CartData, r: &mut StateReader<'_>) -> EmuResult<()> {
@@ -440,6 +471,9 @@ impl Nes2Mmc3Core {
         };
         self.mirror = mirror_from_code(r.read_u8()?);
         cart.mirroring = self.mirror;
+        if let Some(irq) = &mut self.ax5202p {
+            irq.load(r, self.irq_reload)?;
+        }
         Ok(())
     }
 }

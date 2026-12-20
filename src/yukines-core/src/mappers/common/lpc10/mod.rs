@@ -1,11 +1,12 @@
-//! SB-2000 LPC10 speech synthesizer. The serial stream is LSB first,
+//! LPC10 speech synthesizer. The serial stream is LSB first,
 //! with each frame field assembled most significant bit first.
-use super::coefficients::{CHIRP, D6, PE};
+mod coefficients;
 use crate::{
     error::EmuResult,
     savestate::{StateReader, StateWriter},
     EmuError,
 };
+use coefficients::{CHIRP, D6, PE};
 
 type Frame = [i16; 12];
 
@@ -31,8 +32,10 @@ impl Fifo {
 }
 
 #[derive(Default)]
-pub(super) struct Speech {
+pub(crate) struct Speech {
     fifo: Fifo,
+    abm: bool,
+    prefix: u8,
     codec: u8,
     stopped: bool,
     warmup: u32,
@@ -49,14 +52,25 @@ pub(super) struct Speech {
 }
 
 impl Speech {
-    pub(super) fn reset(&mut self) {
+    /// ABM boards use a 640 kHz oscillator and a three-byte PE command.
+    pub(crate) fn abm() -> Self {
+        let mut chip = Self {
+            abm: true,
+            ..Default::default()
+        };
+        chip.reset();
+        chip
+    }
+
+    pub(crate) fn reset(&mut self) {
         *self = Self {
+            abm: self.abm,
             warmup: 16000,
             noise: 0xffff,
             ..Default::default()
         };
     }
-    pub(super) fn status(&self) -> u8 {
+    pub(crate) fn status(&self) -> u8 {
         if self.stopped {
             0x8f
         } else if (self.warmup == 0 || self.frames != 0) && self.fifo.used < 64 {
@@ -65,7 +79,7 @@ impl Speech {
             0
         }
     }
-    pub(super) fn write(&mut self, byte: u8) {
+    pub(crate) fn write(&mut self, byte: u8) {
         if self.fifo.used <= 120 {
             self.fifo.bits |= u128::from(byte) << self.fifo.used;
             self.fifo.used += 8;
@@ -74,18 +88,32 @@ impl Speech {
     // Parse transactionally: an incomplete frame may straddle two writes.
     fn decode(&mut self) -> Option<()> {
         if self.stopped {
-            if self.fifo.take(8)? == 0xf0 {
+            if self.fifo.take(8)? == if self.abm { 0xff } else { 0xf0 } {
                 self.stopped = false;
                 self.codec = 0;
             }
             return None;
         }
         if self.codec == 0 {
-            self.codec = match self.fifo.take(8)? {
-                0x50 => 1,
-                0xd0 => 2,
-                _ => 0,
-            };
+            let byte = self.fifo.take(8)?;
+            if self.abm {
+                const COMMAND: [usize; 3] = [0x52, 0x0C, 0x3F];
+                if byte == COMMAND[usize::from(self.prefix)] {
+                    self.prefix += 1;
+                    if self.prefix == 3 {
+                        self.prefix = 0;
+                        self.codec = 2;
+                    }
+                } else {
+                    self.prefix = 0;
+                }
+            } else {
+                self.codec = match byte {
+                    0x50 => 1,
+                    0xd0 => 2,
+                    _ => 0,
+                };
+            }
             return None;
         }
         let tables = if self.codec == 1 { &D6 } else { &PE };
@@ -127,8 +155,8 @@ impl Speech {
         self.frames += 1;
         Some(())
     }
-    pub(super) fn tick(&mut self, rate: u32) {
-        self.phase += 800000;
+    pub(crate) fn tick(&mut self, rate: u32) {
+        self.phase += if self.abm { 640_000 } else { 800_000 };
         if self.phase < rate {
             return;
         }
@@ -197,10 +225,13 @@ impl Speech {
             self.frames = 1;
         }
     }
-    pub(super) fn level(&self) -> f32 {
+    pub(crate) fn level(&self) -> f32 {
         f32::from(self.output) / 16384.0
     }
-    pub(super) fn save(&self, w: &mut StateWriter) {
+    pub(crate) fn save(&self, w: &mut StateWriter) {
+        if self.abm {
+            w.write_u8(self.prefix);
+        }
         w.write_bytes(&self.fifo.bits.to_le_bytes());
         w.write_bytes(&[self.fifo.used, self.codec, self.frames]);
         w.write_bool(self.stopped);
@@ -220,7 +251,10 @@ impl Speech {
             w.write_i16(*v);
         }
     }
-    pub(super) fn load(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
+    pub(crate) fn load(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
+        if self.abm {
+            self.prefix = r.read_u8()?;
+        }
         self.fifo.bits = u128::from_le_bytes(r.read_bytes(16)?.try_into().unwrap());
         self.fifo.used = r.read_u8()?;
         self.codec = r.read_u8()?;
@@ -241,7 +275,8 @@ impl Speech {
         {
             *v = r.read_i16()?;
         }
-        if self.fifo.used > 128
+        if self.prefix > 2
+            || self.fifo.used > 128
             || self.frames > 2
             || self.codec > 2
             || self.sample >= 200

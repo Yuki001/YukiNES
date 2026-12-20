@@ -120,7 +120,7 @@ fn locale_resource_files_have_identical_keys_and_placeholders() {
     for (catalog, machine) in [(&en, "Yuxing"), (&zh, "裕兴"), (&ja, "裕興")] {
         let drive_a = catalog["menu.emu.yuxing_drive"].replace('&', "");
         let drive_b = catalog["menu.emu.sb_drive"].replace('&', "");
-        assert!(drive_a.contains(machine) && drive_a.ends_with(" A"));
+        assert!(drive_a.contains(machine) && drive_a.contains("Bung MFC") && drive_a.ends_with(" A"));
         assert!(drive_b.contains("SB-2000") && drive_b.ends_with(" B"));
     }
 }

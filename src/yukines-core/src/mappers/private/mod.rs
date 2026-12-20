@@ -2,3 +2,4 @@
 
 pub mod mapper3870;
 pub mod mapper3872;
+pub mod mapper3927;

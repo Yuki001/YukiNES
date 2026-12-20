@@ -10,7 +10,7 @@ use crate::audio::epsm::Epsm;
 use crate::error::EmuResult;
 use crate::input::InputPorts;
 use crate::machine::Machine;
-use crate::mappers::CpuBusCtx;
+use crate::mappers::{BusTransfer, CpuBusCtx, PpuBusCtx, TransferSource};
 use crate::ppu::Ppu;
 use crate::rom::cheats::CheatPatcher;
 use crate::rom::{Cartridge, ConsoleKind, GameGenieBios};
@@ -405,7 +405,44 @@ impl Bus {
     }
 
     /// Runs the byte moves a board DMA engine queued during a bus access.
-    fn run_mapper_bus_engine(&mut self, cpu_cycle: i64) {
+    fn transfer_ppu_read(&mut self, addr: u16) -> u8 {
+        match addr & 0x3FFF {
+            a @ 0..=0x1FFF => self.cart.ppu_read(a, &PpuBusCtx::default()),
+            a => self.peek_nametable(a),
+        }
+    }
+
+    fn transfer_ppu_write(&mut self, addr: u16, value: u8) {
+        match addr & 0x3FFF {
+            a @ 0..=0x1FFF => self.cart.ppu_write(a, value, &PpuBusCtx::default()),
+            a => self.ppu.poke_nametable(&mut self.cart, self.game_genie.as_ref(), a, value),
+        }
+    }
+
+    fn run_bus_transfer(&mut self, transfer: BusTransfer, cpu_cycle: i64) {
+        // The engine owns the bus until completion. Transfers may overwrite
+        // their own registers, but cannot start a nested transfer.
+        self.mapper_bus_engine = false;
+        for offset in 0..transfer.length {
+            let value = match transfer.source {
+                TransferSource::Cpu(a) => self.cpu_read(a.wrapping_add(offset), cpu_cycle),
+                TransferSource::Ppu(a) => self.transfer_ppu_read(a.wrapping_add(offset)),
+                TransferSource::Fill(v) => v,
+            };
+            let target = transfer.target.wrapping_add(offset);
+            if transfer.to_ppu {
+                self.transfer_ppu_write(target, value);
+            } else {
+                self.cpu_write(target, value, cpu_cycle);
+            }
+        }
+        self.mapper_bus_engine = true;
+    }
+
+    fn run_mapper_bus_engine(&mut self, addr: u16, cpu_cycle: i64) {
+        if let Some(transfer) = self.cart.mapper.bus_transfer(addr) {
+            self.run_bus_transfer(transfer, cpu_cycle);
+        }
         loop {
             let request = self.cart.mapper.take_dma_request();
             let Some((base, count, register)) = request else {
@@ -755,7 +792,7 @@ impl Bus {
             self.cart.cpu_write(addr, value, &ctx);
         }
         if self.mapper_bus_engine {
-            self.run_mapper_bus_engine(cpu_cycle);
+            self.run_mapper_bus_engine(addr, cpu_cycle);
         }
     }
 

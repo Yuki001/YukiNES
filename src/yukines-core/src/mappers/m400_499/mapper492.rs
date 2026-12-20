@@ -31,7 +31,11 @@ impl Mapper492 {
     }
 
     fn sync(&mut self, cart: &mut CartData) {
-        let addr = self.addr;
+        let addr = if cart.mapper_number == 748 {
+            self.addr & 0x3F
+        } else {
+            self.addr
+        };
         if addr & 0x20 != 0 {
             self.prg.set32(cart, i32::from(addr >> 4));
         } else {

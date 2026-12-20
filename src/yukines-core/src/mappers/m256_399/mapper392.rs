@@ -1,7 +1,10 @@
-//! Mapper 392 — 00202650 (`mmc3.c`), split out of `nes2_w5a.rs`.
+//! Mapper 392 — 00202650 and the large Super 8-in-1 menu.
+//! The menu uses CHR RAM. Selecting a game locks the outer register.
 
 use crate::error::EmuResult;
-use crate::mappers::common::nes2_mmc3::{mirror_from_a000, ChrSrc, Nes2Mmc3Core, MMC3_TYPE_SHARP};
+use crate::mappers::common::nes2_mmc3::{
+    mirror_from_a000, ChrSrc, Nes2Mmc3Core, MMC3_TYPE_AX5202P, MMC3_TYPE_SHARP,
+};
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::rom::CartData;
 use crate::savestate::{StateReader, StateWriter};
@@ -29,16 +32,32 @@ impl Mapper392 {
             wram: vec![0; 8192],
             chr_ram: vec![0; 8192],
         };
+        if cart.submapper == 1 {
+            board.mmc3.mmc3_type = MMC3_TYPE_AX5202P;
+            board.mmc3.ax5202p = Some(Default::default());
+        }
         board.power_on(cart);
         board
     }
 
     fn sync(&mut self, cart: &mut CartData) {
         if (self.outer & 0x10) != 0 {
-            self.mmc3.sync_prg(0x0F, i32::from(self.outer) << 4);
+            if cart.submapper == 1 {
+                // Six 128 KiB games, a 256 KiB game and the last 128 KiB game.
+                let mask = if self.outer == 0x16 { 0x1F } else { 0x0F };
+                let base = if self.outer == 0x17 {
+                    0x80
+                } else {
+                    i32::from(self.outer & 7) << 4
+                };
+                self.mmc3.sync_prg(mask, base);
+            } else {
+                self.mmc3.sync_prg(0x0F, i32::from(self.outer) << 4);
+            }
             self.mmc3.sync_chr(0x7F, i32::from(self.outer) << 7);
         } else {
-            self.mmc3.set_prg32(0x20);
+            self.mmc3
+                .set_prg32(if cart.submapper == 1 { 0x24 } else { 0x20 });
             for (slot, chr) in self.mmc3.chr1k.iter_mut().enumerate() {
                 *chr = ChrSrc::Ram(slot as i32);
             }
@@ -85,6 +104,11 @@ impl Mapper for Mapper392 {
     }
 
     fn reset(&mut self, cart: &mut CartData) {
+        if cart.submapper == 1 {
+            let latch = self.mmc3.irq_latch;
+            self.mmc3.reset_regs();
+            self.mmc3.irq_latch = latch;
+        }
         self.outer = 0;
         self.sync(cart);
     }
@@ -136,10 +160,16 @@ impl Mapper for Mapper392 {
         self.mmc3.write_chr(cart, &mut self.chr_ram, addr, value);
     }
 
-    fn ppu_clock(&mut self, _cart: &mut CartData, _addr_bus: u16, ctx: &PpuBusCtx) {
-        if ctx.rendered_hblank() {
-            self.mmc3.clock_irq_counter();
-        }
+    fn wants_cpu_tick(&self) -> bool {
+        self.mmc3.ax5202p.is_some()
+    }
+
+    fn cpu_tick(&mut self, _: &mut CartData, _: &CpuBusCtx) {
+        self.mmc3.tick_ax5202p();
+    }
+
+    fn ppu_clock(&mut self, _: &mut CartData, addr: u16, ctx: &PpuBusCtx) {
+        self.mmc3.clock_ppu(addr, ctx);
     }
 
     fn get_battery_blocks(&self) -> Vec<Vec<u8>> {

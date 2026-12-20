@@ -1,4 +1,4 @@
-//! NES 2.0 mapper 461: CM-9309 MMC1A multicart.
+//! CM-9309 MMC1A multicart (461 and 752).
 
 use crate::error::EmuResult;
 use crate::mappers::common::nes2_mmc1::Nes2Mmc1Core;
@@ -88,8 +88,12 @@ impl Mapper for Mapper461 {
         self.core.cpu_tick();
     }
 
-    fn peek_cpu_wram(&self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        0
+    fn peek_cpu_wram(&self, cart: &CartData, _addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if cart.mapper_number == 752 {
+            ctx.open_bus
+        } else {
+            0
+        }
     }
 
     fn cpu_write_wram(&mut self, cart: &mut CartData, addr: u16, _value: u8, _ctx: &CpuBusCtx) {

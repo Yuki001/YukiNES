@@ -127,8 +127,8 @@ fn unif_board_table_covers_every_reference_board() {
     assert_eq!(names.len(), 216, "inventory holds 213 boards + 3 aliases");
     assert_eq!(
         unif::BOARDS.len(),
-        231,
-        "board table holds 213 fceumm + 3 aliases + 15 fceumm_next boards"
+        245,
+        "board table holds the base inventory, 3 aliases and 29 additional boards"
     );
 
     for name in &names {

@@ -14,6 +14,7 @@ use crate::savestate::{StateReader, StateWriter};
 /// Which address-latch board this instance emulates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddrLatchKind {
+    M54,
     M58,
     M59,
     M61,
@@ -106,7 +107,7 @@ impl MapperAddrLatch {
         let mut board = MapperAddrLatch {
             core: AddrLatchCore::new(kind),
             kind,
-            submapper: cart.submapper,
+            submapper: if cart.mapper_number == 763 { 1 } else { cart.submapper },
             has_wram: kind == AddrLatchKind::M227 && cart.battery,
         };
         board.sync(cart);
@@ -124,6 +125,10 @@ impl MapperAddrLatch {
         let cart_len = cart.prg.len();
         let core = &mut self.core;
         match self.kind {
+            AddrLatchKind::M54 => {
+                core.set_prg32(i32::from(latche & 3));
+                core.chr8 = i32::from(latche & 7);
+            }
             AddrLatchKind::M58 => {
                 if (latche & 0x40) != 0 {
                     core.set_prg16(0x8000, i32::from(latche & 7));
@@ -361,6 +366,7 @@ impl Mapper for MapperAddrLatch {
 
     fn reset(&mut self, cart: &mut CartData) {
         match self.kind {
+            AddrLatchKind::M54 => {}
             AddrLatchKind::M59 | AddrLatchKind::M227 => {
                 self.core.dipswitch = self.core.dipswitch.wrapping_add(1) & 0x0F;
                 self.core.latche = 0;

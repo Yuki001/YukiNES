@@ -3,8 +3,7 @@ use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::rom::CartData;
 use crate::savestate::{StateReader, StateWriter};
 
-mod coefficients;
-mod speech;
+use crate::mappers::common::lpc10::Speech;
 pub use crate::mappers::common::floppy::{FloppyDrive, MAX_IMAGE};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +30,7 @@ impl Wiring {
 #[derive(Default)]
 struct StudentComputer {
     drive: FloppyDrive,
-    voice: speech::Speech,
+    voice: Speech,
 }
 
 // The upper half of the SB-2000's physical address space is writable DRAM.

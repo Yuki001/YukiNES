@@ -117,7 +117,7 @@ pub fn parse_ines(data: &[u8], path: &str) -> EmuResult<CartData> {
         header_db::lookup_header(patcher::crc32(&[payload]))
     };
     let mut cart = parse_ines_parts(corrected.as_ref().unwrap_or(header), payload, path)?;
-    let (mut prg, chr) = rom_sizes(header, nes2)?;
+    let (mut prg, chr) = rom_sizes(header, nes2, payload.len())?;
     if !nes2 && prg == 0 {
         prg = 256 << 14;
     }
@@ -145,10 +145,33 @@ pub fn parse_ines(data: &[u8], path: &str) -> EmuResult<CartData> {
     Ok(cart)
 }
 
-fn rom_sizes(header: &[u8; 16], nes2: bool) -> EmuResult<(usize, usize)> {
+fn mapper_id(header: &[u8; 16], nes2: bool) -> (u16, u8) {
+    let low = u16::from((header[7] & 0xF0) | (header[6] >> 4));
+    if nes2 {
+        (low | (u16::from(header[8] & 0x0F) << 8), header[8] >> 4)
+    } else {
+        (low, 0)
+    }
+}
+
+fn rom_sizes(header: &[u8; 16], nes2: bool, payload_len: usize) -> EmuResult<(usize, usize)> {
     let high = if nes2 { header[9] as usize } else { 0 };
     let prg = decode_rom_size(header[4], high & 15, 16384)?;
     let chr = decode_rom_size(header[5], high >> 4, 8192)?;
+    // NX-85 has one 256 MiB chip shared by the program and pattern buses.
+    // Require the complete chip so a short header cannot request a large
+    // zero-filled allocation or extra work computing the movie checksum.
+    if prg == 256 << 20
+        && chr == 0
+        && payload_len == prg
+        && mapper_id(header, nes2) == (296, 0)
+        && header[7] & 3 == 3
+        && header[13] & 0x0F == ConsoleKind::Vt32 as u8
+        && header[6] & 4 == 0
+        && header[14] & 3 == 0
+    {
+        return Ok((prg, 0));
+    }
     // Bound both allocation and padding work for exponent-encoded sizes.
     if prg > 128 << 20 || chr > 128 << 20 {
         return Err(EmuError::invalid_rom("ROM too large"));
@@ -177,12 +200,7 @@ fn parse_ines_parts(header: &[u8; 16], payload: &[u8], path: &str) -> EmuResult<
     let flags7 = header[7];
 
     let nes2 = (flags7 & 0x0C) == 0x08;
-    let mut mapper = ((flags7 & 0xF0) | (flags6 >> 4)) as u16;
-    let mut submapper = 0u8;
-    if nes2 {
-        mapper |= ((header[8] & 0x0F) as u16) << 8;
-        submapper = header[8] >> 4;
-    }
+    let (mapper, submapper) = mapper_id(header, nes2);
 
     let battery = (flags6 & 0x02) != 0;
     let trainer = (flags6 & 0x04) != 0;
@@ -211,7 +229,7 @@ fn parse_ines_parts(header: &[u8; 16], payload: &[u8], path: &str) -> EmuResult<
         mirroring = Mirroring::SingleLow;
     }
 
-    let (prg_size, chr_size) = rom_sizes(header, nes2)?;
+    let (prg_size, chr_size) = rom_sizes(header, nes2, payload.len())?;
 
     let chr_ram_size = if nes2 {
         decode_ram_size((header[11] & 0x0F) as usize) + decode_ram_size((header[11] >> 4) as usize)

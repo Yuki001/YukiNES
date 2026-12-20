@@ -1,8 +1,5 @@
-//! Mapper 589 — 810706 discrete latch multicart.
-//!
-//! The address
-//! is latched on a falling edge of data bit 3, bit 5 selects 32 KiB PRG with a
-//! data-selected low bank, and bit 0 drives the mirroring.
+//! 810706 multicart. The 128 KiB mirrored bank group follows the two
+//! switchable groups on 589 and precedes them on 762.
 
 use crate::error::EmuResult;
 use crate::mappers::common::nes2_latch::{chr8_read, chr8_write, horizontal_when, PrgMap};
@@ -36,12 +33,17 @@ impl Mapper589 {
     fn sync(&mut self, cart: &mut CartData) {
         let addr = self.addr;
         let data = self.data;
+        let (switched, mirrored) = if cart.mapper_number == 762 {
+            (8, 0)
+        } else {
+            (0, 16)
+        };
         if addr & 0x20 != 0 {
-            let base = i32::from(addr >> 1 & 0x08);
+            let base = switched + i32::from(addr >> 1 & 0x08);
             self.prg.set16(cart, 0x8000, base | i32::from(data & 0x07));
             self.prg.set16(cart, 0xC000, base | 0x07);
         } else {
-            let base = 0x10 | i32::from(addr >> 1 & 0x07);
+            let base = mirrored | i32::from(addr >> 1 & 0x07);
             self.prg.set16(cart, 0x8000, base);
             self.prg.set16(cart, 0xC000, base);
         }

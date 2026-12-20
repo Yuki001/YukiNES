@@ -7,7 +7,7 @@
 //!
 //! Supported board table:
 //!
-//! * **219 boards** resolve to an iNES/NES 2.0 mapper number (plus the
+//! * **233 boards** resolve to an iNES/NES 2.0 mapper number (plus the
 //!   YukiNES aliases `MMC3`, `AMROM`, `AOROM`), with board metadata flags
 //!   (`16KCHRR`/`32KCHRR`/`128KCHRR`/`256KCHRR` CHR-RAM sizing and `FORCE4`
 //!   four-screen mirroring).
@@ -155,9 +155,10 @@ pub fn parse(data: &[u8], path: &str) -> EmuResult<UnifImage> {
     }
 
     // Resolve BEFORE building: unknown boards fail loudly here.
-    let board = resolve_board(&board_raw)?;
+    let prg_len = prg_chips.iter().map(Vec::len).sum();
+    let board = resolve_board(&board_raw, prg_len)?;
 
-    let mut prg = Vec::with_capacity(prg_chips.iter().map(Vec::len).sum());
+    let mut prg = Vec::with_capacity(prg_len);
     for chip in &prg_chips {
         prg.extend_from_slice(chip);
     }
@@ -187,7 +188,7 @@ pub fn parse(data: &[u8], path: &str) -> EmuResult<UnifImage> {
     };
 
     Ok(UnifImage {
-        board_name: board_raw.trim_end_matches(PAD).to_string(),
+        board_name: board_raw.trim_matches(PAD).to_string(),
         board,
         battery,
         prg,
@@ -276,9 +277,9 @@ fn match_id(id: &[u8], name: &[u8]) -> bool {
 }
 
 /// Resolves a raw board name to a supported board, stripping license prefixes.
-fn resolve_board(raw_name: &str) -> EmuResult<UnifBoard> {
+fn resolve_board(raw_name: &str, prg_len: usize) -> EmuResult<UnifBoard> {
     const PAD: [char; 2] = ['\0', ' '];
-    let mut name = raw_name.trim_end_matches(PAD).to_ascii_uppercase();
+    let mut name = raw_name.trim_matches(PAD).to_ascii_uppercase();
     for prefix in ["NES-", "UNL-", "HVC-", "BTL-", "BMC-"] {
         if let Some(rest) = name.strip_prefix(prefix) {
             name = rest.to_string();
@@ -288,7 +289,10 @@ fn resolve_board(raw_name: &str) -> EmuResult<UnifBoard> {
 
     if let Some(entry) = BOARDS.iter().find(|entry| entry.name == name) {
         return Ok(UnifBoard {
-            kind: entry.kind,
+            kind: match entry.name {
+                "SMB2J" if prg_len >= 80 * 1024 => BoardKind::Mapped(311, 0),
+                _ => entry.kind,
+            },
             chr_ram_kb: entry.chr_ram_kb,
             four_screen: entry.four_screen,
             prg_ram_kb: entry.prg_ram_kb,
@@ -307,8 +311,10 @@ pub const BOARDS: &[BoardEntry] = &[
     BoardEntry { name: "11160", kind: BoardKind::Mapped(299, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "12-IN-1", kind: BoardKind::Mapped(331, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "13IN1JY110", kind: BoardKind::Mapped(295, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
+    BoardEntry { name: "150IN1A", kind: BoardKind::Mapped(235, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "158B", kind: BoardKind::Mapped(258, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "190IN1", kind: BoardKind::Mapped(300, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
+    BoardEntry { name: "212-HONG-KONG", kind: BoardKind::Mapped(235, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "22026", kind: BoardKind::Mapped(271, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "22211", kind: BoardKind::Mapped(132, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "3D-BLOCK", kind: BoardKind::Mapped(355, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
@@ -325,20 +331,25 @@ pub const BOARDS: &[BoardEntry] = &[
     BoardEntry { name: "81-01-31-C", kind: BoardKind::Custom(UnifCustomBoard::Bmc810131c), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "810544-C-A1", kind: BoardKind::Mapped(261, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "8157", kind: BoardKind::Mapped(242, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
-    BoardEntry { name: "8203", kind: BoardKind::Mapped(585, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
+    BoardEntry { name: "8203", kind: BoardKind::Mapped(583, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "820310-C", kind: BoardKind::Mapped(321, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "820436-C", kind: BoardKind::Mapped(579, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
+    BoardEntry { name: "820561C", kind: BoardKind::Mapped(377, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
+    BoardEntry { name: "820733C", kind: BoardKind::Mapped(315, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "82112C", kind: BoardKind::Mapped(540, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "8237", kind: BoardKind::Mapped(215, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "8237A", kind: BoardKind::Mapped(215, 1), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "830118C", kind: BoardKind::Mapped(348, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "830134C", kind: BoardKind::Mapped(315, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "830425C-4391T", kind: BoardKind::Mapped(320, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
+    BoardEntry { name: "830561C", kind: BoardKind::Mapped(377, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "830752C", kind: BoardKind::Mapped(396, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
+    BoardEntry { name: "830768C", kind: BoardKind::Mapped(448, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "831128C", kind: BoardKind::Mapped(528, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "891227", kind: BoardKind::Mapped(350, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "900218", kind: BoardKind::Mapped(524, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "971107-00G", kind: BoardKind::Mapped(462, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
+    BoardEntry { name: "A60AS", kind: BoardKind::Mapped(51, 1), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "A65AS", kind: BoardKind::Mapped(285, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "AB-G1L", kind: BoardKind::Mapped(428, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "AC08", kind: BoardKind::Mapped(42, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
@@ -351,6 +362,7 @@ pub const BOARDS: &[BoardEntry] = &[
     BoardEntry { name: "BS-400R", kind: BoardKind::Mapped(422, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "BS-4040R", kind: BoardKind::Mapped(422, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "BS-5", kind: BoardKind::Mapped(286, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
+    BoardEntry { name: "BS-N032", kind: BoardKind::Mapped(61, 1), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "CC-21", kind: BoardKind::Mapped(27, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "CHINA_ER_SAN2", kind: BoardKind::Mapped(19, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "CITYFIGHT", kind: BoardKind::Mapped(266, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
@@ -378,13 +390,16 @@ pub const BOARDS: &[BoardEntry] = &[
     BoardEntry { name: "FARID_SLROM_8-IN-1", kind: BoardKind::Mapped(323, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "FARID_UNROM_8-IN-1", kind: BoardKind::Mapped(324, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     // `fk23c.c`: BMCFK23C_Init -> subType 1/2 heuristic, 8 KiB WRAM.
+    BoardEntry { name: "FC-28-5027", kind: BoardKind::Mapped(197, 1), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "FK23C", kind: BoardKind::Mapped(176, 0), chr_ram_kb: 256, four_screen: false, prg_ram_kb: 8 },
     BoardEntry { name: "FK23CA", kind: BoardKind::Mapped(176, 1), chr_ram_kb: 256, four_screen: false, prg_ram_kb: 8 },
     BoardEntry { name: "FS304", kind: BoardKind::Mapped(162, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "G-146", kind: BoardKind::Mapped(349, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "G631", kind: BoardKind::Mapped(226, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
+    BoardEntry { name: "GF-401CD", kind: BoardKind::Mapped(285, 1), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "GHOSTBUSTERS63IN1", kind: BoardKind::Mapped(226, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "GK-192", kind: BoardKind::Mapped(58, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
+    BoardEntry { name: "GKCXIN1", kind: BoardKind::Mapped(288, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "GN-23", kind: BoardKind::Mapped(458, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "GN-26", kind: BoardKind::Mapped(344, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "GOLDEN-16IN1-SPC001", kind: BoardKind::Mapped(396, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
@@ -397,6 +412,7 @@ pub const BOARDS: &[BoardEntry] = &[
     BoardEntry { name: "HPXX", kind: BoardKind::Mapped(260, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "JC-016-2", kind: BoardKind::Mapped(205, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "JY4M4", kind: BoardKind::Mapped(537, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
+    BoardEntry { name: "JY88S", kind: BoardKind::Mapped(411, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "K-3006", kind: BoardKind::Mapped(339, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "K-3010", kind: BoardKind::Mapped(438, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "K-3011", kind: BoardKind::Mapped(498, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
@@ -416,6 +432,7 @@ pub const BOARDS: &[BoardEntry] = &[
     BoardEntry { name: "KOF97", kind: BoardKind::Mapped(263, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "KONAMI-QTAI", kind: BoardKind::Mapped(547, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "KS106C", kind: BoardKind::Custom(UnifCustomBoard::Ks106c), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
+    BoardEntry { name: "KS7009", kind: BoardKind::Mapped(486, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "KS7012", kind: BoardKind::Mapped(346, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "KS7013B", kind: BoardKind::Mapped(312, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "KS7016", kind: BoardKind::Mapped(306, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
@@ -428,13 +445,14 @@ pub const BOARDS: &[BoardEntry] = &[
     BoardEntry { name: "KS7057", kind: BoardKind::Mapped(302, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "L6IN1", kind: BoardKind::Mapped(345, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "LE05", kind: BoardKind::Custom(UnifCustomBoard::Le05), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
+    BoardEntry { name: "LH09", kind: BoardKind::Mapped(42, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "LH10", kind: BoardKind::Mapped(522, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "LH32", kind: BoardKind::Mapped(125, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "LH51", kind: BoardKind::Mapped(309, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "LH53", kind: BoardKind::Mapped(535, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "M2C52A", kind: BoardKind::Mapped(380, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "MALISB", kind: BoardKind::Mapped(325, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
-    BoardEntry { name: "MARIO1-MALEE2", kind: BoardKind::Mapped(42, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
+    BoardEntry { name: "MARIO1-MALEE2", kind: BoardKind::Mapped(55, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 2 },
     BoardEntry { name: "MHROM", kind: BoardKind::Mapped(66, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "MINDKIDS", kind: BoardKind::Mapped(268, 1), chr_ram_kb: 256, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "N49C-300", kind: BoardKind::Mapped(369, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
@@ -459,7 +477,7 @@ pub const BOARDS: &[BoardEntry] = &[
     BoardEntry { name: "SA-0036", kind: BoardKind::Mapped(149, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "SA-0037", kind: BoardKind::Mapped(148, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "SA-009", kind: BoardKind::Mapped(160, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
-    BoardEntry { name: "SA-016-1M", kind: BoardKind::Mapped(146, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
+    BoardEntry { name: "SA-016-1M", kind: BoardKind::Mapped(79, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "SA-72007", kind: BoardKind::Mapped(145, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "SA-72008", kind: BoardKind::Mapped(133, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "SA-9602B", kind: BoardKind::Mapped(513, 0), chr_ram_kb: 32, four_screen: false, prg_ram_kb: 0 },

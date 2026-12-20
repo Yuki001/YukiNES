@@ -7,7 +7,7 @@
 
 **YukiNES** 是一款使用 **纯 Rust** 打造、注重硬件还原度与日常体验的 FC / NES（红白机）模拟器。**Windows 和 macOS 桌面端**共用 wgpu 和静态链接的 SDL3，分别采用 Win32 和 AppKit 原生界面。项目还提供面向 RetroArch 的 **独立单文件 Libretro 核心**（**首个支持 V.R. Technology VT / OneBus ROM 的 NES Libretro 核心**）。
 
-YukiNES 通过了 AccuracyCoin（147/147）、`nestest` 及全套 blargg CPU/PPU/APU 精度测试，现已完整覆盖 **622 个 iNES / NES 2.0 卡带 Mapper**（另含 FDS）、**全部 213 个 UNIF 板卡** 以及完整的 **V.R. Technology VT01–VT369（OneBus）整机硬件**（含原生 `512×480` HiRes 动态分辨率），在保证高精度的同时提供流畅低延迟的游玩体验。
+YukiNES 通过了 AccuracyCoin（147/147）、`nestest` 及全套 blargg CPU/PPU/APU 精度测试，现已支持 **655 个 iNES / NES 2.0 卡带 Mapper 编号**（另含 FDS）、**245 个 UNIF 板名** 以及完整的 **V.R. Technology VT01–VT369（OneBus）整机硬件**（含原生 `512×480` HiRes 动态分辨率），在保证高精度的同时提供流畅低延迟的游玩体验。
 
 > [!WARNING]
 > *本项目大部分代码使用 AI Coding 完成，实际测试尚不充分。如在测试或游玩中发现任何问题，欢迎提交 Issue 反馈。*
@@ -36,7 +36,7 @@ YukiNES 通过了 AccuracyCoin（147/147）、`nestest` 及全套 blargg CPU/PPU
 ### 高精度、多制式与完整硬件覆盖
 - **高精度 Rust 核心**：通过 AccuracyCoin 全项（147/147）、`nestest` 及全套 blargg CPU/PPU/APU 测试验证（可自动化精度 ROM **155/155** 全部通过、0 失败）。
 - **三制式与上电配置**：支持 **NTSC / PAL / Dendy**（默认按文件头自动识别，支持手动强制切换），并提供 CPU/PPU 上电对齐与初始 RAM 填充状态（`0x00` / `0xFF` / 随机）配置。
-- **全量 Mapper 与 UNIF 支持**：覆盖 **622 个 iNES / NES 2.0 卡带 Mapper**（另含 FDS）及 **全部 213 个 UNIF 板卡**（含 9 个纯 UNIF 专属 `NO_INES` 板卡），支持 **OneBus / VT01–VT369 SoC**、**PIC16C54 单片机**、**93Cx6 / 24C04 串行 EEPROM**、**SST 39SF Flash** 与 **Game Doctor** 等特殊硬件。
+- **Mapper 与 UNIF 支持**　覆盖 **655 个 iNES / NES 2.0 卡带 Mapper 编号**（另含 FDS）及 **245 个 UNIF 板名**（含 9 个 UNIF 专属实现），支持 **OneBus / VT01–VT369 SoC**、**PIC16C54 单片机**、**93Cx6 / 24C04 串行 EEPROM**、**SST 39SF Flash** 与 **Game Doctor** 等特殊硬件。
 
 ### V.R. Technology VT 系列主机（VT01–VT369 / OneBus）
 - **全代际主机与 OneBus 板卡覆盖**：完整支持 NES 2.0 Extended Console Type `$05`–`$0A`（**VT01 STN**、**VT02**、**VT03**、**VT09**、**VT32**、**VT369**）及全部 **13 个 OneBus 家族 Mapper**（`256`、`270`、`296`、`407`、`408`、`419`、`423`、`424`、`425`、`426`、`427`、`436`、`496`），涵盖连续 4 KiB 内部 RAM（VT09/VT32/VT369）与 GPIO 串行外设（`SerialROM`、`InverterROM`、`24C04` EEPROM）。
@@ -64,7 +64,7 @@ YukiNES 通过了 AccuracyCoin（147/147）、`nestest` 及全套 blargg CPU/PPU
 - **光枪、旋钮、鼠标与轨迹球**：完整覆盖 **NES / Famicom / 双 Zapper 光枪**、**VS 街机光枪**、**City Patrolman 光枪**（VT/OneBus）、**NES / Famicom / 双 Arkanoid Vaus 旋钮**、**小霸王鼠标**（8 位 / 24 位 1P & 2P）、**SNES 鼠标** 与 **Hori Track 轨迹球**，自动适配画面旋转与翻转逆变换。
   - 选择自动识别时，NES 2.0 设备号 `$40` 和 `$46` 分别连接小霸王与步步高键盘及对应的 2 号口 PS/2 鼠标，`$48` 连接 2 号口 SNES 鼠标。`$43` 和 `$44` 连接 1 号口裕兴鼠标，`$44` 同时连接小霸王键盘。Mapper 169 自带板载键盘。可在 **设置 > 输入** 查看连接状态与键盘直通模式。端口和扩展设备各自以手动设置优先。
 - **键盘、磁带机与外部存储盒**：支持 **Family BASIC**、**小霸王（Subor）**、**PEC-586**、**Bit-79** 与 **科达（Golden）** 扩展键盘并配备 `Scroll Lock` **键盘直通模式**；支持 **Famicom 磁带记录仪**与 **Sharp C1 磁带接口**（通过 `模拟 > 磁带记录仪` 播放/录制 `.tap` / `.wav`）；支持 **ASCII Turbo File**（8 KiB `.tf`）与 **IGS Battle Box**（512 B `.battlebox.sav`）外部电池存档自动持久化。
-- **裕兴学习机（Mapper 169）** 支持内置键盘、裕兴鼠标和软驱 A。打开固件后从「模拟 → 裕兴软驱 A」装盘、换盘或切换写保护，用「软盘另存为」导出修改。旁边的「SB-2000 软驱 B」仅在运行 SB-2000 时启用。Libretro 支持用系统目录的 `YUXING.BIN` 加载软盘。固件和软盘需自行提供。
+- **裕兴学习机（Mapper 169）和 Bung MFC（Mapper 761）** 共用软驱 A。打开固件后，从「模拟 → 裕兴 / Bung MFC 软驱 A」装盘、换盘、切换写保护或另存副本。SB-2000 使用软驱 B。裕兴还支持内置键盘和鼠标。Libretro 直接打开软盘时使用系统目录的 `YUXING.BIN`。使用 Bung MFC 时请先打开固件，再通过磁盘控制菜单插入软盘。固件和软盘需自行提供。
 - **条码读取器与日系专用外设**：通过统一的 `模拟 > 条码读取器...` 弹窗同时支持 **Bandai Datach**（Mapper 157）与 **Sunsoft 条码战士（Barcode Battler）**；并支持 **NES Power Pad**、**Famicom Family Trainer**、**Oeka Kids 画板**、**Bandai Hyper Shot**、**Konami Hyper Shot**、**实战麻将**、**Party Tap**、**Exciting Boxing**、**Coconuts 柏青哥**、**Top Rider**、**Pokkun Moguraa** 与 **FC 网络系统控制器**——默认通过 NES 2.0 与内嵌 `nes20db` 自动识别，也可在 `F12 > 输入` 中自由手动选配。
 
 ### 原生界面、异步录制与实用工具
@@ -83,10 +83,11 @@ YukiNES 通过了 AccuracyCoin（147/147）、`nestest` 及全套 blargg CPU/PPU
   - 音乐与学习机：`.nsf` / `.nsfe`、`.studybox`（福武书店 Study Box 课程磁带，支持单声道 PCM WAV 音轨）
   - 压缩包：Rust 桌面端可打开 `.zip` 和 `.7z`，按包内顺序加载第一个受支持的媒体文件
 - **Mapper 与板卡覆盖**：
-  - **622 个 iNES / NES 2.0 卡带 Mapper**（另含 Mapper 20 FDS），涵盖任天堂官方 MMC1–MMC5、Konami VRC1–VRC7、Namco 163、Sunsoft FME-7/5B、Bandai FCG、Tengen RAMBO-1、全部 13 个 OneBus / VT01–VT369 SoC 板卡、Game Doctor 以及海量第三方与多合一卡带。
-  - **全部 213 个 UNIF 板卡**（204 个完整映射 + 9 个纯 UNIF 专属 `NO_INES` 板卡）。
+  - **655 个 iNES / NES 2.0 卡带 Mapper 编号**（另含 Mapper 20 FDS），涵盖任天堂官方 MMC1–MMC5、Konami VRC1–VRC7、Namco 163、Sunsoft FME-7/5B、Bandai FCG、Tengen RAMBO-1、全部 13 个 OneBus / VT01–VT369 SoC 板卡、Game Doctor 以及海量第三方与多合一卡带。
+  - **245 个 UNIF 板名**中，236 个映射到数字编号，9 个使用 UNIF 专属实现。该统计包含`libretro-fceumm` 的 213 块板。
+  - 旧编号 740–753 和 755–767 可直接加载。800.0 按布局区分 FlameCyclone 与 MXM-1。767 按存储配置区分灵童和 FDS 转换测试卡。私有编号 3927.0 限 PRG 与 CHR ROM 各 512 KiB 的七合一卡。板型识别仍需更多原始样本验证。
 
-![Rust 核心 Mapper 支持表。主表列出 0–640，绿色表示支持，20 为 FDS。下方单独一行列出 682、800、801、3870、3872。](docs/images/mapper-coverage.png)
+![Rust 核心的 Mapper 编号覆盖。主表为 0–640，含 FDS 20。附表列出 682、740–753、755–767、800、801、3870、3872、3927。](docs/images/mapper-coverage.png)
 
 ---
 

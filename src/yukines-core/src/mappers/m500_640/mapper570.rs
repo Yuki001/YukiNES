@@ -1,4 +1,4 @@
-//! Mapper 570 — 9052 VRC4 multicart with an expansion outer register.
+//! 9052 VRC4 multicarts with an outer register and either banked CHR (570) or fixed RAM (741).
 
 use crate::error::EmuResult;
 use crate::mappers::common::nes2_vrc24::Nes2Vrc24Core;
@@ -9,6 +9,7 @@ use crate::savestate::{StateReader, StateWriter};
 pub struct Mapper570 {
     core: Nes2Vrc24Core,
     reg: u8,
+    fixed_chr: bool,
 }
 
 impl Mapper570 {
@@ -16,7 +17,15 @@ impl Mapper570 {
         let mut mapper = Mapper570 {
             core: Nes2Vrc24Core::new(true, true, 0x01, 0x02),
             reg: 0,
+            fixed_chr: cart.mapper_number == 741,
         };
+        // On the early 9052 the final CHR select is wired to a fixed RAM.
+        if mapper.fixed_chr && !cart.chr_is_ram {
+            cart.chr = vec![0; 8192];
+            cart.chr_rom_size = 0;
+            cart.chr_ram_size = 8192;
+            cart.chr_is_ram = true;
+        }
         mapper.power_on(cart);
         mapper
     }
@@ -31,9 +40,15 @@ impl Mapper570 {
         self.core.sync_mirror(cart);
     }
 
+    fn ram_offset(&self, cart: &CartData, addr: u16) -> Option<usize> {
+        let len = (cart.prg_ram_size + cart.prg_ram_save_size).min(cart.wram.len());
+        (self.fixed_chr && self.core.misc & 1 != 0 && len != 0)
+            .then(|| usize::from(addr & 0x1FFF) % len)
+    }
+
     fn write_reg(&mut self, cart: &mut CartData, addr: u16, value: u8) {
         let decoded = self.core.decode_reg(addr);
-        if decoded & 0xF000 == 0x9000 && decoded & 1 != 0 {
+        if decoded == 0x9003 || (!self.fixed_chr && decoded == 0x9001) {
             return;
         }
         if self.core.write_reg(addr, value) {
@@ -58,12 +73,21 @@ impl Mapper for Mapper570 {
     fn power_on(&mut self, cart: &mut CartData) {
         self.reg = 0;
         self.core.clear();
+        if self.fixed_chr {
+            self.core.prg[1] = 1;
+            self.core.misc = u8::from(cart.submapper <= 1);
+        }
         self.sync(cart);
     }
 
     fn reset(&mut self, cart: &mut CartData) {
         self.reg = 0;
-        self.core.clear();
+        if self.fixed_chr {
+            // Reset clears the outer latch and IRQ output but leaves VRC4 banks intact.
+            self.core.irq_asserted = false;
+        } else {
+            self.core.clear();
+        }
         self.sync(cart);
     }
 
@@ -89,15 +113,23 @@ impl Mapper for Mapper570 {
         }
     }
 
-    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        (addr >> 8) as u8
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if !self.fixed_chr {
+            return (addr >> 8) as u8;
+        }
+        self.ram_offset(cart, addr)
+            .map_or(ctx.open_bus, |i| cart.wram[i])
     }
 
-    fn cpu_write_wram(&mut self, _cart: &mut CartData, _addr: u16, _value: u8, _ctx: &CpuBusCtx) {}
+    fn cpu_write_wram(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
+        if let Some(i) = self.ram_offset(cart, addr) {
+            cart.wram[i] = value;
+        }
+    }
 
     fn cpu_write_exp(&mut self, cart: &mut CartData, addr: u16, _value: u8, _ctx: &CpuBusCtx) {
         if addr >= 0x5000 {
-            self.reg = (addr & 0xFF) as u8;
+            self.reg = addr as u8 & if self.fixed_chr { 3 } else { 0xFF };
             self.sync(cart);
         }
     }
@@ -107,11 +139,18 @@ impl Mapper for Mapper570 {
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
+        if self.fixed_chr {
+            return crate::mappers::common::nes2_latch::chr8_read(cart, 0, addr);
+        }
         self.core.read_chr(cart, &[], &[], addr)
     }
 
     fn ppu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &PpuBusCtx) {
-        self.core.write_chr(cart, &mut [], &mut [], addr, value);
+        if self.fixed_chr {
+            crate::mappers::common::nes2_latch::chr8_write(cart, 0, true, addr, value);
+        } else {
+            self.core.write_chr(cart, &mut [], &mut [], addr, value);
+        }
     }
 
     fn save_state(&self, w: &mut StateWriter) {

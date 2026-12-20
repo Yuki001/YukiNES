@@ -17,6 +17,7 @@ pub struct Mapper579 {
     prg: PrgMap,
     /// False while the board maps CHR-ROM.
     chr_writable: bool,
+    has_ram: bool,
 }
 
 impl Mapper579 {
@@ -26,6 +27,7 @@ impl Mapper579 {
             addr: 0,
             prg: PrgMap::EMPTY,
             chr_writable: true,
+            has_ram: cart.mapper_number == 751,
         };
         board.sync(cart);
         board
@@ -34,7 +36,12 @@ impl Mapper579 {
     fn sync(&mut self, cart: &mut CartData) {
         let prg = i32::from(self.addr >> 2 & 0x1F);
         if self.addr & 0x0200 != 0 {
-            self.prg.set16(cart, 0x8000, prg);
+            let low = if self.has_ram {
+                prg & !i32::from(self.addr & 1)
+            } else {
+                prg
+            };
+            self.prg.set16(cart, 0x8000, low);
             self.prg.set16(cart, 0xC000, prg | 0x07);
         } else if self.addr & 0x0001 != 0 {
             self.prg.set32(cart, prg >> 1);
@@ -53,7 +60,7 @@ impl Mapper579 {
 
 impl Mapper for Mapper579 {
     fn wram_enabled(&self) -> bool {
-        false
+        self.has_ram
     }
 
     fn power_on(&mut self, cart: &mut CartData) {

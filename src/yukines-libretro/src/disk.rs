@@ -407,6 +407,9 @@ unsafe extern "C" fn get_image_label(index: u32, path: *mut c_char, len: usize) 
             }
             let label = if let Some(drive) = floppy {
                 let name = match drive.unit() {
+                    DriveUnit::A if core.session.cart_info().is_some_and(|c| c.mapper_number == 761) => {
+                        "Bung MFC A:"
+                    }
                     DriveUnit::A => "Yuxing A:",
                     DriveUnit::B => "SB-2000 B:",
                 };

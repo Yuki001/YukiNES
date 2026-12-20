@@ -396,7 +396,7 @@ impl Cartridge {
     /// CPU read through the board mapping.
     #[inline]
     pub fn cpu_read(&mut self, addr: u16, ctx: &CpuBusCtx) -> u8 {
-        self.mapper.cpu_read(&self.data, addr, ctx)
+        self.mapper.read_prg_bus(&mut self.data, addr, ctx)
     }
 
     /// Side-effect-free CPU read for debugging.

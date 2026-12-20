@@ -3,7 +3,8 @@
 use crate::error::{EmuError, EmuResult};
 use crate::mappers::common::mmc3::{Mmc3Board, Mmc3Variant};
 use crate::mappers::{
-    common, families, m000_099, m100_199, m200_255, m256_399, m400_499, m500_640, private, unif, Mapper,
+    common, families, m000_099, m100_199, m200_255, m256_399, m400_499, m500_640, m700_799,
+    m800_899, private, unif, Mapper,
 };
 use crate::rom::CartData;
 
@@ -88,6 +89,7 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         36 => Box::new(families::txc::MapperTxc::new(families::txc::TxcKind::M36, cart)),
         37 => mmc3_board(cart, m000_099::mapper037::M37, 0, false),
         38 => Box::new(families::data_latch::MapperDataLatch::new(families::data_latch::LatchKind::M38, cart)),
+        39 => Box::new(families::data_latch::MapperDataLatch::new(families::data_latch::LatchKind::M39, cart)),
         40 => Box::new(m000_099::mapper040::Mapper040::new(cart)),
         41 => Box::new(m000_099::mapper041::Mapper041::new(cart)),
         42 => Box::new(m000_099::mapper042::Mapper042::new(cart)),
@@ -102,6 +104,7 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         51 => Box::new(m000_099::mapper051::Mapper051::new(cart)),
         52 => mmc3_board(cart, m000_099::mapper052::M52::new(cart), if cart.nes2 && cart.chr_rom_size > 0 && cart.chr_ram_size > 0 { 8192 } else { 0 }, true),
         53 => Box::new(m000_099::mapper053::Mapper053::new(cart)),
+        54 => Box::new(families::addr_latch::MapperAddrLatch::new(families::addr_latch::AddrLatchKind::M54, cart)),
         55 => Box::new(m000_099::mapper055::Mapper055::new()),
         56 => Box::new(m000_099::mapper056_142::MapperKs7032::new(false, cart)),
         57 => Box::new(m000_099::mapper057::Mapper057::new(cart)),
@@ -178,6 +181,7 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         132 => Box::new(families::txc::MapperTxc::new(families::txc::TxcKind::M132, cart)),
         133 => Box::new(families::sachen_simple::MapperSaSimple::new(families::sachen_simple::SaKind::Sa72008, cart)),
         134 => mmc3_board(cart, m100_199::mapper134::M134::default(), 0, false),
+        135 => Box::new(families::sachen_8259::MapperS8259::new(families::sachen_8259::S8259Kind::Tc021A, cart)),
         136 => Box::new(families::txc::MapperTxc::new(families::txc::TxcKind::M136, cart)),
         137 => Box::new(families::sachen_8259::MapperS8259::new(families::sachen_8259::S8259Kind::D, cart)),
         138 => Box::new(families::sachen_8259::MapperS8259::new(families::sachen_8259::S8259Kind::B, cart)),
@@ -227,6 +231,7 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         176 => Box::new(m100_199::mapper176::Mapper176::new(cart)),
         177 => Box::new(m100_199::mapper177::Mapper177::new(cart)),
         178 => Box::new(m100_199::mapper178::Mapper178::new(cart)),
+        179 => Box::new(families::data_latch::MapperDataLatch::new(families::data_latch::LatchKind::M179, cart)),
         180 => Box::new(families::data_latch::MapperDataLatch::new(families::data_latch::LatchKind::M180, cart)),
         181 => Box::new(m100_199::mapper181_185::Mapper185::new(true, cart)),
         182 => mmc3_board(cart, m100_199::mapper182::M182, 0, false),
@@ -357,6 +362,7 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         308 => Box::new(m256_399::mapper308::Mapper308::new(cart)),
         309 => Box::new(m256_399::mapper309::Mapper309::new(cart)),
         310 => Box::new(m256_399::mapper310::Mapper310::new(cart)),
+        311 => Box::new(m256_399::mapper304::Mapper304::new(cart)),
         312 => Box::new(m256_399::mapper312::Mapper312::new(cart)),
         313 => Box::new(m256_399::mapper313::Mapper313::new(cart)),
         314 => Box::new(m256_399::mapper314::Mapper314::new(cart)),
@@ -703,9 +709,40 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         639 => Box::new(m500_640::mapper639::Mapper639::new(cart)),
         640 => Box::new(m500_640::mapper640::Mapper640::new(cart)),
         682 => Box::new(m500_640::mapper682::Mapper682::new(cart)),
+        740 => Box::new(m400_499::mapper489::Mapper489::new(cart)),
+        741 => Box::new(m500_640::mapper570::Mapper570::new(cart)),
+        742 => Box::new(m700_799::discrete::Discrete::new(m700_799::discrete::Board::Fc40, cart)),
+        743 => Box::new(m500_640::mapper586::Mapper586::new(cart)),
+        744 => Box::new(m500_640::mapper588::Mapper588::new(cart)),
+        745 => Box::new(m700_799::mmc3::LegacyMmc3::new(cart)),
+        746 => Box::new(m700_799::discrete::Discrete::new(m700_799::discrete::Board::Et82, cart)),
+        747 => Box::new(m700_799::mmc3::LegacyMmc3::new(cart)),
+        748 => Box::new(m400_499::mapper492::Mapper492::new(cart)),
+        749 => Box::new(m500_640::mapper584::Mapper584::new(cart)),
+        750 => Box::new(m700_799::mmc3::LegacyMmc3::new(cart)),
+        751 => Box::new(m500_640::mapper579::Mapper579::new(cart)),
+        752 => Box::new(m400_499::mapper461::Mapper461::new(cart)),
+        753 => Box::new(m700_799::mmc3::LegacyMmc3::new(cart)),
+        755 => Box::new(m700_799::mmc3::LegacyMmc3::new(cart)),
+        756 => Box::new(m700_799::discrete::Discrete::new(m700_799::discrete::Board::ProActionRocky, cart)),
+        757 => Box::new(m700_799::mmc3::LegacyMmc3::new(cart)),
+        758 => Box::new(m700_799::mmc3::LegacyMmc3::new(cart)),
+        759 => Box::new(m700_799::discrete::Discrete::new(m700_799::discrete::Board::B5068, cart)),
+        760 => Box::new(m700_799::mmc3::LegacyMmc3::new(cart)),
+        761 => Box::new(m700_799::mapper761::Mapper761::new(cart)),
+        762 => Box::new(m500_640::mapper589::Mapper589::new(cart)),
+        763 => Box::new(families::addr_latch::MapperAddrLatch::new(families::addr_latch::AddrLatchKind::M61, cart)),
+        764 => Box::new(m700_799::discrete::Discrete::new(m700_799::discrete::Board::B43236, cart)),
+        765 => Box::new(m700_799::mmc3::LegacyMmc3::new(cart)),
+        766 => Box::new(m400_499::mapper499::Mapper499::new(cart)),
+        767 => m700_799::mapper767::create(cart),
+        800 if m800_899::mapper800::matches_layout(cart) => {
+            Box::new(m800_899::mapper800::FlameCyclone::new(cart))
+        }
         800 | 801 if cart.nes2 && cart.submapper == 0 => Box::new(families::mxm::Mxm1::new(cart)?),
         3870 => Box::new(private::mapper3870::rainbow_512(cart)),
         3872 => Box::new(private::mapper3872::Mapper3872::new(cart)),
+        3927 if private::mapper3927::matches(cart) => Box::new(private::mapper3927::new(cart)),
         other => return Err(EmuError::UnsupportedMapper(other)),
     };
     Ok(mapper)
@@ -714,5 +751,5 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
 /// Registered numeric mapper IDs, including the FDS driver (20).
 /// The power-cycle suite loads every cartridge ID and verifies this count.
 pub const fn registered_count() -> usize {
-    623
+    656
 }

@@ -56,7 +56,14 @@ impl Mapper235 {
         }
     }
 
+    fn fixed_upper(&self, cart: &CartData) -> bool {
+        cart.submapper == 1 && !self.unrom && self.cmdreg & 0x18 == 0x18
+    }
+
     fn sync(&mut self, cart: &mut CartData) {
+        if cart.submapper == 1 {
+            self.openbus = false;
+        }
         let banks32 = i32::max(1, cart.prg.len() as i32 / 32768);
         if self.unrom {
             self.mapped16 = true;
@@ -94,7 +101,7 @@ impl Mapper for Mapper235 {
     fn power_on(&mut self, cart: &mut CartData) {
         self.cmdreg = 0;
         self.reg = 0;
-        self.unrom = false;
+        self.unrom = cart.submapper == 1 && cart.prg.len() & 0x20000 != 0;
         self.openbus = false;
         self.mapped_bank = 0;
         self.sync(cart);
@@ -111,13 +118,23 @@ impl Mapper for Mapper235 {
 
     fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         let result = self.peek_cpu(cart, addr, ctx);
-        self.openbus = false;
+        if cart.submapper != 1 {
+            self.openbus = false;
+        }
         result
     }
 
-    fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if addr >= 0xC000 && self.fixed_upper(cart) {
+            let bank = ((self.cmdreg >> 3) & 0x60) | (self.cmdreg & 0x1F);
+            return prg_page(cart, i32::from((bank << 1) & !7), 16384, addr);
+        }
         if self.openbus {
-            return 0xFF;
+            return if cart.submapper == 1 {
+                ctx.open_bus
+            } else {
+                0xFF
+            };
         }
         let banks16 = i32::max(1, cart.prg.len() as i32 / 16384);
         if self.unrom {
@@ -143,6 +160,13 @@ impl Mapper for Mapper235 {
     }
 
     fn ppu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &PpuBusCtx) {
+        if cart.submapper == 1
+            && !self.unrom
+            && self.cmdreg & 0x2400 == 0x2000
+            && !self.fixed_upper(cart)
+        {
+            return;
+        }
         write_chr_page(cart, 0, 8192, addr, value);
     }
 

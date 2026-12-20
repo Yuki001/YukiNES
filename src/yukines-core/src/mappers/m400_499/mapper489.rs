@@ -91,7 +91,11 @@ impl Mapper489 {
     }
 
     fn sync(&mut self, cart: &mut CartData) {
-        let d = i32::from(self.data);
+        let d = i32::from(if cart.mapper_number == 740 {
+            self.data & 0x1F
+        } else {
+            self.data
+        });
         if self.data & 0x1F == 0x02 {
             self.prg.set32(cart, d >> 1);
         } else {

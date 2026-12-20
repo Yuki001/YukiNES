@@ -6,6 +6,7 @@
 //! [`Mmc3Variant`] (the overridable virtuals) wrapped by [`Mmc3Board`].
 
 use crate::error::EmuResult;
+use crate::mappers::common::ax5202p::Ax5202pIrq;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
 use crate::rom::CartData;
@@ -23,6 +24,7 @@ pub struct Mmc3Core {
     pub irq_counter: u8,
     pub irq_reload: bool,
     pub irq_enabled: bool,
+    pub(crate) ax5202p: Option<Ax5202pIrq>,
     pub irq_asserted: bool,
     pub ppu_cycle: i64,
     pub last_a12_high_cycle: i64,
@@ -49,6 +51,7 @@ impl Mmc3Core {
             irq_counter: 0,
             irq_reload: false,
             irq_enabled: false,
+            ax5202p: None,
             irq_asserted: false,
             ppu_cycle: 0,
             last_a12_high_cycle: -16,
@@ -152,7 +155,13 @@ impl Mmc3Core {
     pub fn irq_write(&mut self, addr: u16, value: u8) {
         match addr & 0xE001 {
             0xC000 => self.irq_latch = value,
-            0xC001 => self.irq_reload = true,
+            0xC001 => {
+                if let Some(irq) = &mut self.ax5202p {
+                    irq.request(&mut self.irq_counter);
+                } else {
+                    self.irq_reload = true;
+                }
+            }
             0xE000 => {
                 self.irq_asserted = false;
                 self.irq_enabled = false;
@@ -164,6 +173,14 @@ impl Mmc3Core {
 
     /// A12 edge filter feeding the scanline counter.
     pub fn ppu_clock(&mut self, addr_bus: u16) {
+        if let Some(irq) = &mut self.ax5202p {
+            if irq.clock(addr_bus, &mut self.irq_counter, self.irq_latch, &mut self.irq_reload)
+                && self.irq_enabled
+            {
+                self.irq_asserted = true;
+            }
+            return;
+        }
         self.ppu_cycle += 1;
         if (addr_bus & 0x1000) != 0 {
             if self.ppu_cycle - self.last_a12_high_cycle >= 16 {
@@ -216,6 +233,9 @@ impl Mmc3Core {
             }
             None => w.write_i32(0),
         }
+        if let Some(irq) = &self.ax5202p {
+            irq.save(w);
+        }
     }
 
     /// Restores the state written by [`Mmc3Core::save_state`].
@@ -235,6 +255,9 @@ impl Mmc3Core {
         let chr_ram = r.read_sized_bytes()?;
         if !chr_ram.is_empty() {
             self.chr_ram = Some(chr_ram.to_vec());
+        }
+        if let Some(irq) = &mut self.ax5202p {
+            irq.load(r, self.irq_reload)?;
         }
         Ok(())
     }
@@ -318,6 +341,11 @@ pub trait Mmc3Variant: Send {
 
     /// Whether the board decodes `$4020-$5FFF` (`CpuReadExp`).
     fn has_exp_reads(&self) -> bool {
+        false
+    }
+
+    /// An unbuffered DIP port occupies $5000-$5FFF on some boards.
+    fn dip_at_5000(&self) -> bool {
         false
     }
 
@@ -535,8 +563,27 @@ impl<V: Mmc3Variant> Mapper for Mmc3Board<V> {
         self.core.irq_line()
     }
 
+    fn wants_cpu_tick(&self) -> bool {
+        self.core.ax5202p.is_some()
+    }
+
+    fn cpu_tick(&mut self, _: &mut CartData, _: &CpuBusCtx) {
+        if let Some(irq) = &mut self.core.ax5202p {
+            irq.tick();
+        }
+    }
+
     fn has_exp_reads(&self) -> bool {
-        self.variant.has_exp_reads()
+        self.variant.has_exp_reads() || self.variant.dip_at_5000()
+    }
+
+    fn set_dip_switch(&mut self, cart: &mut CartData, value: u8) -> bool {
+        if !self.variant.dip_at_5000() {
+            return false;
+        }
+        self.core.exp[7] = value;
+        cart.dip_switch = value;
+        true
     }
 
     fn handles_nametables(&self) -> bool {
@@ -566,6 +613,9 @@ impl<V: Mmc3Variant> Mapper for Mmc3Board<V> {
         self.core.a001b = 0;
         self.core.reset_regs();
         self.core.exp.fill(0);
+        if self.variant.dip_at_5000() {
+            self.core.exp[7] = cart.dip_switch;
+        }
         if let Some(ram) = &mut self.core.chr_ram {
             let n = ram.len().saturating_sub(cart.chr_ram_save_size);
             ram[..n].fill(0);
@@ -574,7 +624,11 @@ impl<V: Mmc3Variant> Mapper for Mmc3Board<V> {
     }
 
     fn reset(&mut self, cart: &mut CartData) {
-        self.core.reset_regs();
+        if self.core.ax5202p.is_some() {
+            self.core.irq_asserted = false;
+        } else {
+            self.core.reset_regs();
+        }
         self.variant.on_reset(&mut self.core, cart);
     }
 
@@ -619,7 +673,10 @@ impl<V: Mmc3Variant> Mapper for Mmc3Board<V> {
         self.variant.write_wram(&mut self.core, cart, addr, val);
     }
 
-    fn peek_cpu_exp(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if self.variant.dip_at_5000() {
+            return if addr >= 0x5000 { cart.dip_switch } else { ctx.open_bus };
+        }
         self.variant.read_exp(&self.core, cart, addr)
     }
 
@@ -692,6 +749,9 @@ impl<V: Mmc3Variant> Mapper for Mmc3Board<V> {
         _version: i32,
     ) -> EmuResult<()> {
         self.core.load_state(r)?;
+        if self.variant.dip_at_5000() {
+            cart.dip_switch = self.core.exp[7];
+        }
         self.core.set_mirroring(cart, self.core.a000b);
         self.variant.load_extra(r)?;
         self.variant.on_state_loaded(&mut self.core, cart);

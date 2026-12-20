@@ -1,0 +1,151 @@
+{
+  "batch": "MMC3 address lines and outer bank wiring",
+  "cases": [
+    {
+      "name": "m196_a1_select",
+      "mapper": 196,
+      "description": "A1 selects the data port. WRAM writes do not override PRG.",
+      "rom": {"mapper":196,"prg_16k":8,"chr_8k":32,"submapper":1,"dip":77},
+      "steps": [
+        {"op":"cpu_read","addr":"0x5000","expect":77},
+        {"op":"open_bus","val":19},
+        {"op":"cpu_read","addr":"0x4FFF","expect":19},
+        {"op":"cpu_write","addr":"0x8004","val":6},
+        {"op":"cpu_write","addr":"0x8002","val":3},
+        {"op":"cpu_read16","addr":"0x8000","expect":24},
+        {"op":"cpu_write","addr":"0x6000","val":35},
+        {"op":"cpu_read16","addr":"0x8000","expect":24},
+        {"op":"cpu_write","addr":"0x8001","val":2},
+        {"op":"cpu_write","addr":"0x8003","val":19},
+        {"op":"chr_read16","addr":"0x1000","expect":19}
+      ]
+    },
+    {
+      "name": "m196_a2_select",
+      "mapper": 196,
+      "description": "A2 selects the data port including mirror and IRQ registers.",
+      "rom": {"mapper":196,"prg_16k":8,"chr_8k":16,"submapper":2},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8002","val":6},
+        {"op":"cpu_write","addr":"0x8004","val":5},
+        {"op":"cpu_read16","addr":"0x8000","expect":40},
+        {"op":"cpu_write","addr":"0xA002","val":0},
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_write","addr":"0xA004","val":1},
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_write","addr":"0xA001","val":1},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"cpu_write","addr":"0x6000","val":48},
+        {"op":"cpu_read16","addr":"0x8000","expect":40}
+      ]
+    },
+    {
+      "name": "m196_mrcm",
+      "mapper": 196,
+      "description": "MRCM uses A1 and takes the PRG page from D7-D4 across the RAM window.",
+      "rom": {"mapper":196,"prg_16k":8,"chr_8k":16,"submapper":3},
+      "steps": [
+        {"op":"cpu_read16","addr":"0xC000","expect":16},
+        {"op":"cpu_write","addr":"0x8000","val":6},
+        {"op":"cpu_write","addr":"0x8002","val":3},
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"cpu_write","addr":"0x7FFF","val":47},
+        {"op":"cpu_read16","addr":"0x8000","expect":64},
+        {"op":"cpu_write","addr":"0x6000","val":17},
+        {"op":"cpu_read16","addr":"0x8000","expect":32},
+        {"op":"cpu_write","addr":"0x8004","val":2},
+        {"op":"cpu_write","addr":"0x8002","val":27},
+        {"op":"chr_read16","addr":"0x1000","expect":27}
+      ]
+    },
+    {
+      "name": "m376_nt687_mode",
+      "mapper": 376,
+      "description": "D7 enables MMC3. D6 supplies CHR A18 and PRG A18, the second latch supplies PRG A17.",
+      "rom": {"mapper":376,"prg_16k":32,"chr_8k":64,"submapper":1,"dip":154},
+      "steps": [
+        {"op":"open_bus","val":7},
+        {"op":"cpu_read","addr":"0x6000","expect":7},
+        {"op":"cpu_read","addr":"0x6002","expect":154},
+        {"op":"cpu_read16","addr":"0xE000","expect":120},
+        {"op":"cpu_write","addr":"0x6001","val":1},
+        {"op":"cpu_write","addr":"0x6000","val":195},
+        {"op":"cpu_read16","addr":"0x8000","expect":384},
+        {"op":"cpu_read16","addr":"0xE000","expect":504},
+        {"op":"chr_read16","addr":"0x0000","expect":256},
+        {"op":"cpu_write","addr":"0x8000","val":2},
+        {"op":"cpu_write","addr":"0x8001","val":133},
+        {"op":"chr_read16","addr":"0x1000","expect":389},
+        {"op":"cpu_write","addr":"0x6002","val":4},
+        {"op":"cpu_read16","addr":"0x8000","expect":384},
+        {"op":"cpu_write","addr":"0x6000","val":3},
+        {"op":"cpu_read16","addr":"0x8000","expect":176},
+        {"op":"cpu_read16","addr":"0xC000","expect":176},
+        {"op":"cpu_write","addr":"0x6000","val":99},
+        {"op":"cpu_read16","addr":"0x8000","expect":416},
+        {"op":"cpu_read16","addr":"0xC000","expect":432},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0xE000","expect":120},
+        {"op":"chr_read16","addr":"0x1000","expect":133}
+      ]
+    },
+    {
+      "name": "m392_large_menu",
+      "mapper": 392,
+      "description": "The 1184 KiB menu uses writable CHR RAM until an outer game is selected.",
+      "rom": {"mapper":392,"prg_16k":74,"chr_8k":128,"submapper":1,"prg_ram_kb":8,"chr_ram_kb":8},
+      "steps": [
+        {"op":"cpu_read16","addr":"0x8000","expect":1152},
+        {"op":"chr_write","addr":"0x0090","val":81},
+        {"op":"cpu_write","addr":"0x6000","val":22},
+        {"op":"cpu_read16","addr":"0xE000","expect":1016},
+        {"op":"cpu_write","addr":"0x8000","val":6},
+        {"op":"cpu_write","addr":"0x8001","val":17},
+        {"op":"cpu_read16","addr":"0x8000","expect":904},
+        {"op":"chr_read16","addr":"0x0000","expect":768},
+        {"op":"cpu_write","addr":"0x6000","val":23},
+        {"op":"cpu_read16","addr":"0xE000","expect":1016},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":1152},
+        {"op":"chr_read","addr":"0x0090","expect":81},
+        {"op":"cpu_write","addr":"0x6000","val":23},
+        {"op":"cpu_read16","addr":"0x8000","expect":1024},
+        {"op":"cpu_read16","addr":"0xE000","expect":1144},
+        {"op":"chr_read16","addr":"0x0000","expect":896}
+      ]
+    },
+    {
+      "name": "m196_ax5202p_soft_and_irq",
+      "mapper": 196,
+      "description": "Soft reset keeps bank registers. Qualify each IRQ clock with three CPU cycles.",
+      "rom": {"mapper":196,"prg_16k":8,"chr_8k":32,"submapper":1},
+      "steps": [
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_write","addr":"0x8000","val":2},
+        {"op":"cpu_write","addr":"0x8002","val":17},
+        {"op":"cpu_write","addr":"0x8000","val":6},
+        {"op":"cpu_write","addr":"0x8002","val":3},
+        {"op":"soft_reset"},
+        {"op":"chr_read16","addr":"0x1000","expect":17},
+        {"op":"cpu_read16","addr":"0x8000","expect":24},
+        {"op":"cpu_tick","cycles":3},
+        {"op":"cpu_write","addr":"0xC000","val":1},
+        {"op":"cpu_write","addr":"0xC002","val":0},
+        {"op":"cpu_write","addr":"0xE002","val":0},
+        {"op":"chr_read16","addr":"0x0000","expect":0},
+        {"op":"chr_read16","addr":"0x1000","expect":17},
+        {"op":"expect_irq","val":false},
+        {"op":"cpu_tick","cycles":2},
+        {"op":"chr_read16","addr":"0x0000","expect":0},
+        {"op":"chr_read16","addr":"0x1000","expect":17},
+        {"op":"expect_irq","val":false},
+        {"op":"cpu_tick","cycles":3},
+        {"op":"chr_read16","addr":"0x0000","expect":0},
+        {"op":"chr_read16","addr":"0x1000","expect":17},
+        {"op":"expect_irq","val":true},
+        {"op":"cpu_write","addr":"0xE000","val":0},
+        {"op":"expect_irq","val":false}
+      ]
+    }
+  ]
+}

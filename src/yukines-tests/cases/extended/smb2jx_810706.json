@@ -1,0 +1,72 @@
+{
+  "batch": "SMB2JX and 810706 variants",
+  "cases": [
+    {
+      "name": "m311_fixed_windows_and_timer",
+      "mapper": 311,
+      "description": "Fixed low ROM, switchable 32 KiB and one-shot delay.",
+      "rom": {"mapper":311,"prg_16k":5,"chr_8k":0,"chr_ram_kb":8},
+      "steps": [
+        {"op":"cpu_read16","addr":"0x5000","expect":68},
+        {"op":"cpu_read16","addr":"0x6000","expect":72},
+        {"op":"cpu_read16","addr":"0x7000","expect":76},
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"open_bus","val":9},
+        {"op":"cpu_read","addr":"0x4041","expect":9},
+        {"op":"cpu_read","addr":"0x4042","expect":255},
+        {"op":"cpu_read","addr":"0x4055","expect":255},
+        {"op":"open_bus","val":17},
+        {"op":"cpu_read","addr":"0x4056","expect":17},
+        {"op":"cpu_write","addr":"0x4027","val":1},
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"cpu_write","addr":"0x4022","val":3},
+        {"op":"cpu_read16","addr":"0x8000","expect":32},
+        {"op":"cpu_read16","addr":"0xE000","expect":56},
+        {"op":"cpu_read16","addr":"0x6000","expect":72},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":32},
+        {"op":"cpu_write","addr":"0x4122","val":1},
+        {"op":"cpu_tick","cycles":4095},
+        {"op":"expect_irq","val":false},
+        {"op":"cpu_tick","cycles":1},
+        {"op":"expect_irq","val":false},
+        {"op":"cpu_tick","cycles":1},
+        {"op":"expect_irq","val":true},
+        {"op":"cpu_write","addr":"0x4122","val":0},
+        {"op":"expect_irq","val":false},
+        {"op":"cpu_tick","cycles":4097},
+        {"op":"expect_irq","val":false}
+      ]
+    },
+    {
+      "name": "m762_mirrored_group_first",
+      "mapper": 762,
+      "description": "D3 falling edge selects the bank group, A0 drives mirroring.",
+      "rom": {"mapper":762,"prg_16k":24,"chr_8k":0,"chr_ram_kb":8},
+      "steps": [
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"cpu_read16","addr":"0xC000","expect":0},
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_write","addr":"0x8031","val":9},
+        {"op":"cpu_read16","addr":"0xC000","expect":0},
+        {"op":"cpu_write","addr":"0x8021","val":2},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"cpu_read16","addr":"0x8000","expect":160},
+        {"op":"cpu_read16","addr":"0xC000","expect":240},
+        {"op":"cpu_write","addr":"0x8000","val":5},
+        {"op":"cpu_read16","addr":"0x8000","expect":208},
+        {"op":"cpu_write","addr":"0x8000","val":8},
+        {"op":"cpu_write","addr":"0x8030","val":6},
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_read16","addr":"0x8000","expect":352},
+        {"op":"cpu_read16","addr":"0xC000","expect":368},
+        {"op":"cpu_write","addr":"0x8000","val":8},
+        {"op":"cpu_write","addr":"0x800E","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":112},
+        {"op":"cpu_read16","addr":"0xC000","expect":112},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":0}
+      ]
+    }
+  ]
+}

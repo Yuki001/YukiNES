@@ -2,9 +2,9 @@
 
 use yukines_core::bus::Bus;
 use yukines_core::machine::{Machine, NTSC_CPU_RATE};
-use yukines_core::mappers::{registry, PpuBusCtx};
+use yukines_core::mappers::PpuBusCtx;
 use yukines_core::ppu::Mirroring;
-use yukines_core::rom::{CartData, Cartridge, ConsoleKind};
+use yukines_core::rom::{header_db, loader, ConsoleKind};
 use yukines_core::savestate::StateWriter;
 use yukines_core::vt::{palette::vt32_colors, VtChrAccess};
 use yukines_core::Emulator;
@@ -583,20 +583,28 @@ fn mapper296_switches_all_modes_restores_mmc1_shift_and_maps_chr_ram() {
 
 #[test]
 fn mapper296_outer_banks_and_large_rom_chr_bitswap() {
-    let mut cart = CartData {
-        console_kind: ConsoleKind::Vt32,
-        mapper_number: 296,
-        prg: vec![0; 256 * 1024 * 1024],
-        ..CartData::default()
-    };
+    let header = header_db::lookup_header(0xE300_CDAE).expect("NX-85");
+    let mut image = vec![0; 16 + (256 << 20)];
+    image[..16].copy_from_slice(&header);
+    let path = "nx-85.nes";
+    assert!(loader::parse_ines(&image[..image.len() - 1], path).is_err());
+    for (index, value) in [(6, 0x90), (8, 0x11), (13, 8), (4, 29 << 2), (5, 1)] {
+        image[index] = value;
+        assert!(loader::parse_ines(&image, path).is_err(), "header byte {index}");
+        image[index] = header[index];
+    }
+
     // The paired inputs of $412C select the same byte offset on each bus.
     for (offset, marker) in [(1 << 25, 2), (1 << 26, 3), (3 << 25, 5), (1 << 27, 4)] {
-        cart.prg[offset] = marker;
+        image[16 + offset] = marker;
     }
-    cart.prg[0] = 0xD2;
-    cart.prg[0x10] = 0xD2;
-    let mapper = registry::create_mapper(&mut cart).unwrap();
-    let mut bus = Bus::new(Cartridge::new(cart, mapper), None, Machine::Ntsc);
+    image[16] = 0xD2;
+    image[16 + 0x10] = 0xD2;
+    let cart = loader::load_from_bytes_with_battery(&image, path, false).unwrap();
+    drop(image);
+    assert_eq!(cart.data.console_kind, ConsoleKind::Vt32);
+    assert_eq!(cart.data.prg.len(), 256 << 20);
+    let mut bus = Bus::new(cart, None, Machine::Ntsc);
     for (reg, mask, marker) in [
         (0x412C, 1, 2),
         (0x412C, 4, 3),

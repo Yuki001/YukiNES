@@ -1,0 +1,195 @@
+{
+  "batch": "Additional MAPR spellings and board assignments",
+  "cases": [
+    {
+      "name": "unif_unl_lh09",
+      "description": "UNL-LH09 bank decode.",
+      "rom": {"format":"unif","board":"UNL-LH09","prg_kb":256,"chr_kb":128},
+      "steps": [
+        {"op":"cpu_read16","addr":"0x8000","expect":224},
+        {"op":"cpu_write","addr":"0xE000","val":7},
+        {"op":"cpu_read16","addr":"0x6000","expect":56},
+        {"op":"cpu_write","addr":"0x8000","val":3},
+        {"op":"chr_read16","addr":"0x0000","expect":24}
+      ]
+    },
+    {
+      "name": "unif_bmc_a60as",
+      "description": "BMC-A60AS bank decode.",
+      "rom": {"format":"unif","board":"BMC-A60AS","prg_kb":512,"chr_kb":0},
+      "steps": [
+        {"op":"cpu_write","addr":"0xC000","val":85},
+        {"op":"cpu_read16","addr":"0x6000","expect":344},
+        {"op":"cpu_read16","addr":"0x8000","expect":320},
+        {"op":"cpu_write","addr":"0x6000","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":464}
+      ]
+    },
+    {
+      "name": "unif_bmc_bs_n032",
+      "description": "BMC-BS-N032 bank decode.",
+      "rom": {"format":"unif","board":"BMC-BS-N032","prg_kb":1024,"chr_kb":1024},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8357","val":255},
+        {"op":"cpu_read16","addr":"0x8000","expect":224},
+        {"op":"cpu_read16","addr":"0xC000","expect":224},
+        {"op":"chr_read16","addr":"0x0000","expect":56}
+      ]
+    },
+    {
+      "name": "unif_unl_fc_28_5027",
+      "description": "UNL-FC-28-5027 bank decode.",
+      "rom": {"format":"unif","board":"UNL-FC-28-5027","prg_kb":1024,"chr_kb":1024},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8000","val":1},
+        {"op":"cpu_write","addr":"0x8001","val":14},
+        {"op":"chr_read16","addr":"0x0000","expect":28},
+        {"op":"cpu_write","addr":"0x8000","val":4},
+        {"op":"cpu_write","addr":"0x8001","val":21},
+        {"op":"chr_read16","addr":"0x1000","expect":42}
+      ]
+    },
+    {
+      "name": "unif_btl_150in1a",
+      "description": "BTL-150in1A bank decode.",
+      "rom": {"format":"unif","board":"BTL-150in1A","prg_kb":2048,"chr_kb":0},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8805","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":160},
+        {"op":"cpu_read16","addr":"0xC000","expect":160}
+      ]
+    },
+    {
+      "name": "unif_bmc_212_hong_kong",
+      "description": "BMC-212-HONG-KONG bank decode.",
+      "rom": {"format":"unif","board":"BMC-212-HONG-KONG","prg_kb":2048,"chr_kb":0},
+      "steps": [
+        {"op":"cpu_write","addr":"0x9805","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":176},
+        {"op":"cpu_read16","addr":"0xC000","expect":176}
+      ]
+    },
+    {
+      "name": "unif_bmc_gkcxin1",
+      "description": "BMC-GKCXIN1 bank decode.",
+      "rom": {"format":"unif","board":"BMC-GKCXIN1","prg_kb":2048,"chr_kb":4096},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8020","val":255},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"chr_read16","addr":"0x0000","expect":256},
+        {"op":"cpu_read16","addr":"0x8000","expect":128}
+      ]
+    },
+    {
+      "name": "unif_bmc_gf_401cd",
+      "description": "BMC-GF-401CD bank decode.",
+      "rom": {"format":"unif","board":"BMC-GF-401CD","prg_kb":4096,"chr_kb":0},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8000","val":43},
+        {"op":"cpu_read16","addr":"0x8000","expect":304},
+        {"op":"cpu_read16","addr":"0xC000","expect":368},
+        {"op":"expect_mirror","val":"H"}
+      ]
+    },
+    {
+      "name": "unif_bmc_820733c",
+      "description": "BMC-820733C bank decode.",
+      "rom": {"format":"unif","board":"BMC-820733C","prg_kb":512,"chr_kb":512},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8000","val":6},
+        {"op":"cpu_write","addr":"0x8001","val":21},
+        {"op":"cpu_write","addr":"0x6807","val":4},
+        {"op":"cpu_read16","addr":"0x8000","expect":424}
+      ]
+    },
+    {
+      "name": "unif_bmc_820561c",
+      "description": "BMC-820561C bank decode.",
+      "rom": {"format":"unif","board":"BMC-820561C","prg_kb":1024,"chr_kb":1024},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8000","val":6},
+        {"op":"cpu_write","addr":"0x8001","val":53},
+        {"op":"cpu_write","addr":"0x6000","val":2},
+        {"op":"cpu_read16","addr":"0x8000","expect":168}
+      ]
+    },
+    {
+      "name": "unif_bmc_830561c",
+      "description": "BMC-830561C bank decode.",
+      "rom": {"format":"unif","board":"BMC-830561C","prg_kb":1024,"chr_kb":1024},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8000","val":6},
+        {"op":"cpu_write","addr":"0x8001","val":53},
+        {"op":"cpu_write","addr":"0x7000","val":4},
+        {"op":"cpu_read16","addr":"0x8000","expect":296}
+      ]
+    },
+    {
+      "name": "unif_bmc_jy88s",
+      "description": "BMC-JY88S bank decode.",
+      "rom": {"format":"unif","board":"BMC-JY88S","prg_kb":1024,"chr_kb":1024},
+      "steps": [
+        {"op":"cpu_write","addr":"0x5800","val":16},
+        {"op":"cpu_write","addr":"0x5801","val":202},
+        {"op":"cpu_write","addr":"0x8000","val":6},
+        {"op":"cpu_write","addr":"0x8001","val":9},
+        {"op":"cpu_read16","addr":"0x8000","expect":840}
+      ]
+    },
+    {
+      "name": "unif_bmc_830768c",
+      "description": "BMC-830768C bank decode.",
+      "rom": {"format":"unif","board":"BMC-830768C","prg_kb":2048,"chr_kb":0},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8000","val":29},
+        {"op":"cpu_read16","addr":"0x8000","expect":80},
+        {"op":"cpu_write","addr":"0x6004","val":162},
+        {"op":"cpu_read16","addr":"0x8000","expect":720}
+      ]
+    },
+    {
+      "name": "unif_unl_ks7009",
+      "description": "UNL-KS7009 bank decode.",
+      "rom": {"format":"unif","board":"UNL-KS7009","prg_kb":2048,"chr_kb":256},
+      "steps": [
+        {"op":"cpu_write","addr":"0x9FE6","val":209},
+        {"op":"cpu_write","addr":"0x9FE7","val":165},
+        {"op":"cpu_read16","addr":"0x8000","expect":1672},
+        {"op":"cpu_read16","addr":"0xA000","expect":1320}
+      ]
+    },
+    {
+      "name": "unif_btl_mario1_malee2",
+      "description": "BTL-MARIO1-MALEE2 bank decode.",
+      "rom": {"format":"unif","board":"BTL-MARIO1-MALEE2","prg_kb":36,"chr_kb":8},
+      "steps": [
+        {"op":"cpu_read16","addr":"0x6000","expect":32},
+        {"op":"cpu_write","addr":"0x7000","val":90},
+        {"op":"cpu_read","addr":"0x7800","expect":90},
+        {"op":"cpu_read16","addr":"0x8000","expect":0}
+      ]
+    },
+    {
+      "name": "unif_unl_sa_016_1m",
+      "description": "UNL-SA-016-1M bank decode.",
+      "rom": {"format":"unif","board":"UNL-SA-016-1M","prg_kb":512,"chr_kb":512},
+      "steps": [
+        {"op":"cpu_write","addr":"0x4100","val":13},
+        {"op":"cpu_read16","addr":"0x8000","expect":32},
+        {"op":"chr_read16","addr":"0x0000","expect":40}
+      ]
+    },
+    {
+      "name": "unif_bmc_8203",
+      "description": "BMC-8203 bank decode.",
+      "rom": {"format":"unif","board":"BMC-8203","prg_kb":512,"chr_kb":0},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8058","val":253},
+        {"op":"cpu_read16","addr":"0x8000","expect":80},
+        {"op":"cpu_write","addr":"0x8199","val":2},
+        {"op":"cpu_read16","addr":"0x8000","expect":416},
+        {"op":"expect_mirror","val":"H"}
+      ]
+    }
+  ]
+}

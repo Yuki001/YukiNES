@@ -32,10 +32,20 @@ impl Mapper584 {
         if self.reg[0] & 0x20 != 0 {
             self.pages.set_prg32(0x8000, i32::from(self.reg[0] >> 1));
         } else {
-            self.pages.set_prg16(0x8000, i32::from(self.reg[0]));
-            self.pages.set_prg16(0xC000, i32::from(self.reg[0]));
+            let prg = if cart.mapper_number == 749 {
+                self.reg[0] & 31
+            } else {
+                self.reg[0]
+            };
+            self.pages.set_prg16(0x8000, i32::from(prg));
+            self.pages.set_prg16(0xC000, i32::from(prg));
         }
-        self.pages.set_chr8(i32::from(self.reg[1]));
+        let chr = if cart.mapper_number == 749 {
+            self.reg[1] & 31
+        } else {
+            self.reg[1]
+        };
+        self.pages.set_chr8(i32::from(chr));
         self.pages
             .set_mirror_code(if self.reg[1] & 0x20 != 0 { 1 } else { 0 });
         self.pages.apply_mirror(cart);

@@ -1,0 +1,40 @@
+{
+  "batch": "PC Vivaz pattern latch and speech port",
+  "cases": [
+    {
+      "name": "m177_vivaz_ram_and_speech",
+      "mapper": 177,
+      "description": "PRG ROM and work RAM have independent selects. D5 enables split pattern RAM instead of mirroring.",
+      "rom": {"mapper":177,"prg_16k":64,"chr_8k":0,"chr_ram_kb":16,"submapper":1,"mirroring":"V","prg_ram_kb":32},
+      "steps": [
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_write","addr":"0x6000","val":35},
+        {"op":"cpu_write","addr":"0x8000","val":227},
+        {"op":"expect_mirror","val":"V"},
+        {"op":"cpu_read16","addr":"0x8000","expect":96},
+        {"op":"cpu_write","addr":"0x6000","val":69},
+        {"op":"chr_write","addr":"0x1100","val":89},
+        {"op":"cpu_write","addr":"0x8000","val":0},
+        {"op":"cpu_read","addr":"0x6000","expect":35},
+        {"op":"chr_write","addr":"0x1100","val":13},
+        {"op":"cpu_write","addr":"0x8000","val":224},
+        {"op":"cpu_read","addr":"0x6000","expect":69},
+        {"op":"chr_read","addr":"0x1100","expect":89},
+        {"op":"cpu_write","addr":"0x8000","val":0},
+        {"op":"chr_read","addr":"0x1100","expect":13},
+        {"op":"cpu_read","addr":"0x5000","expect":0},
+        {"op":"cpu_tick","cycles":45000},
+        {"op":"cpu_read","addr":"0x5FFF","expect":128},
+        {"op":"cpu_write","addr":"0x5002","val":74},
+        {"op":"cpu_write","addr":"0x5002","val":48},
+        {"op":"cpu_write","addr":"0x5002","val":252},
+        {"op":"cpu_write","addr":"0x5002","val":15},
+        {"op":"cpu_tick","cycles":100},
+        {"op":"cpu_read","addr":"0x5002","expect":143},
+        {"op":"cpu_write","addr":"0x5002","val":255},
+        {"op":"cpu_tick","cycles":10},
+        {"op":"cpu_read","addr":"0x5000","expect":128}
+      ]
+    }
+  ]
+}

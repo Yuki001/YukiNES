@@ -25,6 +25,7 @@ pub enum LatchKind {
     /// Glider homebrew.
     M29,
     M38,
+    M39,
     M70,
     M78,
     M86,
@@ -38,6 +39,7 @@ pub enum LatchKind {
     M140,
     M144,
     M152,
+    M179,
     M180,
     M184,
     M203,
@@ -49,7 +51,7 @@ impl LatchKind {
     /// `Latch_Init(info, sync, init, adr0, adr1, wram, busc)`.
     fn params(self) -> (u8, u16, u16, bool) {
         match self {
-            LatchKind::M13 => (0, 0x8000, 0xFFFF, false),
+            LatchKind::M13 | LatchKind::M39 => (0, 0x8000, 0xFFFF, false),
             LatchKind::M29 => (0, 0x6000, 0xFFFF, false),
             LatchKind::M38 => (0, 0x7000, 0x7FFF, false),
             LatchKind::M70 => (0, 0x8000, 0xFFFF, true),
@@ -65,6 +67,7 @@ impl LatchKind {
             LatchKind::M140 => (0, 0x6000, 0x7FFF, false),
             LatchKind::M144 => (0, 0x8001, 0xFFFF, false),
             LatchKind::M152 => (0, 0x8000, 0xFFFF, false),
+            LatchKind::M179 => (0, 0x5000, 0x5FFF, false),
             LatchKind::M180 => (0, 0x8000, 0xFFFF, false),
             LatchKind::M184 => (0, 0x6000, 0x7FFF, false),
             LatchKind::M203 => (0, 0x8000, 0xFFFF, false),
@@ -82,13 +85,13 @@ impl LatchKind {
     fn owns_mirroring(self) -> bool {
         matches!(
             self,
-            LatchKind::M78 | LatchKind::M89 | LatchKind::M97 | LatchKind::M152
+            LatchKind::M78 | LatchKind::M89 | LatchKind::M97 | LatchKind::M152 | LatchKind::M179
         )
     }
 
-    /// `Latch_Init`'s `wram` flag (240/241 expose WRAM).
+    /// The work RAM window is independent of the latch.
     fn wram_flag(self) -> bool {
-        matches!(self, LatchKind::M240 | LatchKind::M241)
+        matches!(self, LatchKind::M39 | LatchKind::M179 | LatchKind::M240 | LatchKind::M241)
     }
 }
 
@@ -262,6 +265,8 @@ impl MapperDataLatch {
                 core.set_prg32(cart, 0x8000, i32::from(latche & 3));
                 core.set_chr8(cart, i32::from(latche >> 2));
             }
+            LatchKind::M39 => core.set_prg32(cart, 0x8000, i32::from(latche)),
+            LatchKind::M179 => core.set_prg32(cart, 0x8000, i32::from(latche >> 1)),
             LatchKind::M70 => {
                 core.set_prg16(cart, 0x8000, i32::from(latche >> 4));
                 core.set_prg16(cart, 0xC000, -1);
@@ -412,7 +417,9 @@ impl Mapper for MapperDataLatch {
     }
 
     fn reset(&mut self, cart: &mut CartData) {
-        self.power_on(cart);
+        if self.kind != LatchKind::M179 {
+            self.power_on(cart);
+        }
     }
 
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
@@ -425,7 +432,16 @@ impl Mapper for MapperDataLatch {
 
     fn cpu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
         let hit = match self.kind {
-            LatchKind::M13 => addr >= 0x8000,
+            LatchKind::M13 | LatchKind::M39 => addr >= 0x8000,
+            LatchKind::M179 if addr >= 0x8000 => {
+                self.core.mirroring = if value & 1 != 0 {
+                    Mirroring::Horizontal
+                } else {
+                    Mirroring::Vertical
+                };
+                cart.mirroring = self.core.mirroring;
+                return;
+            }
             LatchKind::M29 => addr >= 0x6000,
             LatchKind::M70 | LatchKind::M78 | LatchKind::M89 | LatchKind::M93
             | LatchKind::M97 | LatchKind::M107 | LatchKind::M152 | LatchKind::M180
@@ -462,7 +478,7 @@ impl Mapper for MapperDataLatch {
     fn cpu_write_exp(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
         let hit = match self.kind {
             LatchKind::M113 => addr >= 0x4100,
-            LatchKind::M240 => self.in_window(addr),
+            LatchKind::M179 | LatchKind::M240 => self.in_window(addr),
             _ => false,
         };
         if hit {
