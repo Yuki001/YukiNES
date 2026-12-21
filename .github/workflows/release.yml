@@ -1,4 +1,4 @@
-name: Libretro release
+name: Release
 
 'on':
   push:
@@ -9,8 +9,16 @@ name: Libretro release
         description: Version or tag (empty uses v<Cargo version>-dev-<short SHA>)
         type: string
         required: false
+      targets:
+        description: Build scope (tag pushes always build all targets)
+        type: choice
+        default: all
+        options:
+          - all
+          - desktop
+          - libretro
       create_release:
-        description: Create or update a draft release in addition to workflow artifacts
+        description: Create or update a draft release in addition to workflow artifacts (requires targets=all)
         type: boolean
         default: false
 
@@ -18,7 +26,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: libretro-release-${{ github.ref }}
+  group: release-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
@@ -29,7 +37,10 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.resolve.outputs.version }}
+      cargo_version: ${{ steps.resolve.outputs.cargo_version }}
       toolchain: ${{ steps.resolve.outputs.toolchain }}
+      build_desktop: ${{ steps.resolve.outputs.build_desktop }}
+      build_libretro: ${{ steps.resolve.outputs.build_libretro }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -37,12 +48,102 @@ jobs:
       - id: resolve
         env:
           VERSION: ${{ inputs.version }}
+          TARGETS: ${{ inputs.targets }}
+          CREATE_RELEASE: ${{ inputs.create_release }}
         shell: bash
-        run: python3 .github/scripts/package_libretro.py version
+        run: python3 .github/scripts/package_release.py version
+
+  build-desktop:
+    needs: version
+    if: needs.version.outputs.build_desktop == 'true'
+    name: Build desktop (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: win64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - platform: macos-universal
+            runner: macos-latest
+            target: aarch64-apple-darwin
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      CARGO_VERSION: ${{ needs.version.outputs.cargo_version }}
+      RUSTUP_TOOLCHAIN: ${{ needs.version.outputs.toolchain }}
+      PLATFORM: ${{ matrix.platform }}
+      TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install minimal Rust toolchain and target from rust-toolchain.toml
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update --target "$TARGET"
+          if [[ "$PLATFORM" == macos-universal ]]; then
+            rustup target add --toolchain "$RUSTUP_TOOLCHAIN" x86_64-apple-darwin
+          fi
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ env.RUST_DIR }}
+          shared-key: desktop-${{ matrix.platform }}
+
+      - name: Build Windows desktop binaries (DX12 and OpenGL, static CRT)
+        if: matrix.platform == 'win64'
+        working-directory: ${{ env.RUST_DIR }}
+        run: |
+          cargo build --release -p yukines-desktop --bin yukines-desktop-dx --locked --target "$TARGET"
+          cargo build --release -p yukines-desktop --no-default-features --features gl --bin yukines-desktop-gl --locked --target "$TARGET"
+
+      - name: Verify and package Windows desktop archives
+        if: matrix.platform == 'win64'
+        run: |
+          python .github/scripts/package_desktop.py pack-win win64-dx "$RUST_DIR/target/$TARGET/release/yukines-desktop-dx.exe"
+          python .github/scripts/package_desktop.py pack-win win64-gl "$RUST_DIR/target/$TARGET/release/yukines-desktop-gl.exe"
+
+      - name: Ensure CMake is available for static SDL3 build on macOS
+        if: matrix.platform == 'macos-universal'
+        run: |
+          if ! command -v cmake >/dev/null 2>&1; then
+            brew install cmake
+          fi
+          cmake --version
+
+      - name: Build macOS desktop slices (arm64 and x86_64, Metal)
+        if: matrix.platform == 'macos-universal'
+        working-directory: ${{ env.RUST_DIR }}
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: |
+          cargo build --release -p yukines-desktop --no-default-features --features metal --bin yukines-desktop-mac --locked --target aarch64-apple-darwin
+          cargo build --release -p yukines-desktop --no-default-features --features metal --bin yukines-desktop-mac --locked --target x86_64-apple-darwin
+
+      - name: Assemble, ad-hoc sign, verify and package macOS app bundle
+        if: matrix.platform == 'macos-universal'
+        run: |
+          python3 .github/scripts/package_desktop.py pack-macos \
+            "$RUST_DIR/target/aarch64-apple-darwin/release/yukines-desktop-mac" \
+            "$RUST_DIR/target/x86_64-apple-darwin/release/yukines-desktop-mac"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: release-assets/*.zip
+          if-no-files-found: error
+          compression-level: 0
 
   build:
     needs: version
-    name: Build ${{ matrix.platform }}
+    if: needs.version.outputs.build_libretro == 'true'
+    name: Build libretro (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -156,17 +257,33 @@ jobs:
           compression-level: 0
 
   publish:
-    needs: [version, build]
+    needs: [version, build-desktop, build]
+    if: >-
+      !failure() && !cancelled() &&
+      needs.version.result == 'success' &&
+      (needs.build-desktop.result == 'success' || needs.build-desktop.result == 'skipped') &&
+      (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      BUILD_DESKTOP: ${{ needs.version.outputs.build_desktop }}
+      BUILD_LIBRETRO: ${{ needs.version.outputs.build_libretro }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v7
+      - name: Download desktop archives
+        if: needs.version.outputs.build_desktop == 'true'
+        uses: actions/download-artifact@v7
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: release-assets
+      - name: Download Libretro archives
+        if: needs.version.outputs.build_libretro == 'true'
+        uses: actions/download-artifact@v7
         with:
           pattern: core-*
           merge-multiple: true
@@ -174,10 +291,10 @@ jobs:
       - name: Verify archives, calculate checksums and write bilingual notes
         env:
           LC_ALL: C
-        run: python3 .github/scripts/package_libretro.py summarize
+        run: python3 .github/scripts/package_release.py summarize
       - uses: actions/upload-artifact@v6
         with:
-          name: YukiNES-${{ env.VERSION }}-libretro
+          name: YukiNES-${{ env.VERSION }}-release
           path: release-assets/
           if-no-files-found: error
           compression-level: 0
