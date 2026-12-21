@@ -310,6 +310,32 @@ pub fn click(game: isize, window_id: u32, button: u8, menu_button: bool) -> Resu
 
 use crate::{host::{Dialog, MenuBar, WindowId}, probe::{BindingKey, Image, Shortcut}};
 
+pub fn post_alt_enter(owner: WindowId, down: bool, change_alt: bool) -> Result<(), String> {
+    let window = app().keyWindow().ok_or("No key window for Option+Return")?;
+    if !owner.has_foreground() || id(&*window) != owner.raw() {
+        return Err(format!("Expected {owner:?} to have keyboard focus"));
+    }
+    let option = Flags::Option | Flags(0x20); // NX_DEVICELALTKEYMASK
+    let post = |kind, code, flags, text: &str| -> Result<(), String> {
+        let text = ns(text);
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            kind, NSPoint::ZERO, flags, NSProcessInfo::processInfo().systemUptime(),
+            window.windowNumber(), None, &text, &text, false, code,
+        ).ok_or("Cannot create Option+Return event")?;
+        app().postEvent_atStart(&event, false);
+        Ok(())
+    };
+    if down && change_alt {
+        post(NSEventType::FlagsChanged, 58, option, "")?;
+    }
+    let kind = if down { NSEventType::KeyDown } else { NSEventType::KeyUp };
+    post(kind, 36, option, "\r")?;
+    if !down && change_alt {
+        post(NSEventType::FlagsChanged, 58, Flags::empty(), "")?;
+    }
+    Ok(())
+}
+
 pub fn shortcut(owner: WindowId, key: Shortcut) -> Result<(), String> {
     match key {
         Shortcut::Open => press_key(owner.raw(), 31, "o", false, true),

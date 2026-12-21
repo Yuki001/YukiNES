@@ -51,7 +51,7 @@ fn run_cases(dir: &Path, report: &mut Vec<String>, cases: &mut Cases) -> Result<
     config.values.set("RecordCodec", "RGB24");
     config.save().map_err(|error| error.to_string())?;
 
-    let sdl = SdlApp::init()?;
+    let sdl = yukines_native_ui::probe::initialize_keyboard_probe()?;
     let (app, events) = create_desktop(
         &sdl, Startup { rom: Some(rom), ..Startup::default() }, dir.to_owned(), dir.to_owned(),
     )?;
@@ -425,27 +425,31 @@ impl Probe<'_> {
         Ok(())
     }
 
-    fn fullscreen_shortcut(&mut self) -> Result<(), String> {
-        let Some(driver) = yukines_native_ui::probe::window_inspector() else {
-            return self.app.toggle_fullscreen();
-        };
-        driver.post_alt_enter(self.app.owner(), true)?;
+    fn fullscreen_shortcut(&mut self, press_alt: bool, release_alt: bool) -> Result<(), String> {
+        use yukines_native_ui::probe::post_alt_enter;
+        post_alt_enter(self.app.owner(), true, press_alt)?;
         self.tick()?;
         let focused = self.app.owner().has_foreground();
-        let (_, actions) = self.app.router.update(&self.app.store.values, [None; 4], focused);
+        let (input, actions) = self.app.router.update(&self.app.store.values, [None; 4], focused);
+        require(input.pad[0] & 8 == 0, "Alt+Enter leaked into Start")?;
         require(actions == ["Fullscreen"], "Alt+Enter did not request fullscreen")?;
         self.app.shortcut(actions[0])?;
-        driver.post_alt_enter(self.app.owner(), false)
+        self.tick()?;
+        post_alt_enter(self.app.owner(), false, release_alt)?;
+        self.tick()?;
+        require(self.app.owner().has_foreground(), "Lost focus after releasing Alt+Enter")?;
+        let (_, actions) = self.app.router.update(&self.app.store.values, [None; 4], true);
+        require(actions.is_empty(), "Alt+Enter fired again on release")
     }
 
     fn skin(&mut self, report: &mut Vec<String>) -> Result<(), String> {
         self.activate(fixtures::REFERENCE)?;
-        if yukines_native_ui::probe::window_inspector().is_some() {
-            for fullscreen in [true, false, true, false] {
-                self.fullscreen_shortcut()?;
-                self.tick()?;
-                require(self.app.fullscreen == fullscreen, "Repeated Alt+Enter failed")?;
-            }
+        // Two complete press/release cycles, then keep Alt down across the handoff.
+        for hold in [false, false, true] {
+            self.fullscreen_shortcut(true, !hold)?;
+            require(self.app.fullscreen, "Alt+Enter did not enter fullscreen")?;
+            self.fullscreen_shortcut(!hold, true)?;
+            require(!self.app.fullscreen, "Alt+Enter did not exit fullscreen")?;
         }
         let skin_path = manager::skins_dir().join("famicom-girl/skin.json");
         let skin_id = LoadedSkin::load(&skin_path)?.definition.id;
@@ -466,13 +470,11 @@ impl Probe<'_> {
         require(self.center_pixel()? == fixtures::LUT_RGBA, "OSD changed the game's straight RGBA")?;
         self.app.save_screenshot(&self.dir.join("skin-viewport.png"), false)?;
         let skin_window = self.app.owner();
-        for _ in 0..2 {
-            self.fullscreen_shortcut()?;
-            self.tick()?;
+        for hold in [false, false, true] {
+            self.fullscreen_shortcut(true, !hold)?;
             require(self.app.fullscreen && self.app.view.render_target() == Some(self.app.normal.render_target()),
                 "fullscreen pointer target is still the skin viewport")?;
-            self.fullscreen_shortcut()?;
-            self.tick()?;
+            self.fullscreen_shortcut(!hold, true)?;
             require(!self.app.fullscreen && self.app.owner() == skin_window, "Fullscreen did not restore the skin")?;
         }
         self.app.command(ids::SKIN_NONE)?;
@@ -480,7 +482,7 @@ impl Probe<'_> {
         self.tick()?;
         require(self.app.view.skin.is_none() && self.is_active(fixtures::REFERENCE) && self.app.log.len() == log_index,
             "fullscreen or skin unload reloaded the same active shader")?;
-        report.push("Skin, OSD, viewport opacity, fullscreen target and surface reuse passed.".into());
+        report.push("Repeated Alt+Enter with released and held Alt, normal and skin focus, OSD, viewport opacity and surface reuse passed.".into());
         Ok(())
     }
 

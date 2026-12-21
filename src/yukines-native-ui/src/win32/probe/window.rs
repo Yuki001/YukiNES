@@ -72,38 +72,41 @@ impl WindowInspector for super::Inspector {
         }
         Ok(())
     }
+}
 
-    fn post_alt_enter(&self, owner: WindowId, down: bool) -> Result<(), String> {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-            GetActiveWindow, MapVirtualKeyW, MAPVK_VK_TO_VSC, VK_MENU, VK_RETURN,
-        };
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            PostMessageW, KF_ALTDOWN, KF_REPEAT, KF_UP, WM_SYSKEYDOWN, WM_SYSKEYUP,
-        };
-        let focus = current_focus_hwnd();
-        let active = unsafe { GetActiveWindow() } as isize;
-        if focus != owner.raw() || active != owner.raw() || !owner.has_foreground() {
-            return Err(format!("Expected {owner:?}, active={active:#x}, focus={focus:#x}"));
-        }
-        // Press on one host and release on the newly focused one without
-        // activating either window on the probe's behalf.
-        let (msg, keys) = if down {
-            (WM_SYSKEYDOWN, [VK_MENU, VK_RETURN])
-        } else {
-            (WM_SYSKEYUP, [VK_RETURN, VK_MENU])
-        };
-        for key in keys {
-            let scan = unsafe { MapVirtualKeyW(key.into(), MAPVK_VK_TO_VSC) };
-            let flags = match (down, key) {
-                (true, _) => KF_ALTDOWN,
-                (false, VK_MENU) => KF_REPEAT | KF_UP,
-                (false, _) => KF_ALTDOWN | KF_REPEAT | KF_UP,
-            };
-            let param = (((flags | scan) as isize) << 16) | 1;
-            if unsafe { PostMessageW(focus as _, msg, key.into(), param) } == 0 {
-                return Err(std::io::Error::last_os_error().to_string());
-            }
-        }
-        Ok(())
+pub fn post_alt_enter(owner: WindowId, down: bool, change_alt: bool) -> Result<(), String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetActiveWindow, MapVirtualKeyW, MAPVK_VK_TO_VSC, VK_MENU, VK_RETURN,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, KF_ALTDOWN, KF_REPEAT, KF_UP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    };
+    let focus = current_focus_hwnd();
+    let active = unsafe { GetActiveWindow() } as isize;
+    if focus != owner.raw() || active != owner.raw() || !owner.has_foreground() {
+        return Err(format!("Expected {owner:?}, active={active:#x}, focus={focus:#x}"));
     }
+    // Press on one host and release on the newly focused one without
+    // activating either window on the probe's behalf.
+    let (msg, keys) = if down {
+        (WM_SYSKEYDOWN, [VK_MENU, VK_RETURN])
+    } else {
+        (WM_SYSKEYUP, [VK_RETURN, VK_MENU])
+    };
+    for key in keys {
+        if key == VK_MENU && !change_alt {
+            continue;
+        }
+        let scan = unsafe { MapVirtualKeyW(key.into(), MAPVK_VK_TO_VSC) };
+        let flags = match (down, key) {
+            (true, _) => KF_ALTDOWN,
+            (false, VK_MENU) => KF_REPEAT | KF_UP,
+            (false, _) => KF_ALTDOWN | KF_REPEAT | KF_UP,
+        };
+        let param = (((flags | scan) as isize) << 16) | 1;
+        if unsafe { PostMessageW(focus as _, msg, key.into(), param) } == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+    }
+    Ok(())
 }

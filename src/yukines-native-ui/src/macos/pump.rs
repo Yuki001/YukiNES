@@ -3,26 +3,164 @@
 use super::{app, dialog, id, GameView, VIEWS};
 use crate::{sdl_host::SdlApp, MouseBtn, UiEvent};
 use objc2::{rc::Retained, runtime::AnyObject};
-use objc2_app_kit::{NSEvent, NSEventMask};
+use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags as Flags};
 use sdl3_sys::{
     events::{SDL_Event, SDL_EventType},
+    keycode::{SDL_Keycode as Key, SDL_Keymod as Mod},
     properties::SDL_GetPointerProperty,
     video::*,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ptr::NonNull,
     rc::{Rc, Weak},
 };
 
 thread_local! {
     static PASSTHROUGH: Cell<bool> = const { Cell::new(false) };
+    static HOST_CHANGED: Cell<bool> = const { Cell::new(false) };
     static RAW: Cell<bool> = const { Cell::new(false) };
     static MOTION: Cell<(f64, f64)> = const { Cell::new((0., 0.)) };
 }
 
 pub fn set_keyboard_passthrough(enabled: bool) {
     PASSTHROUGH.set(enabled);
+}
+
+// Ordering out the old host may leave no key window. Check once after
+// AppKit processes the handoff, without activating this app or a dialog.
+pub(super) fn host_changed() {
+    HOST_CHANGED.set(true);
+}
+
+fn finish_handoff() {
+    let app = app();
+    if !app.isActive() || dialog::modal_active() || app.keyWindow().is_some_and(|w| w.isVisible()) {
+        return;
+    }
+    let target = VIEWS.with_borrow(|views| {
+        let mut visible = views
+            .values()
+            .filter_map(Weak::upgrade)
+            .filter(|g| g.window.isVisible() && !g.window.isMiniaturized());
+        let game = visible.next()?;
+        visible.next().is_none().then_some(game)
+    });
+    if let Some(game) = target {
+        game.window.makeKeyWindow();
+    }
+}
+
+// SDL releases held modifiers when keyboard focus moves between game windows.
+// AppKit provides the actual Option state and repeat bit on every Return.
+struct ReturnPress {
+    key: Key,
+    flags: Flags,
+    repeat: bool,
+}
+
+pub(crate) struct ReturnKeys {
+    monitor: Retained<AnyObject>,
+    presses: Rc<RefCell<Vec<ReturnPress>>>,
+}
+
+impl ReturnKeys {
+    pub(crate) fn install() -> Result<Self, String> {
+        let presses = Rc::new(RefCell::new(Vec::new()));
+        let pending = presses.clone();
+        let observe = block2::RcBlock::new(move |event: NonNull<NSEvent>| {
+            // The local monitor borrows the event only during dispatch.
+            let e = unsafe { event.as_ref() };
+            let key = match e.keyCode() {
+                36 => Key::RETURN,
+                76 => Key::KP_ENTER,
+                _ => return event.as_ptr(),
+            };
+            if !PASSTHROUGH.get()
+                && !dialog::modal_active()
+                && e.window(super::mtm())
+                    .is_some_and(|w| w.isKeyWindow() && game_window(&w))
+            {
+                pending.borrow_mut().push(ReturnPress {
+                    key,
+                    flags: e.modifierFlags(),
+                    repeat: e.isARepeat(),
+                });
+            }
+            event.as_ptr()
+        });
+        // Events stay in this application and are always forwarded unchanged.
+        let monitor = unsafe {
+            NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &observe)
+        }
+        .ok_or("Cannot observe Return key modifiers")?;
+        Ok(Self { monitor, presses })
+    }
+
+    fn apply(&self, events: &mut Vec<UiEvent>) {
+        let mut presses = self.presses.borrow_mut();
+        if presses.is_empty() {
+            return;
+        }
+        // Match in dispatch order. Do not create a second shortcut or let
+        // a later Option release in this pump change the earlier key press.
+        let mut pending = presses.drain(..);
+        for event in &mut *events {
+            let UiEvent::LogicalKey {
+                keycode,
+                modifiers,
+                down: true,
+                repeat,
+            } = event
+            else {
+                continue;
+            };
+            if !matches!(Key(*keycode), Key::RETURN | Key::KP_ENTER) {
+                continue;
+            }
+            let Some(press) = pending.next() else { break };
+            if press.key != Key(*keycode) {
+                continue;
+            }
+            for (flag, mask) in [
+                (Flags::Option, Mod::ALT),
+                (Flags::Control, Mod::CTRL),
+                (Flags::Shift, Mod::SHIFT),
+                (Flags::Command, Mod::GUI),
+            ] {
+                if !press.flags.contains(flag) {
+                    *modifiers &= !mask.0;
+                } else if *modifiers & mask.0 == 0 {
+                    *modifiers |= mask.0;
+                }
+            }
+            *repeat = press.repeat;
+        }
+        // SDL may still have no keyboard owner while AppKit is already
+        // delivering keys to the new host. Only recover the shortcut itself.
+        for press in pending {
+            if press.flags.contains(Flags::Option)
+                && !press
+                    .flags
+                    .intersects(Flags::Control | Flags::Shift | Flags::Command)
+                && !press.repeat
+            {
+                events.push(UiEvent::LogicalKey {
+                    keycode: press.key.0,
+                    modifiers: Mod::ALT.0,
+                    down: true,
+                    repeat: false,
+                });
+            }
+        }
+    }
+}
+
+impl Drop for ReturnKeys {
+    fn drop(&mut self) {
+        // Remove the token returned by install exactly once.
+        unsafe { NSEvent::removeMonitor(&self.monitor) };
+    }
 }
 
 /// Read native relative deltas without locking or warping the pointer. SDL
@@ -146,17 +284,23 @@ pub(crate) unsafe fn mouse_event(kind: SDL_EventType, event: &SDL_Event, out: &m
     }
 }
 
+fn game_window(window: &objc2_app_kit::NSWindow) -> bool {
+    VIEWS.with_borrow(|views| {
+        views
+            .values()
+            .filter_map(Weak::upgrade)
+            .any(|g| *g.window == *window)
+    })
+}
+
 pub fn pump_once(sdl: &SdlApp, _active_dialog: Option<isize>, events: &mut Vec<UiEvent>) {
     sdl.pump_and_drain(events);
+    if HOST_CHANGED.take() {
+        finish_handoff();
+    }
     let modal = dialog::modal_active();
-    let focused = app().keyWindow().is_some_and(|win| {
-        VIEWS.with_borrow(|views| {
-            views
-                .values()
-                .filter_map(Weak::upgrade)
-                .any(|g| g.window == win)
-        })
-    });
+    let focused = app().keyWindow().is_some_and(|win| game_window(&win));
+    sdl.return_keys.apply(events);
     if RAW.get() {
         let (x, y) = MOTION.take();
         if focused && !modal {

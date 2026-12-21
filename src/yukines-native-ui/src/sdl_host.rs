@@ -17,6 +17,8 @@ use std::ffi::{c_void, CString};
 
 /// SDL video initialization, pumping and shutdown belong to one UI thread.
 pub struct SdlApp {
+    #[cfg(target_os = "macos")]
+    pub(crate) return_keys: crate::macos::pump::ReturnKeys,
     _ui_thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
@@ -35,6 +37,11 @@ impl SdlApp {
             }
         }
         Ok(Self {
+            #[cfg(target_os = "macos")]
+            return_keys: crate::macos::pump::ReturnKeys::install().inspect_err(|_| {
+                // Balance the successful SDL_Init if the monitor could not be installed.
+                unsafe { SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS) };
+            })?,
             _ui_thread: std::marker::PhantomData,
         })
     }

@@ -382,6 +382,9 @@ impl SkinHostWindow {
         self.window.set_always_on_top(enabled)
     }
     pub fn set_visible(&mut self, visible: bool) {
+        if visible != self.visible {
+            super::pump::host_changed();
+        }
         self.visible = visible;
         if visible {
             self.window.show();

@@ -39,6 +39,20 @@ pub fn initialize(hidden: bool) -> Result<SdlApp, String> {
     SdlApp::init()
 }
 
+/// A command-line launch may start in the background. Request activation
+/// once at startup so later focus changes are entirely up to the game hosts.
+pub fn initialize_keyboard_probe() -> Result<SdlApp, String> {
+    #[cfg(target_os = "macos")]
+    {
+        use sdl3_sys::hints::{SDL_SetHint, SDL_HINT_MAC_BACKGROUND_APP};
+        // Both hint arguments are static C strings, set before SDL_Init.
+        if !unsafe { SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, c"0".as_ptr()) } {
+            return Err("Cannot start the keyboard probe in the foreground".into());
+        }
+    }
+    SdlApp::init()
+}
+
 pub fn check_background() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     return backend::probe::check_background();

@@ -110,7 +110,15 @@ pub trait WindowInspector {
         pump: &mut dyn FnMut(),
     ) -> Result<(), String>;
     fn check_focus(&self, owner: WindowId, game: &GameWindow) -> Result<(), String>;
-    fn post_alt_enter(&self, owner: WindowId, down: bool) -> Result<(), String>;
+}
+
+/// Send an Enter edge to the active host. Set change_alt only when the
+/// modifier itself also changes, so a chord can span two different windows.
+pub fn post_alt_enter(owner: WindowId, down: bool, change_alt: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    return backend::probe::window::post_alt_enter(owner, down, change_alt);
+    #[cfg(target_os = "macos")]
+    backend::probe::post_alt_enter(owner, down, change_alt)
 }
 
 pub fn window_inspector() -> Option<&'static dyn WindowInspector> {
