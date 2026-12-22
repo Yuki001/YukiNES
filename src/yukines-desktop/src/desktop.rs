@@ -654,6 +654,21 @@ impl Desktop {
         Ok(())
     }
 
+    fn show_popup(&mut self, x: i32, y: i32) -> Result<bool, String> {
+        self.clear_input();
+        RenderTarget::hide_cursor_over(None);
+        let snapshot = self.build_snapshot(true);
+        let spec = menus::build_menu(&snapshot, true);
+        if let Some(id) = self.owner().popup(x, y, &spec, Some(&self.worker.pause))? {
+            if id == ids::EXIT || id == ids::SKIN_EXIT {
+                return Ok(!self.can_discard_floppy()? || !self.stop_data_recorder()?);
+            }
+            self.dispatch_menu(id, snapshot.shader_selection(id))?;
+            self.menu_dirty = true;
+        }
+        Ok(true)
+    }
+
     fn event(&mut self, event: UiEvent) -> Result<bool, String> {
         match event {
             UiEvent::QuitRequested | UiEvent::CloseRequested | UiEvent::MenuCommand(ids::EXIT) => {
@@ -669,18 +684,16 @@ impl Desktop {
                 self.dispatch_menu(id, selection)?;
                 self.menu_dirty = true;
             }
-            UiEvent::SkinMenuRequested { client_x, client_y } => {
-                let owner = self.owner();
-                self.clear_input();
-                let snapshot = self.build_snapshot(true);
-                let spec = menus::build_menu(&snapshot, true);
-                if let Some(id) = owner.popup(client_x, client_y, &spec, Some(&self.worker.pause))? {
-                    if id == ids::EXIT || id == ids::SKIN_EXIT {
-                        return Ok(!self.can_discard_floppy()? || !self.stop_data_recorder()?);
-                    }
-                    self.dispatch_menu(id, snapshot.shader_selection(id))?;
-                    self.menu_dirty = true;
-                }
+            UiEvent::SkinMenuRequested { client_x, client_y } if !self.fullscreen => {
+                return self.show_popup(client_x, client_y);
+            }
+            UiEvent::GameMouseUp {
+                button: yukines_native_ui::MouseBtn::Right,
+                x,
+                y,
+            } if self.fullscreen => {
+                let (x, y) = self.normal.game_to_client(x, y);
+                return self.show_popup(x, y);
             }
             UiEvent::WindowExposed => self.present(true)?,
             UiEvent::SkinScaleChanged if self.skin.is_some() && !self.fullscreen => {
@@ -714,7 +727,7 @@ impl Desktop {
             } if (!down || !repeat)
                 && self.worker.pause.load()
                     & (pause_bits::MENU | pause_bits::MODAL | pause_bits::SIZEMOVE) == 0 => {
-                self.router.key(keycode, modifiers, down);
+                self.router.window_key(keycode, modifiers, down, self.fullscreen);
                 self.menu_dirty = true;
             }
             UiEvent::GameMouseDelta { dx, dy } => self.router.move_mouse(dx, dy),
@@ -2725,6 +2738,7 @@ impl Desktop {
             "Open" => ids::OPEN,
             "Settings" => ids::SETTINGS_GENERAL,
             "Fullscreen" => ids::FULLSCREEN,
+            "ExitFullscreen" if self.fullscreen => ids::FULLSCREEN,
             "Pause" => ids::PAUSE,
             "SoftReset" => ids::SOFT_RESET,
             "HardReset" => ids::HARD_RESET,

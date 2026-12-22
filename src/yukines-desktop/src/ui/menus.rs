@@ -900,24 +900,28 @@ pub fn build_menu(snapshot: &MenuSnapshot, popup: bool) -> MenuSpec {
         ),
     ];
     if popup {
+        let skin_controls = !snapshot.fullscreen;
         items.push(SEPARATOR);
-        items.push(action(ids::SKIN_RETURN_NORMAL, t("menu.skin.return_normal"), true));
-        items.push(submenu(
-            ids::SKIN_OPACITY,
-            t("menu.skin.opacity"),
-            opacity_items(ids::SKIN_OPACITY_ITEM, snapshot.active_skin_opacity),
-        ));
-        items.push(submenu(
-            ids::VIEWPORT_OPACITY,
-            t("menu.skin.viewport_opacity"),
-            opacity_items(ids::VIEWPORT_OPACITY_ITEM, snapshot.active_skin_viewport_opacity),
-        ));
-        items.push(submenu(
-            ids::SKIN_SIZE,
-            t("menu.skin.size"),
-            skin_size_items(snapshot),
-        ));
-        items.push(action(ids::SKIN_DEFAULTS, t("menu.skin.defaults"), true));
+        items.push(action(ids::SKIN_RETURN_NORMAL, t("menu.skin.return_normal"), skin_controls));
+        items.push(MenuItemSpec::Submenu {
+            id: ids::SKIN_OPACITY,
+            text: t("menu.skin.opacity"),
+            enabled: skin_controls,
+            items: opacity_items(ids::SKIN_OPACITY_ITEM, snapshot.active_skin_opacity),
+        });
+        items.push(MenuItemSpec::Submenu {
+            id: ids::VIEWPORT_OPACITY,
+            text: t("menu.skin.viewport_opacity"),
+            enabled: skin_controls,
+            items: opacity_items(ids::VIEWPORT_OPACITY_ITEM, snapshot.active_skin_viewport_opacity),
+        });
+        items.push(MenuItemSpec::Submenu {
+            id: ids::SKIN_SIZE,
+            text: t("menu.skin.size"),
+            enabled: skin_controls,
+            items: skin_size_items(snapshot),
+        });
+        items.push(action(ids::SKIN_DEFAULTS, t("menu.skin.defaults"), skin_controls));
         items.push(action(ids::SKIN_EXIT, t("menu.file.exit"), true));
     }
     MenuSpec { items }

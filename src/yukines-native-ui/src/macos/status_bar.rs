@@ -194,6 +194,11 @@ impl NormalHost {
         Some(self.sync_layout().0)
     }
 
+    pub fn game_to_client(&self, x: i32, y: i32) -> (i32, i32) {
+        let scale = self.game.scale();
+        ((x as f64 / scale).round() as i32, (y as f64 / scale).round() as i32)
+    }
+
     pub fn sync_layout(&mut self) -> (RectI32, Option<RectI32>) {
         if !self.fullscreen {
             // Scale 1× must still fit a 256×240 (or rotated 240×256) drawable

@@ -51,6 +51,32 @@ fn find_submenu(spec: &MenuSpecRef, id: u16) -> Option<&Vec<MenuItemSpec>> {
 type MenuSpecRef = Vec<MenuItemSpec>;
 
 #[test]
+fn fullscreen_popup_disables_only_the_extra_skin_controls() {
+    for (fullscreen, skin) in [(true, None), (true, Some("test")), (false, Some("test"))] {
+        let snapshot = MenuSnapshot {
+            fullscreen,
+            active_skin: skin.map(String::from),
+            ..MenuSnapshot::default()
+        };
+        let popup = menus::build_menu(&snapshot, true);
+        let enabled = |command| {
+            popup.items.iter().find_map(|item| match item {
+                MenuItemSpec::Action { id, enabled, .. }
+                | MenuItemSpec::Submenu { id, enabled, .. } if *id == command => Some(*enabled),
+                _ => None,
+            })
+        };
+        for id in [ids::SKIN_RETURN_NORMAL, ids::SKIN_OPACITY, ids::VIEWPORT_OPACITY,
+                   ids::SKIN_SIZE, ids::SKIN_DEFAULTS] {
+            assert_eq!(enabled(id), Some(!fullscreen), "skin control {id}");
+        }
+        for id in [ids::FILE_ROOT, ids::VIEW_ROOT, ids::SKIN_ROOT, ids::SKIN_EXIT] {
+            assert_eq!(enabled(id), Some(true), "common command {id}");
+        }
+    }
+}
+
+#[test]
 fn menu_has_seven_roots_and_all_required_commands() {
     let snapshot = MenuSnapshot::default();
     let spec = menus::build_menu(&snapshot, false);

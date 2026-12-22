@@ -82,7 +82,7 @@ impl InputState {
 pub struct InputRouter {
     keys: HashSet<u32>,
     modifiers: u16,
-    fullscreen_requested: bool,
+    pending_fullscreen: Option<&'static str>,
     pending_menu: Option<(u32, u8, &'static str)>,
     pub pointer: Option<(u16, u16)>,
     pub click: bool,
@@ -100,11 +100,20 @@ pub struct InputRouter {
 
 impl InputRouter {
     pub fn key(&mut self, key: u32, modifiers: u16, down: bool) {
+        self.window_key(key, modifiers, down, false);
+    }
+
+    pub fn window_key(&mut self, key: u32, modifiers: u16, down: bool, fullscreen: bool) {
         self.modifiers = modifiers;
         if binding_key("Scroll") == Some(key) {
             if down {
                 self.toggle_keyboard_mode();
             }
+            return;
+        }
+        // Reserve plain Escape while fullscreen, even with an emulated keyboard attached.
+        if down && fullscreen && modifier_groups(modifiers) == 0 && binding_key("Escape") == Some(key) {
+            self.pending_fullscreen = Some("ExitFullscreen");
             return;
         }
         // Capture the chord before its modifiers can be released in the same pump.
@@ -114,7 +123,7 @@ impl InputRouter {
                 && matches!(keyboard_mapping().get(&key), Some(Key::Enter | Key::NumpadEnter))
             {
                 // Keep Enter out of the held keys so it cannot also trigger Start.
-                self.fullscreen_requested = true;
+                self.pending_fullscreen = Some("Fullscreen");
                 return;
             }
             if let Some(action) = menu_shortcut(key, groups) {
@@ -165,7 +174,7 @@ impl InputRouter {
     fn clear_keys(&mut self) {
         self.keys.clear();
         self.modifiers = 0;
-        self.fullscreen_requested = false;
+        self.pending_fullscreen = None;
         self.pending_menu = None;
     }
 
@@ -197,8 +206,10 @@ impl InputRouter {
         let mut active = HashSet::new();
         let mut consumed = HashSet::new();
         let passthrough = self.keyboard_passthrough();
-        if std::mem::take(&mut self.fullscreen_requested) && focused && !passthrough {
-            actions.push("Fullscreen");
+        if let Some(action) = self.pending_fullscreen.take() {
+            if focused && (!passthrough || action == "ExitFullscreen") {
+                actions.push(action);
+            }
         }
         let peripheral_keys = self.expansion_device.map_or(&[][..], ExpansionDevice::controller_keys);
         let vb_keys = [

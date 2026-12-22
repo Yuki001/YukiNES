@@ -354,6 +354,10 @@ impl NormalHost {
         Some(game)
     }
 
+    pub fn game_to_client(&self, x: i32, y: i32) -> (i32, i32) {
+        (x, y)
+    }
+
     pub fn sync_layout(&mut self) -> (RectI32, Option<RectI32>) {
         let mut cr = RECT {
             left: 0,

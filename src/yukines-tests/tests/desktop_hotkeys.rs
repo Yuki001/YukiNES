@@ -47,6 +47,31 @@ fn config() -> Config {
 }
 
 #[test]
+fn escape_exits_only_fullscreen_and_does_not_leak_to_the_guest() {
+    let cfg = Config::default();
+    let esc = winforms_key("Escape").unwrap();
+    let mut router = InputRouter::default();
+    router.window_key(esc, 0, true, true);
+    router.window_key(esc, 0, false, true);
+    assert_eq!(poll(&mut router, &cfg, 0).1, ["ExitFullscreen"]);
+    assert!(poll(&mut router, &cfg, 0).1.is_empty());
+
+    router.window_key(esc, 0, true, true);
+    assert!(router.update(&cfg, [None; 4], false).1.is_empty());
+    assert!(poll(&mut router, &cfg, 0).1.is_empty());
+
+    router.set_keyboard_connected(true);
+    for (fullscreen, modifiers, exits) in [(false, 0, false), (true, 1, false), (true, 0, true)] {
+        router.window_key(esc, modifiers, true, fullscreen);
+        let (input, actions) = poll(&mut router, &cfg, 0);
+        assert_eq!(input.keyboard.contains(yukines_bridge::Key::Esc), !exits);
+        assert_eq!(actions == ["ExitFullscreen"], exits);
+        router.window_key(esc, 0, false, fullscreen);
+        assert!(poll(&mut router, &cfg, 0).1.is_empty());
+    }
+}
+
+#[test]
 fn alt_enter_toggles_once_without_pressing_start() {
     let cfg = Config::default();
     let mut router = InputRouter::default();
