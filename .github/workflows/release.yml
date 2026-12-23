@@ -70,7 +70,6 @@ jobs:
             target: aarch64-apple-darwin
     env:
       VERSION: ${{ needs.version.outputs.version }}
-      CARGO_VERSION: ${{ needs.version.outputs.cargo_version }}
       RUSTUP_TOOLCHAIN: ${{ needs.version.outputs.toolchain }}
       PLATFORM: ${{ matrix.platform }}
       TARGET: ${{ matrix.target }}
@@ -128,6 +127,9 @@ jobs:
 
       - name: Assemble, ad-hoc sign, verify and package macOS app bundle
         if: matrix.platform == 'macos-universal'
+        # Keep the bundle version out of rust-cache's CARGO_* environment key.
+        env:
+          CARGO_VERSION: ${{ needs.version.outputs.cargo_version }}
         run: |
           python3 .github/scripts/package_desktop.py pack-macos \
             "$RUST_DIR/target/aarch64-apple-darwin/release/yukines-desktop-mac" \
