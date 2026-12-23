@@ -9,9 +9,6 @@
 
 Passing AccuracyCoin (147/147), `nestest`, and the full blargg CPU/PPU/APU suites, YukiNES covers **655 iNES / NES 2.0 cartridge mapper IDs** (plus FDS), **245 UNIF board names**, and full **V.R. Technology VT01–VT369 (OneBus) SoC** hardware (including native `512×480` HiRes dynamic resolution) while delivering smooth, low-latency gameplay.
 
-> [!WARNING]
-> *Most of this project was developed with AI-assisted coding, and real-world testing is not yet exhaustive. If you encounter any bugs or compatibility issues during testing, please open an issue.*
-
 <table>
   <tr>
     <td align="center" width="31%">

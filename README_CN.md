@@ -9,9 +9,6 @@
 
 YukiNES 通过了 AccuracyCoin（147/147）、`nestest` 及全套 blargg CPU/PPU/APU 精度测试，现已支持 **655 个 iNES / NES 2.0 卡带 Mapper 编号**（另含 FDS）、**245 个 UNIF 板名** 以及完整的 **V.R. Technology VT01–VT369（OneBus）整机硬件**（含原生 `512×480` HiRes 动态分辨率），在保证高精度的同时提供流畅低延迟的游玩体验。
 
-> [!WARNING]
-> *本项目大部分代码使用 AI Coding 完成，实际测试尚不充分。如在测试或游玩中发现任何问题，欢迎提交 Issue 反馈。*
-
 <table>
   <tr>
     <td align="center" width="31%">
