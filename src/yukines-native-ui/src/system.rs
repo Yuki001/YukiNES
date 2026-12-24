@@ -28,13 +28,13 @@ pub fn background_command(program: &str) -> Command {
     command
 }
 
-pub fn set_control_labels(ok: &str, cancel: &str, key: &str, pad: &str, default: &str) {
+pub fn set_control_labels(ok: &str, cancel: &str, key: &str, pad: &str, default: &str, none: &str) {
     // The system supplies the localized caption of standard message box buttons on Win32.
     #[cfg(target_os = "macos")]
     crate::backend::platform::set_alert_labels(ok, cancel);
     #[cfg(windows)]
     let _ = (ok, cancel);
-    crate::backend::controls::set_key_capture_labels(key, pad, default);
+    crate::backend::controls::set_key_capture_labels(key, pad, default, none);
 }
 
 /// Existing dictionaries use the unsuffixed entries for portable Windows executables.

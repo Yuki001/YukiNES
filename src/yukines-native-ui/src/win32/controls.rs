@@ -30,7 +30,8 @@ use windows_sys::Win32::UI::Controls::{
     InitCommonControlsEx, SetScrollInfo, ShowScrollBar, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetFocus, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SHIFT, VK_UP,
+    GetKeyState, SetFocus, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RIGHT,
+    VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -41,7 +42,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SW_SHOW, WM_CLOSE, WM_COMMAND, WM_GETDLGCODE, WM_HSCROLL, WM_KEYDOWN, WM_KILLFOCUS,
     WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NOTIFY,
     WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT,
-    WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT, WM_VSCROLL, WNDCLASSEXW, WS_BORDER, WS_CHILD,
+    WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT, WM_SYSKEYDOWN, WM_VSCROLL, WNDCLASSEXW, WS_BORDER, WS_CHILD,
     WS_EX_CONTROLPARENT,
     SB_VERT,
     WS_CLIPCHILDREN, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
@@ -308,6 +309,7 @@ struct KeyCaptureLabels {
     press_key: String,
     press_button: String,
     default_label: String,
+    none_label: String,
 }
 
 impl Default for KeyCaptureLabels {
@@ -316,6 +318,7 @@ impl Default for KeyCaptureLabels {
             press_key: "Press a key...".to_string(),
             press_button: "Press a button...".to_string(),
             default_label: "Default".to_string(),
+            none_label: "(none)".to_string(),
         }
     }
 }
@@ -332,13 +335,14 @@ fn key_capture_labels() -> KeyCaptureLabels {
 }
 
 /// Updates the localized prompt strings displayed inside `YukiNES_KeyCapture` controls.
-pub fn set_key_capture_labels(press_key: &str, press_button: &str, default_label: &str) {
+pub fn set_key_capture_labels(press_key: &str, press_button: &str, default_label: &str, none_label: &str) {
     let lock = KEY_CAPTURE_LABELS
         .get_or_init(|| std::sync::RwLock::new(KeyCaptureLabels::default()));
     if let Ok(mut guard) = lock.write() {
         guard.press_key = press_key.to_string();
         guard.press_button = press_button.to_string();
         guard.default_label = default_label.to_string();
+        guard.none_label = none_label.to_string();
     }
 }
 
@@ -373,7 +377,10 @@ unsafe fn paint_key_capture(hwnd: HWND, hdc: HDC) {
             (DialogValue::Int(_), true) => labels.press_button.as_str(),
             (_, true) => labels.press_key.as_str(),
             (DialogValue::Int(DEFAULT_GAMEPAD_BINDING), false) => labels.default_label.as_str(),
+            (DialogValue::Int(UNBOUND_GAMEPAD_BUTTON), false) => &labels.none_label,
+            (DialogValue::Text(key), false) if state.shortcut && key.eq_ignore_ascii_case("none") => &labels.none_label,
             (DialogValue::Int(button), false) => gamepad_button_name(*button),
+            (DialogValue::Text(key), false) if state.shortcut => crate::sdl_input::shortcut_key_label(key),
             (value, false) => {
                 label_owned = value.as_text().to_string();
                 label_owned.as_str()
@@ -576,6 +583,7 @@ pub fn set_grid_selected(hwnd: HWND, selected: usize) {
 
 pub struct KeyCaptureState {
     pub value: DialogValue,
+    pub shortcut: bool,
     pub capturing: bool,
     pub dialog_id: u32,
     pub control_id: u16,
@@ -671,9 +679,9 @@ unsafe extern "system" fn key_capture_wndproc(
                 DLGC_BUTTON
             }
         }
-        WM_KEYDOWN => {
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
             let state = state();
-            if state.is_null() || !(*state).capturing {
+            if state.is_null() || !(*state).capturing || (msg == WM_SYSKEYDOWN && !(*state).shortcut) {
                 return DefWindowProcW(hwnd, msg, wparam, lparam);
             }
             let vk = wparam as u32;
@@ -688,6 +696,20 @@ unsafe extern "system" fn key_capture_wndproc(
                     return 0;
                 }
                 DialogValue::Int(UNBOUND_GAMEPAD_BUTTON)
+            } else if (*state).shortcut {
+                // Wait for the non-modifier key before committing a chord.
+                if matches!(vk as u16, VK_CONTROL | VK_MENU | VK_SHIFT) {
+                    return 0;
+                }
+                let Some(mut name) = crate::sdl_input::binding_key_name(vk) else {
+                    return 0;
+                };
+                for (modifier, prefix) in [(VK_SHIFT, "Shift+"), (VK_MENU, "Alt+"), (VK_CONTROL, "Ctrl+")] {
+                    if GetKeyState(modifier as i32) < 0 {
+                        name.insert_str(0, prefix);
+                    }
+                }
+                DialogValue::Text(name)
             } else {
                 DialogValue::Text(key_display_name(vk))
             };
@@ -725,11 +747,13 @@ pub fn create_key_capture(
     id: u16,
     rect: RECT,
     value: DialogValue,
+    shortcut: bool,
     dialog_id: u32,
     event_tx: Sender<UiEvent>,
 ) -> HWND {
     let state = Box::into_raw(Box::new(KeyCaptureState {
         value,
+        shortcut,
         capturing: false,
         dialog_id,
         control_id: id,

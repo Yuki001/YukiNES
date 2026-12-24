@@ -814,11 +814,6 @@ impl Desktop {
                     BusinessWindow::Settings(state) => {
                         let button = i64::from(pad.pressed_bindings.trailing_zeros());
                         state.apply_value(control, DialogValue::Int(button));
-                        native.set_list_items(
-                            settings::ids::SHORTCUT_LIST,
-                            &state.shortcut_items(),
-                            state.model.index_at(settings::ids::SHORTCUT_LIST, 0),
-                        );
                     }
                     _ => continue,
                 }
@@ -1176,7 +1171,7 @@ impl Desktop {
         }
         let actions = self.dialogs[index].window.apply_value(control, value);
         if matches!(self.dialogs[index].window, BusinessWindow::Settings(_))
-            && matches!(control, settings::ids::SHORTCUT_JOY | settings::ids::HOTKEY_ENABLE | settings::ids::DATA_KIND)
+            && control == settings::ids::DATA_KIND
         {
             return self.sync_native(dialog_id);
         }
@@ -1192,8 +1187,7 @@ impl Desktop {
         let derived = matches!(
             self.dialogs[index].window,
             BusinessWindow::Palette(_) | BusinessWindow::Stereo(_)
-        ) || (control == settings::ids::SHORTCUT_LIST
-            && matches!(self.dialogs[index].window, BusinessWindow::Settings(_)));
+        );
         if let Some(native) = &self.dialogs[index].native {
             native.set_apply_enabled(dirty);
             if derived {
@@ -1208,6 +1202,12 @@ impl Desktop {
             match &self.dialogs[index].window {
                 BusinessWindow::Settings(settings) => {
                     native.set_control_enabled(settings::ids::ASPECT, !settings.aspect_locked)
+                }
+                BusinessWindow::Input(state) => {
+                    let summary = state.conflict_summary();
+                    for pad in 0..2 {
+                        native.set_control_text(input_dialog::ids::CONFLICT_HINT_BASE + pad, &summary);
+                    }
                 }
                 BusinessWindow::Header(state) => native.set_control_enabled(
                     yukines_desktop::ui::header_dialog::ids::SAVE,
@@ -1335,7 +1335,8 @@ impl Desktop {
                 yukines_native_ui::system::set_clipboard_text(&peripheral_guide::guide_text());
             }
             ("InputConfig", input_dialog::ids::DEFAULTS | input_dialog::ids::UNSET_ALL) => {
-                self.set_dialog_value(dialog_id, control, DialogValue::Bool(true));
+                self.on_dialog_value(dialog_id, control, DialogValue::Bool(true))?;
+                self.sync_native(dialog_id)?;
             }
             ("Settings", settings::ids::RECENT_CLEAR) => {
                 self.store.values.set("RecentRoms", Vec::<String>::new());
@@ -1354,14 +1355,13 @@ impl Desktop {
                 self.open_color_tuning(Some(dialog_id))?
             }
             ("Settings", settings::ids::STEREO_SETUP) => self.open_stereo(Some(dialog_id))?,
-            ("Settings", settings::ids::INPUT_CONFIG) => self.open_input(0, Some(dialog_id))?,
+            ("Settings", settings::ids::INPUT_CONFIG) => self.open_input(input_dialog::TAB_PAD1, Some(dialog_id))?,
             ("Settings", settings::ids::FOURSCORE_CONFIG) => {
-                self.open_input(2, Some(dialog_id))?
+                self.open_input(input_dialog::TAB_FOURSCORE, Some(dialog_id))?
             }
             ("Settings", settings::ids::PERIPHERAL_GUIDE) => {
                 self.open_peripheral_guide(Some(dialog_id))?
             }
-            ("Settings", settings::ids::SHORTCUT_EDIT) => self.open_input(3, Some(dialog_id))?,
             ("Settings", settings::ids::AUDIO_ENABLE_ALL)
             | ("Settings", settings::ids::AUDIO_DISABLE_ALL)
             | ("Settings", settings::ids::AUDIO_RESET_VOLUMES) => {
@@ -1376,15 +1376,15 @@ impl Desktop {
                 }
                 self.sync_native(dialog_id)?;
             }
-            ("Settings", settings::ids::SHORTCUT_CLEAR)
+            ("Settings", settings::ids::SHORTCUT_CLEAR_BASE..=settings::ids::SHORTCUT_CLEAR_END)
             | ("Settings", settings::ids::SHORTCUT_RESET) => {
                 if let Some(BusinessWindow::Settings(state)) =
                     self.window_mut(dialog_id).map(|window| &mut window.window)
                 {
-                    if control == settings::ids::SHORTCUT_CLEAR {
-                        state.clear_shortcut();
-                    } else {
+                    if control == settings::ids::SHORTCUT_RESET {
                         state.reset_shortcuts();
+                    } else {
+                        state.clear_shortcut(control);
                     }
                 }
                 self.sync_native(dialog_id)?;
@@ -1798,11 +1798,6 @@ impl Desktop {
                         state.model.index_at(nsf_ids::TRACKS, 0));
                     native.set_control_text(nsf_ids::STATUS, &state.status_text());
                 }
-                BusinessWindow::Settings(state) => native.set_list_items(
-                    settings::ids::SHORTCUT_LIST,
-                    &state.shortcut_items(),
-                    state.model.index_at(settings::ids::SHORTCUT_LIST, 0),
-                ),
                 _ => {}
             }
         }

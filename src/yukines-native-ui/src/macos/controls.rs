@@ -76,9 +76,9 @@ pub(super) fn file_filter(
 }
 
 thread_local! {
-    pub(super) static LABELS: RefCell<[String; 3]> = RefCell::default();
+    pub(super) static LABELS: RefCell<[String; 4]> = RefCell::default();
 }
 
-pub fn set_key_capture_labels(key: &str, pad: &str, default: &str) {
-    LABELS.set([key.to_owned(), pad.to_owned(), default.to_owned()]);
+pub fn set_key_capture_labels(key: &str, pad: &str, default: &str, none: &str) {
+    LABELS.set([key.to_owned(), pad.to_owned(), default.to_owned(), none.to_owned()]);
 }

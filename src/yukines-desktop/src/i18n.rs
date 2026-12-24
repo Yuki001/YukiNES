@@ -362,5 +362,6 @@ pub fn sync_native_control_labels() {
         &t("common.press_key"),
         &t("common.press_button"),
         &t("common.default"),
+        &t("common.none_paren"),
     );
 }

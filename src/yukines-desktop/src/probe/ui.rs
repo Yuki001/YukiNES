@@ -410,11 +410,11 @@ fn business_checks(report: &mut Report, work: &Path) {
         format!("aspect={}", locked.config.int("AspectRatio", 0)),
     );
 
-    report.section("InputConfig: 4 tabs, key capture, conflict detection, rollback");
+    report.section("InputConfig: 3 tabs, key capture, conflict detection, rollback");
     let mut input = InputState::new(&Config::default(), "probe.nes");
     report.check(
         "input.tabs",
-        input.spec().tabs.len() == 4,
+        input.spec().tabs.len() == 3,
         format!("{} tabs", input.spec().tabs.len()),
     );
     let first = input_dialog::ids::PAD1_KEY_BASE;
@@ -443,7 +443,7 @@ fn business_checks(report: &mut Report, work: &Path) {
     );
     report.check(
         "input.four_score_bindings",
-        input.model.len() == 8 * PAD_BUTTONS.len() + input_dialog::SHORTCUTS.len() + 7,
+        input.model.len() == 8 * PAD_BUTTONS.len() + 5,
         format!("{} values", input.model.len()),
     );
 
@@ -774,30 +774,17 @@ fn layout_checks(report: &mut Report, out_dir: &Path, work: &Path) {
             );
         }
     }
-    // Settings Audio mixer: 12 enable checkboxes + 12 volume sliders and the
-    // three bulk actions must exist at every DPI; the Shortcuts list must be
-    // tall enough to show ~16 actions without cramped scrolling.
-    report.section("Settings audio mixer, video effects and shortcuts list");
+    report.section("Settings audio mixer, video effects and shortcut bindings");
     let settings_state =
         SettingsState::new_with_devices(&Config::default(), false, None, work, Vec::new());
     let settings_spec = settings_state.spec();
-    let shortcuts = settings_state.shortcut_items();
-    let defaults_ok = shortcuts.len() == settings::SHORTCUT_DEFAULTS.len()
-        && shortcuts
-            .iter()
-            .zip(settings::SHORTCUT_DEFAULTS)
-            .all(|(line, (_, key))| {
-                let expected = if key == "None" {
-                    yukines_desktop::i18n::t("common.none_paren")
-                } else {
-                    settings::pretty_key(key)
-                };
-                line.split('\t').nth(1) == Some(expected.as_str())
-            });
+    let defaults_ok = settings::SHORTCUT_DEFAULTS.iter().enumerate().all(|(index, &(_, key))| {
+        settings_state.model.text_at(settings::ids::SHORTCUT_KEY_BASE + index as u16) == key
+    });
     report.check(
         "settings.shortcuts_show_default_keys",
         defaults_ok,
-        format!("{shortcuts:?}"),
+        "Keyboard bindings should match the input router defaults".to_owned(),
     );
     for dpi in DPIS {
         let tabs = yukines_desktop::native_ui::dialog_layout::measure_spec(&settings_spec, dpi);
@@ -857,17 +844,18 @@ fn layout_checks(report: &mut Report, out_dir: &Path, work: &Path) {
         );
 
         let shortcuts = &tabs[settings::TAB_SHORTCUTS];
-        let height = shortcuts
-            .controls
-            .iter()
-            .find(|control| control.id == settings::ids::SHORTCUT_LIST)
-            .map(|control| control.rect.h)
-            .unwrap_or(0);
-        let needed = ((260.0 * f64::from(dpi)) / 96.0).round() as i32;
+        let paired = (0..settings::SHORTCUT_DEFAULTS.len() as u16).all(|index| {
+            let cell = |base: u16| shortcuts.controls.iter()
+                .find(|c| c.id == base + index && c.kind == "keycapture");
+            matches!(
+                (cell(settings::ids::SHORTCUT_KEY_BASE), cell(settings::ids::SHORTCUT_JOY_BASE)),
+                (Some(key), Some(joy)) if key.rect.y == joy.rect.y && key.rect.x + key.rect.w < joy.rect.x
+            )
+        });
         report.check(
-            &format!("settings.shortcuts_list_height@{dpi}"),
-            height >= needed,
-            format!("{height}px < {needed}px"),
+            &format!("settings.shortcuts_paired@{dpi}"),
+            paired,
+            "Each action needs adjacent keyboard and gamepad fields".to_owned(),
         );
     }
 
@@ -1650,30 +1638,10 @@ fn controls(
         }
         "InputConfig" => {
             use input_dialog::ids::*;
-            dialog.select_tab(input_dialog::TAB_SHORTCUTS);
-            require(
-                dialog.focus_control(TURBO_PERIOD) && dialog.control_visible(TURBO_PERIOD),
-                "Shortcut list cannot scroll to the last field",
-            )?;
-            for (tab, id, text) in [
-                (input_dialog::TAB_PAD1, PAD1_KEY_BASE, "A"),
-                (
-                    input_dialog::TAB_SHORTCUTS,
-                    SHORTCUT_BASE,
-                    probe::modified_letter(),
-                ),
-            ] {
-                dialog.select_tab(tab);
-                require(dialog.click_control(id), "Keyboard capture not started")?;
-                let key = if tab == input_dialog::TAB_PAD1 {
-                    BindingKey::Letter
-                } else {
-                    BindingKey::ModifiedLetter
-                };
-                probe::binding_key(dialog, id, key)?;
-                change(id, DialogValue::Text(text.to_owned()))?;
-            }
-            dialog.select_tab(0);
+            dialog.select_tab(input_dialog::TAB_PAD1);
+            require(dialog.click_control(PAD1_KEY_BASE), "Keyboard capture not started")?;
+            probe::binding_key(dialog, PAD1_KEY_BASE, BindingKey::Letter)?;
+            change(PAD1_KEY_BASE, DialogValue::Text("A".into()))?;
             require(
                 dialog.click_control(GAMEPAD_BINDING_BASE)
                     && dialog.active_gamepad_capture() == Some(GAMEPAD_BINDING_BASE),
@@ -1696,6 +1664,22 @@ fn controls(
         }
         "Settings" => {
             use yukines_desktop::ui::settings;
+            dialog.select_tab(settings::TAB_SHORTCUTS);
+            let key = settings::ids::SHORTCUT_KEY_BASE;
+            require(dialog.click_control(key), "Shortcut capture not started")?;
+            probe::binding_key(dialog, key, BindingKey::ModifiedLetter)?;
+            change(key, DialogValue::Text(probe::modified_letter().to_owned()))?;
+            let clear = settings::ids::SHORTCUT_CLEAR_BASE;
+            require(dialog.click_control(clear), "Clear keyboard shortcut")?;
+            expect(host, UiEvent::DialogButtonClicked { dialog_id: 1, control_id: clear })?;
+            let last = settings::ids::SHORTCUT_JOY_BASE + settings::SHORTCUT_DEFAULTS.len() as u16 - 1;
+            require(
+                dialog.focus_control(last) && dialog.control_visible(last) && dialog.click_control(last)
+                    && dialog.active_gamepad_capture() == Some(last),
+                "Last shortcut gamepad field is inaccessible",
+            )?;
+            probe::binding_key(dialog, last, BindingKey::Clear)?;
+            change(last, DialogValue::Int(yukines_native_ui::sdl_input::UNBOUND_GAMEPAD_BUTTON))?;
             dialog.select_tab(settings::TAB_GENERAL);
             require(
                 dialog.select_item(settings::ids::DATA_KIND, 1),

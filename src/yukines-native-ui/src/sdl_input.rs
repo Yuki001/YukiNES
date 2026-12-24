@@ -226,6 +226,18 @@ pub fn gamepad_binding(index: i64) -> Option<u32> {
         .then_some(index as u32)
 }
 
+/// Display common shortcut keys without changing their stored names.
+pub fn shortcut_key_label(name: &str) -> &str {
+    match name {
+        "OemPeriod" => ".",
+        "Oemtilde" | "Oem3" => "`",
+        "OemMinus" => "-",
+        "OemPlus" | "Oemplus" => "=",
+        "Back" => "Backspace",
+        _ => name,
+    }
+}
+
 pub fn gamepad_button_name(button: i64) -> &'static str {
     use SDL_GamepadButton as Button;
     if (FIRST_AXIS_BINDING..FIRST_AXIS_BINDING + AXIS_BINDING_NAMES.len() as i64).contains(&button) {

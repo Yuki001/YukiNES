@@ -1,11 +1,10 @@
-//! Input configuration dialog: Controller 1 / Controller 2 / Four Score /
-//! Shortcuts tabs with interactive keyboard and gamepad capture,
+//! Input configuration dialog: Controller 1 / Controller 2 / Four Score
+//! tabs with interactive keyboard and gamepad capture,
 //! 1P/2P conflict detection and `Apply -> edit -> Cancel` rollback.
 
 use crate::config::{Config, GamepadIdentity};
 use crate::i18n::{t, tf};
 use crate::ui::dialogs::{footer, SessionAction};
-use crate::ui::settings::shortcut_action_label;
 use serde_json::{json, Map, Value};
 use yukines_native_ui::sdl_input::{
     GamepadState, DEFAULT_GAMEPAD_BINDING, UNBOUND_GAMEPAD_BUTTON,
@@ -25,7 +24,6 @@ pub const DEFAULT_PAD2: [&str; 10] = [
     "NumPad0", "NumPad1", "NumPad2", "NumPad3", "NumPad8", "NumPad5", "NumPad4", "NumPad6",
     "NumPad7", "NumPad9",
 ];
-pub use crate::ui::settings::SHORTCUT_DEFAULTS as SHORTCUTS;
 
 /// Fixed label column for the `A/B/Select/...` rows so every `KeyCapture`
 /// button lines up in one straight vertical stack.
@@ -34,22 +32,18 @@ pub const KEY_LABEL_DIP: i32 = 85;
 pub const TAB_PAD1: usize = 0;
 pub const TAB_PAD2: usize = 1;
 pub const TAB_FOURSCORE: usize = 2;
-pub const TAB_SHORTCUTS: usize = 3;
 
 pub mod ids {
     pub const PAD1_KEY_BASE: u16 = 2000;
     pub const PAD2_KEY_BASE: u16 = 2010;
     pub const PAD3_KEY_BASE: u16 = 2020;
     pub const PAD4_KEY_BASE: u16 = 2030;
-    pub const SHORTCUT_BASE: u16 = 2040;
-    pub const ALLOW_OPPOSITE: u16 = 2060;
-    pub const TURBO_PERIOD: u16 = 2061;
     pub const DEAD_ZONE: u16 = 2062;
     pub const ENABLE_JOYSTICK1: u16 = 2063;
     pub const ENABLE_JOYSTICK2: u16 = 2064;
     pub const DEFAULTS: u16 = 2065;
     pub const UNSET_ALL: u16 = 2066;
-    pub const CONFLICT_HINT: u16 = 2067;
+    pub const CONFLICT_HINT_BASE: u16 = 2067;
     pub const PAD3_ENABLED: u16 = 2070;
     pub const PAD4_ENABLED: u16 = 2071;
     pub const GAMEPAD_BINDING_BASE: u16 = 2100;
@@ -103,7 +97,6 @@ pub struct InputState {
     pub config: Config,
     pub model: DialogModel,
     pub pads: [PadMap; 4],
-    pub shortcuts: Vec<(String, String)>,
     gamepads: [GamepadIdentity; 4],
     pub media: String,
 }
@@ -133,20 +126,6 @@ impl InputState {
             PadMap::from_config(config.value("FourScorePad3"), 0),
             PadMap::from_config(config.value("FourScorePad4"), 1),
         ];
-        let shortcuts = SHORTCUTS
-            .iter()
-            .map(|(action, default)| {
-                (
-                    (*action).to_string(),
-                    config
-                        .value("ShortcutKeys")[action]
-                        .as_str()
-                        .filter(|value| !value.is_empty())
-                        .unwrap_or(default)
-                        .to_string(),
-                )
-            })
-            .collect::<Vec<_>>();
         let mut model = DialogModel::new();
         for (pad, map) in pads.iter().enumerate() {
             let base = pad_base(pad);
@@ -159,17 +138,6 @@ impl InputState {
                 model.define_int(gamepad_binding_id(pad, index), binding);
             }
         }
-        for (index, (_, key)) in shortcuts.iter().enumerate() {
-            model.define_text(ids::SHORTCUT_BASE + index as u16, key.clone());
-        }
-        model.define_bool(
-            ids::ALLOW_OPPOSITE,
-            config.flag("AllowOppositeDirections", false),
-        );
-        model.define_int(
-            ids::TURBO_PERIOD,
-            i64::from(config.int("TurboPeriodFrames", 4)),
-        );
         model.define_int(
             ids::DEAD_ZONE,
             (config.number("JoystickDeadZone", 0.35) * 100.0).round() as i64,
@@ -190,7 +158,6 @@ impl InputState {
             config: config.clone(),
             model,
             pads,
-            shortcuts,
             gamepads: config.decode("SdlGamepads"),
             media: media.into(),
         }
@@ -214,10 +181,6 @@ impl InputState {
                 DialogTabSpec {
                     title: t("input.tab_fourscore"),
                     layout: self.four_score_page(),
-                },
-                DialogTabSpec {
-                    title: t("input.tab_shortcuts"),
-                    layout: self.shortcuts_page(),
                 },
             ],
             footer_buttons: footer(),
@@ -262,6 +225,10 @@ impl InputState {
                 ],
             ),
         ];
+        option_rows.push(DialogLayoutSpec::control(DialogControlSpec::hint(
+            ids::CONFLICT_HINT_BASE + pad as u16,
+            self.conflict_summary(),
+        )));
         option_rows.extend(self.binding_rows(pad));
         let pad_num = (pad + 1).to_string();
         let column = DialogLayoutSpec::group(
@@ -330,49 +297,6 @@ impl InputState {
         rows
     }
 
-    fn shortcuts_page(&self) -> DialogLayoutSpec {
-        let mut rows = vec![DialogLayoutSpec::Control(DialogControlSpec::hint(
-            LABEL_BASE + 300,
-            t("input.shortcuts_hint"),
-        ))];
-        for (index, (action, _)) in SHORTCUTS.iter().enumerate() {
-            let id = ids::SHORTCUT_BASE + index as u16;
-            let control = DialogControlSpec::shortcut_capture(id, self.model.text_at(id));
-            rows.push(DialogLayoutSpec::row_w(
-                KEY_LABEL_DIP + 95,
-                DialogControlSpec::label(
-                    LABEL_BASE + 320 + index as u16,
-                    shortcut_action_label(action),
-                ),
-                control,
-            ));
-        }
-        rows.push(DialogLayoutSpec::Control(DialogControlSpec::check(
-            ids::ALLOW_OPPOSITE,
-            t("input.allow_opposite"),
-            self.model.bool_at(ids::ALLOW_OPPOSITE, false),
-        )));
-        rows.push(DialogLayoutSpec::row_w(
-            KEY_LABEL_DIP + 95,
-            DialogControlSpec::label(LABEL_BASE + 340, t("input.turbo_period")),
-            DialogControlSpec::spin(
-                ids::TURBO_PERIOD,
-                self.model.int_at(ids::TURBO_PERIOD, 4),
-                1,
-                120,
-            ),
-        ));
-        rows.push(DialogLayoutSpec::Control(DialogControlSpec::hint(
-            ids::CONFLICT_HINT,
-            self.conflict_summary(),
-        )));
-        DialogLayoutSpec::scrollable(
-            GROUP_BASE + 40,
-            430,
-            DialogLayoutSpec::vstack(6, rows),
-        )
-    }
-
     /// Keyboard bindings used by more than one pad/button.
     pub fn conflicts(&self) -> Vec<String> {
         let mut seen: Vec<(String, String)> = Vec::new();
@@ -418,11 +342,6 @@ impl InputState {
         let changed = self.model.set(id, value.clone());
         if changed {
             if let DialogValue::Text(text) = &value {
-                if let Some(index) = shortcut_index(id) {
-                    if let Some(entry) = self.shortcuts.get_mut(index) {
-                        entry.1 = text.clone();
-                    }
-                }
                 if let Some((pad, button)) = pad_button(id) {
                     self.pads[pad].set(button, text);
                 }
@@ -490,10 +409,6 @@ impl InputState {
                     .set_int(gamepad_binding_id(pad, index), DEFAULT_GAMEPAD_BINDING);
             }
         }
-        for (index, (_, default)) in SHORTCUTS.iter().enumerate() {
-            self.model
-                .set_text(ids::SHORTCUT_BASE + index as u16, *default);
-        }
     }
 
     pub fn unset_all(&mut self) {
@@ -504,9 +419,6 @@ impl InputState {
                 self.model
                     .set_int(gamepad_binding_id(pad, index), UNBOUND_GAMEPAD_BUTTON);
             }
-        }
-        for index in 0..SHORTCUTS.len() {
-            self.model.set_text(ids::SHORTCUT_BASE + index as u16, "None");
         }
     }
 
@@ -531,19 +443,6 @@ impl InputState {
         });
         config.set("SdlGamepadBindings", gamepad_bindings);
         config.set("SdlGamepads", &self.gamepads);
-        let mut shortcut_keys = Map::new();
-        for (action, key) in &self.shortcuts {
-            shortcut_keys.insert(action.clone(), json!(key));
-        }
-        config.set("ShortcutKeys", Value::Object(shortcut_keys));
-        config.set(
-            "AllowOppositeDirections",
-            self.model.bool_at(ids::ALLOW_OPPOSITE, false),
-        );
-        config.set(
-            "TurboPeriodFrames",
-            self.model.int_at(ids::TURBO_PERIOD, 4).clamp(1, 120) as i32,
-        );
         config.set(
             "JoystickDeadZone",
             (self.model.int_at(ids::DEAD_ZONE, 35).clamp(0, 100) as f64) / 100.0,
@@ -587,13 +486,6 @@ pub fn pad_base(pad: usize) -> u16 {
         2 => ids::PAD3_KEY_BASE,
         _ => ids::PAD4_KEY_BASE,
     }
-}
-
-fn shortcut_index(id: u16) -> Option<usize> {
-    (ids::SHORTCUT_BASE..ids::SHORTCUT_BASE + 32)
-        .contains(&id)
-        .then(|| (id - ids::SHORTCUT_BASE) as usize)
-        .filter(|index| *index < SHORTCUTS.len())
 }
 
 fn pad_button(id: u16) -> Option<(usize, usize)> {

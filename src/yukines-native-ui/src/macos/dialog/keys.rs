@@ -26,7 +26,10 @@ impl Capture {
                 return labels[usize::from(self.gamepad())].clone();
             }
             match &*value {
+                DialogValue::Int(UNBOUND_GAMEPAD_BUTTON) => labels[3].clone(),
+                DialogValue::Text(s) if self.shortcut && s.eq_ignore_ascii_case("none") => labels[3].clone(),
                 DialogValue::Int(code) => gamepad_button_name(*code).to_string(),
+                DialogValue::Text(s) if self.shortcut => crate::sdl_input::shortcut_key_label(s).to_owned(),
                 DialogValue::Text(s) if !s.is_empty() => s.clone(),
                 _ => labels[2].clone(),
             }

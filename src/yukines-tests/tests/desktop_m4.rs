@@ -150,9 +150,15 @@ fn settings_fixed_aspect_locked() {
 
 #[test]
 fn input_dialog_tabs_capture_and_rollback() {
-    let mut state = InputState::new(&Config::default(), "sample.nes");
+    let mut config = Config::default();
+    config.set("ShortcutKeys", std::collections::BTreeMap::from([("Pause", "Ctrl+P"), ("Extra", "F1")]));
+    config.set("SdlShortcutButtons", std::collections::BTreeMap::from([("Pause", 3)]));
+    config.set("ShortcutJoyButtons", std::collections::BTreeMap::from([("Pause", 3)]));
+    config.set("AllowOppositeDirections", true);
+    config.set("TurboPeriodFrames", 8);
+    let mut state = InputState::new(&config, "sample.nes");
     let spec = state.spec();
-    assert_eq!(spec.tabs.len(), 4);
+    assert_eq!(spec.tabs.len(), 3);
     assert_eq!(spec.tabs[0].title, "Controller 1");
     assert_eq!(spec.tabs[2].title, "Players 3 and 4");
     for dpi in DPIS {
@@ -160,7 +166,7 @@ fn input_dialog_tabs_capture_and_rollback() {
             assert!(tab.ok(), "input tab {} at {dpi}: {:?}", tab.tab, tab.problems);
         }
     }
-    assert_eq!(state.model.len(), 8 * PAD_BUTTONS.len() + input_dialog::SHORTCUTS.len() + 7);
+    assert_eq!(state.model.len(), 8 * PAD_BUTTONS.len() + 5);
 
     // Key capture writes through the model and then into Pad1.
     let first = input_dialog::ids::PAD1_KEY_BASE;
@@ -189,6 +195,11 @@ fn input_dialog_tabs_capture_and_rollback() {
     assert_eq!(state.pads[0].get(0), "X");
     state.unset_all();
     assert!(state.pads[0].get(0).is_empty());
+    state.apply().expect("apply cleared game controls");
+    for key in ["ShortcutKeys", "SdlShortcutButtons", "ShortcutJoyButtons",
+                "AllowOppositeDirections", "TurboPeriodFrames"] {
+        assert_eq!(state.config.value(key), config.value(key), "{key}");
+    }
 }
 
 #[test]
@@ -197,6 +208,10 @@ fn gamepad_capture_persists_through_input_and_parent_settings() {
     let config = Config::default();
     let mut settings = SettingsState::new_with_devices(&config, false, None, dir.path(), Vec::new());
     settings.apply_value(settings::ids::PAUSE_BACKGROUND, DialogValue::Bool(true));
+    settings.apply_value(settings::ids::SHORTCUT_KEY_BASE, DialogValue::Text("Ctrl+P".into()));
+    settings.apply_value(settings::ids::SHORTCUT_JOY_BASE, DialogValue::Int(2));
+    settings.apply_value(settings::ids::ALLOW_OPPOSITE, DialogValue::Bool(true));
+    settings.apply_value(settings::ids::TURBO_PERIOD, DialogValue::Int(7));
     let mut input = InputState::new(&config, "sample.nes");
     let pad = GamepadState {
         id: 8,
@@ -221,10 +236,14 @@ fn gamepad_capture_persists_through_input_and_parent_settings() {
     assert!(!input.is_dirty());
     assert_eq!(input.model.int_at(binding, DEFAULT_GAMEPAD_BINDING), 32);
 
-    settings.adopt_input_config(&input.config);
+    settings.adopt_child_config(&input.config);
     settings.apply().expect("apply parent settings");
     assert!(settings.config.flag("EnableJoystick", false));
     assert!(settings.config.flag("PauseInBackground", false));
+    assert_eq!(settings.config.value("ShortcutKeys")["Pause"], "Ctrl+P");
+    assert_eq!(settings.config.shortcut_button("Pause"), Some(2));
+    assert!(settings.config.flag("AllowOppositeDirections", false));
+    assert_eq!(settings.config.int("TurboPeriodFrames", 0), 7);
     assert_eq!(settings.config.value("SdlGamepadBindings")[0]["A"], 32);
     assert_eq!(settings.config.value("SdlGamepads")[0]["Instance"], pad.id);
 
@@ -1015,7 +1034,7 @@ fn every_window_reports_measurable_controls() {
 }
 
 // ---------------------------------------------------------------------------
-// Settings: audio mixer + shortcuts list
+// Settings: audio mixer + shortcut bindings
 // ---------------------------------------------------------------------------
 
 fn settings_state(dir: &Path) -> SettingsState {
@@ -1142,25 +1161,23 @@ fn settings_audio_mixer_applies_channels_and_legacy_flags() {
 }
 
 #[test]
-fn settings_shortcuts_list_is_tall() {
+fn settings_shortcuts_pair_keyboard_and_gamepad_for_every_action() {
     let dir = TempDirGuard::new("m4-settings-shortcuts-spec");
     let state = settings_state(dir.path());
     let spec = state.spec();
     for dpi in DPIS {
         let tabs =
             yukines_desktop::native_ui::dialog_layout::measure_spec(&spec, dpi);
-        let list = tabs[settings::TAB_SHORTCUTS]
-            .controls
-            .iter()
-            .find(|control| control.id == settings::ids::SHORTCUT_LIST)
-            .expect("shortcuts list");
-        let needed = ((260.0 * f64::from(dpi)) / 96.0).round() as i32;
-        assert!(
-            list.rect.h >= needed,
-            "shortcuts list is {}px tall at {dpi} dpi (needs {needed}px)",
-            list.rect.h
-        );
-        assert!(list.rect.w > 300);
+        let controls = &tabs[settings::TAB_SHORTCUTS].controls;
+        for index in 0..settings::SHORTCUT_DEFAULTS.len() as u16 {
+            let cell = |base: u16| controls.iter()
+                .find(|c| c.id == base + index && c.kind == "keycapture").unwrap().rect;
+            let key = cell(settings::ids::SHORTCUT_KEY_BASE);
+            let joy = cell(settings::ids::SHORTCUT_JOY_BASE);
+            assert_eq!(key.y, joy.y);
+            assert!(key.x + key.w < joy.x);
+            assert!(joy.w > 0 && key.w > 0);
+        }
     }
 }
 
@@ -1168,19 +1185,29 @@ fn settings_shortcuts_list_is_tall() {
 fn settings_shortcut_actions_stage_and_apply() {
     let dir = TempDirGuard::new("m4-settings-shortcuts-actions");
     let mut state = settings_state(dir.path());
-    state.model.set_index(settings::ids::SHORTCUT_LIST, 0);
-    state.clear_shortcut();
-    state.set_shortcut_joystick(4);
-    assert!(state.shortcut_items()[0].contains("Button 5"));
+    let key = settings::ids::SHORTCUT_KEY_BASE;
+    let joy = settings::ids::SHORTCUT_JOY_BASE;
+    state.apply_value(key, DialogValue::Text("Shift+A".into()));
+    state.apply_value(joy, DialogValue::Int(4));
+    state.clear_shortcut(settings::ids::SHORTCUT_CLEAR_BASE + 1);
+    assert!(state.config.value("ShortcutKeys").is_null());
     state.apply().expect("apply shortcuts");
-    assert_eq!(state.config.value("ShortcutKeys")["Pause"], "None");
+    assert_eq!(state.config.value("ShortcutKeys")["Pause"], "Shift+A");
+    assert_eq!(state.config.value("ShortcutKeys")["FrameAdvance"], "None");
     assert_eq!(state.config.value("ShortcutJoyButtons")["Pause"], 4);
+    assert_eq!(state.config.value("SdlShortcutButtons")["Pause"], 4);
 
-    // Cancel drops staged edits instead of writing them.
-    state.clear_shortcut();
+    state.reset_shortcuts();
+    assert_eq!(state.model.text_at(key), "P");
+    assert_eq!(state.model.int_at(joy, 0), -1);
     state.cancel();
-    assert!(state.pending_shortcuts.is_empty());
-    assert_eq!(state.config.value("ShortcutKeys")["Pause"], "None");
+    assert!(!state.is_dirty());
+    assert_eq!(state.model.text_at(key), "Shift+A");
+    assert_eq!(state.model.int_at(joy, -1), 4);
+    state.apply_value(joy, DialogValue::Int(-1));
+    state.apply().unwrap();
+    assert_eq!(state.config.shortcut_button("Pause"), None);
+    assert_eq!(state.config.value("ShortcutKeys")["Pause"], "Shift+A");
 }
 
 #[test]
@@ -1252,16 +1279,17 @@ fn settings_video_has_screen_effect_preset() {
 fn settings_shortcuts_show_default_keys_until_cleared() {
     let dir = TempDirGuard::new("m4-settings-shortcut-defaults");
     let mut state = settings_state(dir.path());
-    let items = state.shortcut_items();
-    assert_eq!(items.len(), 19);
-    assert!(items[0].contains("\tP\t"), "{}", items[0]);
-    assert!(items[1].contains("\t.\t"), "{}", items[1]);
-    for (row, (action, key)) in items.iter().zip(settings::SHORTCUT_DEFAULTS) {
-        assert_eq!(row.contains("\t(none)\t"), key == "None", "{action}: {row}");
+    let base = settings::ids::SHORTCUT_KEY_BASE;
+    for (index, (action, key)) in settings::SHORTCUT_DEFAULTS.into_iter().enumerate() {
+        assert_eq!(state.model.text_at(base + index as u16), key, "{action}");
     }
-    state.model.set_index(settings::ids::SHORTCUT_LIST, 0);
-    state.clear_shortcut();
-    assert!(state.shortcut_items()[0].contains("\t(none)\t"));
+    state.clear_shortcut(settings::ids::SHORTCUT_CLEAR_BASE);
+    state.apply().unwrap();
+    let mut reopened = SettingsState::new_with_devices(&state.config, false, None, dir.path(), vec![]);
+    assert_eq!(reopened.model.text_at(base), "None");
+    reopened.reset_shortcuts();
+    reopened.apply().unwrap();
+    assert_eq!(reopened.config.value("ShortcutKeys")["Pause"], "P");
 }
 
 #[test]

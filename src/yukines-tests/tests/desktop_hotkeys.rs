@@ -251,16 +251,13 @@ fn settings_capture_chords_persist_cancel_reset_and_reject_self_chords() {
         .iter()
         .position(|(a, _)| *a == "RewindHold")
         .unwrap();
-    state.apply_value(ids::SHORTCUT_LIST, DialogValue::Index(index));
+    let joy = ids::SHORTCUT_JOY_BASE + index as u16;
     state.apply_value(ids::HOTKEY_ENABLE, DialogValue::Int(4));
-    state.apply_value(ids::SHORTCUT_JOY, DialogValue::Int(4));
+    state.apply_value(joy, DialogValue::Int(4));
     assert!(state.apply().is_err());
-    state.apply_value(ids::SHORTCUT_JOY, DialogValue::Int(40));
-    assert!(state.shortcut_items()[index].contains("Back + L2 / LT"));
-    state.apply_value(ids::SHORTCUT_LIST, DialogValue::Index(0));
-    assert_eq!(state.model.int_at(ids::SHORTCUT_JOY, 0), -1);
-    state.apply_value(ids::SHORTCUT_LIST, DialogValue::Index(index));
-    assert_eq!(state.model.int_at(ids::SHORTCUT_JOY, 0), 40);
+    state.apply_value(joy, DialogValue::Int(40));
+    assert_eq!(state.model.int_at(ids::SHORTCUT_JOY_BASE, 0), -1);
+    assert_eq!(state.model.int_at(joy, 0), 40);
     state.apply().unwrap();
     assert!(state.config.flag("EnableJoystick", false));
     assert_eq!(state.config.shortcut_button("RewindHold"), Some(40));
@@ -272,7 +269,7 @@ fn settings_capture_chords_persist_cancel_reset_and_reject_self_chords() {
     state.reset_shortcuts();
     state.cancel();
     assert_eq!(state.model.int_at(ids::HOTKEY_ENABLE, -1), 4);
-    assert_eq!(state.model.int_at(ids::SHORTCUT_JOY, -1), 40);
+    assert_eq!(state.model.int_at(joy, -1), 40);
     state.reset_shortcuts();
     state.apply().unwrap();
     assert_eq!(state.config.hotkey_enable(), None);

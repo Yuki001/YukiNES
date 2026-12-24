@@ -1826,12 +1826,13 @@ fn create_control(
             );
             (hwnd, null_mut(), ControlTag::Grid)
         }
-        DialogControlKind::KeyCapture { value, .. } => {
+        DialogControlKind::KeyCapture { value, shortcut } => {
             let hwnd = create_key_capture(
                 parent,
                 ctrl.id,
                 rect,
                 value.clone(),
+                *shortcut,
                 dialog_id,
                 event_tx.clone(),
             );
