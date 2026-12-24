@@ -581,6 +581,14 @@ impl Opll {
     }
 
     fn commit_slot_update(&mut self, i: usize) {
+        // Instrument zero is the shared custom user patch on both VRC7 and
+        // YM2413. A live register edit also affects operators that have not
+        // reselected their instrument since reset. (Rhythm slots use patches
+        // 16..=18 when rhythm mode is active, so patch_number == 0 only matches
+        // melodic slots.)
+        if self.patch_number[i >> 1] == 0 {
+            self.slots[i].patch = self.patch[i & 1];
+        }
         let requests = self.slots[i].update_requests;
         if (requests & UPDATE_WS) != 0 {
             self.slots[i].wave_table = self.slots[i].patch.ws as usize;

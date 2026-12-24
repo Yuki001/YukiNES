@@ -11,14 +11,17 @@
 
 use crate::audio::calibration::SUNSOFT5B_STEP;
 use crate::savestate::{StateReader, StateWriter};
+use crate::Machine;
 
 /// 32-step YM2149 logarithmic DAC curve (even entries = the 16 fixed-volume
-/// levels). The top step reflects the measured Sunsoft 5B amplifier
-/// compression (255 -> 235).
+/// levels). Both top codes reach full scale before the shared amplifier.
 const VOLUME_TABLE: [i32; 32] = [
     0, 1, 1, 2, 2, 3, 3, 4, 5, 6, 7, 9, 11, 13, 15, 18, 22, 26, 31, 37, 45, 53, 63, 76, 90, 106,
-    127, 151, 180, 214, 235, 235,
+    127, 151, 180, 214, 255, 255,
 ];
+
+// Gain reduction in Q27, updated at the PSG tick rate. Zero means unity.
+const UNITY: u32 = 1 << 27;
 
 const REG_MASK: [u8; 16] = [
     0xFF, 0x0F, 0xFF, 0x0F, 0xFF, 0x0F, 0x1F, 0x3F, 0x1F, 0x1F, 0x1F, 0xFF, 0xFF, 0x0F, 0xFF, 0xFF,
@@ -56,7 +59,8 @@ pub struct Sunsoft5bAudio {
     // per-channel volume: (reg 8-10 value) << 1; bit 5 = envelope enable
     volume: [i32; 3],
 
-    tick_divider: i32, // 16 CPU cycles per emu2149 tick
+    reduction: u32,
+    tick_divider: u32, // 16 CPU cycles per emu2149 tick
 }
 
 impl Default for Sunsoft5bAudio {
@@ -89,6 +93,7 @@ impl Sunsoft5bAudio {
             env_alternate: false,
             env_hold: false,
             volume: [0; 3],
+            reduction: 0,
             tick_divider: 0,
         }
     }
@@ -151,6 +156,11 @@ impl Sunsoft5bAudio {
     /// Clocks once per CPU cycle. The YM2149's internal counters run at
     /// clk/16, so one emu2149 tick happens every 16 CPU cycles.
     pub fn clock(&mut self) {
+        self.clock_region(Machine::Ntsc);
+    }
+
+    /// The analog recovery time is independent of the console crystal.
+    pub fn clock_region(&mut self, machine: Machine) {
         self.tick_divider += 1;
         if self.tick_divider < 16 {
             return;
@@ -183,6 +193,33 @@ impl Sunsoft5bAudio {
                 self.tone_edge[i] = !self.tone_edge[i];
             }
         }
+        self.clock_amplifier(machine);
+    }
+
+    fn clock_amplifier(&mut self, machine: Machine) {
+        // Leave a single voice linear. Round the knee over ~16 DAC steps,
+        // then approximate the measured 2.7:1 dB slope without log or pow.
+        // For x = excess / 255, gain ≈ (1+x)^(1/2.7 - 1).
+        let excess = (self.dac_sum() - 255).max(0);
+        let target = if excess == 0 {
+            0
+        } else {
+            let x = f64::from(excess);
+            let knee = x * x / (x + 16.0);
+            (f64::from(UNITY) * 0.63 * knee / (255.0 + 0.75 * knee)) as u32
+        };
+        // Fast attack (~0.1 ms), 30 ms exponential release. Round changes
+        // away from zero so the envelope always returns to exact unity.
+        if target > self.reduction {
+            self.reduction += (target - self.reduction).div_ceil(11);
+        } else if target < self.reduction {
+            let ticks = (machine.cpu_rate() * 0.030 / 16.0).round() as u32;
+            self.reduction -= (self.reduction - target).div_ceil(ticks);
+        }
+    }
+
+    pub(crate) fn reset_amplifier(&mut self) {
+        self.reduction = 0;
     }
 
     fn step_envelope(&mut self) {
@@ -207,12 +244,13 @@ impl Sunsoft5bAudio {
         }
     }
 
-    /// Hardware-calibrated, inverted logarithmic DAC output. A channel sounds
-    /// when its tone generator passes (mixer bit clear or tone high) AND its
-    /// noise generator passes (mixer bit clear or noise bit high) — on the
-    /// YM2149, setting a mixer bit forces that gate open rather than silencing
-    /// it.
+    /// Observing the shared output never advances the envelope.
     pub fn output(&self) -> f32 {
+        let gain = (UNITY - self.reduction) as f32 / UNITY as f32;
+        -(self.dac_sum() as f32) * SUNSOFT5B_STEP * gain
+    }
+
+    fn dac_sum(&self) -> i32 {
         let mut sum = 0;
         for i in 0..3 {
             if (self.tone_mask[i] || self.tone_edge[i]) && (self.noise_mask[i] || self.noise_bit) {
@@ -223,7 +261,7 @@ impl Sunsoft5bAudio {
                 };
             }
         }
-        -(sum as f32) * SUNSOFT5B_STEP
+        sum
     }
 
     /// Serializes the chip in canonical save-state order.
@@ -260,7 +298,8 @@ impl Sunsoft5bAudio {
         for i in 0..3 {
             w.write_i32(self.volume[i]);
         }
-        w.write_i32(self.tick_divider);
+        // Legacy divider values are 0..15, so their upper bits decode as unity.
+        w.write_u32((self.reduction << 4) | self.tick_divider);
     }
 
     /// Restores the state written by [`Sunsoft5bAudio::save_state`].
@@ -299,7 +338,9 @@ impl Sunsoft5bAudio {
         for i in 0..3 {
             self.volume[i] = r.read_i32()?;
         }
-        self.tick_divider = r.read_i32()?;
+        let packed = r.read_u32()?;
+        self.tick_divider = packed & 15;
+        self.reduction = (packed >> 4).min(UNITY);
         Ok(())
     }
 }

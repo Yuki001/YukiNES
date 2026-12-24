@@ -483,6 +483,8 @@ impl Bus {
         } else if addr >= 0x8000 {
             let ctx = self.cpu_ctx(cpu_cycle);
             self.cart.peek_cpu(addr, &ctx)
+        } else if (0x4020..0x6000).contains(&addr) {
+            self.peek(addr)
         } else {
             self.open_bus
         }

@@ -229,27 +229,6 @@ impl Mapper005 {
         }
     }
 
-    fn read_mapped(&mut self, cart: &CartData, addr: u16, open_bus: u8) -> u8 {
-        let slot = ((addr - 0x6000) >> 13) as i32;
-        let Some((offset, is_wram)) = self.map_slot(cart, slot) else {
-            return open_bus;
-        };
-        let value = if is_wram {
-            let index = (offset & 0xFFFF) | usize::from(addr & 0x1FFF);
-            self.wram.get(index).copied().unwrap_or(0)
-        } else {
-            cart.prg
-                .get(offset | usize::from(addr & 0x1FFF))
-                .copied()
-                .unwrap_or(0)
-        };
-        // PCM read mode: a nonzero fetch from $8000-$BFFF loads the DAC
-        if self.audio.pcm_read_mode() && addr < 0xC000 {
-            self.audio.handle_pcm_read(addr, value);
-        }
-        value
-    }
-
     fn write_mapped(&mut self, cart: &CartData, addr: u16, value: u8) {
         let slot = ((addr - 0x6000) >> 13) as i32;
         let Some((offset, is_wram)) = self.map_slot(cart, slot) else {
@@ -473,7 +452,7 @@ impl Mapper for Mapper005 {
     }
 
     fn irq_line(&self) -> bool {
-        self.irq_asserted
+        self.irq_asserted || self.audio.irq_line()
     }
 
     fn wants_audio_clock(&self) -> bool {
@@ -507,10 +486,15 @@ impl Mapper for Mapper005 {
     }
 
     fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
-        self.read_mapped(cart, addr, ctx.open_bus)
+        let value = self.peek_cpu(cart, addr, ctx);
+        self.audio.handle_pcm_read(addr, value);
+        value
     }
 
     fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if addr < 0x6000 {
+            return self.peek_cpu_exp(cart, addr, ctx);
+        }
         let slot = ((addr - 0x6000) >> 13) as i32;
         let Some((offset, is_wram)) = self.map_slot(cart, slot) else {
             return ctx.open_bus;
@@ -539,6 +523,9 @@ impl Mapper for Mapper005 {
     }
 
     fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if addr == 0x5010 {
+            return self.audio.read_register(0x10);
+        }
         let value = self.peek_cpu_exp(cart, addr, ctx);
         if addr == 0x5204 {
             self.irqr &= 0x40;
@@ -552,8 +539,8 @@ impl Mapper for Mapper005 {
             return self.ex_ram[usize::from(addr & 0x3FF)];
         }
         match addr {
-            0x5010 => self.audio.read_register(0x10),
-            0x5015 => self.audio.read_register(0x15),
+            0x5010 => self.audio.peek_register(0x10),
+            0x5015 => self.audio.peek_register(0x15),
             0x5204 => self.irqr,
             0x5205 => (u16::from(self.mul0) * u16::from(self.mul1)) as u8,
             0x5206 => ((u16::from(self.mul0) * u16::from(self.mul1)) >> 8) as u8,

@@ -28,6 +28,8 @@ Hardware behavior, cartridge mappers, UNIF boards, and peripherals were develope
 
 The test ROMs under `src/yukines-tests/testroms/` are from the `christopherpow/nes-test-roms` archive (blargg's test suites, etc.) and public-domain homebrew test suites, included solely for automated verification. Copyrights belong to their respective authors.
 
+The 12 NSF test signals in `src/yukines-tests/testroms/nes-audio-tests/` come from Brad Smith (Rainwarrior)'s [nes-audio-tests](https://github.com/bbbradsmith/nes-audio-tests/tree/99ef107f3f3ffe19f72937507ca0820a4f5c34cd). The [included license](src/yukines-tests/testroms/nes-audio-tests/readme.md) permits modification and redistribution for any purpose.
+
 The ROM and assembly source for [AccuracyCoin](https://github.com/100thCoin/AccuracyCoin/tree/a4807f1cd4d0ef47e86a599b9acc04e5d09ab1b7) in `src/yukines-tests/testroms/` are distributed under the MIT License.
 
 ```text

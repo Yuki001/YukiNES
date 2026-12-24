@@ -1,13 +1,9 @@
 //! MMC5 expansion audio: two pulse channels (duty/envelope/length, no sweep)
 //! plus an 8-bit raw PCM channel.
 //!
-//! The envelope and length counters are clocked by the chip itself at ~240 Hz
-//! , not by the APU frame sequencer.
-//! PCM channel: `$5010` bit 0 selects direct-write mode
-//! (`$5011` DAC, zero writes ignored) vs read mode (DAC loaded from
-//! `$8000-$BFFF` PRG fetches); `$5015` reads pulse length status. Pulse
-//! Hardware register semantics follow the MMC5 audio specification and the
-//! APU pulse channel.
+//! The chip clocks envelope and length at ~240 Hz. PCM accepts direct
+//! $5011 writes or CPU reads at $8000-$BFFF. Zero trips the PCM IRQ
+//! latch without changing the DAC. Reading $5010 acknowledges it.
 
 use crate::audio::calibration::{MMC5_PCM_STEP, PULSE_STEP};
 use crate::savestate::{StateReader, StateWriter};
@@ -60,7 +56,9 @@ pub struct Mmc5Audio {
 
     // raw PCM
     pcm_read_mode: bool,
-    pcm_irq_enabled: bool, // stored but IRQ is not implemented
+    pcm_irq_enabled: bool,
+    pcm_irq_pending: bool,
+    revision_a: bool,
     pcm_output: u8,
 
     clk: bool,
@@ -73,20 +71,27 @@ impl Default for Mmc5Audio {
 }
 
 impl Mmc5Audio {
-    /// Creates a powered-on unit.
+    /// Board images do not identify the silicon revision. Default to MMC5A.
     pub fn new() -> Mmc5Audio {
+        Self::with_revision_a(true)
+    }
+
+    /// Selects the fixed $5010 readback bit (clear on letterless MMC5).
+    pub fn with_revision_a(revision_a: bool) -> Mmc5Audio {
         Mmc5Audio {
             p: [Pulse::new(), Pulse::new()],
             enabled: [false; 2],
             frame_timer: 0.0,
             pcm_read_mode: false,
             pcm_irq_enabled: false,
+            pcm_irq_pending: false,
+            revision_a,
             pcm_output: 0,
             clk: false,
         }
     }
 
-    /// Writes to `$5000-$5015` (low nibble of the address).
+    /// Writes to `$5000-$5015` (low five bits of the address).
     pub fn write_register(&mut self, a: usize, v: u8) {
         match a {
             0x10 => {
@@ -95,10 +100,8 @@ impl Mmc5Audio {
                 // switching modes does not touch the DAC
             }
             0x11 => {
-                // in direct-write mode a zero write is ignored by hardware; in
-                // read mode $5011 does not affect the DAC at all
-                if !self.pcm_read_mode && v != 0 {
-                    self.pcm_output = v;
+                if !self.pcm_read_mode {
+                    self.accept_pcm(v);
                 }
             }
             0x0 | 0x4 => {
@@ -137,10 +140,19 @@ impl Mmc5Audio {
         }
     }
 
-    /// Reads `$5010` / `$5015`.
-    pub fn read_register(&self, a: usize) -> u8 {
+    /// Reading $5010 clears the trip latch even when its output is masked.
+    pub fn read_register(&mut self, a: usize) -> u8 {
+        let value = self.peek_register(a);
+        if a == 0x10 {
+            self.pcm_irq_pending = false;
+        }
+        value
+    }
+
+    /// Observes status without acknowledging an interrupt.
+    pub fn peek_register(&self, a: usize) -> u8 {
         match a {
-            0x10 => 0, // PCM IRQ status: not implemented
+            0x10 => (u8::from(self.irq_line()) << 7) | u8::from(self.revision_a),
             0x15 => {
                 (u8::from(self.p[0].len_cnt > 0)) | (u8::from(self.p[1].len_cnt > 0) << 1)
             }
@@ -153,14 +165,23 @@ impl Mmc5Audio {
         self.pcm_read_mode
     }
 
-    /// In PCM read mode, a PRG fetch from `$8000-$BFFF` with a nonzero value
-    /// Loads the DAC.
-    pub fn handle_pcm_read(&mut self, addr: u16, value: u8) {
-        if !self.pcm_read_mode {
-            return;
-        }
-        if (addr & 0xC000) == 0x8000 && value != 0 {
+    /// The enable bit gates both the IRQ pin and the readable status bit.
+    pub fn irq_line(&self) -> bool {
+        self.pcm_irq_enabled && self.pcm_irq_pending
+    }
+
+    fn accept_pcm(&mut self, value: u8) {
+        // The latch tracks the last accepted sample, even with IRQs disabled.
+        self.pcm_irq_pending = value == 0;
+        if value != 0 {
             self.pcm_output = value;
+        }
+    }
+
+    /// Observe the byte on the CPU bus, including instruction fetches.
+    pub fn handle_pcm_read(&mut self, addr: u16, value: u8) {
+        if self.pcm_read_mode && (0x8000..=0xBFFF).contains(&addr) {
+            self.accept_pcm(value);
         }
     }
 
@@ -230,7 +251,8 @@ impl Mmc5Audio {
         w.write_bool(self.enabled[0]);
         w.write_bool(self.enabled[1]);
         w.write_bool(self.pcm_read_mode);
-        w.write_bool(self.pcm_irq_enabled);
+        // Old states stored a boolean here. Keep the following RAM at its old offset.
+        w.write_u8(u8::from(self.pcm_irq_enabled) | (u8::from(self.pcm_irq_pending) << 1));
         w.write_u8(self.pcm_output);
         w.write_bool(self.clk);
         w.write_f64(self.frame_timer);
@@ -254,7 +276,9 @@ impl Mmc5Audio {
         self.enabled[0] = r.read_bool()?;
         self.enabled[1] = r.read_bool()?;
         self.pcm_read_mode = r.read_bool()?;
-        self.pcm_irq_enabled = r.read_bool()?;
+        let irq = r.read_u8()?;
+        self.pcm_irq_enabled = irq & 1 != 0;
+        self.pcm_irq_pending = irq & 2 != 0;
         self.pcm_output = r.read_u8()?;
         self.clk = r.read_bool()?;
         self.frame_timer = r.read_f64()?;

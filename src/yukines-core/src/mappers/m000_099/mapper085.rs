@@ -1,8 +1,9 @@
 //! Mapper 85 — Konami VRC7, including the YM2413 (OPLL) expansion audio.
 //!
 
-use crate::audio::channel::{calibration, AudioChannel};
+use crate::audio::channel::AudioChannel;
 use crate::audio::opll::{Opll, TONE_VRC7};
+use crate::audio::vrc7;
 use crate::error::EmuResult;
 use crate::machine::Machine;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
@@ -44,7 +45,6 @@ pub struct MapperVrc7 {
     opll_timer: f64,
     opll_out: i32,
     opll_muted: bool, // $E000 bit 6
-    machine: Machine,
 }
 
 impl MapperVrc7 {
@@ -64,18 +64,9 @@ impl MapperVrc7 {
             opll_timer: 0.0,
             opll_out: 0,
             opll_muted: false,
-            machine: Machine::Ntsc,
         };
         board.update_mirroring(cart);
         board
-    }
-
-    fn vrc7_cpu_rate(&self) -> f64 {
-        match self.machine {
-            Machine::Pal => 1662607.0,
-            Machine::Dendy => 1773447.5,
-            Machine::Ntsc => 1789772.5,
-        }
     }
 
     fn update_mirroring(&self, cart: &mut CartData) {
@@ -101,20 +92,20 @@ impl Mapper for MapperVrc7 {
     }
 
     fn audio_clock(&mut self, machine: Machine) {
-        self.machine = machine;
-        self.opll_timer += 1.0;
-        let cycles_per_sample = self.vrc7_cpu_rate() / 49716.0;
-        if self.opll_timer >= cycles_per_sample {
-            self.opll_timer -= cycles_per_sample;
-            self.opll_out = i32::from(self.opll.calc()).clamp(-4096, 4096);
+        if !self.opll_muted {
+            vrc7::clock(&mut self.opll, &mut self.opll_timer, &mut self.opll_out, machine);
         }
+    }
+
+    fn reset(&mut self, _cart: &mut CartData) {
+        self.opll_out = 0;
     }
 
     fn expansion_audio_level(&self, _cart: &CartData) -> f32 {
         if self.opll_muted {
             0.0
         } else {
-            self.opll_out as f32 * calibration::VRC7_STEP
+            self.opll_out as f32 * vrc7::BOARD_STEP
         }
     }
 
@@ -178,6 +169,9 @@ impl Mapper for MapperVrc7 {
                     self.update_mirroring(cart);
                     // bit 6: writes to $9010/$9030 are disregarded while set
                     self.opll_muted = (value & 0x40) != 0;
+                    if self.opll_muted {
+                        self.opll_out = 0;
+                    }
                 }
                 0xE010 => {
                     self.irq_latch = value;

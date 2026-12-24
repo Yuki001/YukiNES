@@ -84,6 +84,10 @@ impl Mapper for Mapper069 {
         *self = Self::new(cart);
     }
 
+    fn reset(&mut self, _cart: &mut CartData) {
+        self.audio.reset_amplifier();
+    }
+
     fn wants_cpu_tick(&self) -> bool {
         true
     }
@@ -92,8 +96,8 @@ impl Mapper for Mapper069 {
         true
     }
 
-    fn audio_clock(&mut self, _machine: crate::machine::Machine) {
-        self.audio.clock();
+    fn audio_clock(&mut self, machine: crate::machine::Machine) {
+        self.audio.clock_region(machine);
     }
 
     fn expansion_audio_level(&self, _cart: &CartData) -> f32 {

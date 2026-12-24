@@ -16,6 +16,7 @@ use crate::audio::n163::N163Audio;
 use crate::audio::opll::{Opll, TONE_2413, TONE_VRC7};
 use crate::audio::sunsoft5b::Sunsoft5bAudio;
 use crate::audio::vrc6::Vrc6Audio;
+use crate::audio::vrc7;
 use crate::audio::{calibration, AudioChannel};
 use crate::error::{EmuError, EmuResult};
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
@@ -118,7 +119,6 @@ pub struct MapperNsf {
     vrc6: Option<Vrc6Audio>,
     opll: Option<Opll>,
     n163: Option<N163Audio>,
-    n163_iram: Option<Vec<u8>>,
     s5b: Option<Sunsoft5bAudio>,
     mmc5: Option<Mmc5Audio>,
     fds: Option<FdsAudio>,
@@ -151,7 +151,6 @@ impl MapperNsf {
             vrc6: None,
             opll: None,
             n163: None,
-            n163_iram: None,
             s5b: None,
             mmc5: None,
             fds: None,
@@ -166,9 +165,7 @@ impl MapperNsf {
             mapper.opll = Some(header.opll());
         }
         if header.uses_n163() {
-            let iram = vec![0u8; 128];
-            mapper.n163 = Some(N163Audio::new(iram.clone()));
-            mapper.n163_iram = Some(iram);
+            mapper.n163 = Some(N163Audio::new(vec![0; 128]));
         }
         if header.uses_5b() {
             mapper.s5b = Some(Sunsoft5bAudio::new());
@@ -251,9 +248,8 @@ impl MapperNsf {
         if self.opll.is_some() {
             self.opll = Some(self.header.opll());
         }
-        if let Some(iram) = &mut self.n163_iram {
-            iram.fill(0);
-            self.n163 = Some(N163Audio::new(iram.clone()));
+        if self.n163.is_some() {
+            self.n163 = Some(N163Audio::new(vec![0; 128]));
         }
         if self.s5b.is_some() {
             self.s5b = Some(Sunsoft5bAudio::new());
@@ -278,6 +274,15 @@ impl MapperNsf {
     /// Header as parsed.
     pub fn header(&self) -> &NsfHeader {
         &self.header
+    }
+
+    fn opll_level(&self) -> f32 {
+        let step = if self.header.metadata.ym2413 {
+            calibration::VRC7_STEP
+        } else {
+            vrc7::BOARD_STEP
+        };
+        self.opll_out as f32 * step
     }
 
     fn read_prg(&self, addr: u16) -> u8 {
@@ -329,28 +334,25 @@ impl Mapper for MapperNsf {
     }
 
     fn irq_line(&self) -> bool {
-        self.timer.pending
+        self.timer.pending || self.mmc5.as_ref().is_some_and(Mmc5Audio::irq_line)
     }
 
     fn wram_enabled(&self) -> bool {
         self.fds_ram.is_none()
     }
 
-    fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        if self.fds_ram.is_some() {
-            return self.read_prg(addr);
+    fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        let value = self.peek_cpu(cart, addr, ctx);
+        if let Some(mmc5) = &mut self.mmc5 {
+            mmc5.handle_pcm_read(addr, value);
         }
-        if (0x6000..0x8000).contains(&addr) {
-            return cart
-                .wram
-                .get((addr - 0x6000) as usize)
-                .copied()
-                .unwrap_or(0);
-        }
-        self.read_prg(addr)
+        value
     }
 
-    fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if addr < 0x6000 {
+            return self.peek_cpu_exp(cart, addr, ctx);
+        }
         if self.fds_ram.is_some() {
             return self.read_prg(addr);
         }
@@ -400,40 +402,24 @@ impl Mapper for MapperNsf {
                 return;
             }
         }
-        if self.s5b.is_some() {
+        // On multi-chip tracks the N163 address port takes priority over
+        // the 5B data mirror. The 5B owns $E000 even with an invalid selector.
+        if addr == 0xF800 && self.n163.is_some() {
+            self.n163_addr = value;
+            return;
+        }
+        if let Some(s5b) = &mut self.s5b {
             if (0xC000..=0xDFFF).contains(&addr) {
                 self.s5b_addr = i32::from(value & 0x1F);
                 return;
             }
-            // an out-of-range selector blocks data writes
-            if (0xE000..=0xFFFF).contains(&addr) && self.s5b_addr <= 15 {
-                if let Some(s5b) = &mut self.s5b {
-                    s5b.write_register(self.s5b_addr as usize, value);
-                }
+            if addr >= 0xE000 && (0..16).contains(&self.s5b_addr) {
+                s5b.write_register(self.s5b_addr as usize, value);
                 return;
             }
-        }
-        if self.n163_iram.is_some() {
-            if addr == 0xF800 {
-                self.n163_addr = value;
-                return;
-            }
-            if addr == 0x4800 {
-                if let Some(iram) = &mut self.n163_iram {
-                    iram[(self.n163_addr & 0x7F) as usize] = value;
-                    if let Some(n163) = &mut self.n163 {
-                        n163.iram[(self.n163_addr & 0x7F) as usize] = value;
-                    }
-                }
-                if (self.n163_addr & 0x80) != 0 {
-                    self.n163_addr = (self.n163_addr & 0x80) | (self.n163_addr.wrapping_add(1) & 0x7F);
-                }
-                return;
-            }
+        } else if let Some(n163) = &mut self.n163 {
             if (addr & 0xF800) == 0xE000 {
-                if let Some(n163) = &mut self.n163 {
-                    n163.set_sound_disabled((value & 0x40) != 0);
-                }
+                n163.set_sound_disabled((value & 0x40) != 0);
                 return;
             }
         }
@@ -468,7 +454,35 @@ impl Mapper for MapperNsf {
         true
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if addr == 0x4800 {
+            if let Some(n163) = &self.n163 {
+                let value = n163.iram[usize::from(self.n163_addr & 0x7f)];
+                if self.n163_addr & 0x80 != 0 {
+                    self.n163_addr = (self.n163_addr & 0x80) | (self.n163_addr.wrapping_add(1) & 0x7f);
+                }
+                return value;
+            }
+        }
+        if addr == 0x5010 {
+            if let Some(mmc5) = &mut self.mmc5 {
+                return mmc5.read_register(0x10);
+            }
+        }
+        self.peek_cpu_exp(cart, addr, ctx)
+    }
+
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if addr == 0x4800 {
+            if let Some(n163) = &self.n163 {
+                return n163.iram[usize::from(self.n163_addr & 0x7f)];
+            }
+        }
+        if matches!(addr, 0x5010 | 0x5015) {
+            if let Some(mmc5) = &self.mmc5 {
+                return mmc5.peek_register(usize::from(addr & 0x1f));
+            }
+        }
         // Keep player code out of song RAM. Even NSF1 drivers use $07E0–$07FF.
         if let Some(byte) = nsf2::entry(self.header.init_addr, self.header.play_addr, addr) {
             return byte;
@@ -487,6 +501,15 @@ impl Mapper for MapperNsf {
     }
 
     fn cpu_write_exp(&mut self, _cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
+        if addr == 0x4800 {
+            if let Some(n163) = &mut self.n163 {
+                n163.iram[usize::from(self.n163_addr & 0x7f)] = value;
+                if self.n163_addr & 0x80 != 0 {
+                    self.n163_addr = self.n163_addr.wrapping_add(1) | 0x80;
+                }
+                return;
+            }
+        }
         if self.fds.is_some() && (0x4040..=0x408A).contains(&addr) {
             if let Some(fds) = &mut self.fds {
                 fds.write(addr, value);
@@ -539,23 +562,22 @@ impl Mapper for MapperNsf {
             n163.clock();
         }
         if let Some(s5b) = &mut self.s5b {
-            s5b.clock();
+            s5b.clock_region(machine);
         }
         if let Some(mmc5) = &mut self.mmc5 {
             mmc5.clock(machine);
         }
         if let Some(opll) = &mut self.opll {
-            // The VRC7's OPLL runs off its own ~3.58 MHz clock, so samples are
-            // generated at a fixed 49716 Hz regardless of the console CPU rate.
-            let cycles_per_sample = if machine == Machine::Pal {
-                1662607.0 / 49716.0
+            if !self.header.metadata.ym2413 {
+                vrc7::clock(opll, &mut self.opll_timer, &mut self.opll_out, machine);
             } else {
-                1789772.5 / 49716.0
-            };
-            self.opll_timer += 1.0;
-            if self.opll_timer >= cycles_per_sample {
-                self.opll_timer -= cycles_per_sample;
-                self.opll_out = i32::clamp(i32::from(opll.calc()), -4096, 4096);
+                // Generic YM2413 metadata selects the unfiltered synth path.
+                let cycles_per_sample = machine.cpu_rate() / 49_716.0;
+                self.opll_timer += 1.0;
+                if self.opll_timer >= cycles_per_sample {
+                    self.opll_timer -= cycles_per_sample;
+                    self.opll_out = i32::clamp(i32::from(opll.calc()), -4096, 4096);
+                }
             }
         }
     }
@@ -569,7 +591,7 @@ impl Mapper for MapperNsf {
             sum += vrc6.output();
         }
         if self.opll.is_some() {
-            sum += self.opll_out as f32 * calibration::VRC7_STEP;
+            sum += self.opll_level();
         }
         if let Some(n163) = &self.n163 {
             sum += n163.mix_output(cart.multiplex_n163) * calibration::N163_DEFAULT_STEP;
@@ -592,7 +614,7 @@ impl Mapper for MapperNsf {
             sum += vrc6.output() * gains[AudioChannel::Vrc6.index()];
         }
         if self.opll.is_some() {
-            sum += self.opll_out as f32 * calibration::VRC7_STEP * gains[AudioChannel::Vrc7.index()];
+            sum += self.opll_level() * gains[AudioChannel::Vrc7.index()];
         }
         if let Some(n163) = &self.n163 {
             sum += n163.mix_output(cart.multiplex_n163) * calibration::N163_DEFAULT_STEP * gains[AudioChannel::Namco163.index()];
@@ -614,8 +636,8 @@ impl Mapper for MapperNsf {
         w.write_i32(self.s5b_addr);
         w.write_f64(self.opll_timer);
         w.write_i32(self.opll_out);
-        if let Some(iram) = &self.n163_iram {
-            w.write_bytes(&iram[..128]);
+        if let Some(n163) = &self.n163 {
+            w.write_bytes(&n163.iram);
         }
         if let Some(vrc6) = &self.vrc6 {
             vrc6.save_state(w);
@@ -653,15 +675,8 @@ impl Mapper for MapperNsf {
         self.s5b_addr = r.read_i32()?;
         self.opll_timer = r.read_f64()?;
         self.opll_out = r.read_i32()?;
-        if self.n163_iram.is_some() {
-            let mut iram = [0u8; 128];
-            r.read_into(&mut iram)?;
-            if let Some(n163) = &mut self.n163 {
-                n163.iram.copy_from_slice(&iram);
-            }
-            if let Some(dst) = &mut self.n163_iram {
-                dst.copy_from_slice(&iram);
-            }
+        if let Some(n163) = &mut self.n163 {
+            r.read_into(&mut n163.iram)?;
         }
         if let Some(vrc6) = &mut self.vrc6 {
             vrc6.load_state(r)?;

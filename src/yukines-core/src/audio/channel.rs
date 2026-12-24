@@ -104,7 +104,7 @@ pub mod calibration {
     /// The DAC table value at volume 12 is 90.
     pub const SUNSOFT5B_STEP: f32 = 0.002847325;
 
-    /// Lagrange Point: Rainwarrior's db_vrc7 test measures about +11 dB RMS.
-    /// This coefficient matches that custom test patch with the emu2413 output.
+    /// Unfiltered OPLL reference gain (YM2413). The VRC7 board has its own
+    /// calibration after the analog filter.
     pub const VRC7_STEP: f32 = 0.000322188;
 }

@@ -7,6 +7,8 @@ use yukines_core::audio::n163::N163Audio;
 use yukines_core::audio::sunsoft5b::Sunsoft5bAudio;
 use yukines_core::audio::vrc6::Vrc6Audio;
 use yukines_core::Emulator;
+use yukines_core::savestate::{StateReader, StateWriter};
+use yukines_tests::synthetic_rom::{build, Spec};
 use yukines_tests::TempDirGuard;
 
 // ---------------- VRC6 ----------------
@@ -363,7 +365,7 @@ fn sunsoft5_b_envelope_ramps_and_holds() {
         last = a.output();
     }
     assert!(first > -0.1, "envelope should start low, got {first}");
-    let expected = -235.0 * yukines_core::audio::calibration::SUNSOFT5B_STEP;
+    let expected = -255.0 * yukines_core::audio::calibration::SUNSOFT5B_STEP;
     assert!(
         (last - expected).abs() < 1e-6,
         "envelope should hold at the top step, got {last} (expected {expected})"
@@ -732,4 +734,523 @@ fn vrc7_survey_patch_is_eleven_db_above_apu_pulse() {
     let apu_pulse_rms = f64::from(APU_PULSE_FULL_SCALE) / 2.0;
     let db = 20.0 * (rms / apu_pulse_rms).log10();
     assert!((10.98..=11.02).contains(&db), "VRC7 survey patch {db} dB");
+}
+
+fn audio_board(mapper: u16) -> Emulator {
+    let image = build(Spec {
+        mapper,
+        prg_banks16k: 4,
+        ..Spec::default()
+    });
+    let mut emu = Emulator::new();
+    emu.load_rom_from_bytes(&image, "audio.nes").unwrap();
+    emu
+}
+
+fn level(emu: &Emulator) -> f32 {
+    emu.cart().mapper.expansion_audio_level(&emu.cart().data)
+}
+
+#[test]
+fn mmc5_pcm_trip_is_masked_but_remembers_the_last_sample() {
+    for revision in [false, true] {
+        let mut chip = Mmc5Audio::with_revision_a(revision);
+        let id = u8::from(revision);
+        chip.write_register(0x11, 0);
+        assert_eq!(chip.peek_register(0x10), id);
+        assert!(!chip.irq_line());
+        chip.write_register(0x10, 0x81);
+        assert!(chip.irq_line());
+        chip.write_register(0x11, 1); // ignored in read mode
+        assert_eq!(chip.peek_register(0x10), id | 0x80);
+        chip.handle_pcm_read(0xbfff, 7);
+        assert!(!chip.irq_line());
+        let dac = chip.output();
+        chip.handle_pcm_read(0xc000, 0);
+        chip.handle_pcm_read(0x7fff, 0);
+        assert!(!chip.irq_line());
+        chip.handle_pcm_read(0x8000, 0);
+        assert_eq!(chip.output(), dac);
+        chip.write_register(0x10, 0);
+        let mut w = StateWriter::new();
+        chip.save_state(&mut w);
+        let mut restored = Mmc5Audio::with_revision_a(revision);
+        restored
+            .load_state(&mut StateReader::new(w.as_bytes()))
+            .unwrap();
+        restored.write_register(0x10, 0x80);
+        assert_eq!(restored.read_register(0x10), id | 0x80);
+        assert_eq!(restored.output(), dac);
+        // A pre-IRQ state stored only the enable bit in this byte.
+        let mut legacy = w.into_bytes();
+        let flags = legacy.len() - 11;
+        assert_eq!(legacy[flags], 2);
+        legacy[flags] = 1;
+        restored.load_state(&mut StateReader::new(&legacy)).unwrap();
+        assert_eq!(restored.read_register(0x10), id);
+        assert_eq!(restored.output(), dac);
+        assert_eq!(chip.read_register(0x10), id); // masked read still acknowledges
+        chip.write_register(0x10, 0x80);
+        assert!(!chip.irq_line());
+        chip.write_register(0x11, 0);
+        chip.write_register(0x11, 1);
+        assert!(!chip.irq_line());
+    }
+}
+
+#[test]
+fn mmc5_cpu_vectors_on_read_and_write_terminators() {
+    for read_mode in [false, true] {
+        let mut rom = build(Spec {
+            mapper: 5,
+            prg_banks16k: 4,
+            ..Spec::default()
+        });
+        let bank = &mut rom[16 + 7 * 8192..][..8192];
+        // Run outside the read window. $8100 and $8101 mirror this last bank.
+        bank[0x100] = 0x55;
+        let mut code = vec![0x78, 0xa9, 0x80 | u8::from(read_mode), 0x8d, 0x10, 0x50];
+        if read_mode {
+            code.extend([0xad, 0x00, 0x81, 0x58, 0xad, 0x01, 0x81]);
+        } else {
+            code.extend([
+                0xa9, 0x55, 0x8d, 0x11, 0x50, 0x58, 0xa9, 0, 0x8d, 0x11, 0x50,
+            ]);
+        }
+        let idle = code.len() as u8;
+        code.extend([0x4c, idle, 0xe0]);
+        bank[..code.len()].copy_from_slice(&code);
+        // IRQ: LDA $5010 / STA $00 / INC $01 / RTI
+        bank[0x80..0x88].copy_from_slice(&[0xad, 0x10, 0x50, 0x85, 0, 0xe6, 1, 0x40]);
+        bank[0x1ffc..].copy_from_slice(&[0, 0xe0, 0x80, 0xe0]);
+        let mut emu = Emulator::new();
+        emu.load_rom_from_bytes(&rom, "pcm.nes").unwrap();
+        emu.bus_mut().ram[..2].fill(0);
+        for _ in 0..40 {
+            emu.step_cpu();
+            if emu.cpu().pc == 0xe080 {
+                assert_eq!(emu.bus().peek_cpu(0x5010, 0), 0x81);
+                assert!(emu.cart().irq_line());
+            }
+        }
+        assert_eq!(&emu.bus().ram[..2], &[0x81, 1]);
+        assert!(!emu.cart().irq_line());
+        assert_eq!(
+            level(&emu),
+            -85.0 * yukines_core::audio::calibration::MMC5_PCM_STEP
+        );
+    }
+}
+
+#[test]
+fn mmc5_scanline_and_pcm_acknowledge_independently_across_states() {
+    let mut emu = audio_board(5);
+    for (addr, val) in [(0x5203, 1), (0x5204, 0x80), (0x5010, 0x81)] {
+        emu.bus_mut().cpu_write(addr, val, 0);
+    }
+    assert_eq!(emu.bus_mut().cpu_read(0x8000, 0), 7);
+    assert!(!emu.cart().irq_line());
+    let dac = level(&emu);
+    assert_eq!(emu.bus().peek_cpu(0x8001, 0), 0);
+    assert!(!emu.cart().irq_line());
+    emu.bus_mut().cpu_read(0x8001, 0);
+    assert!(emu.cart().irq_line());
+    for scanline in [0, 1] {
+        emu.cart_mut().ppu_clock(
+            0x2000,
+            &yukines_core::mappers::PpuBusCtx {
+                dot: 1,
+                scanline,
+                render_enabled: true,
+                ..Default::default()
+            },
+        );
+    }
+    let saved = emu.save_state().unwrap();
+    for (first, second) in [(0x5204, 0x5010), (0x5010, 0x5204)] {
+        let mut copy = audio_board(5);
+        copy.load_state(&saved).unwrap();
+        assert_eq!(copy.bus().peek(0x5010), 0x81);
+        assert_eq!(copy.bus().peek_cpu(0x5010, 0), 0x81);
+        assert_eq!(copy.bus().peek_cpu(0x5204, 0), 0xc0);
+        assert_eq!(copy.bus().peek_cpu(0x8000, 0), 7);
+        assert_eq!(level(&copy), dac);
+        assert_eq!(copy.save_state().unwrap(), saved);
+        for addr in [first, second] {
+            assert!(copy.cart().irq_line());
+            assert_ne!(copy.bus_mut().cpu_read(addr, 0) & 0x80, 0);
+            assert_eq!(copy.bus().peek(addr) & 0x80, 0);
+        }
+        assert!(!copy.cart().irq_line());
+    }
+    emu.reset();
+    emu.bus_mut().cpu_write(0x5010, 0x80, 0);
+    assert!(!emu.cart().irq_line());
+}
+
+#[test]
+fn nsf2_cpu_pcm_fetch_and_timer_share_irq_but_not_status() {
+    let mut nsf = vec![0u8; 128 + 0x6000];
+    nsf[..14].copy_from_slice(b"NESM\x1a\x02\x01\x01\0\x80\0\xc0\x20\xc0");
+    nsf[123] = 8;
+    nsf[124] = 0x10;
+    nsf[128] = 0x35;
+    // INIT: enable PCM read mode, load DAC, trip PCM, start timer, RTS.
+    let code = [
+        0xa9, 0x81, 0x8d, 0x10, 0x50, 0xad, 0, 0x80, 0xad, 1, 0x80, 0xa9, 1, 0x8d, 0x1d, 0x40, 0x60,
+    ];
+    nsf[0x4080..0x4080 + code.len()].copy_from_slice(&code);
+    nsf[0x40a0] = 0x60;
+    let mut emu = Emulator::new();
+    emu.load_nsf_from_bytes(&nsf, "pcm.nsf").unwrap();
+    emu.step_frame();
+    emu.bus_mut().cpu_write(0x401d, 0, 0);
+    assert_eq!(
+        level(&emu),
+        -53.0 * yukines_core::audio::calibration::MMC5_PCM_STEP
+    );
+    assert_eq!(emu.bus().peek(0x5010), 0x81);
+    assert_eq!(emu.bus().peek_cpu(0x8000, 0), 0x35);
+    assert_eq!(emu.bus_mut().cpu_read(0x5010, 0), 0x81);
+    assert!(emu.cart().irq_line());
+    assert_eq!(emu.bus_mut().cpu_read(0x401d, 0), 0x80);
+    assert!(!emu.cart().irq_line());
+    emu.bus_mut().cpu_write(0x5010, 0x80, 0);
+    emu.bus_mut().cpu_write(0x5011, 0, 0);
+    assert!(emu.cart().irq_line());
+    assert_eq!(emu.bus_mut().cpu_read(0x5010, 0), 0x81);
+    assert!(!emu.cart().irq_line());
+}
+
+#[test]
+fn sunsoft5b_shared_gain_and_release_follow_elapsed_time() {
+    use yukines_core::{audio::calibration::SUNSOFT5B_STEP, Machine};
+    for region in [Machine::Ntsc, Machine::Pal, Machine::Dendy] {
+        let mut chip = Sunsoft5bAudio::new();
+        chip.write_register(7, 0x3f);
+        chip.write_register(8, 15);
+        let full = 255.0 * SUNSOFT5B_STEP;
+        assert_eq!(-chip.output(), full);
+        let mut legacy = StateWriter::new();
+        chip.save_state(&mut legacy);
+        assert_eq!(&legacy.as_bytes()[legacy.len() - 4..], &[0; 4]);
+        chip.write_register(9, 15);
+        chip.write_register(10, 15);
+        let initial = -chip.output();
+        for _ in 0..32 {
+            chip.clock_region(region);
+        }
+        let attack = -chip.output();
+        for _ in 0..4096 {
+            chip.clock_region(region);
+        }
+        let limited = -chip.output();
+        assert!(initial > attack && attack > limited);
+        assert!((1.45..1.55).contains(&(limited / full)));
+        chip.write_register(9, 0);
+        chip.write_register(10, 0);
+        chip.write_register(8, 12);
+        let normal = 90.0 * SUNSOFT5B_STEP;
+        let lost = normal + chip.output();
+        assert!(lost > 0.45 * normal);
+        for _ in 0..(region.cpu_rate() * 0.030) as usize {
+            chip.clock_region(region);
+        }
+        assert!(((normal + chip.output()) / lost - (-1.0f32).exp()).abs() < 0.002);
+        let mut state = StateWriter::new();
+        chip.save_state(&mut state);
+        let mut copy = Sunsoft5bAudio::new();
+        copy.load_state(&mut StateReader::new(state.as_bytes()))
+            .unwrap();
+        for _ in 0..300_000 {
+            chip.clock_region(region);
+            copy.clock_region(region);
+            assert_eq!(chip.output(), copy.output());
+        }
+        assert!((normal + chip.output()).abs() < 0.001);
+        copy.load_state(&mut StateReader::new(legacy.as_bytes()))
+            .unwrap();
+        assert_eq!(-copy.output(), full);
+    }
+}
+
+#[test]
+fn vrc7_asymmetric_knees_and_low_pass_response() {
+    use yukines_core::audio::vrc7::filter;
+    fn steady(x: i16) -> i32 {
+        (0..32).fold(0, |last, _| filter(last, x))
+    }
+    assert_eq!(steady(2048), 2048);
+    assert_eq!(steady(-2048), -2048);
+    assert_eq!(steady(4096), 4096);
+    assert!((-4096..-3584).contains(&steady(-4096)));
+    assert!((4608..5120).contains(&steady(6144)));
+    assert!(steady(12288) > steady(6144));
+    assert!(steady(-12288) < steady(-6144));
+    let first = filter(0, 2000);
+    assert!((1050..1080).contains(&first));
+    assert!(filter(first, 2000) > first);
+    let mut prev = 0;
+    for i in 0..128 {
+        prev = filter(prev, if i & 1 == 0 { 2000 } else { -2000 });
+    }
+    assert!((700..750).contains(&prev.abs()));
+    for _ in 0..32 {
+        prev = filter(prev, 0);
+    }
+    assert_eq!(prev, 0);
+}
+
+fn nsfe_opll(ym2413: bool) -> Emulator {
+    let mut bytes = b"NSFE".to_vec();
+    for (tag, data) in [
+        (b"INFO", &[0u8, 128, 0, 128, 0, 128, 0, 2, 1][..]),
+        (b"VRC7", &[u8::from(ym2413)]),
+        (b"DATA", &[0x60]),
+        (b"NEND", &[]),
+    ] {
+        bytes.extend((data.len() as u32).to_le_bytes());
+        bytes.extend(tag);
+        bytes.extend(data);
+    }
+    let mut emu = Emulator::new();
+    emu.load_nsf_from_bytes(&bytes, "opll.nsfe").unwrap();
+    emu
+}
+
+fn fm_write(emu: &mut Emulator, register: u8, value: u8) {
+    let (index, data) = if emu.cart().data.mapper_number == 515 {
+        (0x6000, 0x6001)
+    } else {
+        (0x9010, 0x9030)
+    };
+    emu.bus_mut().cpu_write(index, register, 0);
+    emu.bus_mut().cpu_write(data, value, 0);
+}
+
+#[test]
+fn vrc7_nsf_and_cartridge_share_filter_and_restore_held_sample() {
+    use yukines_core::Machine;
+    let mut board = audio_board(85);
+    // Align the OPLL clocks after the cartridge CPU reset-vector cycles.
+    board.cart_mut().power_on();
+    let mut nsf = nsfe_opll(false);
+    for chip in [&mut board, &mut nsf] {
+        for (i, byte) in [1, 0x21, 0x3f, 0, 0xf0, 0xf0, 15, 15]
+            .into_iter()
+            .enumerate()
+        {
+            fm_write(chip, i as u8, byte);
+        }
+        // The custom patch must reach voices that never reselect instrument 0.
+        for ch in 0..6 {
+            fm_write(chip, 0x10 + ch, 34);
+            fm_write(chip, 0x20 + ch, 0x17);
+        }
+    }
+    let mut peak = 0.0f32;
+    for region in [Machine::Ntsc, Machine::Pal, Machine::Dendy] {
+        for _ in 0..33_333 {
+            board.cart_mut().audio_clock(region);
+            nsf.cart_mut().audio_clock(region);
+            assert_eq!(level(&board), level(&nsf));
+            peak = peak.max(level(&board));
+        }
+    }
+    assert!(
+        peak > 1.35,
+        "six voices must reach the upper rail, got {peak}"
+    );
+    let state = board.save_state().unwrap();
+    let mut restored = audio_board(85);
+    restored.load_state(&state).unwrap();
+    assert_ne!(level(&board), 0.0);
+    for _ in 0..25_000 {
+        assert_eq!(level(&board), level(&restored));
+        board.cart_mut().audio_clock(Machine::Ntsc);
+        restored.cart_mut().audio_clock(Machine::Ntsc);
+    }
+    assert_eq!(board.save_state().unwrap(), restored.save_state().unwrap());
+    board.cart_mut().reset();
+    assert_eq!(level(&board), 0.0);
+    nsf.cart_mut().mapper.reset_nsf_fds_memory();
+    assert_eq!(level(&nsf), 0.0);
+}
+
+#[test]
+fn ym2413_mapper515_and_nsfe_are_unfiltered() {
+    use yukines_core::audio::{
+        calibration::VRC7_STEP,
+        opll::{Opll, TONE_2413},
+    };
+    use yukines_core::Machine;
+    let mut board = audio_board(515);
+    // Align the OPLL clocks after the cartridge CPU reset-vector cycles.
+    board.cart_mut().power_on();
+    let mut nsf = nsfe_opll(true);
+    let mut reference = Opll::new(3579545, 49716, TONE_2413);
+    for (reg, value) in [(0x30, 0x10), (0x10, 0x80), (0x20, 0x19)] {
+        fm_write(&mut board, reg, value);
+        fm_write(&mut nsf, reg, value);
+        reference.write_reg(u32::from(reg), value);
+    }
+    let mut heard = false;
+    let mut held = 0.0;
+    let mut timer = 0.0;
+    for region in [Machine::Ntsc, Machine::Pal, Machine::Dendy] {
+        let period = region.cpu_rate() / 49716.0;
+        for _ in 0..40_000 {
+            board.cart_mut().audio_clock(region);
+            nsf.cart_mut().audio_clock(region);
+            timer += 1.0;
+            if timer >= period {
+                timer -= period;
+                held = f32::from(reference.calc().clamp(-4096, 4096)) * VRC7_STEP;
+            }
+            heard |= held != 0.0;
+            assert_eq!(level(&board), held);
+            assert_eq!(level(&nsf), held);
+        }
+    }
+    assert!(heard);
+}
+
+#[test]
+fn ym2413_custom_patch_zero_updates_live_voices() {
+    use yukines_core::audio::opll::{Opll, TONE_2413};
+    let mut opll = Opll::new(3579545, 49716, TONE_2413);
+    for (reg, val) in [
+        (0x00, 0x01),
+        (0x01, 0x21),
+        (0x02, 0x3f),
+        (0x03, 0x00),
+        (0x04, 0xf0),
+        (0x05, 0xf0),
+        (0x06, 0x0f),
+        (0x07, 0x0f),
+    ] {
+        opll.write_reg(reg, val);
+    }
+    // Voice 0 starts on instrument 0 after reset without writing $30.
+    opll.write_reg(0x10, 0x80);
+    opll.write_reg(0x20, 0x19);
+    let peak = (0..512).map(|_| opll.calc().unsigned_abs()).max().unwrap();
+    assert!(
+        peak > 1000,
+        "YM2413 live custom patch 0 should sound on reset voice, got peak {peak}"
+    );
+}
+
+fn nsf_audio(chips: u8) -> Emulator {
+    let mut nsf = vec![0u8; 128 + 0x100];
+    nsf[..14].copy_from_slice(b"NESM\x1a\x01\x01\x01\0\x80\0\x80\0\x80");
+    nsf[123] = chips;
+    nsf[128] = 0x60; // RTS
+    let mut emu = Emulator::new();
+    emu.load_nsf_from_bytes(&nsf, "ports.nsf").unwrap();
+    emu
+}
+
+#[test]
+fn nsf_n163_4800_supports_read_peek_and_auto_increment() {
+    let mut emu = nsf_audio(0x10);
+
+    // Auto-increment write across the $7F -> $00 wrap boundary.
+    emu.bus_mut().cpu_write(0xF800, 0xFF, 0);
+    emu.bus_mut().cpu_write(0x4800, 0xA5, 0);
+    emu.bus_mut().cpu_write(0x4800, 0x5A, 0);
+
+    // Peek at $7F must not advance the address pointer; real read must advance.
+    emu.bus_mut().cpu_write(0xF800, 0xFF, 0);
+    assert_eq!(emu.bus().peek(0x4800), 0xA5);
+    assert_eq!(emu.bus().peek_cpu(0x4800, 0), 0xA5);
+    assert_eq!(emu.bus_mut().cpu_read(0x4800, 0), 0xA5);
+    assert_eq!(emu.bus().peek(0x4800), 0x5A);
+    assert_eq!(emu.bus_mut().cpu_read(0x4800, 0), 0x5A);
+}
+
+#[test]
+fn nsf_n163_and_5b_keep_independent_ports_across_mapper_restore() {
+    use yukines_core::{audio::calibration::SUNSOFT5B_STEP, savestate::CURRENT_STATE_VERSION};
+
+    let mut emu = nsf_audio(0x30);
+    for (addr, value) in [(0xc000, 7), (0xe000, 0x3f), (0xc000, 8), (0xe000, 12)] {
+        emu.bus_mut().cpu_write(addr, value, 0);
+    }
+    emu.bus_mut().cpu_write(0xf800, 0xff, 0);
+    emu.bus_mut().cpu_write(0x4800, 0xa5, 0);
+    emu.bus_mut().cpu_write(0x4800, 0x5a, 0);
+    emu.bus_mut().cpu_write(0xf800, 0xff, 0);
+    assert_eq!(level(&emu), -90.0 * SUNSOFT5B_STEP);
+    assert_eq!(emu.bus().peek(0x4800), 0xa5);
+
+    let mut state = StateWriter::new();
+    emu.cart().mapper.save_state(&mut state);
+    let mut restored = nsf_audio(0x30);
+    let cart = restored.cart_mut();
+    let mut reader = StateReader::new(state.as_bytes());
+    cart.mapper
+        .load_state(&mut cart.data, &mut reader, CURRENT_STATE_VERSION)
+        .unwrap();
+    assert_eq!(level(&restored), level(&emu));
+    assert_eq!(restored.bus_mut().cpu_read(0x4800, 0), 0xa5);
+    restored.bus_mut().cpu_write(0xe000, 0, 0);
+    assert_eq!(level(&restored), 0.0);
+    assert_eq!(restored.bus_mut().cpu_read(0x4800, 0), 0x5a);
+}
+
+#[test]
+fn nsf_5b_invalid_selector_cannot_mute_n163() {
+    for (chips, phase) in [(0x10, 0), (0x30, 1)] {
+        let mut emu = nsf_audio(chips);
+        emu.bus_mut().cpu_write(0xc000, 0x1f, 0);
+        emu.bus_mut().cpu_write(0xf800, 0x78, 0);
+        emu.bus_mut().cpu_write(0x4800, 1, 0); // Channel 7 frequency
+        emu.bus_mut().cpu_write(0xe000, 0x40, 0);
+        for _ in 0..15 {
+            emu.cart_mut().audio_clock(yukines_core::Machine::Ntsc);
+        }
+        emu.bus_mut().cpu_write(0xf800, 0x79, 0);
+        assert_eq!(emu.bus().peek(0x4800), phase);
+    }
+}
+
+#[test]
+fn nsf_5b_alone_keeps_f800_data_mirror() {
+    let mut emu = nsf_audio(0x20);
+    for (addr, value) in [(0xc000, 7), (0xe000, 0x3f), (0xc000, 8), (0xf800, 12)] {
+        emu.bus_mut().cpu_write(addr, value, 0);
+    }
+    assert_eq!(level(&emu), -90.0 * yukines_core::audio::calibration::SUNSOFT5B_STEP);
+}
+
+#[test]
+fn sunsoft5b_cartridge_restores_recovery_and_resets_gain() {
+    let mut emu = audio_board(69);
+    for (reg, value) in [(7, 0x3f), (8, 12), (9, 15), (10, 15)] {
+        emu.bus_mut().cpu_write(0xc000, reg, 0);
+        emu.bus_mut().cpu_write(0xe000, value, 0);
+    }
+    for _ in 0..3001 {
+        emu.cart_mut().audio_clock(yukines_core::Machine::Ntsc);
+    }
+    for reg in [9, 10] {
+        emu.bus_mut().cpu_write(0xc000, reg, 0);
+        emu.bus_mut().cpu_write(0xe000, 0, 0);
+    }
+    let mut restored = audio_board(69);
+    restored.load_state(&emu.save_state().unwrap()).unwrap();
+    for _ in 0..5000 {
+        assert_eq!(level(&emu), level(&restored));
+        emu.cart_mut().audio_clock(yukines_core::Machine::Ntsc);
+        restored.cart_mut().audio_clock(yukines_core::Machine::Ntsc);
+    }
+    assert_eq!(emu.save_state().unwrap(), restored.save_state().unwrap());
+    let attenuated = level(&emu).abs();
+    emu.cart_mut().reset();
+    assert!(level(&emu).abs() > attenuated);
+    assert_eq!(
+        level(&emu),
+        -90.0 * yukines_core::audio::calibration::SUNSOFT5B_STEP
+    );
 }

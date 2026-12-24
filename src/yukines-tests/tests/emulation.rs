@@ -3,6 +3,7 @@
 mod accuracy_coin;
 mod aprnes_additional_roms;
 mod audio_expansion;
+mod audio_rainwarrior;
 mod audio_options;
 mod audio_pal_dendy_stereo;
 mod audio_triangle;
