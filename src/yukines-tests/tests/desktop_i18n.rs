@@ -265,6 +265,15 @@ fn menu_and_settings_switch_between_en_zh_ja() {
             _ => panic!("first root must be File submenu"),
         };
         assert_eq!(root_file, expected_file_menu);
+        let expected_slow = match code {
+            "zh" => "慢动作 12.5%",
+            "ja" => "スロー 12.5%",
+            _ => "Slow 12.5%",
+        };
+        assert_eq!(
+            i18n::tf("status.slow", &[("speed", &settings::speed_percent(125))]),
+            expected_slow
+        );
 
         // No duplicate mnemonics (&X) within any top-level menu or direct submenu level.
         fn extract_mnemonic(text: &str) -> Option<char> {

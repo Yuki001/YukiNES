@@ -48,6 +48,8 @@ pub struct Published {
     pub video_direction: i32,
     pub frame: RgbaFrame,
     pub media: MediaStatus,
+    pub fast: bool,
+    pub slow_speed_permille: Option<u32>,
     pub spectrum: [f32; yukines_desktop::nsf_screen::SPECTRUM_BAR_COUNT],
     pub error: Option<String>,
 }
@@ -62,6 +64,8 @@ impl Default for Published {
             video_direction: 1,
             frame: RgbaFrame::default(),
             media: MediaStatus::default(),
+            fast: false,
+            slow_speed_permille: None,
             spectrum: [0.0; yukines_desktop::nsf_screen::SPECTRUM_BAR_COUNT],
             error: None,
         }
@@ -134,6 +138,24 @@ impl SessionWorker {
             .map_err(|_| "Emulation thread stopped".to_owned())?
     }
 
+    pub fn set_input(&self, mut input: InputState, accumulate_mouse: bool) {
+        let mut previous = self.input.lock().expect("input poisoned");
+        let changed = (previous.fast, previous.slow, previous.rewind)
+            != (input.fast, input.slow, input.rewind);
+        if accumulate_mouse {
+            input.mouse_dx = input.mouse_dx.saturating_add(previous.mouse_dx);
+            input.mouse_dy = input.mouse_dy.saturating_add(previous.mouse_dy);
+        } else {
+            input.mouse_dx = 0;
+            input.mouse_dy = 0;
+        }
+        *previous = input;
+        drop(previous);
+        if changed {
+            self.pause.unpark_emulator();
+        }
+    }
+
     pub fn frame(&self) -> RgbaFrame {
         self.published
             .lock()
@@ -173,6 +195,7 @@ pub struct Engine {
     pub app: AppSession,
     audio: Audio,
     fast_speed: u32,
+    slow_speed_permille: u32,
     pub frame_advance: bool,
     pub advance_limit: Option<u64>,
     playback: bool,
@@ -188,6 +211,19 @@ pub struct Engine {
     battery_deadline: Instant,
     input_epoch: u64,
     secondary_aim: (i32, i32),
+}
+
+/// Keep the selected multiplier in the transition key, including uncapped FDS loads.
+pub fn effective_speed(
+    input: &InputState,
+    fds_fast: bool,
+    fast_speed: u32,
+    slow_speed_permille: u32,
+) -> (Option<u32>, Option<u32>, bool) {
+    let fast = (!input.rewind && (fds_fast || input.fast))
+        .then_some(if fds_fast { 0 } else { fast_speed });
+    let slow = (!input.rewind && fast.is_none() && input.slow).then_some(slow_speed_permille);
+    (fast, slow, input.rewind)
 }
 
 impl Engine {
@@ -206,6 +242,7 @@ impl Engine {
             app: AppSession::with_save_dir(save_dir),
             audio: Audio::new(),
             fast_speed: 0,
+            slow_speed_permille: 500,
             frame_advance: false,
             playback: false,
             device_name: String::new(),
@@ -227,6 +264,7 @@ impl Engine {
     pub fn configure_audio(&mut self, live: &mut LiveConfig, cfg: &Config) {
         let playback = cfg.flag("EnableAudio", true);
         let device = cfg.text("OutputDeviceName", "");
+        self.slow_speed_permille = cfg.slow_speed_permille();
         self.fast_speed = cfg.int("FastForwardSpeed", 0).clamp(0, 16) as u32;
         if let Some(wav) = &self.audio.wav {
             live.sample_rate = wav.format.rate as i32;
@@ -620,7 +658,7 @@ impl Engine {
         let mut waiter = FrameDeadlineWaiter::new();
         let mut wake_lateness = None;
         let mut was_active = false;
-        let mut was_fast_or_rewind = (false, false);
+        let mut previous_speed = (None, None, false);
         'run: loop {
             loop {
                 match rx.try_recv() {
@@ -633,15 +671,22 @@ impl Engine {
             let active =
                 self.app.host.is_loaded() && (!self.pause.is_paused() || self.frame_advance);
             let fds_fast = active && self.app.host.fds_fast_forward_active();
-            let effective_fast = input.fast || fds_fast;
-            let unlimited = (input.fast && self.fast_speed == 0) || fds_fast;
-            waiter.set_active(active && !unlimited);
-            if was_fast_or_rewind.1 != input.rewind {
+            let (effective_fast, effective_slow, rewind) = effective_speed(
+                &input, fds_fast, self.fast_speed, self.slow_speed_permille,
+            );
+            let speed = (effective_fast, effective_slow, rewind);
+            waiter.set_active(active && effective_fast != Some(0));
+            if previous_speed.2 != rewind {
                 self.publish_current(VideoUpdate::Discontinuity);
             }
-            if was_active != active || was_fast_or_rewind != (effective_fast, input.rewind) {
-                if let Err(error) = self.clear_audio() {
+            if was_active != active || previous_speed != speed || self.frame_advance {
+                self.deadline = Instant::now();
+                if let Err(error) = self.audio.clear_playback() {
                     self.report_error(error);
+                }
+                if let Ok(mut frame) = self.published.lock() {
+                    frame.fast = effective_fast.is_some();
+                    frame.slow_speed_permille = effective_slow;
                 }
                 self.stats.last_completion = None;
                 wake_lateness = None;
@@ -649,7 +694,7 @@ impl Engine {
                     prevent_sleep(active);
                 }
                 was_active = active;
-                was_fast_or_rewind = (effective_fast, input.rewind);
+                previous_speed = speed;
             }
             if !active {
                 thread::park_timeout(Duration::from_millis(25));
@@ -663,8 +708,8 @@ impl Engine {
                 continue;
             }
             if Instant::now() < self.deadline {
-                waiter.wait_until(self.deadline);
-                if self.measure {
+                waiter.wait_until(self.deadline, &self.pause);
+                if self.measure && Instant::now() >= self.deadline {
                     wake_lateness = Some(Instant::now().saturating_duration_since(self.deadline));
                     self.stats.wait_backend = Some(waiter.backend());
                     self.stats.scheduling = Some(waiter.scheduling());
@@ -674,29 +719,28 @@ impl Engine {
             }
             // Never skip a simulation step to catch up to the wall clock.
             let rate = self.app.host.target_fps();
-            let period = if unlimited {
-                Duration::ZERO
+            let (period, playback) = if rewind || self.frame_advance {
+                (Duration::from_secs_f64(1.0 / rate), Playback::Silent)
+            } else if let Some(fast) = effective_fast {
+                let period = if fast == 0 {
+                    Duration::ZERO
+                } else {
+                    Duration::from_secs_f64(1.0 / (rate * f64::from(fast)))
+                };
+                (period, Playback::Fast(fast))
+            } else if let Some(slow) = effective_slow {
+                let ratio = f64::from(slow) / 1000.0;
+                (Duration::from_secs_f64(1.0 / (rate * ratio)), Playback::Slow(ratio as f32))
             } else {
-                Duration::from_secs_f64(
-                    1.0 / (rate
-                        * f64::from(if input.fast {
-                            self.fast_speed.max(1)
-                        } else {
-                            1
-                        })),
-                )
+                (Duration::from_secs_f64(1.0 / rate), Playback::Normal)
             };
             let start = Instant::now();
             let lateness = start.saturating_duration_since(self.deadline);
-            let playback = if input.rewind || self.frame_advance {
-                Playback::Silent
-            } else if effective_fast {
-                Playback::Fast(if unlimited { 0 } else { self.fast_speed })
-            } else {
-                Playback::Normal
-            };
             let input = {
                 let mut latest = self.input.lock().expect("input poisoned");
+                if (latest.fast, latest.slow, latest.rewind) != (input.fast, input.slow, input.rewind) {
+                    continue;
+                }
                 let input = *latest;
                 latest.mouse_dx = 0;
                 latest.mouse_dy = 0;

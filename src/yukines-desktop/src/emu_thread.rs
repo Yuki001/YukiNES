@@ -33,6 +33,12 @@ struct RecordQueueInner {
     last_produced_seq: u64,
 }
 
+impl Default for RecordQueueShared {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RecordQueueShared {
     pub fn new() -> Self {
         Self {

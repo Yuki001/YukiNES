@@ -4,7 +4,9 @@ extern crate self as yukines_desktop;
 
 pub use yukines_native_ui as native_ui;
 
+pub mod audio;
 pub mod audio_effects;
+pub mod emu_thread;
 pub mod config;
 pub mod i18n;
 pub use yukines_native_ui::installation;

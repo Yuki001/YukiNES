@@ -170,6 +170,7 @@ fn menu_has_seven_roots_and_all_required_commands() {
         ids::PAUSE,
         ids::FRAME_ADVANCE,
         ids::FAST_FORWARD,
+        ids::SLOW_MOTION,
         ids::SOFT_RESET,
         ids::HARD_RESET,
         ids::TURN_OFF,

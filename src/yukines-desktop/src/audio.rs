@@ -18,11 +18,12 @@ pub struct AudioStats {
     pub opens: u64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Playback {
     Silent,
     Normal,
     Fast(u32),
+    Slow(f32),
 }
 
 pub struct Audio {
@@ -39,10 +40,17 @@ pub struct Audio {
     target_ms: f32,
     background_gain: f32,
     fast_gain: f32,
+    slow_gain: f32,
     last_fast: Option<Instant>,
     fast_ratio: f32,
     resumed: bool,
     underrun_active: bool,
+}
+
+impl Default for Audio {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Audio {
@@ -64,6 +72,7 @@ impl Audio {
             target_ms: 50.0,
             background_gain: 1.0,
             fast_gain: 0.0,
+            slow_gain: 1.0,
             last_fast: None,
             fast_ratio: 1.0,
             resumed: false,
@@ -77,6 +86,7 @@ impl Audio {
         self.dynamic_rate = cfg.flag("VideoVSync", false) && cfg.flag("DynamicRateControl", false);
         self.target_ms = 50.0 * cfg.number("BufferFactor", 1.0).clamp(0.5, 4.0) as f32;
         self.background_gain = cfg.int("BackgroundVolume", 100).clamp(0, 100) as f32 / 100.0;
+        self.slow_gain = cfg.int("SlowMotionVolume", 100).clamp(0, 100) as f32 / 100.0;
         self.fast_gain = cfg.int("FastForwardVolume", 0).clamp(0, 100) as f32 / 100.0;
         self.rate_control = RateControl::default();
     }
@@ -100,13 +110,17 @@ impl Audio {
     }
 
     pub fn reset(&mut self) -> Result<(), String> {
-        self.stats.generation += 1;
         self.processor.reset();
+        self.analyzer.reset();
+        self.spectrum.fill(0.0);
+        self.clear_playback()
+    }
+
+    pub fn clear_playback(&mut self) -> Result<(), String> {
+        self.stats.generation += 1;
         self.rate_control = RateControl::default();
         self.last_fast = None;
         self.fast_ratio = 1.0;
-        self.analyzer.reset();
-        self.spectrum.fill(0.0);
         self.resumed = false;
         self.underrun_active = false;
         self.stream
@@ -126,6 +140,56 @@ impl Audio {
         self.wav.take().map_or(Ok(()), WavWriter::finish)
     }
 
+    /// Playback gain, frequency ratio and queued input bytes per millisecond.
+    pub fn playback_params(
+        &mut self,
+        playback: Playback,
+        background: bool,
+        sample_count: usize,
+    ) -> Option<(f32, f32, f32)> {
+        let mut gain = if background {
+            self.background_gain
+        } else {
+            1.0
+        };
+        let speed = match playback {
+            Playback::Silent => return None,
+            Playback::Normal => 1.0,
+            Playback::Slow(ratio) => {
+                if self.slow_gain == 0.0 {
+                    return None;
+                }
+                gain = gain.min(self.slow_gain);
+                ratio
+            }
+            Playback::Fast(speed) => {
+                if self.fast_gain == 0.0 {
+                    return None;
+                }
+                gain = gain.min(self.fast_gain);
+                if speed != 0 {
+                    speed as f32
+                } else {
+                    // Uncapped fast-forward and disk loads have no fixed multiplier.
+                    let now = Instant::now();
+                    if let Some(last) = self.last_fast.replace(now) {
+                        let duration = sample_count as f32
+                            / f32::from(self.format.channels)
+                            / self.format.rate as f32;
+                        let elapsed = (now - last).as_secs_f32().max(f32::EPSILON);
+                        let measured = (duration / elapsed).clamp(1.0, 100.0);
+                        self.fast_ratio += 0.15 * (measured - self.fast_ratio);
+                    }
+                    self.fast_ratio
+                }
+            }
+        };
+        // SDL reports queued input bytes, before gain and resampling.
+        let bytes_per_ms =
+            self.format.frames_to_bytes(self.format.rate as usize) as f32 * speed / 1000.0;
+        Some((gain, speed, bytes_per_ms))
+    }
+
     pub fn fan_out(
         &mut self,
         samples: &mut [i16],
@@ -143,47 +207,27 @@ impl Audio {
         if nsf {
             self.analyze(samples);
         }
+        let Some((gain, speed, bytes_per_ms)) =
+            self.playback_params(playback, background, samples.len())
+        else {
+            return Ok(());
+        };
         let Some(stream) = &self.stream else {
             return Ok(());
         };
 
-        let mut gain = if background {
-            self.background_gain
-        } else {
-            1.0
-        };
-        let speed = match playback {
-            Playback::Silent => return Ok(()),
-            Playback::Normal => 1.0,
-            Playback::Fast(speed) => {
-                if self.fast_gain == 0.0 {
-                    return Ok(());
-                }
-                gain = gain.min(self.fast_gain);
-                if speed != 0 {
-                    speed as f32
-                } else {
-                    // Uncapped fast-forward and disk loads have no fixed multiplier.
-                    let now = Instant::now();
-                    if let Some(last) = self.last_fast.replace(now) {
-                        let duration = samples.len() as f32
-                            / f32::from(self.format.channels)
-                            / self.format.rate as f32;
-                        let elapsed = (now - last).as_secs_f32().max(f32::EPSILON);
-                        let measured = (duration / elapsed).clamp(1.0, 100.0);
-                        self.fast_ratio += 0.15 * (measured - self.fast_ratio);
-                    }
-                    self.fast_ratio
-                }
-            }
-        };
         let queued = stream.queued_bytes()?;
         self.stats.min_bytes = Some(self.stats.min_bytes.map_or(queued, |min| min.min(queued)));
         self.stats.max_bytes = self.stats.max_bytes.max(queued);
-        // SDL reports queued input bytes, before gain and resampling.
-        let bytes_per_ms =
-            self.format.frames_to_bytes(self.format.rate as usize) as f32 * speed / 1000.0;
         let queued_ms = queued as f32 / bytes_per_ms;
+        // At 1/8 speed one frame alone can exceed the entire normal buffer.
+        // Leave room for the next frame and the device callback before resuming.
+        let target_ms = if matches!(playback, Playback::Slow(_)) {
+            self.target_ms
+                .max(1.5 * std::mem::size_of_val(samples) as f32 / bytes_per_ms)
+        } else {
+            self.target_ms
+        };
         let ratio = if self.dynamic_rate && self.resumed && matches!(playback, Playback::Normal) {
             self.rate_control.ratio(queued_ms, self.target_ms)
         } else {
@@ -194,12 +238,12 @@ impl Audio {
             self.stats.rate_adjustments += 1;
         }
         stream.set_gain(gain)?;
-        if queued_ms < self.target_ms * 0.5 {
+        if queued_ms < target_ms * 0.5 {
             self.stats.low_hits += 1;
         }
         // A speed change can put the paused prefill above the new limit.
         // Always let it start draining before dropping incoming frames.
-        if self.resumed && queued_ms >= self.target_ms * 1.9 {
+        if self.resumed && queued_ms >= target_ms * 1.9 {
             self.stats.high_hits += 1;
             // Bound playback latency. WAV and the analyzer have already received the frame.
             return Ok(());
@@ -211,7 +255,7 @@ impl Audio {
         self.underrun_active = underrun;
 
         stream.put(samples)?;
-        if !self.resumed && stream.queued_bytes()? as f32 >= self.target_ms * bytes_per_ms {
+        if !self.resumed && stream.queued_bytes()? as f32 >= target_ms * bytes_per_ms {
             stream.resume()?;
             self.resumed = true;
         }

@@ -35,6 +35,7 @@ pub struct InputState {
     pub mic: bool,
     pub background: bool,
     pub fast: bool,
+    pub slow: bool,
     pub rewind: bool,
     pub turbo_period: u64,
     pub allow_opposite: bool,
@@ -96,9 +97,29 @@ pub struct InputRouter {
     shortcut_pad: Option<u32>,
     blocked_buttons: u64,
     pub fast_toggle: bool,
+    pub slow_toggle: bool,
 }
 
 impl InputRouter {
+    pub fn toggle_fast(&mut self) {
+        self.fast_toggle = !self.fast_toggle;
+        if self.fast_toggle {
+            self.slow_toggle = false;
+        }
+    }
+
+    pub fn toggle_slow(&mut self) {
+        self.slow_toggle = !self.slow_toggle;
+        if self.slow_toggle {
+            self.fast_toggle = false;
+        }
+    }
+
+    pub fn reset_speed_toggles(&mut self) {
+        self.fast_toggle = false;
+        self.slow_toggle = false;
+    }
+
     pub fn key(&mut self, key: u32, modifiers: u16, down: bool) {
         self.window_key(key, modifiers, down, false);
     }
@@ -140,7 +161,7 @@ impl InputRouter {
     pub fn set_keyboard_connected(&mut self, connected: bool) {
         if connected && !self.keyboard_connected {
             self.keyboard_mode = true;
-            self.fast_toggle = false;
+            self.reset_speed_toggles();
         }
         self.keyboard_connected = connected;
     }
@@ -162,7 +183,7 @@ impl InputRouter {
         self.keyboard_mode = !self.keyboard_mode;
         self.clear_keys();
         if self.keyboard_passthrough() {
-            self.fast_toggle = false;
+            self.reset_speed_toggles();
         }
     }
 
@@ -293,9 +314,15 @@ impl InputRouter {
             actions.push(action);
         }
         self.previous_shortcuts = active;
-        if actions.contains(&"FastForwardToggle") {
-            self.fast_toggle = !self.fast_toggle;
-        }
+        // Consume toggles here so the desktop cannot dispatch the edge twice.
+        actions.retain(|action| {
+            match *action {
+                "FastForwardToggle" => self.toggle_fast(),
+                "SlowMotionToggle" => self.toggle_slow(),
+                _ => return true,
+            }
+            false
+        });
         let mut state = InputState {
             turbo_period: cfg.int("TurboPeriodFrames", 4).clamp(1, 120) as u64,
             allow_opposite: cfg.flag("AllowOppositeDirections", false),
@@ -313,6 +340,7 @@ impl InputRouter {
         state.click = self.click;
         state.mic = cfg.flag("EnableMic", false) && self.previous_shortcuts.contains("Microphone");
         state.fast = self.fast_toggle || self.previous_shortcuts.contains("FastForwardHold");
+        state.slow = self.slow_toggle || self.previous_shortcuts.contains("SlowMotionHold");
         state.rewind = self.previous_shortcuts.contains("RewindHold");
 
         for (i, name) in ["Pad1", "Pad2", "FourScorePad3", "FourScorePad4"]

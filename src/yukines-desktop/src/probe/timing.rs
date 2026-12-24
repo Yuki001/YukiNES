@@ -19,6 +19,7 @@ use yukines_native_ui::{pause_bits, MenuSpec, PauseWakeHandle, UiEvent};
 enum Mode {
     Normal,
     FastForward,
+    SlowMotion,
     Pause,
     RecordingBackpressure,
 }
@@ -147,6 +148,7 @@ fn run_matrix(
                     for mode in [
                         Mode::Normal,
                         Mode::FastForward,
+                        Mode::SlowMotion,
                         Mode::Pause,
                         Mode::RecordingBackpressure,
                     ] {
@@ -181,6 +183,20 @@ fn run_matrix(
             }
         }
     }
+    let result = harness.record_speed_changes(report);
+    cases.check(
+        "timing.speed_changes",
+        result.is_ok(),
+        result
+            .as_ref()
+            .err()
+            .cloned()
+            .unwrap_or_else(|| "AVI/WAV at native rate".into()),
+    );
+    if let Err(error) = result {
+        failures += 1;
+        let _ = writeln!(report, "  FAILED speed changes: {error}");
+    }
     let result = harness.long_skin_run(report);
     cases.check(
         "timing.skin",
@@ -206,10 +222,14 @@ impl Harness<'_> {
     fn open(&self, case: Case) -> Result<(), String> {
         let rom = self.rom.clone();
         self.worker.pause.set_bits(pause_bits::USER);
-        *self.worker.input.lock().expect("input poisoned") = InputState {
-            fast: case.mode == Mode::FastForward,
-            ..InputState::default()
-        };
+        self.worker.set_input(
+            InputState {
+                fast: case.mode == Mode::FastForward,
+                slow: case.mode == Mode::SlowMotion,
+                ..InputState::default()
+            },
+            false,
+        );
         self.worker.call(move |engine| {
             let mut live = LiveConfig {
                 sample_rate: 48_000,
@@ -296,11 +316,15 @@ impl Harness<'_> {
         let frames = match case.mode {
             Mode::Normal => 90,
             Mode::FastForward => 72,
+            Mode::SlowMotion => 32,
             Mode::RecordingBackpressure => 56,
             Mode::Pause => 0,
         };
         let _ = self.worker.take_stats()?;
-        let mut recorder = if matches!(case.mode, Mode::Normal | Mode::RecordingBackpressure) {
+        let mut recorder = if matches!(
+            case.mode,
+            Mode::Normal | Mode::SlowMotion | Mode::RecordingBackpressure
+        ) {
             let delay = if case.mode == Mode::RecordingBackpressure {
                 Duration::from_millis(45)
             } else {
@@ -375,6 +399,11 @@ impl Harness<'_> {
             (18.0, 25)
         } else {
             (21.5, 28)
+        };
+        let outlier_ms = if case.mode == Mode::SlowMotion {
+            outlier_ms * 2
+        } else {
+            outlier_ms
         };
         let over_limit = stats
             .intervals
@@ -473,12 +502,15 @@ impl Harness<'_> {
                 "Normal-speed timing exceeds p95 < {p95_limit} ms, zero gaps > {outlier_ms} ms"
             ));
         }
-        if matches!(case.mode, Mode::Normal | Mode::FastForward) {
+        if matches!(
+            case.mode,
+            Mode::Normal | Mode::FastForward | Mode::SlowMotion
+        ) {
             let expected = (frames - 1) as f64 / if case.region == 1 { 60.1 } else { 50.0 };
-            let expected = if case.mode == Mode::FastForward {
-                expected / 2.0
-            } else {
-                expected
+            let expected = match case.mode {
+                Mode::FastForward => expected / 2.0,
+                Mode::SlowMotion => expected * 2.0,
+                _ => expected,
             };
             if (elapsed.as_secs_f64() - expected).abs() > expected * 0.22 {
                 return Err(format!(
@@ -486,11 +518,29 @@ impl Harness<'_> {
                 ));
             }
         }
+        if case.mode == Mode::SlowMotion {
+            let expected_ms = if case.region == 1 {
+                2000.0 / 60.1
+            } else {
+                40.0
+            };
+            let median_ms = milliseconds(stats.intervals[stats.intervals.len() / 2].elapsed);
+            let _ = writeln!(
+                report,
+                "  Slow 50% median_ms={median_ms:.3} target_ms={expected_ms:.3}"
+            );
+            if (median_ms - expected_ms).abs() > expected_ms * 0.10 || audio.rate_adjustments != 0 {
+                return Err("Slow motion cadence or dynamic rate mismatch".into());
+            }
+        }
         if case.audio && case.mode == Mode::Normal && case.vsync != (audio.rate_adjustments > 0) {
             return Err("Dynamic audio rate did not follow VSync".into());
         }
         if case.audio
-            && matches!(case.mode, Mode::Normal | Mode::FastForward)
+            && matches!(
+                case.mode,
+                Mode::Normal | Mode::FastForward | Mode::SlowMotion
+            )
             && (audio.min_bytes.is_none() || audio.max_bytes == 0)
         {
             return Err("No samples reached the SDL playback stream".into());
@@ -510,6 +560,88 @@ impl Harness<'_> {
         }
         if let Some(recorder) = recorder {
             recording::pump(&self.worker, recorder)?;
+        }
+        Ok(())
+    }
+
+    fn record_speed_changes(&mut self, report: &mut String) -> Result<(), String> {
+        self.open(Case {
+            region: 2,
+            audio: true,
+            vsync: false,
+            mode: Mode::Normal,
+            hz: 60,
+        })?;
+        let wav = self.out.join("speed-changes.wav");
+        let path = wav.clone();
+        self.worker.take_stats()?;
+        self.worker.call(move |engine| {
+            let mut cfg = Config::default();
+            cfg.set("SlowMotionSpeedPermille", 125);
+            let mut live = engine.app.host.live_config().clone();
+            engine.configure_audio(&mut live, &cfg);
+            engine.advance_limit = Some(24);
+            engine.start_wav(&path)
+        })?;
+        let mut recorder = recording::start(
+            &self.worker,
+            self.out.join("speed-changes.avi"),
+            1,
+            Default::default(),
+            Duration::ZERO,
+        )?;
+        self.worker.pause.clear_bits(pause_bits::USER);
+        let start = Instant::now();
+        let mut entered = false;
+        let mut released = None;
+        let mut latency = None;
+        while !self.worker.pause.is_paused() && start.elapsed() < Duration::from_secs(4) {
+            self.pump(Some(&mut recorder))?;
+            let count = self.worker.queue.last_produced();
+            if !entered && count >= 6 {
+                self.worker.set_input(
+                    InputState {
+                        slow: true,
+                        ..Default::default()
+                    },
+                    false,
+                );
+                entered = true;
+            } else if released.is_none() && count >= 12 {
+                released = Some((Instant::now(), count));
+                self.worker.set_input(InputState::default(), false);
+            } else if let Some((instant, frame)) = released {
+                if count > frame && latency.is_none() {
+                    latency = Some(instant.elapsed());
+                }
+            }
+            self.sdl.delay_precise(900_000);
+        }
+        self.worker.pause.set_bits(pause_bits::USER);
+        self.worker.call(Engine::stop_wav)?;
+        let (accepted, summary) = recording::finish(&self.worker, recorder)?;
+        let (stats, audio) = self.worker.take_stats()?;
+        let pcm = std::fs::read(wav).map_err(|e| e.to_string())?;
+        let frames = pcm.len().saturating_sub(44) / 4;
+        let _ = writeln!(report,
+            "Speed changes PAL 100%/12.5%/100%: release={latency:?} AVI={accepted} WAV frames={frames} audio={audio:?}");
+        if accepted != 24
+            || summary.total_frames != 24
+            || summary.last_seq != 24
+            || !summary.bad_seq_errors.is_empty()
+            || summary.failure_reason.is_some()
+            || summary.volumes.first().is_none_or(|v| v.fps != 50)
+            || pcm.get(24..28) != Some(&48_000u32.to_le_bytes()[..])
+            || frames.abs_diff(24 * 960) > 480
+            || !stats
+                .intervals
+                .iter()
+                .any(|f| f.elapsed >= Duration::from_millis(140))
+            || latency.is_none_or(|delay| delay >= Duration::from_millis(100))
+            || audio.rate_adjustments != 0
+            || audio.high_hits != 0
+        {
+            return Err("Speed transition, audio queue or native recording cadence failed".into());
         }
         Ok(())
     }

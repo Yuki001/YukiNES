@@ -1,8 +1,6 @@
-use yukines_desktop::app_session;
-mod audio;
+use yukines_desktop::{app_session, emu_thread};
 mod desktop;
 mod desktop_view;
-mod emu_thread;
 mod output;
 mod probe;
 mod recording;

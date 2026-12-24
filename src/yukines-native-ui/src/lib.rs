@@ -50,10 +50,12 @@ pub mod pause_bits {
     pub const ANY_PAUSE: u32 = USER | BACKGROUND | MODAL | MENU | SIZEMOVE;
 }
 
-/// Lock-free, lost-wakeup-free permit synchronization between UI callbacks / main pump and the emulator thread.
+/// Wake both parked and deadline-paced emulation from the UI or command queue.
 #[derive(Clone, Default)]
 pub struct PauseWakeHandle {
     state: Arc<AtomicU32>,
+    #[cfg(windows)]
+    deadline_event: Arc<backend::frame_deadline::WakeEvent>,
     emu_thread: Arc<std::sync::Mutex<Option<Thread>>>,
 }
 
@@ -97,7 +99,9 @@ impl PauseWakeHandle {
     }
 
     pub fn unpark_emulator(&self) {
-        if let Ok(guard) = self.emu_thread.try_lock() {
+        #[cfg(windows)]
+        self.deadline_event.signal();
+        if let Ok(guard) = self.emu_thread.lock() {
             if let Some(t) = guard.as_ref() {
                 t.unpark();
             }

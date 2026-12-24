@@ -5,7 +5,7 @@ use yukines_desktop::config::Config;
 use yukines_desktop::input::{claim_gamepads, InputRouter, InputState};
 use yukines_desktop::native_ui::sdl_input::{winforms_key, GamepadState};
 use yukines_desktop::native_ui::DialogValue;
-use yukines_desktop::ui::settings::{ids, SettingsState, SHORTCUT_ACTIONS};
+use yukines_desktop::ui::settings::{ids, SettingsState, SHORTCUT_DEFAULTS};
 
 const BACK: u64 = 1 << 4;
 const SOUTH: u64 = 1;
@@ -247,7 +247,7 @@ fn suppress_only_consumed_inputs_across_snes_remaps_and_hotplug() {
 fn settings_capture_chords_persist_cancel_reset_and_reject_self_chords() {
     let mut state =
         SettingsState::new_with_devices(&Config::default(), false, None, Path::new("."), vec![]);
-    let index = SHORTCUT_ACTIONS
+    let index = SHORTCUT_DEFAULTS
         .iter()
         .position(|(a, _)| *a == "RewindHold")
         .unwrap();
@@ -280,4 +280,127 @@ fn settings_capture_chords_persist_cancel_reset_and_reject_self_chords() {
     let mut router = InputRouter::default();
     router.key(winforms_key("Back").unwrap(), 0, true);
     assert!(poll(&mut router, &state.config, 0).0.rewind);
+}
+
+#[test]
+fn fast_toggle_is_consumed_once_before_desktop_dispatch() {
+    let cfg = Config::default();
+    let mut router = InputRouter::default();
+    let key = winforms_key("Oemtilde").unwrap();
+    for expected in [true, false] {
+        router.key(key, 0, true);
+        let (input, actions) = poll(&mut router, &cfg, 0);
+        assert_eq!(input.fast, expected);
+        assert!(!actions.contains(&"FastForwardToggle"));
+        assert_eq!(poll(&mut router, &cfg, 0).0.fast, expected);
+        router.key(key, 0, false);
+        assert_eq!(poll(&mut router, &cfg, 0).0.fast, expected);
+    }
+}
+
+#[test]
+fn slow_motion_hold_toggle_chords_and_resets() {
+    let mut cfg = Config::default();
+    cfg.set("SdlHotkeyEnable", 4);
+    cfg.set(
+        "SdlShortcutButtons",
+        BTreeMap::from([("SlowMotionHold", 0), ("SlowMotionToggle", 10)]),
+    );
+    cfg.set(
+        "ShortcutKeys",
+        BTreeMap::from([("SlowMotionHold", "G"), ("SlowMotionToggle", "H")]),
+    );
+    let mut router = InputRouter::default();
+    let hold = winforms_key("G").unwrap();
+    let toggle = winforms_key("H").unwrap();
+    router.key(hold, 0, true);
+    assert!(poll(&mut router, &cfg, 0).0.slow);
+    router.key(hold, 0, false);
+    assert!(!poll(&mut router, &cfg, SOUTH).0.slow);
+    let input = poll(&mut router, &cfg, BACK | SOUTH).0;
+    assert!(input.slow && input.pad[0] == 0);
+    assert!(!poll(&mut router, &cfg, SOUTH).0.slow);
+    assert!(!poll(&mut router, &cfg, RB).0.slow);
+    for _ in 0..2 {
+        let (input, actions) = poll(&mut router, &cfg, BACK | RB);
+        assert!(input.slow && actions.is_empty());
+    }
+    assert!(poll(&mut router, &cfg, 0).0.slow);
+    router.key(toggle, 0, true);
+    assert!(!poll(&mut router, &cfg, 0).0.slow);
+    router.key(toggle, 0, false);
+    router.toggle_slow();
+    assert!(router.slow_toggle && !router.fast_toggle);
+    // Holding FastForward temporarily overrides SlowMotionToggle without clearing it.
+    let ff_hold = winforms_key("Tab").unwrap();
+    router.key(ff_hold, 0, true);
+    let held_fast = poll(&mut router, &cfg, 0).0;
+    assert!(held_fast.fast && held_fast.slow);
+    router.key(ff_hold, 0, false);
+    let resumed_slow = poll(&mut router, &cfg, 0).0;
+    assert!(!resumed_slow.fast && resumed_slow.slow);
+    // Switching speed toggles is mutually exclusive.
+    router.toggle_fast();
+    assert!(router.fast_toggle && !router.slow_toggle);
+    router.toggle_slow();
+    assert!(router.slow_toggle && !router.fast_toggle);
+    router.set_keyboard_connected(true);
+    assert!(!router.slow_toggle && !router.fast_toggle);
+    router.toggle_keyboard_mode();
+    router.toggle_fast();
+    router.toggle_keyboard_mode();
+    assert!(!router.fast_toggle);
+    router.key(hold, 0, true);
+    assert!(!poll(&mut router, &cfg, 0).0.slow);
+    router.toggle_keyboard_mode();
+    router.toggle_slow();
+    router.toggle_keyboard_mode();
+    assert!(!router.slow_toggle);
+    router.toggle_slow();
+    router.reset_speed_toggles();
+    assert!(!poll(&mut router, &cfg, 0).0.slow);
+}
+
+#[test]
+fn slow_motion_yields_to_fast_disk_and_rewind_then_resumes() {
+    use yukines_desktop::emu_thread::session_worker::effective_speed;
+    let mut input = InputState::default();
+    assert_eq!(effective_speed(&input, false, 2, 125), (None, None, false));
+    input.slow = true;
+    assert_eq!(
+        effective_speed(&input, false, 2, 125),
+        (None, Some(125), false)
+    );
+    assert_eq!(
+        effective_speed(&input, true, 2, 125),
+        (Some(0), None, false)
+    );
+    input.fast = true;
+    assert_eq!(
+        effective_speed(&input, false, 2, 125),
+        (Some(2), None, false)
+    );
+    input.rewind = true;
+    assert_eq!(effective_speed(&input, true, 2, 125), (None, None, true));
+    input.fast = false;
+    input.rewind = false;
+    assert_eq!(
+        effective_speed(&input, false, 2, 750),
+        (None, Some(750), false)
+    );
+}
+
+#[test]
+fn slow_motion_menu_reflects_latch_and_media_availability() {
+    use yukines_desktop::ui::menus::{self, MenuSnapshot};
+    for (has_media, slow) in [(false, false), (true, false), (true, true)] {
+        let snapshot = MenuSnapshot {
+            has_media,
+            slow,
+            ..Default::default()
+        };
+        let states = menus::menu_item_state(&snapshot);
+        let (_, checked, enabled) = &states[&menus::ids::SLOW_MOTION];
+        assert_eq!((*checked, *enabled), (Some(slow), has_media));
+    }
 }

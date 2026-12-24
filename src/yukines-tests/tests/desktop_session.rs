@@ -606,3 +606,136 @@ fn sidecar_picker_stages_choose_skip_cancel_and_failure_for_rom_and_zip() {
         assert_eq!(app.host.cart_info().unwrap().rom_crc32, original);
     }
 }
+
+#[test]
+fn slow_motion_scales_playback_watermarks_without_resetting_recorded_dsp() {
+    use yukines_desktop::audio::{Audio, Playback};
+    use yukines_desktop::audio_effects::{Effects, Processor};
+
+    let dir = TempDir::new();
+    let path = dir.0.join("continuous.wav");
+    let mut cfg = Config::default();
+    let format = AudioFormat::new(48_000, true);
+    let mut audio = Audio::new();
+    audio.configure(format, &cfg);
+    for ratio in [0.125, 0.25, 0.5, 0.75] {
+        assert_eq!(
+            audio.playback_params(Playback::Slow(ratio), false, 1600),
+            Some((1.0, ratio, 192.0 * ratio))
+        );
+    }
+    cfg.set("SlowMotionVolume", 75);
+    cfg.set("BackgroundVolume", 25);
+    audio.configure(format, &cfg);
+    assert_eq!(
+        audio.playback_params(Playback::Slow(0.5), true, 1600),
+        Some((0.25, 0.5, 96.0))
+    );
+    cfg.set("SlowMotionVolume", 0);
+    cfg.set("EqBassDb", 6);
+    audio.configure(format, &cfg);
+    assert_eq!(
+        audio.playback_params(Playback::Slow(0.5), false, 1600),
+        None
+    );
+    let mut pcm = vec![5000i16; 4800];
+    let mut reference = pcm.clone();
+    Processor::new(Effects::new(&cfg, format)).process(&mut reference);
+    audio.start_wav(&path).unwrap();
+    for (block, mode) in
+        pcm.chunks_mut(1600)
+            .zip([Playback::Normal, Playback::Slow(0.5), Playback::Fast(2)])
+    {
+        audio.clear_playback().unwrap();
+        audio.fan_out(block, mode, false, true).unwrap();
+    }
+    audio.stop_wav().unwrap();
+    let bytes = fs::read(path).unwrap();
+    assert_eq!(&bytes[24..28], &48_000u32.to_le_bytes());
+    assert_eq!(
+        &bytes[44..],
+        reference
+            .into_iter()
+            .flat_map(i16::to_le_bytes)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn slow_motion_wait_is_interrupted_for_commands_pause_step_and_release() {
+    use std::time::{Duration, Instant};
+    use yukines_desktop::emu_thread::session_worker::SessionWorker;
+    use yukines_desktop::input::InputState;
+    use yukines_desktop::native_ui::{pause_bits, PauseWakeHandle};
+
+    let dir = TempDir::new();
+    let path = dir.0.join("pacing.nes");
+    fs::write(&path, nes_image()).unwrap();
+    let pause = PauseWakeHandle::new();
+    pause.set_bits(pause_bits::USER);
+    let worker = SessionWorker::start(pause.clone(), false, &dir.0).unwrap();
+    worker
+        .call(move |engine| {
+            let mut cfg = Config::default();
+            cfg.set("SlowMotionSpeedPermille", 125);
+            cfg.set("EnableAudio", false);
+            let mut live = LiveConfig::default();
+            engine.configure_audio(&mut live, &cfg);
+            let boot = BootConfig {
+                region_mode: 2,
+                ..Default::default()
+            };
+            engine
+                .app
+                .open(path, &boot, live, Palette::default(), false)?;
+            engine.after_media_change()
+        })
+        .unwrap();
+    let count = || worker.published.lock().unwrap().video_sequence;
+    let wait_frame = |last, timeout| {
+        let start = Instant::now();
+        while count() == last {
+            assert!(
+                start.elapsed() < timeout,
+                "worker missed wakeup at frame {last}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let timeout = Duration::from_millis(110);
+    worker.set_input(
+        InputState {
+            slow: true,
+            ..Default::default()
+        },
+        false,
+    );
+    pause.clear_bits(pause_bits::USER);
+    wait_frame(0, Duration::from_secs(2));
+    assert_eq!(
+        worker.published.lock().unwrap().slow_speed_permille,
+        Some(125)
+    );
+    std::thread::sleep(Duration::from_millis(5));
+    let start = Instant::now();
+    worker.call(|_| Ok(())).unwrap();
+    assert!(start.elapsed() < timeout);
+    pause.set_bits(pause_bits::USER);
+    let paused = count();
+    worker
+        .call(|engine| {
+            engine.frame_advance = true;
+            Ok(())
+        })
+        .unwrap();
+    wait_frame(paused, timeout);
+    std::thread::sleep(Duration::from_millis(40));
+    assert_eq!(count(), paused + 1);
+    pause.clear_bits(pause_bits::USER);
+    wait_frame(paused + 1, timeout);
+    let slow = count();
+    std::thread::sleep(Duration::from_millis(5));
+    worker.set_input(InputState::default(), false);
+    wait_frame(slow, timeout);
+    assert_eq!(worker.published.lock().unwrap().slow_speed_permille, None);
+}

@@ -160,7 +160,7 @@ fn input_dialog_tabs_capture_and_rollback() {
             assert!(tab.ok(), "input tab {} at {dpi}: {:?}", tab.tab, tab.problems);
         }
     }
-    assert_eq!(state.model.len(), 8 * PAD_BUTTONS.len() + 17 + 7);
+    assert_eq!(state.model.len(), 8 * PAD_BUTTONS.len() + input_dialog::SHORTCUTS.len() + 7);
 
     // Key capture writes through the model and then into Pad1.
     let first = input_dialog::ids::PAD1_KEY_BASE;
@@ -1253,13 +1253,12 @@ fn settings_shortcuts_show_default_keys_until_cleared() {
     let dir = TempDirGuard::new("m4-settings-shortcut-defaults");
     let mut state = settings_state(dir.path());
     let items = state.shortcut_items();
-    assert_eq!(items.len(), 17);
+    assert_eq!(items.len(), 19);
     assert!(items[0].contains("\tP\t"), "{}", items[0]);
     assert!(items[1].contains("\t.\t"), "{}", items[1]);
-    assert!(
-        items[..13].iter().all(|line| !line.contains("\t(none)\t")),
-        "unset core shortcuts must show their defaults: {items:?}"
-    );
+    for (row, (action, key)) in items.iter().zip(settings::SHORTCUT_DEFAULTS) {
+        assert_eq!(row.contains("\t(none)\t"), key == "None", "{action}: {row}");
+    }
     state.model.set_index(settings::ids::SHORTCUT_LIST, 0);
     state.clear_shortcut();
     assert!(state.shortcut_items()[0].contains("\t(none)\t"));

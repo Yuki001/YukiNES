@@ -335,6 +335,7 @@ pub fn run(start: Startup) -> Result<(), String> {
             .and_then(|window| window.native.as_ref())
             .map(Dialog::window);
         let media = app.media();
+        let toggles = (app.router.fast_toggle, app.router.slow_toggle);
         if keyboard_device != media.keyboard_device {
             app.router.set_keyboard_connected(false);
             keyboard_device = media.keyboard_device;
@@ -426,18 +427,9 @@ pub fn run(start: Startup) -> Result<(), String> {
             pads,
             gameplay_focus,
         );
-        {
-            let mut shared = app.worker.input.lock().expect("input poisoned");
-            if gameplay_focus && media.has_mouse {
-                input.mouse_dx = input.mouse_dx.saturating_add(shared.mouse_dx);
-                input.mouse_dy = input.mouse_dy.saturating_add(shared.mouse_dy);
-            } else {
-                input.mouse_dx = 0;
-                input.mouse_dy = 0;
-            }
-            input.background = !focused;
-            *shared = input;
-        }
+        input.background = !focused;
+        app.worker.set_input(input, gameplay_focus && media.has_mouse);
+        app.menu_dirty |= toggles != (app.router.fast_toggle, app.router.slow_toggle);
         for action in actions {
             if let Err(error) = app.shortcut(action) {
                 app.status = error;
@@ -774,8 +766,7 @@ impl Desktop {
 
     fn clear_input(&mut self) {
         self.router.clear();
-        *self.worker.input.lock().expect("input poisoned") = Default::default();
-        self.worker.pause.unpark_emulator();
+        self.worker.set_input(Default::default(), false);
     }
 
     // -----------------------------------------------------------------
@@ -2215,7 +2206,8 @@ impl Desktop {
                     Ok(())
                 })?;
             }
-            ids::FAST_FORWARD => self.router.fast_toggle = !self.router.fast_toggle,
+            ids::FAST_FORWARD => self.router.toggle_fast(),
+            ids::SLOW_MOTION => self.router.toggle_slow(),
             ids::SOFT_RESET | ids::HARD_RESET => self.worker
                 .call(move |engine| engine.reset_from_menu(id == ids::SOFT_RESET))?,
             ids::TURN_OFF => {
@@ -2228,6 +2220,7 @@ impl Desktop {
                     engine.app.unload()?;
                     engine.after_media_change()
                 })?;
+                self.router.reset_speed_toggles();
                 self.apply_video();
                 self.overlay_key = None;
             }
@@ -2748,7 +2741,6 @@ impl Desktop {
             "SlotNext" => ids::SLOT_NEXT,
             "SlotPrev" => ids::SLOT_PREV,
             "FrameAdvance" => ids::FRAME_ADVANCE,
-            "FastForwardToggle" => ids::FAST_FORWARD,
             "FdsNextSide" => ids::FDS_NEXT_SIDE,
             "VsInsertCoin1" => ids::VS_COIN1,
             "VsInsertCoin2" => ids::VS_COIN2,
@@ -2930,6 +2922,7 @@ impl Desktop {
         if let Some(message) = warning {
             self.log(message);
         }
+        self.router.reset_speed_toggles();
         self.router.set_keyboard_connected(false);
         self.worker.pause.clear_bits(pause_bits::USER);
         self.apply_video();
@@ -3478,6 +3471,7 @@ impl Desktop {
         snapshot.is_nsf = media.song.is_some();
         snapshot.paused = self.worker.pause.is_paused();
         snapshot.fast = self.router.fast_toggle;
+        snapshot.slow = self.router.slow_toggle;
         snapshot.recording_avi = self.recorder.is_some();
         snapshot.recording_wav = self.wav;
         snapshot.fullscreen = self.fullscreen;
@@ -3716,7 +3710,7 @@ impl Desktop {
     }
 
     fn update_status(&mut self) {
-        let media = {
+        let (media, fast, slow) = {
             let mut frame = self
                 .worker
                 .published
@@ -3725,7 +3719,7 @@ impl Desktop {
             if let Some(error) = frame.error.take() {
                 self.status = error;
             }
-            frame.media.clone()
+            (frame.media.clone(), frame.fast, frame.slow_speed_permille)
         };
         let now = Instant::now();
         let elapsed = now.duration_since(self.fps_last).as_secs_f64();
@@ -3780,8 +3774,10 @@ impl Desktop {
             String::new()
         } else if self.worker.pause.is_paused() {
             t("status.paused")
-        } else if self.router.fast_toggle {
+        } else if fast {
             t("status.fast")
+        } else if let Some(permille) = slow {
+            tf("status.slow", &[("speed", &settings::speed_percent(permille))])
         } else {
             t("status.running")
         };

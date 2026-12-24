@@ -25,25 +25,7 @@ pub const DEFAULT_PAD2: [&str; 10] = [
     "NumPad0", "NumPad1", "NumPad2", "NumPad3", "NumPad8", "NumPad5", "NumPad4", "NumPad6",
     "NumPad7", "NumPad9",
 ];
-pub const SHORTCUTS: [(&str, &str); 17] = [
-    ("Pause", "P"),
-    ("FrameAdvance", "OemPeriod"),
-    ("FastForwardToggle", "Oemtilde"),
-    ("FastForwardHold", "Tab"),
-    ("RewindHold", "Back"),
-    ("SoftReset", "R"),
-    ("HardReset", "T"),
-    ("SaveState", "F5"),
-    ("LoadState", "F8"),
-    ("Screenshot", "F9"),
-    ("SlotNext", "PageUp"),
-    ("SlotPrev", "PageDown"),
-    ("Microphone", "M"),
-    ("FdsNextSide", "None"),
-    ("VsInsertCoin1", "None"),
-    ("VsInsertCoin2", "None"),
-    ("VsServiceButton", "None"),
-];
+pub use crate::ui::settings::SHORTCUT_DEFAULTS as SHORTCUTS;
 
 /// Fixed label column for the `A/B/Select/...` rows so every `KeyCapture`
 /// button lines up in one straight vertical stack.

@@ -309,3 +309,37 @@ fn mac_app_moves_without_losing_configuration_or_writing_into_its_bundle() {
     assert!(!original.resources.exists());
     assert!(Installation::for_executable(&executable, None).is_err());
 }
+
+#[test]
+fn slow_motion_defaults_and_settings_survive_reopening() {
+    use yukines_desktop::native_ui::DialogValue;
+    use yukines_desktop::ui::settings::{ids, speed_percent, SettingsState, SLOW_SPEEDS};
+
+    let dir = TempDir::new();
+    fs::write(dir.0.join("config.json"), br#"{"FastForwardSpeed":2}"#).unwrap();
+    let mut store = ConfigStore::open(dir.0.clone());
+    assert_eq!(store.values.slow_speed_permille(), 500);
+    let mut state = SettingsState::new_with_devices(&store.values, false, None, &dir.0, vec![]);
+    assert_eq!(state.model.index_at(ids::SLOW_SPEED, 0), 2);
+    assert_eq!(state.model.index_at(ids::SLOW_VOLUME, 0), 4);
+    assert_eq!(
+        SLOW_SPEEDS.map(speed_percent),
+        ["12.5%", "25%", "50%", "75%"]
+    );
+    for (index, speed) in SLOW_SPEEDS.into_iter().enumerate() {
+        state.apply_value(ids::SLOW_SPEED, DialogValue::Index(index));
+        state.apply_value(ids::SLOW_VOLUME, DialogValue::Index(index));
+        state.apply().unwrap();
+        store.values = state.config.clone();
+        store.save().unwrap();
+        store = ConfigStore::open(dir.0.clone());
+        assert_eq!(store.values.slow_speed_permille(), speed);
+        assert_eq!(store.values.int("SlowMotionVolume", -1), index as i32 * 25);
+    }
+    for (raw, expected) in [(0, 100), (333, 333), (2000, 900)] {
+        store.values.set("SlowMotionSpeedPermille", raw);
+        let mut state = SettingsState::new_with_devices(&store.values, false, None, &dir.0, vec![]);
+        state.apply().unwrap();
+        assert_eq!(state.config.int("SlowMotionSpeedPermille", 0), expected);
+    }
+}

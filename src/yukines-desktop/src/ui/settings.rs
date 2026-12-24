@@ -20,6 +20,12 @@ use yukines_native_ui::{
 
 pub const ASPECT_NAMES: [&str; 4] = ["1:1 (square)", "8:7 (NTSC)", "5:4", "11:8"];
 pub const ROTATION_DEGREES: [i64; 4] = [0, 90, 180, 270];
+pub const SLOW_SPEEDS: [u32; 4] = [125, 250, 500, 750];
+
+pub fn speed_percent(permille: u32) -> String {
+    format!("{}%", f64::from(permille) / 10.0)
+}
+
 pub const FF_SPEEDS: [i64; 9] = [0, 2, 3, 4, 5, 6, 8, 10, 16];
 pub const OVERCLOCK_LINES: [i64; 10] = [0, 8, 16, 24, 32, 48, 64, 100, 200, 400];
 pub const SAMPLE_RATES: [i64; 6] = [11025, 22050, 44100, 48000, 96000, 192000];
@@ -49,9 +55,10 @@ const EQ_BANDS: [(u16, &str, &str); 3] = [
     (ids::EQ_MID, "EqMidDb", "settings.audio.mid"),
     (ids::EQ_TREBLE, "EqTrebleDb", "settings.audio.treble"),
 ];
-const PLAYBACK_VOLUMES: [(u16, &str, &str, i64); 2] = [
+const PLAYBACK_VOLUMES: [(u16, &str, &str, i64); 3] = [
     (ids::BACKGROUND_VOLUME, "BackgroundVolume", "settings.audio.background", 100),
     (ids::FAST_VOLUME, "FastForwardVolume", "settings.audio.fast", 0),
+    (ids::SLOW_VOLUME, "SlowMotionVolume", "settings.audio.slow", 100),
 ];
 const VOLUME_STEPS: [i64; 5] = [0, 25, 50, 75, 100];
 
@@ -128,6 +135,7 @@ pub mod ids {
     pub const DATA_KIND: u16 = 1033;
     pub const DATA_PATH: u16 = 1034;
     pub const DATA_BROWSE: u16 = 1035;
+    pub const SLOW_SPEED: u16 = 1036;
     pub(super) const DATA_VALUE: u16 = 1040;
 
     pub const COMPOSITE_VIDEO: u16 = 1135;
@@ -202,6 +210,7 @@ pub mod ids {
     pub const NSF_DURATION: u16 = 1228;
     pub const NSF_FADE: u16 = 1229;
     pub const NSF_SILENCE: u16 = 1230;
+    pub const SLOW_VOLUME: u16 = 1231;
 
     pub const CONTROLLER_MODE: u16 = 1301;
     pub const PORT1: u16 = 1302;
@@ -237,37 +246,17 @@ pub const TAB_INPUT: usize = 3;
 pub const TAB_SHORTCUTS: usize = 4;
 pub const TAB_ABOUT: usize = 5;
 
-/// Shortcut actions shown on the Shortcuts tab (Hold actions are annotated).
-pub const SHORTCUT_ACTIONS: [(&str, &str); 17] = [
-    ("Pause", "Pause / resume"),
-    ("FrameAdvance", "Advance one frame"),
-    ("FastForwardToggle", "Fast-forward toggle"),
-    ("FastForwardHold", "Fast-forward (hold)"),
-    ("RewindHold", "Rewind (hold)"),
-    ("SoftReset", "Soft reset"),
-    ("HardReset", "Hard reset"),
-    ("SaveState", "Save state"),
-    ("LoadState", "Load state"),
-    ("Screenshot", "Screenshot"),
-    ("SlotNext", "Next save slot"),
-    ("SlotPrev", "Previous save slot"),
-    ("Microphone", "Microphone (hold)"),
-    ("FdsNextSide", "FDS next disk side"),
-    ("VsInsertCoin1", "VS insert coin 1"),
-    ("VsInsertCoin2", "VS insert coin 2"),
-    ("VsServiceButton", "VS service button"),
-];
-
-
 /// Built-in screen-effect presets (mirrors `Shaders/*.display.wgsl`).
 pub use crate::config::{CRT_SHADER, DEFAULT_SHADER};
 
 /// Keyboard defaults shared by the shortcut list and the input router.
-pub const SHORTCUT_DEFAULTS: [(&str, &str); 17] = [
+pub const SHORTCUT_DEFAULTS: [(&str, &str); 19] = [
     ("Pause", "P"),
     ("FrameAdvance", "OemPeriod"),
     ("FastForwardToggle", "Oemtilde"),
     ("FastForwardHold", "Tab"),
+    ("SlowMotionToggle", "None"),
+    ("SlowMotionHold", "None"),
     ("RewindHold", "Back"),
     ("SoftReset", "R"),
     ("HardReset", "T"),
@@ -580,6 +569,10 @@ impl SettingsState {
             ids::FAST_FORWARD,
             nearest_index(&FF_SPEEDS, int("FastForwardSpeed", 0)),
         );
+        model.define_index(
+            ids::SLOW_SPEED,
+            SLOW_SPEEDS.iter().position(|&v| v == config.slow_speed_permille()).unwrap_or(SLOW_SPEEDS.len()),
+        );
         model.define_bool(ids::AUTO_PATCH, flag("AutoPatch", false));
         model.define_index(
             ids::REGION,
@@ -856,15 +849,10 @@ impl SettingsState {
         let keys = self.config.value("ShortcutKeys");
         let modifier = self.model.int_at(ids::HOTKEY_ENABLE, -1);
         let none_label = t("common.none_paren");
-        SHORTCUT_ACTIONS
+        SHORTCUT_DEFAULTS
             .iter()
-            .map(|(action, _)| {
+            .map(|(action, default)| {
                 let label = shortcut_action_label(action);
-                let default = SHORTCUT_DEFAULTS
-                    .iter()
-                    .find(|(name, _)| name == action)
-                    .map(|(_, key)| *key)
-                    .unwrap_or("None");
                 let key = self
                     .pending_shortcuts
                     .get(*action)
@@ -902,8 +890,8 @@ impl SettingsState {
         let index = self
             .model
             .index_at(ids::SHORTCUT_LIST, 0)
-            .min(SHORTCUT_ACTIONS.len() - 1);
-        SHORTCUT_ACTIONS[index].0
+            .min(SHORTCUT_DEFAULTS.len() - 1);
+        SHORTCUT_DEFAULTS[index].0
     }
 
     pub fn enable_all_channels(&mut self) {
@@ -939,7 +927,7 @@ impl SettingsState {
         self.model.set_int(ids::HOTKEY_ENABLE, -1);
         self.model.set_bool(ids::BLOCK_HOTKEYS, true);
         self.model.set_int(ids::SHORTCUT_JOY, -1);
-        for (action, _) in SHORTCUT_ACTIONS {
+        for (action, _) in SHORTCUT_DEFAULTS {
             self.pending_shortcuts
                 .insert(action.to_string(), String::new());
             self.pending_joy.insert(action.to_string(), -1);
@@ -1005,7 +993,7 @@ impl SettingsState {
                 GROUP_BASE,
                 t("settings.general.group_emulation"),
                 DialogLayoutSpec::vstack(
-                    6,
+                    4,
                     vec![
                         DialogLayoutSpec::Control(DialogControlSpec::check(
                             ids::PAUSE_BACKGROUND,
@@ -1027,6 +1015,15 @@ impl SettingsState {
                                     })
                                     .collect(),
                                 m.index_at(ids::FAST_FORWARD, 0),
+                                170,
+                            ),
+                        ),
+                        labels.row(
+                            &t("settings.general.slow_motion"),
+                            DialogControlSpec::combo(
+                                ids::SLOW_SPEED,
+                                self.slow_speeds().map(speed_percent).collect(),
+                                m.index_at(ids::SLOW_SPEED, 2),
                                 170,
                             ),
                         ),
@@ -1793,7 +1790,7 @@ impl SettingsState {
             GROUP_BASE + 20,
             t("settings.audio.group_output"),
             DialogLayoutSpec::vstack(
-                3,
+                2,
                 vec![
                     DialogLayoutSpec::hstack(
                         8,
@@ -1827,7 +1824,6 @@ impl SettingsState {
                             check(ids::REVERB, "settings.audio.reverb"),
                         ],
                     ),
-                    DialogLayoutSpec::hstack(10, volumes),
                 ],
             ),
         );
@@ -1838,14 +1834,19 @@ impl SettingsState {
             GROUP_BASE + 22,
             t("settings.audio.group_quirks"),
             DialogLayoutSpec::vstack(
-                3,
+                2,
                 vec![
                     row(ids::AUDIO_PROFILE, "settings.audio.profile", profiles),
                     check(ids::SWAP_DUTY, "settings.audio.swap_duty"),
                     check(ids::REVERSE_DMC, "settings.audio.reverse_dmc"),
-                    check(ids::REDUCE_DMC, "settings.audio.reduce_dmc"),
                     check(ids::SILENCE_TRIANGLE, "settings.audio.triangle"),
-                    check(ids::CLEAN_N163, "settings.audio.clean_n163"),
+                    DialogLayoutSpec::hstack(
+                        8,
+                        vec![
+                            check(ids::REDUCE_DMC, "settings.audio.reduce_dmc"),
+                            check(ids::CLEAN_N163, "settings.audio.clean_n163"),
+                        ],
+                    ),
                     DialogLayoutSpec::hstack(8, bands),
                 ],
             ),
@@ -1946,7 +1947,16 @@ impl SettingsState {
             t("settings.audio.group_mixer"),
             DialogLayoutSpec::vstack(4, vec![headings, mixer]),
         );
-        DialogLayoutSpec::vstack(10, vec![top, channels])
+        let playback = DialogLayoutSpec::hstack(
+            14,
+            vec![
+                DialogLayoutSpec::Control(
+                    DialogControlSpec::label(labels.alloc(), t("settings.audio.playback_volume")).fixed(),
+                ),
+                DialogLayoutSpec::hstack(14, volumes),
+            ],
+        );
+        DialogLayoutSpec::vstack(6, vec![top, playback, channels])
     }
 
     fn input_page(&self) -> DialogLayoutSpec {
@@ -2450,6 +2460,12 @@ impl SettingsState {
         self.config = config.clone();
     }
 
+    // Preserve a valid custom speed when applying unrelated settings.
+    fn slow_speeds(&self) -> impl Iterator<Item = u32> {
+        let speed = self.config.slow_speed_permille();
+        SLOW_SPEEDS.into_iter().chain((!SLOW_SPEEDS.contains(&speed)).then_some(speed))
+    }
+
     /// Commits the edited model into the configuration (and marks it applied).
     pub fn apply(&mut self) -> Result<Vec<SessionAction>, String> {
         let m = &self.model;
@@ -2461,6 +2477,10 @@ impl SettingsState {
         config.set(
             "FastForwardSpeed",
             FF_SPEEDS[m.index_at(ids::FAST_FORWARD, 0).min(FF_SPEEDS.len() - 1)] as i32,
+        );
+        config.set(
+            "SlowMotionSpeedPermille",
+            self.slow_speeds().nth(m.index_at(ids::SLOW_SPEED, 2)).unwrap_or(500),
         );
         for (index, folder) in DataDirectory::ALL.into_iter().enumerate() {
             folder.set(&mut config, m.text_at(ids::DATA_VALUE + index as u16));
@@ -2676,7 +2696,7 @@ impl SettingsState {
         );
 
         let enable = m.int_at(ids::HOTKEY_ENABLE, -1);
-        if enable >= 0 && SHORTCUT_ACTIONS.iter().any(|(action, _)| self.button_for(action) == enable) {
+        if enable >= 0 && SHORTCUT_DEFAULTS.iter().any(|(action, _)| self.button_for(action) == enable) {
             return Err(t("settings.shortcuts.same_button"));
         }
         config.set("SdlHotkeyEnable", enable);

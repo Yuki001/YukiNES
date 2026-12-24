@@ -1173,6 +1173,12 @@ fn window_checks(
             dialog.select_tab(settings::TAB_AUDIO);
             tools.pump(dialog.window());
             let values = tools.values(&dialog);
+            report.check(
+                "window.settings.slow_motion_defaults",
+                values.contains(&(settings::ids::SLOW_SPEED, DialogValue::Index(2)))
+                    && values.contains(&(settings::ids::SLOW_VOLUME, DialogValue::Index(4))),
+                "50% speed, 100% volume",
+            );
             let missing: Vec<u16> = (0..=settings::EPSM_CHANNEL as u16)
                 .flat_map(|channel| {
                     [

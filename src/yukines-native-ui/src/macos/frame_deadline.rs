@@ -50,7 +50,16 @@ impl FrameDeadlineWaiter {
         WaitBackend::SdlPrecise
     }
 
-    pub fn wait_until(&mut self, deadline: Instant) {
+    pub fn wait_until(&mut self, deadline: Instant, _wake: &crate::PauseWakeHandle) {
+        // The bound thread's unpark permit also covers a wake just before parking.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        const TAIL: Duration = Duration::from_millis(1);
+        if remaining > TAIL {
+            std::thread::park_timeout(remaining - TAIL);
+            if deadline.saturating_duration_since(Instant::now()) > TAIL {
+                return;
+            }
+        }
         // SDL measures sleep overshoot and compensates for it. Reserve a
         // short final margin for variability in the last kernel wakeup.
         const MARGIN: Duration = Duration::from_micros(350);

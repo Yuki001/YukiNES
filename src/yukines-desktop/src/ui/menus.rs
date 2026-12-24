@@ -36,6 +36,7 @@ pub mod ids {
     pub const PAUSE: u16 = 1200;
     pub const FRAME_ADVANCE: u16 = 1201;
     pub const FAST_FORWARD: u16 = 1202;
+    pub const SLOW_MOTION: u16 = 1234;
     pub const SOFT_RESET: u16 = 1203;
     pub const HARD_RESET: u16 = 1204;
     pub const TURN_OFF: u16 = 1205;
@@ -205,6 +206,7 @@ pub struct MenuSnapshot {
     pub is_nsf: bool,
     pub paused: bool,
     pub fast: bool,
+    pub slow: bool,
     pub recording_avi: bool,
     pub recording_wav: bool,
     pub movie_active: bool,
@@ -658,6 +660,12 @@ fn emulation_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
             ids::FAST_FORWARD,
             t("menu.emu.fast_forward"),
             snapshot.fast,
+            snapshot.has_media,
+        ),
+        check(
+            ids::SLOW_MOTION,
+            t("menu.emu.slow_motion"),
+            snapshot.slow,
             snapshot.has_media,
         ),
         SEPARATOR,

@@ -8,9 +8,10 @@ use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
 use windows_sys::Win32::System::Threading::{
-    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateWaitableTimerExW,
-    GetCurrentThread, GetThreadPriority, SetThreadPriority, SetWaitableTimer, WaitForSingleObject,
-    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, THREAD_PRIORITY_ABOVE_NORMAL, TIMER_MODIFY_STATE,
+    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW,
+    CreateWaitableTimerExW, GetCurrentThread, GetThreadPriority, SetEvent, SetThreadPriority,
+    SetWaitableTimer, WaitForMultipleObjects, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+    THREAD_PRIORITY_ABOVE_NORMAL, TIMER_MODIFY_STATE,
 };
 
 const SPIN_TAIL: Duration = Duration::from_millis(2);
@@ -28,6 +29,24 @@ pub enum WaitBackend {
     HighResolutionTimer,
     OneMillisecondSleep,
     SystemSleep,
+}
+
+// An auto-reset event retains a wake sent between checking commands and waiting.
+pub(crate) struct WakeEvent(Option<OwnedHandle>);
+
+impl Default for WakeEvent {
+    fn default() -> Self {
+        let handle = unsafe { CreateEventW(null(), 0, 0, null()) };
+        Self((!handle.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(handle) }))
+    }
+}
+
+impl WakeEvent {
+    pub(crate) fn signal(&self) {
+        if let Some(event) = &self.0 {
+            unsafe { SetEvent(event.as_raw_handle()) };
+        }
+    }
 }
 
 enum Scheduling {
@@ -127,13 +146,13 @@ impl FrameDeadlineWaiter {
         }
     }
 
-    pub fn wait_until(&mut self, deadline: Instant) {
+    pub fn wait_until(&mut self, deadline: Instant, wake: &crate::PauseWakeHandle) {
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return;
             }
-            if let Some(timer) = self.timer.as_ref() {
+            if let (Some(timer), Some(event)) = (&self.timer, &wake.deadline_event.0) {
                 if remaining > SPIN_TAIL {
                     let delay = remaining - SPIN_TAIL;
                     let ticks = delay.as_nanos().div_ceil(100).min(i64::MAX as u128) as i64;
@@ -142,19 +161,23 @@ impl FrameDeadlineWaiter {
                         .saturating_add(50)
                         .min(u32::MAX as u128 - 1);
                     let handle = timer.as_raw_handle();
-                    let fired = unsafe {
-                        SetWaitableTimer(handle, &(-ticks), 0, None, null(), 0) != 0
-                            && WaitForSingleObject(handle, timeout as u32) == WAIT_OBJECT_0
-                    };
-                    if !fired {
-                        self.timer = None;
+                    if unsafe { SetWaitableTimer(handle, &(-ticks), 0, None, null(), 0) } != 0 {
+                        let handles = [event.as_raw_handle(), handle];
+                        match unsafe {
+                            WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout as u32)
+                        } {
+                            WAIT_OBJECT_0 => return,
+                            result if result == WAIT_OBJECT_0 + 1 => continue,
+                            _ => {}
+                        }
                     }
+                    self.timer = None;
                     continue;
                 }
             } else if remaining > Duration::from_millis(2) {
                 let sleep_ms = remaining.as_millis() as u64 - 1;
-                std::thread::sleep(Duration::from_millis(sleep_ms));
-                continue;
+                std::thread::park_timeout(Duration::from_millis(sleep_ms));
+                return;
             }
             spin_loop();
         }

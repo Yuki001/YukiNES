@@ -451,6 +451,10 @@ impl Config {
         self.flag("AlwaysOnTop", false)
     }
 
+    pub fn slow_speed_permille(&self) -> u32 {
+        self.int("SlowMotionSpeedPermille", 500).clamp(100, 900) as u32
+    }
+
     pub fn int(&self, name: &str, default: i32) -> i32 {
         self.value(name)
             .as_i64()
