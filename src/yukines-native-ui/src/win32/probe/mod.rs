@@ -10,6 +10,20 @@ use crate::{
 };
 pub use capture::capture_dialog;
 
+// Posted key messages bypass IME processing. Check the association itself.
+fn check_key_window(hwnd: isize, name: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::Input::Ime::{ImmGetContext, ImmReleaseContext};
+    let hwnd = hwnd_from_isize(hwnd);
+    unsafe {
+        let context = ImmGetContext(hwnd);
+        if !context.is_null() {
+            ImmReleaseContext(hwnd, context);
+            return Err(format!("{name} still has an IME context"));
+        }
+    }
+    Ok(())
+}
+
 pub fn refresh_menu(owner: WindowId, bar: &MenuBar, id: u16) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::WM_INITMENUPOPUP;
     let Some(menu) = bar.submenu_handle(id) else {
@@ -41,6 +55,7 @@ pub fn perform_command(owner: WindowId, bar: &MenuBar, id: u16) -> bool {
 pub fn binding_key(dialog: &Dialog, id: u16, key: BindingKey) -> Result<(), String> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_DELETE;
     let target = dialog.control_hwnd(id).ok_or("Missing capture control")?;
+    check_key_window(target, "Key capture")?;
     let vk = match key {
         BindingKey::Letter | BindingKey::ModifiedLetter => b'A' as usize,
         BindingKey::Clear => VK_DELETE as usize,

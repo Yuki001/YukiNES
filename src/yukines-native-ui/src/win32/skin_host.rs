@@ -159,6 +159,7 @@ unsafe extern "system" fn skin_art_wndproc(
 ) -> LRESULT {
     match msg {
         WM_CREATE => {
+            super::detach_key_window_ime(hwnd);
             let cs = &*(lparam as *const CREATESTRUCTW);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
             0

@@ -55,6 +55,14 @@ pub fn hwnd_from_isize(v: isize) -> HWND {
     v as HWND
 }
 
+/// Gameplay and binding controls need key events even when an IME uses the
+/// same keys for composition or candidate paging. Leave text fields alone.
+fn detach_key_window_ime(hwnd: HWND) {
+    unsafe {
+        windows_sys::Win32::UI::Input::Ime::ImmAssociateContext(hwnd, null_mut());
+    }
+}
+
 /// Safe handle wrapper for creating `wgpu::Surface` without exposing raw HWND manipulation outside `yukines-native-ui`.
 /// Callers MUST drop the `wgpu::Surface` before destroying the underlying window.
 #[derive(Clone, Copy, Debug)]

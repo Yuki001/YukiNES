@@ -238,7 +238,9 @@ impl LayeredInspector for super::Inspector {
             Presentation::Combined => SkinHostMode::OptionASingleHwndDcompRgn,
             Presentation::Separate => SkinHostMode::OptionBDualHostLayered,
         };
-        SkinWindow::create_for_mode(mode, spec, tx)
+        let skin = SkinWindow::create_for_mode(mode, spec, tx)?;
+        super::check_key_window(skin.artwork_hwnd(), "Skin window")?;
+        Ok(skin)
     }
     fn target(&self, art: &SkinWindow, out: &Path) -> Result<Box<dyn ClickTarget>, String> {
         Ok(Box::new(Target::launch(art, out)?))

@@ -62,6 +62,7 @@ impl WindowInspector for super::Inspector {
     }
 
     fn check_focus(&self, owner: WindowId, game: &GameWindow) -> Result<(), String> {
+        super::check_key_window(owner.raw(), "Game window")?;
         let focus = current_focus_hwnd();
         if focus == game.game_hwnd() || (desktop_input_mode().0 && focus != owner.raw()) {
             return Err(format!(

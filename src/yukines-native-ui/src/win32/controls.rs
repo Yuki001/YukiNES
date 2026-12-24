@@ -631,6 +631,7 @@ unsafe extern "system" fn key_capture_wndproc(
     let state = || GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut KeyCaptureState;
     match msg {
         WM_CREATE => {
+            super::detach_key_window_ime(hwnd);
             let cs = &*(lparam as *const CREATESTRUCTW);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
             0

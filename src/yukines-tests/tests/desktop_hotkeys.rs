@@ -296,6 +296,31 @@ fn fast_toggle_is_consumed_once_before_desktop_dispatch() {
 }
 
 #[test]
+fn captured_oem_keys_control_slow_motion() {
+    use yukines_desktop::native_ui::sdl_input::binding_key_name;
+
+    let mut cfg = Config::default();
+    cfg.set(
+        "ShortcutKeys",
+        BTreeMap::from([
+            ("SlowMotionHold", binding_key_name(0xbb).unwrap()),
+            ("SlowMotionToggle", binding_key_name(0xbd).unwrap()),
+        ]),
+    );
+    let mut router = InputRouter::default();
+    for (key, down, slow) in [
+        (b'=', true, true),
+        (b'=', false, false),
+        (b'-', true, true),
+        (b'-', false, true),
+        (b'-', true, false),
+    ] {
+        router.key(key.into(), 0, down);
+        assert_eq!(poll(&mut router, &cfg, 0).0.slow, slow);
+    }
+}
+
+#[test]
 fn slow_motion_hold_toggle_chords_and_resets() {
     let mut cfg = Config::default();
     cfg.set("SdlHotkeyEnable", 4);
