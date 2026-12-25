@@ -16,7 +16,7 @@ It is the **first NES Libretro core to support V.R. Technology VT (OneBus) ROMs*
 ## Features
 
 - **Exceptional accuracy** — Scores **147/147** on AccuracyCoin with no skips and passes the full blargg CPU, PPU and APU test suites
-- **Cartridge support** — 655 iNES / NES 2.0 mapper IDs and 245 UNIF board names
+- **Cartridge support** — 656 iNES / NES 2.0 mapper IDs and 245 UNIF board names
 - **Native desktop apps** — DirectX 12 or OpenGL on Windows x64, Metal on both Apple silicon and Intel Macs
 - **RetroArch shaders** — Load multi-pass Slang presets (`.slangp`) directly in the desktop app and adjust parameters live
 - **Custom desktop skins** — Create window skins from transparent images, drag the window anywhere and switch skins anytime

@@ -178,6 +178,18 @@ pub trait Mapper: Send {
     fn pec586_bg_fetch(&self) -> bool {
         false
     }
+    /// An extended background unit can supply both pattern planes and a
+    /// two-bit palette for the tile about to enter the PPU's shifters.
+    fn background_tile(
+        &self,
+        _cart: &CartData,
+        _ciram: &[u8],
+        _v: u16,
+        _pattern_base: u16,
+        _ctx: &PpuBusCtx,
+    ) -> Option<[u8; 3]> {
+        None
+    }
     /// Host keyboard input for the `Transformer` cassette/teletype adapter.
     fn set_keyboard_key(&mut self, _key: u8, _pressed: bool) {}
 

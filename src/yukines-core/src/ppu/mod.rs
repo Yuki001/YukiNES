@@ -1083,9 +1083,31 @@ impl Ppu {
                 self.set_render_address(addr);
             }
             7 => {
+                // Sample the RC666 tile before the high-plane read clocks
+                // its MMC2 latch. A bank change applies to the next tile.
+                let tile = if !VT
+                    && cart.data.mapper_number == 666
+                    && Self::outer_mirroring(cart, gg).is_none()
+                {
+                    cart.mapper.background_tile(
+                        &cart.data,
+                        &self.vram[..],
+                        self.v,
+                        self.bg_pat_addr,
+                        &self.bus_ctx(),
+                    )
+                } else {
+                    None
+                };
                 self.bg_hi = self.read_render_bus::<VT>(cart, gg, regs);
                 if VT && self.extended.is_some() {
                     self.fetch_vt03_bg_high(cart, gg, regs.unwrap(), 1);
+                } else if let Some([lo, hi, palette]) = tile {
+                    self.bg_lo = lo;
+                    self.bg_hi = hi;
+                    self.ppu_bus_data = hi;
+                    // Per-tile colors bypass the normal attribute quadrant.
+                    self.at_byte = (palette & 3) * 0x55;
                 }
                 self.bump_horiz();
             }

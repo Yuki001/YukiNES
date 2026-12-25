@@ -708,6 +708,7 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         638 => Box::new(m500_640::mapper638::Mapper638::new(cart)),
         639 => Box::new(m500_640::mapper639::Mapper639::new(cart)),
         640 => Box::new(m500_640::mapper640::Mapper640::new(cart)),
+        666 => Box::new(m500_640::mapper666::Mapper666::new(cart)),
         682 => Box::new(m500_640::mapper682::Mapper682::new(cart)),
         740 => Box::new(m400_499::mapper489::Mapper489::new(cart)),
         741 => Box::new(m500_640::mapper570::Mapper570::new(cart)),
@@ -751,5 +752,5 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
 /// Registered numeric mapper IDs, including the FDS driver (20).
 /// The power-cycle suite loads every cartridge ID and verifies this count.
 pub const fn registered_count() -> usize {
-    656
+    657
 }

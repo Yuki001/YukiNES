@@ -2,7 +2,7 @@
 //! (`Core/NES/Mappers/Audio/FdsAudio.h`).
 
 use crate::audio::calibration::FDS_STEP;
-use crate::error::EmuResult;
+use crate::error::{EmuError, EmuResult};
 use crate::savestate::{StateReader, StateWriter};
 
 const MOD_STEPS: [i32; 8] = [0, 1, 2, 4, 0, -4, -2, -1];
@@ -84,6 +84,14 @@ impl Envelope {
         self.timer = r.read_i32()?;
         self.off = r.read_bool()?;
         self.increase = r.read_bool()?;
+        if !(0..=63).contains(&self.gain)
+            || !(0..=4095).contains(&self.frequency)
+            || !(0..=255).contains(&self.master_speed)
+            || !(0..=63).contains(&self.speed)
+            || !(0..=8 * 64 * 256).contains(&self.timer)
+        {
+            return Err(EmuError::corrupt_state("Invalid FDS envelope"));
+        }
         Ok(())
     }
 }
@@ -297,6 +305,13 @@ impl FdsAudio {
 
     /// Restores the state written by [`FdsAudio::save_state`].
     pub fn load_state(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
+        let mut chip = Self::new();
+        chip.read_state(r)?;
+        *self = chip;
+        Ok(())
+    }
+
+    fn read_state(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
         r.read_into(&mut self.wave)?;
         r.read_into(&mut self.r#mod)?;
         self.volume.load(r)?;
@@ -313,6 +328,19 @@ impl FdsAudio {
         self.counter = r.read_i32()?;
         self.mod_freq = r.read_i32()?;
         self.output = r.read_f32()?;
+        if self.wave.iter().any(|&v| v > 63)
+            || self.r#mod.iter().any(|&v| v > 7)
+            || self.master as usize >= MASTER_LEVELS.len()
+            || self.wave_pos as usize >= self.wave.len()
+            || self.mod_pos as usize >= self.r#mod.len()
+            || !(0..=65535).contains(&self.wave_phase)
+            || !(0..=65535).contains(&self.mod_phase)
+            || !(-64..=63).contains(&self.counter)
+            || !(0..=4095).contains(&self.mod_freq)
+            || !self.output.is_finite()
+        {
+            return Err(EmuError::corrupt_state("Invalid FDS oscillator"));
+        }
         Ok(())
     }
 }

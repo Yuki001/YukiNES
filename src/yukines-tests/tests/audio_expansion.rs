@@ -697,6 +697,70 @@ fn opll_state_round_trips() {
 }
 
 #[test]
+fn opll_rejects_corrupt_clock_steps_and_table_indices() {
+    use yukines_core::audio::opll::{Opll, TONE_VRC7};
+
+    let chip = || Opll::new(3_579_545, 49_716, TONE_VRC7);
+    let mut w = StateWriter::new();
+    chip().save_state(&mut w);
+    chip()
+        .load_state(&mut StateReader::new(w.as_bytes()))
+        .unwrap();
+    let reject = |offset: usize, bad: &[u8]| {
+        let mut bytes = w.as_bytes().to_vec();
+        bytes[offset..offset + bad.len()].copy_from_slice(bad);
+        let mut restored = chip();
+        let result = restored.load_state(&mut StateReader::new(&bytes));
+        assert!(
+            matches!(result, Err(yukines_core::EmuError::CorruptState(_))),
+            "invalid OPLL field at byte {offset}"
+        );
+        let mut after = StateWriter::new();
+        restored.save_state(&mut after);
+        assert_eq!(after.as_bytes(), w.as_bytes(), "partial load at {offset}");
+    };
+    reject(1, &0.0f64.to_le_bytes()); // input step
+    reject(9, &f64::INFINITY.to_le_bytes()); // output step
+    reject(17, &(-1.0f64).to_le_bytes()); // output time
+    reject(113, &19i32.to_le_bytes()); // channel 0 patch
+    reject(174, &4096i32.to_le_bytes()); // slot 0 block and frequency number
+    reject(1439, &16u32.to_le_bytes()); // patch 0 multiplier
+}
+
+#[test]
+fn fds_rejects_corrupt_wavetable_and_modulation_state() {
+    use yukines_core::audio::fds::FdsAudio;
+
+    let mut w = StateWriter::new();
+    FdsAudio::new().save_state(&mut w);
+    FdsAudio::new()
+        .load_state(&mut StateReader::new(w.as_bytes()))
+        .unwrap();
+    let reject = |offset: usize, bad: &[u8]| {
+        let mut bytes = w.as_bytes().to_vec();
+        bytes[offset..offset + bad.len()].copy_from_slice(bad);
+        let mut chip = FdsAudio::new();
+        let result = chip.load_state(&mut StateReader::new(&bytes));
+        assert!(
+            matches!(result, Err(yukines_core::EmuError::CorruptState(_))),
+            "invalid FDS field at byte {offset}"
+        );
+        let mut after = StateWriter::new();
+        chip.save_state(&mut after);
+        assert_eq!(after.as_bytes(), w.as_bytes(), "partial load at {offset}");
+    };
+    reject(0, &[64]); // first wave sample
+    reject(64, &[8]); // first modulation step
+    reject(128, &64i32.to_le_bytes()); // volume gain
+    reject(166, &i32::MIN.to_le_bytes()); // depth envelope timer
+    reject(176, &4i32.to_le_bytes()); // master volume index
+    reject(180, &64i32.to_le_bytes()); // wave position
+    reject(188, &(-1i32).to_le_bytes()); // modulation position
+    reject(200, &4096i32.to_le_bytes()); // modulation frequency
+    reject(204, &f32::NAN.to_le_bytes()); // output
+}
+
+#[test]
 fn vrc7_survey_patch_is_eleven_db_above_apu_pulse() {
     use yukines_core::audio::opll::Opll;
     let mut chip = Opll::new(3579545, 49716, yukines_core::audio::opll::TONE_VRC7);

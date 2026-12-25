@@ -11,7 +11,7 @@
 //! (`fullsin`, `halfsin`, `tll`, `rks`) live in [`Tables`] and are built once
 //! per chip instance; the fixed data tables are `const`.
 
-use crate::error::EmuResult;
+use crate::error::{EmuError, EmuResult};
 use crate::savestate::{StateReader, StateWriter};
 
 /// YM2413 chip type.
@@ -792,8 +792,9 @@ impl Opll {
             self.pm_phase = 0;
             self.am_phase = 0;
         } else {
-            self.pm_phase += if (self.test_flag & 8) != 0 { 1024 } else { 1 };
-            self.am_phase += if (self.test_flag & 8) != 0 { 64 } else { 1 };
+            let fast = self.test_flag & 8 != 0;
+            self.pm_phase = self.pm_phase.wrapping_add(if fast { 1024 } else { 1 });
+            self.am_phase = self.am_phase.wrapping_add(if fast { 64 } else { 1 });
         }
         self.lfo_am = AM_TABLE[(self.am_phase >> 6).rem_euclid(AM_TABLE.len() as i32) as usize];
     }
@@ -1438,25 +1439,39 @@ impl Opll {
 
     /// Restores the state written by [`Opll::save_state`].
     pub fn load_state(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
-        self.adr = r.read_u8()?;
-        self.inp_step = r.read_f64()?;
-        self.out_step = r.read_f64()?;
-        self.out_time = r.read_f64()?;
-        r.read_into(&mut self.reg)?;
-        self.test_flag = r.read_u8()?;
-        self.slot_key_status = r.read_u32()?;
-        self.rhythm_mode = r.read_u8()?;
-        self.eg_counter = r.read_u32()?;
-        self.pm_phase = r.read_u32()?;
-        self.am_phase = r.read_i32()?;
-        self.lfo_am = r.read_u8()?;
-        self.noise = r.read_u32()?;
-        self.short_noise = r.read_u8()?;
-        for i in 0..9 {
-            self.patch_number[i] = r.read_i32()?;
+        // The two conversion steps are fixed by the chip clock and output
+        // rate. Only the residual time varies between samples.
+        let adr = r.read_u8()?;
+        let inp_step = r.read_f64()?;
+        let out_step = r.read_f64()?;
+        let out_time = r.read_f64()?;
+        if self.rate == 0
+            || inp_step != f64::from(self.rate)
+            || out_step != f64::from(self.clk) / 72.0
+            || !(0.0..=inp_step).contains(&out_time)
+        {
+            return Err(EmuError::corrupt_state("Invalid OPLL sample clock"));
         }
-        for i in 0..self.slots.len() {
-            let s = &mut self.slots[i];
+        let mut reg = [0; 0x40];
+        r.read_into(&mut reg)?;
+        let test_flag = r.read_u8()?;
+        let slot_key_status = r.read_u32()?;
+        let rhythm_mode = r.read_u8()?;
+        let eg_counter = r.read_u32()?;
+        let pm_phase = r.read_u32()?;
+        let am_phase = r.read_i32()?;
+        let lfo_am = r.read_u8()?;
+        let noise = r.read_u32()?;
+        let short_noise = r.read_u8()?;
+        let mut patch_number = [0; 9];
+        for n in &mut patch_number {
+            *n = r.read_i32()?;
+            if *n as usize >= self.patch.len() / 2 {
+                return Err(EmuError::corrupt_state("Invalid OPLL instrument index"));
+            }
+        }
+        let mut slots: [Slot; 18] = std::array::from_fn(|_| Slot::default());
+        for s in &mut slots {
             s.number = r.read_i32()?;
             s.slot_type = r.read_i32()?;
             s.output[0] = r.read_i32()?;
@@ -1477,9 +1492,21 @@ impl Opll {
             s.eg_rate_l = r.read_i32()?;
             s.eg_shift = r.read_i32()?;
             s.eg_out = r.read_u32()?;
+            if !(0..=0xfff).contains(&s.blk_fnum)
+                || !(0..=0x1ff).contains(&s.fnum)
+                || !(0..=7).contains(&s.blk)
+                || !(0..1 << TL_BITS).contains(&s.volume)
+                || !(EG_ATTACK..=EG_DAMP).contains(&s.eg_state)
+                || s.eg_out > EG_MUTE as u32
+                || s.pg_phase >= DP_WIDTH
+                || s.pg_out >= PG_WIDTH
+                || s.output.iter().any(|&v| i16::try_from(v).is_err())
+            {
+                return Err(EmuError::corrupt_state("Invalid OPLL operator"));
+            }
         }
-        for i in 0..self.patch.len() {
-            let p = &mut self.patch[i];
+        let mut patch = [Patch::default(); 19 * 2];
+        for p in &mut patch {
             p.tl = r.read_u32()?;
             p.fb = r.read_u32()?;
             p.eg = r.read_u32()?;
@@ -1493,9 +1520,34 @@ impl Opll {
             p.am = r.read_u32()?;
             p.pm = r.read_u32()?;
             p.ws = r.read_u32()?;
+            if p.tl >= 1 << TL_BITS
+                || p.fb > 7
+                || p.kl > 3
+                || (p.ml | p.ar | p.dr | p.sl | p.rr) > 15
+                || (p.eg | p.kr | p.am | p.pm | p.ws) > 1
+            {
+                return Err(EmuError::corrupt_state("Invalid OPLL instrument"));
+            }
         }
-        self.mask = r.read_u32()?;
-        self.mix_out = r.read_i16()?;
+        let mask = r.read_u32()?;
+        let mix_out = r.read_i16()?;
+        self.adr = adr;
+        self.out_time = out_time;
+        self.reg = reg;
+        self.test_flag = test_flag;
+        self.slot_key_status = slot_key_status;
+        self.rhythm_mode = rhythm_mode;
+        self.eg_counter = eg_counter;
+        self.pm_phase = pm_phase;
+        self.am_phase = am_phase;
+        self.lfo_am = lfo_am;
+        self.noise = noise;
+        self.short_noise = short_noise;
+        self.patch_number = patch_number;
+        self.slots.clone_from_slice(&slots);
+        self.patch.copy_from_slice(&patch);
+        self.mask = mask;
+        self.mix_out = mix_out;
         self.force_refresh();
         Ok(())
     }
