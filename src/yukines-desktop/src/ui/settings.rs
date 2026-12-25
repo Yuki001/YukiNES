@@ -46,9 +46,27 @@ const AUDIO_FLAGS: [(u16, &str, bool); 6] = [
     (ids::DYNAMIC_RATE, "DynamicRateControl", false),
 ];
 const NSF_TIMING: [(u16, &str, &str, i64, i64); 3] = [
-    (ids::NSF_DURATION, "NsfDurationSecs", "settings.audio.nsf_duration", 180, 3600),
-    (ids::NSF_FADE, "NsfFadeSecs", "settings.audio.nsf_fade", 5, 60),
-    (ids::NSF_SILENCE, "NsfSilenceSecs", "settings.audio.nsf_silence", 5, 60),
+    (
+        ids::NSF_DURATION,
+        "NsfDurationSecs",
+        "settings.audio.nsf_duration",
+        180,
+        3600,
+    ),
+    (
+        ids::NSF_FADE,
+        "NsfFadeSecs",
+        "settings.audio.nsf_fade",
+        5,
+        60,
+    ),
+    (
+        ids::NSF_SILENCE,
+        "NsfSilenceSecs",
+        "settings.audio.nsf_silence",
+        5,
+        60,
+    ),
 ];
 const EQ_BANDS: [(u16, &str, &str); 3] = [
     (ids::EQ_BASS, "EqBassDb", "settings.audio.bass"),
@@ -56,9 +74,24 @@ const EQ_BANDS: [(u16, &str, &str); 3] = [
     (ids::EQ_TREBLE, "EqTrebleDb", "settings.audio.treble"),
 ];
 const PLAYBACK_VOLUMES: [(u16, &str, &str, i64); 3] = [
-    (ids::BACKGROUND_VOLUME, "BackgroundVolume", "settings.audio.background", 100),
-    (ids::FAST_VOLUME, "FastForwardVolume", "settings.audio.fast", 0),
-    (ids::SLOW_VOLUME, "SlowMotionVolume", "settings.audio.slow", 100),
+    (
+        ids::BACKGROUND_VOLUME,
+        "BackgroundVolume",
+        "settings.audio.background",
+        100,
+    ),
+    (
+        ids::FAST_VOLUME,
+        "FastForwardVolume",
+        "settings.audio.fast",
+        0,
+    ),
+    (
+        ids::SLOW_VOLUME,
+        "SlowMotionVolume",
+        "settings.audio.slow",
+        100,
+    ),
 ];
 const VOLUME_STEPS: [i64; 5] = [0, 25, 50, 75, 100];
 
@@ -226,10 +259,11 @@ pub mod ids {
     pub const FOURSCORE_CONFIG: u16 = 1310;
     pub const ATTACHED_BASE: u16 = 1311;
 
-    pub const SHORTCUT_KEY_BASE: u16 = 1410;
-    pub const SHORTCUT_JOY_BASE: u16 = 1440;
-    pub const SHORTCUT_CLEAR_BASE: u16 = 1470;
-    pub const SHORTCUT_CLEAR_END: u16 = SHORTCUT_CLEAR_BASE + super::SHORTCUT_DEFAULTS.len() as u16 - 1;
+    pub const SHORTCUT_KEY_BASE: u16 = 1800;
+    pub const SHORTCUT_JOY_BASE: u16 = 1850;
+    pub const SHORTCUT_CLEAR_BASE: u16 = 1900;
+    pub const SHORTCUT_CLEAR_END: u16 =
+        SHORTCUT_CLEAR_BASE + super::SHORTCUT_DEFAULTS.len() as u16 - 1;
     pub const HOTKEY_ENABLE: u16 = 1405;
     pub const BLOCK_HOTKEYS: u16 = 1407;
     pub const SHORTCUT_RESET: u16 = 1406;
@@ -252,8 +286,15 @@ pub const TAB_ABOUT: usize = 5;
 /// Built-in screen-effect presets (mirrors `Shaders/*.display.wgsl`).
 pub use crate::config::{CRT_SHADER, DEFAULT_SHADER};
 
+/// Number of general actions before the per-slot save/load shortcuts.
+pub const GENERAL_SHORTCUT_COUNT: usize = 22;
+/// Save slots share the menu's 0..10 numbering (`StateSlot 0..=9`).
+pub const SLOT_COUNT: usize = 10;
+
 /// Keyboard defaults shared by the binding rows and the input router.
-pub const SHORTCUT_DEFAULTS: [(&str, &str); 22] = [
+/// Per-slot save/load actions follow the general actions:
+/// `SaveStateSlot1..10` (`Shift+1..0`) then `LoadStateSlot1..10` (`Ctrl+1..0`).
+pub const SHORTCUT_DEFAULTS: [(&str, &str); 42] = [
     ("Pause", "P"),
     ("FrameAdvance", "OemPeriod"),
     ("FastForwardToggle", "Oemtilde"),
@@ -276,6 +317,26 @@ pub const SHORTCUT_DEFAULTS: [(&str, &str); 22] = [
     ("ToggleFrameCounter", "None"),
     ("ToggleLagCounter", "None"),
     ("ResetLagCounter", "None"),
+    ("SaveStateSlot1", "Shift+D1"),
+    ("SaveStateSlot2", "Shift+D2"),
+    ("SaveStateSlot3", "Shift+D3"),
+    ("SaveStateSlot4", "Shift+D4"),
+    ("SaveStateSlot5", "Shift+D5"),
+    ("SaveStateSlot6", "Shift+D6"),
+    ("SaveStateSlot7", "Shift+D7"),
+    ("SaveStateSlot8", "Shift+D8"),
+    ("SaveStateSlot9", "Shift+D9"),
+    ("SaveStateSlot10", "Shift+D0"),
+    ("LoadStateSlot1", "Ctrl+D1"),
+    ("LoadStateSlot2", "Ctrl+D2"),
+    ("LoadStateSlot3", "Ctrl+D3"),
+    ("LoadStateSlot4", "Ctrl+D4"),
+    ("LoadStateSlot5", "Ctrl+D5"),
+    ("LoadStateSlot6", "Ctrl+D6"),
+    ("LoadStateSlot7", "Ctrl+D7"),
+    ("LoadStateSlot8", "Ctrl+D8"),
+    ("LoadStateSlot9", "Ctrl+D9"),
+    ("LoadStateSlot10", "Ctrl+D0"),
 ];
 
 /// Built-in presentation presets (`display.wgsl`, `Shaders/slangp/*.slangp`, `Shaders/*.display.wgsl`).
@@ -337,7 +398,13 @@ pub fn audio_channel_label(index: usize) -> String {
         10 => "option.channel.sunsoft5b",
         11 => "option.channel.studybox",
         EPSM_CHANNEL => "settings.audio.epsm",
-        _ => return AUDIO_CHANNEL_NAMES.get(index).copied().unwrap_or("").to_string(),
+        _ => {
+            return AUDIO_CHANNEL_NAMES
+                .get(index)
+                .copied()
+                .unwrap_or("")
+                .to_string()
+        }
     };
     t(key)
 }
@@ -384,7 +451,8 @@ pub fn device_items(devices: &[String]) -> Vec<String> {
     let default_label = t("common.default");
     let mut items = vec![default_label.clone()];
     for name in devices {
-        if !name.is_empty() && name != "Default" && name != &default_label && !items.contains(name) {
+        if !name.is_empty() && name != "Default" && name != &default_label && !items.contains(name)
+        {
             items.push(name.clone());
         }
     }
@@ -419,20 +487,12 @@ impl LabelBuilder {
 
     fn row(&mut self, label: &str, control: DialogControlSpec) -> DialogLayoutSpec {
         let id = self.alloc();
-        DialogLayoutSpec::row_w(
-            self.width,
-            DialogControlSpec::label(id, label),
-            control,
-        )
+        DialogLayoutSpec::row_w(self.width, DialogControlSpec::label(id, label), control)
     }
 
     fn row_w(&mut self, width: i32, label: &str, control: DialogControlSpec) -> DialogLayoutSpec {
         let id = self.alloc();
-        DialogLayoutSpec::row_w(
-            width,
-            DialogControlSpec::label(id, label),
-            control,
-        )
+        DialogLayoutSpec::row_w(width, DialogControlSpec::label(id, label), control)
     }
 
     fn browse_row(
@@ -447,7 +507,9 @@ impl LabelBuilder {
             6,
             vec![
                 DialogLayoutSpec::Control(
-                    DialogControlSpec::label(id, label).fixed().with_width(width),
+                    DialogControlSpec::label(id, label)
+                        .fixed()
+                        .with_width(width),
                 ),
                 DialogLayoutSpec::Control(edit.expanding()),
                 DialogLayoutSpec::Control(browse.fixed()),
@@ -459,7 +521,12 @@ impl LabelBuilder {
 pub fn validate_epsm_rom(path: &Path) -> Result<(), String> {
     yukines_bridge::tools::read_epsm_adpcm_rom(path)
         .map(|_| ())
-        .map_err(|_| tf("settings.general.epsm_rom_invalid", &[("path", &path.to_string_lossy())]))
+        .map_err(|_| {
+            tf(
+                "settings.general.epsm_rom_invalid",
+                &[("path", &path.to_string_lossy())],
+            )
+        })
 }
 
 /// Live connections are read-only. Pending changes in the device combos
@@ -473,25 +540,32 @@ pub struct AttachedDevices {
 
 impl AttachedDevices {
     pub fn active(media: &crate::app_session::MediaStatus, passthrough: bool) -> Self {
-        Self { mice: media.mouse_ports, keyboard: media.keyboard_device, passthrough }
+        Self {
+            mice: media.mouse_ports,
+            keyboard: media.keyboard_device,
+            passthrough,
+        }
     }
 
     pub fn values(self) -> [String; 4] {
-        let mouse = |port| t(match port {
-            None => "common.none",
-            Some(MouseKind::Subor) => "option.port.subor_mouse",
-            Some(MouseKind::Subor24) => "option.port.subor_mouse24",
-            Some(MouseKind::Snes) => "option.port.snes_mouse",
-            Some(MouseKind::Yuxing) => "option.port.yuxing_mouse",
-            Some(MouseKind::SuborPs2) => "settings.input.subor_ps2",
-            Some(MouseKind::BbkPs2) => "settings.input.bbk_ps2",
-        });
+        let mouse = |port| {
+            t(match port {
+                None => "common.none",
+                Some(MouseKind::Subor) => "option.port.subor_mouse",
+                Some(MouseKind::Subor24) => "option.port.subor_mouse24",
+                Some(MouseKind::Snes) => "option.port.snes_mouse",
+                Some(MouseKind::Yuxing) => "option.port.yuxing_mouse",
+                Some(MouseKind::SuborPs2) => "settings.input.subor_ps2",
+                Some(MouseKind::BbkPs2) => "settings.input.bbk_ps2",
+            })
+        };
         let keyboard = match self.keyboard {
             Some(ExpansionDevice::Um6578Keyboard) => "settings.input.um_keyboard",
             Some(ExpansionDevice::SuborKeyboard) if self.mice[1] == Some(MouseKind::BbkPs2) => {
                 "settings.input.bbk_keyboard"
             }
-            Some(device) => crate::config::EXPANSION_DEVICES.iter()
+            Some(device) => crate::config::EXPANSION_DEVICES
+                .iter()
                 .find(|(_, candidate, _)| *candidate == device)
                 .map_or("common.none", |(_, _, name)| *name),
             None => "common.none",
@@ -501,7 +575,12 @@ impl AttachedDevices {
             (_, true) => "settings.input.passthrough",
             (_, false) => "settings.input.shortcuts",
         };
-        [mouse(self.mice[0]), mouse(self.mice[1]), t(keyboard), t(mode)]
+        [
+            mouse(self.mice[0]),
+            mouse(self.mice[1]),
+            t(keyboard),
+            t(mode),
+        ]
     }
 }
 
@@ -523,7 +602,10 @@ pub struct SettingsState {
 }
 
 fn palette_names() -> impl Iterator<Item = &'static str> {
-    PALETTE_PRESETS.iter().map(|preset| preset.name).chain(["From File"])
+    PALETTE_PRESETS
+        .iter()
+        .map(|preset| preset.name)
+        .chain(["From File"])
 }
 
 impl SettingsState {
@@ -561,7 +643,10 @@ impl SettingsState {
         );
         model.define_index(
             ids::SLOW_SPEED,
-            SLOW_SPEEDS.iter().position(|&v| v == config.slow_speed_permille()).unwrap_or(SLOW_SPEEDS.len()),
+            SLOW_SPEEDS
+                .iter()
+                .position(|&v| v == config.slow_speed_permille())
+                .unwrap_or(SLOW_SPEEDS.len()),
         );
         model.define_bool(ids::AUTO_PATCH, flag("AutoPatch", false));
         model.define_index(
@@ -593,8 +678,14 @@ impl SettingsState {
             ids::RUN_AHEAD,
             nearest_index(&[0, 1, 2, 3, 4], int("RunAheadFrames", 0)),
         );
-        model.define_index(ids::HISTORY_SECONDS, nearest_index(&crate::history::DURATIONS, int("HistorySeconds", 300)));
-        model.define_index(ids::HISTORY_LIMIT, nearest_index(&crate::history::LIMITS, int("HistoryMemoryMiB", 16)));
+        model.define_index(
+            ids::HISTORY_SECONDS,
+            nearest_index(&crate::history::DURATIONS, int("HistorySeconds", 300)),
+        );
+        model.define_index(
+            ids::HISTORY_LIMIT,
+            nearest_index(&crate::history::LIMITS, int("HistoryMemoryMiB", 16)),
+        );
         model.define_text(ids::CONFIG_PATH, "");
         model.define_index(
             ids::VT03_PALETTE,
@@ -633,12 +724,13 @@ impl SettingsState {
                 &config.text("CompositeVideo", "Off"),
             ),
         );
-        model.define_bool(
-            ids::COMPOSITE_MERGE,
-            flag("CompositeMergeFields", false),
-        );
+        model.define_bool(ids::COMPOSITE_MERGE, flag("CompositeMergeFields", false));
         let mut shader_presets = discover_shader_presets();
-        define_shader_controls(&mut model, &mut shader_presets, config.effective_shader(None));
+        define_shader_controls(
+            &mut model,
+            &mut shader_presets,
+            config.effective_shader(None),
+        );
         model.define_bool(ids::SMOOTH, flag("SmoothFilter", false));
         model.define_bool(ids::INTEGER_PIXEL, flag("IntegerPixelSize", false));
         model.define_index(
@@ -702,10 +794,7 @@ impl SettingsState {
             nearest_index(&SAMPLE_RATES, int("SampleRate", 48000)),
         );
         let buffer = config.number("BufferFactor", 1.0);
-        model.define_index(
-            ids::BUFFER_FACTOR,
-            index_of(&BUFFER_VALUES, &buffer),
-        );
+        model.define_index(ids::BUFFER_FACTOR, index_of(&BUFFER_VALUES, &buffer));
         model.define_bool(ids::EPSM_ENABLE, config.epsm_enabled());
         model.define_int(ids::EPSM_VOLUME, i64::from(config.epsm_volume()));
         let volumes = config.live().channel_volumes;
@@ -739,7 +828,10 @@ impl SettingsState {
             model.define_int(id, int(key, default as i32).clamp(0, max));
         }
         let profile = int("AudioProfile", 0) as usize;
-        model.define_index(ids::AUDIO_PROFILE, if profile < PROFILES.len() { profile } else { 0 });
+        model.define_index(
+            ids::AUDIO_PROFILE,
+            if profile < PROFILES.len() { profile } else { 0 },
+        );
         for (id, key, _) in EQ_BANDS {
             model.define_index(id, (int(key, 0).clamp(-12, 12) + 12) as usize);
         }
@@ -763,7 +855,8 @@ impl SettingsState {
         );
         model.define_index(
             ids::EXPANSION,
-            crate::config::EXPANSION_DEVICES.iter()
+            crate::config::EXPANSION_DEVICES
+                .iter()
                 .position(|(name, _, _)| *name == config.text("ExpansionDevice", "Auto"))
                 .unwrap_or_default(),
         );
@@ -782,7 +875,10 @@ impl SettingsState {
                 config.shortcut_button(action).map_or(-1, i64::from),
             );
         }
-        model.define_int(ids::HOTKEY_ENABLE, config.hotkey_enable().map_or(-1, i64::from));
+        model.define_int(
+            ids::HOTKEY_ENABLE,
+            config.hotkey_enable().map_or(-1, i64::from),
+        );
         model.define_bool(ids::BLOCK_HOTKEYS, config.flag("BlockHotkeyButtons", true));
         Self {
             config: config.clone(),
@@ -804,7 +900,11 @@ impl SettingsState {
             .iter()
             .map(|name| shader_label(name))
             .chain([t("option.shader.custom_wgsl"), t("option.shader.retroarch")])
-            .chain(self.shader_skin.as_ref().map(|_| t("option.shader.inherit")))
+            .chain(
+                self.shader_skin
+                    .as_ref()
+                    .map(|_| t("option.shader.inherit")),
+            )
             .collect()
     }
 
@@ -812,9 +912,11 @@ impl SettingsState {
         let index = path.map_or(0, |_| self.shader_presets.len() + usize::from(slang));
         let text = path.map_or_else(String::new, |path| {
             crate::skin::manager::config_path(&self.dir, &self.dir.join(path))
-                .to_string_lossy().into_owned()
+                .to_string_lossy()
+                .into_owned()
         });
-        self.model.set(ids::PRESENTATION_SHADER, DialogValue::Index(index));
+        self.model
+            .set(ids::PRESENTATION_SHADER, DialogValue::Index(index));
         self.model.set(ids::CUSTOM_SHADER, DialogValue::Text(text));
     }
 
@@ -824,7 +926,9 @@ impl SettingsState {
 
     pub fn edit_skin_shader(&mut self, id: String) {
         define_shader_controls(
-            &mut self.model, &mut self.shader_presets, self.config.skin_shader_source(&id),
+            &mut self.model,
+            &mut self.shader_presets,
+            self.config.skin_shader_source(&id),
         );
         self.shader_skin = Some(id);
     }
@@ -871,8 +975,10 @@ impl SettingsState {
         self.model.set_int(ids::HOTKEY_ENABLE, -1);
         self.model.set_bool(ids::BLOCK_HOTKEYS, true);
         for (index, (_, default)) in SHORTCUT_DEFAULTS.into_iter().enumerate() {
-            self.model.set_text(ids::SHORTCUT_KEY_BASE + index as u16, default);
-            self.model.set_int(ids::SHORTCUT_JOY_BASE + index as u16, -1);
+            self.model
+                .set_text(ids::SHORTCUT_KEY_BASE + index as u16, default);
+            self.model
+                .set_int(ids::SHORTCUT_JOY_BASE + index as u16, -1);
         }
     }
 
@@ -1009,16 +1115,37 @@ impl SettingsState {
                                 170,
                             ),
                         ),
-                        labels.row(&t("history.duration"), DialogControlSpec::combo(
-                            ids::HISTORY_SECONDS,
-                            crate::history::DURATIONS.iter().map(|&s| match s {
-                                0 => t("option.run_ahead.off"),
-                                30 => t("history.seconds"),
-                                _ => crate::i18n::tf("history.minutes", &[("n", &(s/60).to_string())]),
-                            }).collect(), m.index_at(ids::HISTORY_SECONDS, 4), 170)),
-                        labels.row(&t("history.limit"), DialogControlSpec::combo(
-                            ids::HISTORY_LIMIT, crate::history::LIMITS.iter().map(|v|format!("{v} MiB")).collect(),
-                            m.index_at(ids::HISTORY_LIMIT, 2), 170)),
+                        labels.row(
+                            &t("history.duration"),
+                            DialogControlSpec::combo(
+                                ids::HISTORY_SECONDS,
+                                crate::history::DURATIONS
+                                    .iter()
+                                    .map(|&s| match s {
+                                        0 => t("option.run_ahead.off"),
+                                        30 => t("history.seconds"),
+                                        _ => crate::i18n::tf(
+                                            "history.minutes",
+                                            &[("n", &(s / 60).to_string())],
+                                        ),
+                                    })
+                                    .collect(),
+                                m.index_at(ids::HISTORY_SECONDS, 4),
+                                170,
+                            ),
+                        ),
+                        labels.row(
+                            &t("history.limit"),
+                            DialogControlSpec::combo(
+                                ids::HISTORY_LIMIT,
+                                crate::history::LIMITS
+                                    .iter()
+                                    .map(|v| format!("{v} MiB"))
+                                    .collect(),
+                                m.index_at(ids::HISTORY_LIMIT, 2),
+                                170,
+                            ),
+                        ),
                     ],
                 ),
             ),
@@ -1226,26 +1353,45 @@ impl SettingsState {
             DialogLayoutSpec::group(
                 GROUP_BASE + 5,
                 t("settings.paths.group"),
-                DialogLayoutSpec::vstack(5, vec![
-                    labels.row_w(
-                        LABEL_COLUMN_SM_DIP, &t("settings.paths.kind"),
-                        DialogControlSpec::combo(
-                            ids::DATA_KIND, DataDirectory::ALL.iter().map(|k| t(k.label())).collect(),
-                            m.index_at(ids::DATA_KIND, 0), 170,
+                DialogLayoutSpec::vstack(
+                    5,
+                    vec![
+                        labels.row_w(
+                            LABEL_COLUMN_SM_DIP,
+                            &t("settings.paths.kind"),
+                            DialogControlSpec::combo(
+                                ids::DATA_KIND,
+                                DataDirectory::ALL.iter().map(|k| t(k.label())).collect(),
+                                m.index_at(ids::DATA_KIND, 0),
+                                170,
+                            ),
                         ),
-                    ),
-                    DialogLayoutSpec::hstack(6, vec![
-                        DialogLayoutSpec::Control(
-                            DialogControlSpec::edit(ids::DATA_PATH, m.text_at(ids::DATA_PATH)).expanding(),
+                        DialogLayoutSpec::hstack(
+                            6,
+                            vec![
+                                DialogLayoutSpec::Control(
+                                    DialogControlSpec::edit(
+                                        ids::DATA_PATH,
+                                        m.text_at(ids::DATA_PATH),
+                                    )
+                                    .expanding(),
+                                ),
+                                DialogLayoutSpec::Control(
+                                    DialogControlSpec::button(
+                                        ids::DATA_BROWSE,
+                                        t("common.browse"),
+                                        false,
+                                    )
+                                    .fixed(),
+                                ),
+                            ],
                         ),
-                        DialogLayoutSpec::Control(
-                            DialogControlSpec::button(ids::DATA_BROWSE, t("common.browse"), false).fixed(),
-                        ),
-                    ]),
-                    DialogLayoutSpec::Control(DialogControlSpec::hint(
-                        labels.alloc(), t("settings.paths.hint"),
-                    )),
-                ]),
+                        DialogLayoutSpec::Control(DialogControlSpec::hint(
+                            labels.alloc(),
+                            t("settings.paths.hint"),
+                        )),
+                    ],
+                ),
             ),
         ];
         DialogLayoutSpec::two_column(14, 10, left, right)
@@ -1396,13 +1542,11 @@ impl SettingsState {
                                     browse.clone(),
                                     false,
                                 )),
-                                DialogLayoutSpec::Control(
-                                    DialogControlSpec::button(
-                                        ids::SHADER_CLEAR,
-                                        t("common.clear"),
-                                        false,
-                                    ),
-                                ),
+                                DialogLayoutSpec::Control(DialogControlSpec::button(
+                                    ids::SHADER_CLEAR,
+                                    t("common.clear"),
+                                    false,
+                                )),
                             ],
                         ),
                         DialogLayoutSpec::Control(DialogControlSpec::check(
@@ -1445,7 +1589,10 @@ impl SettingsState {
                                             t("common.off")
                                         } else {
                                             let count = lines.to_string();
-                                            tf("settings.video.overclock_lines", &[("lines", &count)])
+                                            tf(
+                                                "settings.video.overclock_lines",
+                                                &[("lines", &count)],
+                                            )
                                         }
                                     })
                                     .collect(),
@@ -1465,7 +1612,10 @@ impl SettingsState {
                                             t("common.off")
                                         } else {
                                             let count = lines.to_string();
-                                            tf("settings.video.overclock_lines", &[("lines", &count)])
+                                            tf(
+                                                "settings.video.overclock_lines",
+                                                &[("lines", &count)],
+                                            )
                                         }
                                     })
                                     .collect(),
@@ -1508,7 +1658,10 @@ impl SettingsState {
                                             .iter()
                                             .map(|deg| {
                                                 let deg_s = deg.to_string();
-                                                tf("settings.video.rotation_deg", &[("deg", &deg_s)])
+                                                tf(
+                                                    "settings.video.rotation_deg",
+                                                    &[("deg", &deg_s)],
+                                                )
                                             })
                                             .collect(),
                                         m.index_at(ids::ROTATION, 0),
@@ -1726,21 +1879,25 @@ impl SettingsState {
             DialogLayoutSpec::Control(DialogControlSpec::check(id, t(key), m.bool_at(id, false)))
         };
         let combo = |id, items| DialogControlSpec::combo(id, items, m.index_at(id, 0), 100);
-        let volumes = PLAYBACK_VOLUMES.iter().map(|&(id, _, label, _)| {
-            DialogLayoutSpec::row(
-                DialogControlSpec::label(labels.alloc(), t(label)),
-                combo(id, VOLUME_STEPS.iter().map(|v| format!("{v}%")).collect()),
-            )
-        }).collect();
-        let bands = EQ_BANDS.iter().map(|&(id, _, label)| {
-            DialogLayoutSpec::row(
-                DialogControlSpec::label(labels.alloc(), t(label)),
-                combo(id, (-12..=12).map(|db| format!("{db} dB")).collect()),
-            )
-        }).collect();
-        let mut row = |id, key, items| {
-            labels.row_w(LABEL_COLUMN_SM_DIP, &t(key), combo(id, items))
-        };
+        let volumes = PLAYBACK_VOLUMES
+            .iter()
+            .map(|&(id, _, label, _)| {
+                DialogLayoutSpec::row(
+                    DialogControlSpec::label(labels.alloc(), t(label)),
+                    combo(id, VOLUME_STEPS.iter().map(|v| format!("{v}%")).collect()),
+                )
+            })
+            .collect();
+        let bands = EQ_BANDS
+            .iter()
+            .map(|&(id, _, label)| {
+                DialogLayoutSpec::row(
+                    DialogControlSpec::label(labels.alloc(), t(label)),
+                    combo(id, (-12..=12).map(|db| format!("{db} dB")).collect()),
+                )
+            })
+            .collect();
+        let mut row = |id, key, items| labels.row_w(LABEL_COLUMN_SM_DIP, &t(key), combo(id, items));
         let output = DialogLayoutSpec::group(
             GROUP_BASE + 20,
             t("settings.audio.group_output"),
@@ -1754,12 +1911,23 @@ impl SettingsState {
                             check(ids::DYNAMIC_RATE, "settings.audio.dynamic_rate"),
                         ],
                     ),
-                    row(ids::OUTPUT_DEVICE, "settings.audio.output_device", self.device_names()),
-                    row(ids::BUFFER_FACTOR, "settings.audio.buffer_latency", buffer_labels()),
+                    row(
+                        ids::OUTPUT_DEVICE,
+                        "settings.audio.output_device",
+                        self.device_names(),
+                    ),
+                    row(
+                        ids::BUFFER_FACTOR,
+                        "settings.audio.buffer_latency",
+                        buffer_labels(),
+                    ),
                     row(
                         ids::SAMPLE_RATE,
                         "settings.audio.sample_rate",
-                        SAMPLE_RATES.iter().map(|rate| format!("{rate} Hz")).collect(),
+                        SAMPLE_RATES
+                            .iter()
+                            .map(|rate| format!("{rate} Hz"))
+                            .collect(),
                     ),
                     DialogLayoutSpec::hstack(
                         8,
@@ -1782,7 +1950,8 @@ impl SettingsState {
                 ],
             ),
         );
-        let profiles = PROFILES.iter()
+        let profiles = PROFILES
+            .iter()
             .map(|p| t(&format!("settings.audio.profile.{}", p.label)))
             .collect();
         let hardware = DialogLayoutSpec::group(
@@ -1838,16 +2007,25 @@ impl SettingsState {
         };
         let builtin = DialogLayoutSpec::vstack(2, (0..5).map(channel_row).collect::<Vec<_>>());
         let expansion = DialogLayoutSpec::vstack(2, (5..=EPSM_CHANNEL).map(channel_row).collect());
-        let timing = NSF_TIMING.iter().map(|&(id, _, key, default, max)| {
-            DialogLayoutSpec::row(
-                DialogControlSpec::label(labels.alloc(), t(key)),
-                DialogControlSpec::spin(id, m.int_at(id, default), 0, max).with_width(58),
-            )
-        }).collect();
-        let music = DialogLayoutSpec::vstack(3, vec![
-            DialogLayoutSpec::Control(DialogControlSpec::label(labels.alloc(), t("settings.audio.nsf"))),
-            DialogLayoutSpec::hstack(8, timing),
-        ]);
+        let timing = NSF_TIMING
+            .iter()
+            .map(|&(id, _, key, default, max)| {
+                DialogLayoutSpec::row(
+                    DialogControlSpec::label(labels.alloc(), t(key)),
+                    DialogControlSpec::spin(id, m.int_at(id, default), 0, max).with_width(58),
+                )
+            })
+            .collect();
+        let music = DialogLayoutSpec::vstack(
+            3,
+            vec![
+                DialogLayoutSpec::Control(DialogControlSpec::label(
+                    labels.alloc(),
+                    t("settings.audio.nsf"),
+                )),
+                DialogLayoutSpec::hstack(8, timing),
+            ],
+        );
         let headings = DialogLayoutSpec::two_column(
             18,
             4,
@@ -1862,7 +2040,8 @@ impl SettingsState {
                         DialogControlSpec::hint(
                             ids::AUDIO_VOLUME_HINT,
                             t("settings.audio.volume_hint"),
-                        ).fixed(),
+                        )
+                        .fixed(),
                     ),
                 ],
             )],
@@ -1906,7 +2085,8 @@ impl SettingsState {
             14,
             vec![
                 DialogLayoutSpec::Control(
-                    DialogControlSpec::label(labels.alloc(), t("settings.audio.playback_volume")).fixed(),
+                    DialogControlSpec::label(labels.alloc(), t("settings.audio.playback_volume"))
+                        .fixed(),
                 ),
                 DialogLayoutSpec::hstack(14, volumes),
             ],
@@ -1987,17 +2167,23 @@ impl SettingsState {
                 t("settings.input.attached"),
                 DialogLayoutSpec::vstack(
                     6,
-                    ["settings.input.mouse1", "settings.input.mouse2",
-                        "settings.input.keyboard", "settings.input.routing"]
-                        .into_iter()
-                        .zip(self.attached.values())
-                        .enumerate()
-                        .map(|(index, (name, value))| labels.row(
+                    [
+                        "settings.input.mouse1",
+                        "settings.input.mouse2",
+                        "settings.input.keyboard",
+                        "settings.input.routing",
+                    ]
+                    .into_iter()
+                    .zip(self.attached.values())
+                    .enumerate()
+                    .map(|(index, (name, value))| {
+                        labels.row(
                             &t(name),
                             DialogControlSpec::label(ids::ATTACHED_BASE + index as u16, value)
                                 .expanding(),
-                        ))
-                        .collect(),
+                        )
+                    })
+                    .collect(),
                 ),
             ),
         ];
@@ -2044,7 +2230,10 @@ impl SettingsState {
                             &t("settings.input.expansion_device"),
                             DialogControlSpec::combo(
                                 ids::EXPANSION,
-                                crate::config::EXPANSION_DEVICES.iter().map(|(_, _, label)| t(label)).collect(),
+                                crate::config::EXPANSION_DEVICES
+                                    .iter()
+                                    .map(|(_, _, label)| t(label))
+                                    .collect(),
                                 m.index_at(ids::EXPANSION, 0),
                                 190,
                             ),
@@ -2101,16 +2290,23 @@ impl SettingsState {
 
     fn shortcuts_page(&self) -> DialogLayoutSpec {
         let mut labels = label_builder();
-        let mut bindings = |range: std::ops::Range<usize>| {
-            let keyboard_header = DialogControlSpec::label(labels.alloc(), t("settings.shortcuts.col_keyboard"));
-            let gamepad_header = DialogControlSpec::label(labels.alloc(), t("settings.shortcuts.col_gamepad"));
+        let mut column = |range: std::ops::Range<usize>| {
+            let keyboard_header =
+                DialogControlSpec::label(labels.alloc(), t("settings.shortcuts.col_keyboard"));
+            let gamepad_header =
+                DialogControlSpec::label(labels.alloc(), t("settings.shortcuts.col_gamepad"));
             let clear_header = DialogControlSpec::label(labels.alloc(), "");
-            let mut row = |action, keyboard: DialogControlSpec, clear: DialogControlSpec, gamepad: DialogControlSpec| {
+            let mut row = |action,
+                           keyboard: DialogControlSpec,
+                           clear: DialogControlSpec,
+                           gamepad: DialogControlSpec| {
                 DialogLayoutSpec::hstack(
                     5,
                     vec![
                         DialogLayoutSpec::control(
-                            DialogControlSpec::label(labels.alloc(), action).fixed().with_width(144),
+                            DialogControlSpec::label(labels.alloc(), action)
+                                .fixed()
+                                .with_width(144),
                         ),
                         DialogLayoutSpec::control(keyboard.fixed().with_width(106)),
                         DialogLayoutSpec::control(clear.fixed().with_width(26)),
@@ -2136,13 +2332,26 @@ impl SettingsState {
             }
             DialogLayoutSpec::vstack(6, rows)
         };
-        let split = SHORTCUT_DEFAULTS.len() / 2;
-        let rows = DialogLayoutSpec::two_column(
-            16,
-            0,
-            vec![bindings(0..split)],
-            vec![bindings(split..SHORTCUT_DEFAULTS.len())],
+        let general_split = GENERAL_SHORTCUT_COUNT / 2;
+        let general = DialogLayoutSpec::group(
+            GROUP_BASE + 40,
+            t("settings.shortcuts.group_actions"),
+            DialogLayoutSpec::two_column(
+                16,
+                0,
+                vec![column(0..general_split)],
+                vec![column(general_split..GENERAL_SHORTCUT_COUNT)],
+            ),
         );
+        let save_slots = GENERAL_SHORTCUT_COUNT..GENERAL_SHORTCUT_COUNT + SLOT_COUNT;
+        let load_slots =
+            GENERAL_SHORTCUT_COUNT + SLOT_COUNT..GENERAL_SHORTCUT_COUNT + SLOT_COUNT * 2;
+        let slots = DialogLayoutSpec::group(
+            GROUP_BASE + 41,
+            t("settings.shortcuts.group_slots"),
+            DialogLayoutSpec::two_column(16, 0, vec![column(save_slots)], vec![column(load_slots)]),
+        );
+        let rows = DialogLayoutSpec::vstack(8, vec![general, slots]);
         let hotkeys = DialogLayoutSpec::group(
             GROUP_BASE + 42,
             t("settings.shortcuts.group_hotkeys"),
@@ -2154,20 +2363,24 @@ impl SettingsState {
                         124,
                         &t("settings.shortcuts.enable"),
                         DialogControlSpec::gamepad_capture(
-                            ids::HOTKEY_ENABLE, self.model.int_at(ids::HOTKEY_ENABLE, -1),
+                            ids::HOTKEY_ENABLE,
+                            self.model.int_at(ids::HOTKEY_ENABLE, -1),
                         ),
                     ),
                     DialogLayoutSpec::control(DialogControlSpec::check(
-                        ids::BLOCK_HOTKEYS, t("settings.shortcuts.block"),
+                        ids::BLOCK_HOTKEYS,
+                        t("settings.shortcuts.block"),
                         self.model.bool_at(ids::BLOCK_HOTKEYS, true),
                     )),
                 ],
                 vec![
                     DialogLayoutSpec::control(DialogControlSpec::hint(
-                        labels.alloc(), t("settings.shortcuts.enable_hint"),
+                        labels.alloc(),
+                        t("settings.shortcuts.enable_hint"),
                     )),
                     DialogLayoutSpec::control(DialogControlSpec::hint(
-                        labels.alloc(), t("settings.shortcuts.enable_example"),
+                        labels.alloc(),
+                        t("settings.shortcuts.enable_example"),
                     )),
                 ],
             ),
@@ -2176,7 +2389,8 @@ impl SettingsState {
             8,
             vec![
                 DialogLayoutSpec::control(DialogControlSpec::hint(
-                    labels.alloc(), t("settings.shortcuts.capture_hint"),
+                    labels.alloc(),
+                    t("settings.shortcuts.capture_hint"),
                 )),
                 DialogLayoutSpec::control(DialogControlSpec::button(
                     ids::SHORTCUT_RESET,
@@ -2185,7 +2399,11 @@ impl SettingsState {
                 )),
             ],
         );
-        DialogLayoutSpec::vstack(10, vec![rows, hotkeys, actions])
+        DialogLayoutSpec::scrollable(
+            GROUP_BASE + 43,
+            480,
+            DialogLayoutSpec::vstack(10, vec![rows, hotkeys, actions]),
+        )
     }
 
     fn about_page(&self) -> DialogLayoutSpec {
@@ -2258,7 +2476,9 @@ impl SettingsState {
                 8,
                 vec![
                     DialogLayoutSpec::Control(DialogControlSpec::label(a, action).expanding()),
-                    DialogLayoutSpec::Control(DialogControlSpec::hint(k, key).fixed().with_width(110)),
+                    DialogLayoutSpec::Control(
+                        DialogControlSpec::hint(k, key).fixed().with_width(110),
+                    ),
                 ],
             )
         };
@@ -2273,7 +2493,11 @@ impl SettingsState {
                     key_row(&mut labels, t("settings.about.key_pause_frame"), "P / ."),
                     key_row(&mut labels, t("settings.about.key_ff"), "` / Tab"),
                     key_row(&mut labels, t("settings.about.key_rewind"), "Backspace"),
-                    key_row(&mut labels, t("settings.about.key_fullscreen_settings"), fullscreen_settings),
+                    key_row(
+                        &mut labels,
+                        t("settings.about.key_fullscreen_settings"),
+                        fullscreen_settings,
+                    ),
                 ],
             ),
         );
@@ -2324,7 +2548,10 @@ impl SettingsState {
         // the same Apply/Cancel baseline as the rest of the dialog.
         if let (ids::DATA_KIND, DialogValue::Index(index)) = (id, &value) {
             let index = (*index).min(DataDirectory::ALL.len() - 1);
-            let text = self.model.text_at(ids::DATA_VALUE + index as u16).to_owned();
+            let text = self
+                .model
+                .text_at(ids::DATA_VALUE + index as u16)
+                .to_owned();
             self.model.define_index(id, index);
             self.model.define_text(ids::DATA_PATH, text);
             return Vec::new();
@@ -2340,27 +2567,36 @@ impl SettingsState {
     /// Copy only changed child controls so unsaved edits on other tabs survive.
     pub fn adopt_child_config(&mut self, config: &Config) {
         if self.config.int("ControllerMode", 0) != config.int("ControllerMode", 0) {
-            self.model.define_index(ids::CONTROLLER_MODE, config.int("ControllerMode", 0).clamp(0, 3) as usize);
+            self.model.define_index(
+                ids::CONTROLLER_MODE,
+                config.int("ControllerMode", 0).clamp(0, 3) as usize,
+            );
         }
         let old = self.config.live();
         let new = config.live();
         let old_enabled = self.config.mixer_enabled();
         let new_enabled = config.mixer_enabled();
         if self.config.epsm_enabled() != config.epsm_enabled() {
-            self.model.define_bool(ids::EPSM_ENABLE, config.epsm_enabled());
+            self.model
+                .define_bool(ids::EPSM_ENABLE, config.epsm_enabled());
         }
         if self.config.epsm_volume() != config.epsm_volume() {
-            self.model.define_int(ids::EPSM_VOLUME, i64::from(config.epsm_volume()));
+            self.model
+                .define_int(ids::EPSM_VOLUME, i64::from(config.epsm_volume()));
         }
         if old.stereo != new.stereo {
             self.model.define_bool(ids::STEREO, new.stereo);
         }
         for channel in 0..12 {
             if old_enabled[channel] != new_enabled[channel] {
-                self.model.define_bool(ids::CH_ENABLE_BASE + channel as u16, new_enabled[channel]);
+                self.model
+                    .define_bool(ids::CH_ENABLE_BASE + channel as u16, new_enabled[channel]);
             }
             if old.channel_volumes[channel] != new.channel_volumes[channel] {
-                self.model.define_int(ids::CH_VOLUME_BASE + channel as u16, i64::from(new.channel_volumes[channel]));
+                self.model.define_int(
+                    ids::CH_VOLUME_BASE + channel as u16,
+                    i64::from(new.channel_volumes[channel]),
+                );
             }
         }
         self.config = config.clone();
@@ -2369,24 +2605,25 @@ impl SettingsState {
     // Preserve a valid custom speed when applying unrelated settings.
     fn slow_speeds(&self) -> impl Iterator<Item = u32> {
         let speed = self.config.slow_speed_permille();
-        SLOW_SPEEDS.into_iter().chain((!SLOW_SPEEDS.contains(&speed)).then_some(speed))
+        SLOW_SPEEDS
+            .into_iter()
+            .chain((!SLOW_SPEEDS.contains(&speed)).then_some(speed))
     }
 
     /// Commits the edited model into the configuration (and marks it applied).
     pub fn apply(&mut self) -> Result<Vec<SessionAction>, String> {
         let m = &self.model;
         let mut config = self.config.clone();
-        config.set(
-            "PauseInBackground",
-            m.bool_at(ids::PAUSE_BACKGROUND, false),
-        );
+        config.set("PauseInBackground", m.bool_at(ids::PAUSE_BACKGROUND, false));
         config.set(
             "FastForwardSpeed",
             FF_SPEEDS[m.index_at(ids::FAST_FORWARD, 0).min(FF_SPEEDS.len() - 1)] as i32,
         );
         config.set(
             "SlowMotionSpeedPermille",
-            self.slow_speeds().nth(m.index_at(ids::SLOW_SPEED, 2)).unwrap_or(500),
+            self.slow_speeds()
+                .nth(m.index_at(ids::SLOW_SPEED, 2))
+                .unwrap_or(500),
         );
         for (index, folder) in DataDirectory::ALL.into_iter().enumerate() {
             folder.set(&mut config, m.text_at(ids::DATA_VALUE + index as u16));
@@ -2424,23 +2661,29 @@ impl SettingsState {
             "FdsWriteProtected",
             m.bool_at(ids::FDS_WRITE_PROTECT, false),
         );
-        config.set(
-            "FdsAutoInsertDisk",
-            m.bool_at(ids::FDS_AUTO_INSERT, false),
-        );
+        config.set("FdsAutoInsertDisk", m.bool_at(ids::FDS_AUTO_INSERT, false));
         config.set(
             "FdsFastForwardOnLoad",
             m.bool_at(ids::FDS_FAST_FORWARD, false),
         );
         config.set(
             "HistorySeconds",
-            crate::history::DURATIONS.get(m.index_at(ids::HISTORY_SECONDS, 4)).copied().unwrap_or(300),
+            crate::history::DURATIONS
+                .get(m.index_at(ids::HISTORY_SECONDS, 4))
+                .copied()
+                .unwrap_or(300),
         );
         config.set(
             "HistoryMemoryMiB",
-            crate::history::LIMITS.get(m.index_at(ids::HISTORY_LIMIT, 2)).copied().unwrap_or(16),
+            crate::history::LIMITS
+                .get(m.index_at(ids::HISTORY_LIMIT, 2))
+                .copied()
+                .unwrap_or(16),
         );
-        config.set("RunAheadFrames", m.index_at(ids::RUN_AHEAD, 0).min(4) as i32);
+        config.set(
+            "RunAheadFrames",
+            m.index_at(ids::RUN_AHEAD, 0).min(4) as i32,
+        );
 
         let dirty = m.dirty_controls();
         if dirty.contains(&ids::PRESENTATION_SHADER) || dirty.contains(&ids::CUSTOM_SHADER) {
@@ -2498,14 +2741,19 @@ impl SettingsState {
         }
         config.set(
             "PaletteName",
-            palette_names().nth(m.index_at(ids::PALETTE, 0)).unwrap_or("Default"),
+            palette_names()
+                .nth(m.index_at(ids::PALETTE, 0))
+                .unwrap_or("Default"),
         );
         config.set("PaletteFile", m.text_at(ids::PALETTE_FILE).to_string());
         config.set("ShowFpsOsd", m.bool_at(ids::OSD_FPS, false));
         config.set("ShowInputOsd", m.bool_at(ids::OSD_INPUT, false));
         config.set("ShowFrameCounterOsd", m.bool_at(ids::OSD_FRAME, false));
         config.set("ShowLagCounterOsd", m.bool_at(ids::OSD_LAG, false));
-        config.set("ShowMovieStatusOsd", m.bool_at(ids::OSD_MOVIE_STATUS, false));
+        config.set(
+            "ShowMovieStatusOsd",
+            m.bool_at(ids::OSD_MOVIE_STATUS, false),
+        );
         config.set("LightGunCrosshair", m.index_at(ids::CROSSHAIR, 0).min(2));
         config.set_sprite_limit(m.index_at(ids::UNLIMITED_SPRITES, 0));
         config.set(
@@ -2540,7 +2788,9 @@ impl SettingsState {
         );
         config.set(
             "BufferFactor",
-            BUFFER_VALUES[m.index_at(ids::BUFFER_FACTOR, 1).min(BUFFER_VALUES.len() - 1)],
+            BUFFER_VALUES[m
+                .index_at(ids::BUFFER_FACTOR, 1)
+                .min(BUFFER_VALUES.len() - 1)],
         );
         let device = self.device_names();
         let device_index = m
@@ -2561,24 +2811,33 @@ impl SettingsState {
         for (id, key, _, default, max) in NSF_TIMING {
             config.set(key, m.int_at(id, default).clamp(0, max));
         }
-        config.set("AudioProfile", m.index_at(ids::AUDIO_PROFILE, 0).min(PROFILES.len() - 1));
+        config.set(
+            "AudioProfile",
+            m.index_at(ids::AUDIO_PROFILE, 0).min(PROFILES.len() - 1),
+        );
         for (id, key, _) in EQ_BANDS {
             config.set(key, m.index_at(id, 12).min(24) as i32 - 12);
         }
         for (id, key, _, _) in PLAYBACK_VOLUMES {
-            config.set(key, VOLUME_STEPS[m.index_at(id, 0).min(VOLUME_STEPS.len() - 1)]);
+            config.set(
+                key,
+                VOLUME_STEPS[m.index_at(id, 0).min(VOLUME_STEPS.len() - 1)],
+            );
         }
 
         let mut channel_enabled = [true; 12];
         let mut channel_volumes = [100i32; 12];
         for channel in 0..12 {
-            channel_enabled[channel] =
-                m.bool_at(ids::CH_ENABLE_BASE + channel as u16, true);
+            channel_enabled[channel] = m.bool_at(ids::CH_ENABLE_BASE + channel as u16, true);
             channel_volumes[channel] = m
                 .int_at(ids::CH_VOLUME_BASE + channel as u16, 100)
                 .clamp(0, 200) as i32;
         }
-        config.set_mixer(channel_enabled, channel_volumes, m.bool_at(ids::EPSM_ENABLE, true));
+        config.set_mixer(
+            channel_enabled,
+            channel_volumes,
+            m.bool_at(ids::EPSM_ENABLE, true),
+        );
         config.set("EpsmVolume", m.int_at(ids::EPSM_VOLUME, 100).clamp(0, 200));
         config.set("SwapDutyCycles", m.bool_at(ids::SWAP_DUTY, false));
         config.set("ReverseDmcBits", m.bool_at(ids::REVERSE_DMC, false));
@@ -2594,7 +2853,10 @@ impl SettingsState {
             PORT_DEVICES[m.index_at(ids::PORT2, 0).min(PORT_DEVICES.len() - 1)],
         );
         let expansion = &crate::config::EXPANSION_DEVICES;
-        config.set("ExpansionDevice", expansion[m.index_at(ids::EXPANSION, 0).min(expansion.len() - 1)].0);
+        config.set(
+            "ExpansionDevice",
+            expansion[m.index_at(ids::EXPANSION, 0).min(expansion.len() - 1)].0,
+        );
         config.set(
             "AllowOppositeDirections",
             m.bool_at(ids::ALLOW_OPPOSITE, false),
@@ -2661,7 +2923,10 @@ impl SettingsState {
     pub fn cancel(&mut self) -> Vec<SessionAction> {
         self.model.rollback();
         let index = self.model.index_at(ids::DATA_KIND, 0);
-        let path = self.model.text_at(ids::DATA_VALUE + index as u16).to_owned();
+        let path = self
+            .model
+            .text_at(ids::DATA_VALUE + index as u16)
+            .to_owned();
         self.model.define_text(ids::DATA_PATH, path);
         let mut actions = Vec::new();
         if let Ok(palette) = palette(&self.config) {
@@ -2686,19 +2951,24 @@ impl SettingsState {
 }
 
 fn define_shader_controls(
-    model: &mut DialogModel, presets: &mut Vec<String>, source: ShaderSource,
+    model: &mut DialogModel,
+    presets: &mut Vec<String>,
+    source: ShaderSource,
 ) {
-    let index = match &source {
-        ShaderSource::CustomWgsl(_) => presets.len(),
-        ShaderSource::RetroArch(_) => presets.len() + 1,
-        ShaderSource::Inherit => presets.len() + 2,
-        ShaderSource::None => 0,
-        ShaderSource::BuiltIn(name) => presets.iter().position(|item| item == name)
-            .unwrap_or_else(|| {
-                presets.push(name.clone());
-                presets.len() - 1
-            }),
-    };
+    let index =
+        match &source {
+            ShaderSource::CustomWgsl(_) => presets.len(),
+            ShaderSource::RetroArch(_) => presets.len() + 1,
+            ShaderSource::Inherit => presets.len() + 2,
+            ShaderSource::None => 0,
+            ShaderSource::BuiltIn(name) => presets
+                .iter()
+                .position(|item| item == name)
+                .unwrap_or_else(|| {
+                    presets.push(name.clone());
+                    presets.len() - 1
+                }),
+        };
     let path = match &source {
         ShaderSource::CustomWgsl(path) | ShaderSource::RetroArch(path) => path.to_string_lossy(),
         _ => "".into(),

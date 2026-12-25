@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use yukines_bridge::{TapeFormat, TapeStatus};
 use yukines_desktop::config::{Config, ConfigStore, DataDirectory, ShaderSource};
 use yukines_desktop::i18n::{self, t, tf};
-use yukines_desktop::input::{claim_gamepads, InputRouter};
+use yukines_desktop::input::{claim_gamepads, slot_shortcut_target, InputRouter};
 use yukines_desktop::osd::{self, OsdState};
 use yukines_desktop::skin::definition::LoadedSkin;
 use yukines_desktop::skin::manager;
@@ -2760,6 +2760,9 @@ impl Desktop {
     }
 
     fn shortcut(&mut self, action: &str) -> Result<(), String> {
+        if let Some((slot, save)) = slot_shortcut_target(action) {
+            return self.state_in_slot(None, slot, save);
+        }
         let id = match action {
             "Open" => ids::OPEN,
             "Settings" => ids::SETTINGS_GENERAL,
@@ -2980,10 +2983,20 @@ impl Desktop {
     }
 
     fn state(&mut self, path: Option<PathBuf>, save: bool) -> Result<(), String> {
+        let slot = self.slot();
+        self.state_in_slot(path, slot, save)
+    }
+
+    fn state_in_slot(
+        &mut self,
+        path: Option<PathBuf>,
+        slot: u8,
+        save: bool,
+    ) -> Result<(), String> {
         if !save && !self.can_discard_floppy()? {
             return Ok(());
         }
-        let slot = self.slot();
+        let quick = path.is_none();
         self.worker.call(move |engine| {
             if !save {
                 engine.stop_movie()?;
@@ -2995,6 +3008,10 @@ impl Desktop {
                 engine.after_media_change()
             }
         })?;
+        if quick && self.slot() != slot {
+            self.store.values.set("StateSlot", i32::from(slot));
+            self.save_preferences();
+        }
         self.cached_slots_used = self.media().slots_used();
         self.menu_dirty = true;
         Ok(())

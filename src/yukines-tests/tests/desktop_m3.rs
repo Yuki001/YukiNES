@@ -17,12 +17,23 @@ fn skins_dir() -> PathBuf {
 #[test]
 fn osd_clips_fills_before_blending_premultiplied_pixels() {
     use yukines_desktop::native_ui::text_layer::{render_layer, FillRect};
-    let red = FillRect { x: -4, y: 0, w: 2, h: 2, color: [255, 0, 0, 255] };
+    let red = FillRect {
+        x: -4,
+        y: 0,
+        w: 2,
+        h: 2,
+        color: [255, 0, 0, 255],
+    };
     let fills = [
         red,
         FillRect { x: 0, y: -4, ..red },
         FillRect { x: i32::MAX, ..red },
-        FillRect { x: -1, y: -1, color: [0, 255, 0, 128], ..red },
+        FillRect {
+            x: -1,
+            y: -1,
+            color: [0, 255, 0, 128],
+            ..red
+        },
     ];
     let image = render_layer(2, 2, &fills, &[], &[]).unwrap();
     assert_eq!(image[..4], [0, 128, 0, 128]);
@@ -32,9 +43,7 @@ fn osd_clips_fills_before_blending_premultiplied_pixels() {
 fn find_submenu(spec: &MenuSpecRef, id: u16) -> Option<&Vec<MenuItemSpec>> {
     for item in spec {
         if let MenuItemSpec::Submenu {
-            id: item_id,
-            items,
-            ..
+            id: item_id, items, ..
         } = item
         {
             if *item_id == id {
@@ -62,15 +71,29 @@ fn fullscreen_popup_disables_only_the_extra_skin_controls() {
         let enabled = |command| {
             popup.items.iter().find_map(|item| match item {
                 MenuItemSpec::Action { id, enabled, .. }
-                | MenuItemSpec::Submenu { id, enabled, .. } if *id == command => Some(*enabled),
+                | MenuItemSpec::Submenu { id, enabled, .. }
+                    if *id == command =>
+                {
+                    Some(*enabled)
+                }
                 _ => None,
             })
         };
-        for id in [ids::SKIN_RETURN_NORMAL, ids::SKIN_OPACITY, ids::VIEWPORT_OPACITY,
-                   ids::SKIN_SIZE, ids::SKIN_DEFAULTS] {
+        for id in [
+            ids::SKIN_RETURN_NORMAL,
+            ids::SKIN_OPACITY,
+            ids::VIEWPORT_OPACITY,
+            ids::SKIN_SIZE,
+            ids::SKIN_DEFAULTS,
+        ] {
             assert_eq!(enabled(id), Some(!fullscreen), "skin control {id}");
         }
-        for id in [ids::FILE_ROOT, ids::VIEW_ROOT, ids::SKIN_ROOT, ids::SKIN_EXIT] {
+        for id in [
+            ids::FILE_ROOT,
+            ids::VIEW_ROOT,
+            ids::SKIN_ROOT,
+            ids::SKIN_EXIT,
+        ] {
             assert_eq!(enabled(id), Some(true), "common command {id}");
         }
     }
@@ -248,7 +271,14 @@ fn palette_menu_groups_presets_and_refreshes_one_selection() {
     use yukines_bridge::tools::PALETTE_PRESETS;
 
     for popup in [false, true] {
-        for selected in ["Default", "Arcade RGB PPU", "Green", "Pally 2C07 (PAL)", "2C05-99", "From File"] {
+        for selected in [
+            "Default",
+            "Arcade RGB PPU",
+            "Green",
+            "Pally 2C07 (PAL)",
+            "2C05-99",
+            "From File",
+        ] {
             let snapshot = MenuSnapshot {
                 palette: selected.to_string(),
                 ..MenuSnapshot::default()
@@ -265,15 +295,26 @@ fn palette_menu_groups_presets_and_refreshes_one_selection() {
                     panic!("missing palette group {group}");
                 };
                 assert_eq!(*id, group);
-                let separators: Vec<_> = items.iter().enumerate()
+                let separators: Vec<_> = items
+                    .iter()
+                    .enumerate()
                     .filter_map(|(i, item)| matches!(item, MenuItemSpec::Separator).then_some(i))
                     .collect();
-                let expected: &[usize] = if group == ids::PALETTE_512 { &[1, 6, 9] } else { &[] };
+                let expected: &[usize] = if group == ids::PALETTE_512 {
+                    &[1, 6, 9]
+                } else {
+                    &[]
+                };
                 assert_eq!(separators, expected);
                 assert_eq!(items.len(), indices.len() + separators.len());
-                let radios = items.iter().filter(|item| !matches!(item, MenuItemSpec::Separator));
+                let radios = items
+                    .iter()
+                    .filter(|item| !matches!(item, MenuItemSpec::Separator));
                 for (item, index) in radios.zip(indices) {
-                    let MenuItemSpec::Radio { id, text, checked, .. } = item else {
+                    let MenuItemSpec::Radio {
+                        id, text, checked, ..
+                    } = item
+                    else {
                         panic!("expected palette radio item");
                     };
                     let name = PALETTE_PRESETS[index].name;
@@ -353,12 +394,20 @@ fn floppy_menus_follow_machine_changes_and_ejected_disks() {
                 let commands = menus::collect_items(&menu);
                 for (unit, root, open, toggle, protect, save) in [
                     (
-                        A, ids::YUXING_DRIVE, ids::YUXING_OPEN, ids::YUXING_TOGGLE,
-                        ids::YUXING_PROTECT, ids::YUXING_SAVE,
+                        A,
+                        ids::YUXING_DRIVE,
+                        ids::YUXING_OPEN,
+                        ids::YUXING_TOGGLE,
+                        ids::YUXING_PROTECT,
+                        ids::YUXING_SAVE,
                     ),
                     (
-                        B, ids::SB_DRIVE, ids::SB_OPEN, ids::SB_TOGGLE,
-                        ids::SB_PROTECT, ids::SB_SAVE,
+                        B,
+                        ids::SB_DRIVE,
+                        ids::SB_OPEN,
+                        ids::SB_TOGGLE,
+                        ids::SB_PROTECT,
+                        ids::SB_SAVE,
                     ),
                 ] {
                     let connected = active == Some(unit);
@@ -429,10 +478,18 @@ fn fixed_par_disables_every_aspect_ratio_entry() {
     };
     let states = menus::menu_item_state(&locked);
     for value in 0..4u16 {
-        let (text, checked, enabled) =
-            states.get(&(ids::ASPECT_ITEM + value)).expect("aspect item");
-        assert!(!enabled, "aspect item {text} must be disabled by a fixed PAR");
-        assert_eq!(*checked, Some(value == 2), "fixed PAR selects its own index");
+        let (text, checked, enabled) = states
+            .get(&(ids::ASPECT_ITEM + value))
+            .expect("aspect item");
+        assert!(
+            !enabled,
+            "aspect item {text} must be disabled by a fixed PAR"
+        );
+        assert_eq!(
+            *checked,
+            Some(value == 2),
+            "fixed PAR selects its own index"
+        );
     }
     let editable = menus::menu_item_state(&MenuSnapshot::default());
     assert!(editable.get(&ids::ASPECT_ITEM).expect("aspect item").2);
@@ -492,9 +549,11 @@ fn dynamic_submenus_reflect_session_state() {
     assert!(states[&ids::RECORD_AVI].0.contains("Stop AVI"));
     assert!(states[&ids::NSF_LIST].2);
     assert!(!states[&ids::HEADER_EDITOR].2);
-    assert!(menus::menu_item_state(&MenuSnapshot::default())[&ids::NSF_LIST]
-        .2
-        .eq(&false));
+    assert!(
+        menus::menu_item_state(&MenuSnapshot::default())[&ids::NSF_LIST]
+            .2
+            .eq(&false)
+    );
 }
 
 #[test]
@@ -617,10 +676,16 @@ fn osd_layout_stacks_rows_and_respects_toggles() {
     assert!(layout.fills.len() > 20);
     // Gamepad widgets sit cleanly at the bottom-left without overlapping the top FPS row.
     let pad_fills = &layout.fills[1..];
-    assert!(pad_fills.iter().all(|fill| fill.y >= layout.fills[0].y + layout.fills[0].h));
+    assert!(pad_fills
+        .iter()
+        .all(|fill| fill.y >= layout.fills[0].y + layout.fills[0].h));
     // Pressed buttons render pure white; Turbo B (when B is not held) renders amber.
-    assert!(pad_fills.iter().any(|fill| fill.rgba == [255, 255, 255, 255]));
-    assert!(pad_fills.iter().any(|fill| fill.rgba == [255, 210, 64, 255]));
+    assert!(pad_fills
+        .iter()
+        .any(|fill| fill.rgba == [255, 255, 255, 255]));
+    assert!(pad_fills
+        .iter()
+        .any(|fill| fill.rgba == [255, 210, 64, 255]));
 
     // Input-only mode produces graphical pad fills with zero text runs.
     let input_only = osd::layout(&OsdState {
@@ -667,7 +732,10 @@ fn osd_layout_stacks_rows_and_respects_toggles() {
     assert_eq!(rec.text[3].text, "REC 45");
 
     let play = osd::layout(&OsdState {
-        movie_status: osd::MovieOsdStatus::Playing { frame: 45, total: 120 },
+        movie_status: osd::MovieOsdStatus::Playing {
+            frame: 45,
+            total: 120,
+        },
         ..four_p
     });
     assert_eq!(play.text[1].text, "Frame: 45/120");
@@ -678,11 +746,22 @@ fn osd_layout_stacks_rows_and_respects_toggles() {
         enabled: true,
         show_input: true,
         pads: [0x01, 0, 0, 0],
-        turbo: [(true, false), (false, false), (false, false), (false, false)],
+        turbo: [
+            (true, false),
+            (false, false),
+            (false, false),
+            (false, false),
+        ],
         ..Default::default()
     });
-    assert!(both_turbo.fills.iter().any(|fill| fill.rgba == [255, 255, 255, 255]));
-    assert!(both_turbo.fills.iter().any(|fill| fill.rgba == [255, 210, 64, 255]));
+    assert!(both_turbo
+        .fills
+        .iter()
+        .any(|fill| fill.rgba == [255, 255, 255, 255]));
+    assert!(both_turbo
+        .fills
+        .iter()
+        .any(|fill| fill.rgba == [255, 210, 64, 255]));
 
     // Both 2-player and 4-player layouts fit completely inside every viewport size,
     // including tiny viewports where widgets fall back to 2x2 or omit cleanly without overlap.
@@ -784,7 +863,10 @@ fn nsf_screen_layout_and_hit_test_match_the_reference_geometry() {
     assert_eq!(nsf_screen::hit_test(200, 200, 12), NsfAction::TrackList);
     assert_eq!(nsf_screen::hit_test(5, 5, 12), NsfAction::None);
     assert_eq!(nsf_screen::hit_test(16, 183, 1), NsfAction::SelectTrack(1));
-    assert_eq!(nsf_screen::hit_test(239, 183, 12), NsfAction::SelectTrack(12));
+    assert_eq!(
+        nsf_screen::hit_test(239, 183, 12),
+        NsfAction::SelectTrack(12)
+    );
     assert_eq!(
         nsf_screen::hit_test(239, 183, 0),
         NsfAction::None,
@@ -869,4 +951,56 @@ fn nsf_spectrum_analyzer_matches_reference_fft_bands_and_scale() {
 
     analyzer.reset();
     assert!(analyzer.levels().iter().all(|&v| v == 0.0));
+}
+
+#[test]
+fn osd_controller_hud_draws_a_detailed_nes_pad_silhouette() {
+    let layout = osd::layout(&OsdState {
+        enabled: true,
+        show_input: true,
+        pads: [0x10 | 0x01 | 0x04, 0, 0, 0],
+        ..Default::default()
+    });
+    assert!(layout.text.is_empty());
+    let x0 = 4;
+    let y0 = 240 - 4 - osd::PAD_LOGICAL_H;
+    let x1 = x0 + osd::PAD_LOGICAL_W;
+    let y1 = y0 + osd::PAD_LOGICAL_H;
+    // Two pads are drawn by default; every HUD fill stays inside that strip.
+    let x2 = x0 + 2 * (osd::PAD_LOGICAL_W + 2);
+    assert!(layout
+        .fills
+        .iter()
+        .all(|f| f.x >= x0 && f.y >= y0 && f.x + f.w <= x2 && f.y + f.h <= y1));
+    // Rounded shell corners leave the extreme corner pixels transparent.
+    let covers = |px: i32, py: i32| {
+        layout
+            .fills
+            .iter()
+            .any(|f| px >= f.x && px < f.x + f.w && py >= f.y && py < f.y + f.h)
+    };
+    assert!(!covers(x0, y0) && !covers(x1 - 1, y0));
+    assert!(!covers(x0, y1 - 1) && !covers(x1 - 1, y1 - 1));
+    // Detailed widget: border/bevel, D-pad arms + pivot, 2 pill keys, player badge,
+    // 2 round face buttons with legends and 2 turbo indicator slots.
+    assert!(layout.fills.len() >= 80);
+    // Pressed Up, A and SELECT render white; idle buttons stay dark.
+    assert!(layout.fills.iter().any(|f| f.rgba == [255, 255, 255, 255]));
+    assert!(layout.fills.iter().any(|f| f.rgba == [26, 26, 32, 255]));
+    // A turbo hold shows the amber marker even when the normal button is released.
+    let turbo = osd::layout(&OsdState {
+        enabled: true,
+        show_input: true,
+        turbo: [(true, false), (false, true), (false, false), (false, false)],
+        ..Default::default()
+    });
+    // Each held Turbo button contributes its amber face (7 rows) plus one 3x1 marker.
+    assert_eq!(
+        turbo
+            .fills
+            .iter()
+            .filter(|f| f.rgba == [255, 210, 64, 255])
+            .count(),
+        16
+    );
 }

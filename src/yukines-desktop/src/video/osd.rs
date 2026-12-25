@@ -75,15 +75,20 @@ const OSD_LAG_ACTIVE: [u8; 4] = [255, 96, 96, 255];
 const OSD_MOVIE_NONE: [u8; 4] = [192, 192, 192, 255];
 const OSD_MOVIE_REC: [u8; 4] = [255, 96, 96, 255];
 const OSD_MOVIE_PLAY: [u8; 4] = [128, 224, 255, 255];
-const PAD_SHELL_FILL: [u8; 4] = [204, 204, 204, 184];
-const PAD_BORDER: [u8; 4] = [17, 17, 17, 240];
-const PAD_IDLE: [u8; 4] = [17, 17, 17, 255];
+const PAD_BORDER: [u8; 4] = [20, 20, 26, 240];
+const PAD_SHELL_FILL: [u8; 4] = [208, 208, 214, 172];
+const PAD_SHELL_SHADE: [u8; 4] = [158, 158, 168, 164];
+const PAD_IDLE: [u8; 4] = [26, 26, 32, 255];
+const PAD_PIVOT: [u8; 4] = [96, 96, 106, 255];
+const PAD_BADGE: [u8; 4] = [42, 42, 50, 255];
 const PAD_PRESSED: [u8; 4] = [255, 255, 255, 255];
 const PAD_TURBO: [u8; 4] = [255, 210, 64, 255];
+const PAD_GLYPH_OFF: [u8; 4] = [232, 232, 238, 240];
+const PAD_GLYPH_ON: [u8; 4] = [24, 24, 30, 255];
 const MARGIN: i32 = 4;
 /// Logical dimensions (in 1x NES pixels) of one graphical NES controller widget.
-pub const PAD_LOGICAL_W: i32 = 35;
-pub const PAD_LOGICAL_H: i32 = 14;
+pub const PAD_LOGICAL_W: i32 = 44;
+pub const PAD_LOGICAL_H: i32 = 18;
 const PAD_LOGICAL_GAP: i32 = 2;
 /// Consolas advance width is ~0.60 of the font height.
 const ADVANCE_RATIO: f32 = 0.60;
@@ -131,22 +136,92 @@ impl PadCanvas<'_> {
     }
 
     /// Draws a crisp 3x5 pixel bitmap digit (`1`..=`4`) at `(dx, dy)` in controller coordinates.
-    fn player_digit(&mut self, player: usize, dx: i32, dy: i32) {
-        let rects: &[(i32, i32, i32, i32)] = match player {
-            1 => &[(1, 0, 1, 4), (0, 1, 1, 1), (0, 4, 3, 1)],
-            2 => &[(0, 0, 3, 1), (2, 1, 1, 1), (0, 2, 3, 1), (0, 3, 1, 1), (0, 4, 3, 1)],
-            3 => &[(0, 0, 3, 1), (2, 1, 1, 1), (0, 2, 3, 1), (2, 3, 1, 1), (0, 4, 3, 1)],
-            4 => &[(0, 0, 1, 2), (0, 2, 2, 1), (2, 0, 1, 5)],
+    fn player_digit(&mut self, player: usize, dx: i32, dy: i32, rgba: [u8; 4]) {
+        let rects: &[(i32, i32)] = match player {
+            1 => &[
+                (1, 0),
+                (0, 1),
+                (1, 1),
+                (1, 2),
+                (1, 3),
+                (0, 4),
+                (1, 4),
+                (2, 4),
+            ],
+            2 => &[
+                (0, 0),
+                (1, 0),
+                (2, 0),
+                (2, 1),
+                (0, 2),
+                (1, 2),
+                (2, 2),
+                (0, 3),
+                (0, 4),
+                (1, 4),
+                (2, 4),
+            ],
+            3 => &[
+                (0, 0),
+                (1, 0),
+                (2, 0),
+                (2, 1),
+                (0, 2),
+                (1, 2),
+                (2, 2),
+                (2, 3),
+                (0, 4),
+                (1, 4),
+                (2, 4),
+            ],
+            4 => &[
+                (0, 0),
+                (2, 0),
+                (0, 1),
+                (2, 1),
+                (0, 2),
+                (1, 2),
+                (2, 2),
+                (2, 3),
+                (2, 4),
+            ],
             _ => &[],
         };
-        for &(rx, ry, rw, rh) in rects {
-            self.rect(dx + rx, dy + ry, rw, rh, PAD_IDLE);
+        for &(rx, ry) in rects {
+            self.rect(dx + rx, dy + ry, 1, 1, rgba);
         }
     }
 }
 
-/// Draws one 35x14 NES controller widget with non-overlapping border, D-pad, Select/Start,
-/// B/A (with amber Turbo indicator), and player index badge.
+/// 3x5 pixel glyphs for the face-button legends.
+const GLYPH_B: &[(i32, i32)] = &[
+    (0, 0),
+    (1, 0),
+    (0, 1),
+    (2, 1),
+    (0, 2),
+    (1, 2),
+    (0, 3),
+    (2, 3),
+    (0, 4),
+    (1, 4),
+];
+const GLYPH_A: &[(i32, i32)] = &[
+    (1, 0),
+    (0, 1),
+    (2, 1),
+    (0, 2),
+    (1, 2),
+    (2, 2),
+    (0, 3),
+    (2, 3),
+    (0, 4),
+    (2, 4),
+];
+
+/// Draws one 44x18 NES controller in the style of Mesen's input HUD: a rounded
+/// translucent shell with a 4-way cross D-pad, SELECT/START pills, round A/B face
+/// buttons with raised legends, a player badge, and turbo indicators.
 fn push_controller_widget(
     fills: &mut Vec<Fill>,
     origin_x: i32,
@@ -162,13 +237,6 @@ fn push_controller_widget(
         origin_y,
         scale,
     };
-    // Non-overlapping 1-unit outer border around the translucent controller shell.
-    c.rect(0, 0, PAD_LOGICAL_W, 1, PAD_BORDER);
-    c.rect(0, PAD_LOGICAL_H - 1, PAD_LOGICAL_W, 1, PAD_BORDER);
-    c.rect(0, 1, 1, PAD_LOGICAL_H - 2, PAD_BORDER);
-    c.rect(PAD_LOGICAL_W - 1, 1, 1, PAD_LOGICAL_H - 2, PAD_BORDER);
-    c.rect(1, 1, PAD_LOGICAL_W - 2, PAD_LOGICAL_H - 2, PAD_SHELL_FILL);
-
     let btn_color = |pressed: bool| if pressed { PAD_PRESSED } else { PAD_IDLE };
     let face_color = |pressed: bool, turbo_held: bool| {
         if pressed {
@@ -179,31 +247,90 @@ fn push_controller_widget(
             PAD_IDLE
         }
     };
+    let glyph_color = |pressed: bool, turbo_held: bool| {
+        if pressed || turbo_held {
+            PAD_GLYPH_ON
+        } else {
+            PAD_GLYPH_OFF
+        }
+    };
 
-    // D-pad arms and center pivot.
-    c.rect(5, 3, 3, 3, btn_color(pad & 0x10 != 0));
-    c.rect(5, 9, 3, 3, btn_color(pad & 0x20 != 0));
-    c.rect(2, 6, 3, 3, btn_color(pad & 0x40 != 0));
-    c.rect(8, 6, 3, 3, btn_color(pad & 0x80 != 0));
-    c.rect(5, 6, 3, 3, PAD_IDLE);
+    // Rounded 1-unit shell outline plus a translucent body with a bottom bevel.
+    for row in 0..PAD_LOGICAL_H {
+        let inset = match row {
+            0 => 2,
+            1 => 1,
+            r if r == PAD_LOGICAL_H - 2 => 1,
+            r if r == PAD_LOGICAL_H - 1 => 2,
+            _ => 0,
+        };
+        c.rect(inset, row, PAD_LOGICAL_W - inset * 2, 1, PAD_BORDER);
+    }
+    for row in 1..PAD_LOGICAL_H - 1 {
+        let inset = match row {
+            1 => 2,
+            2 => 1,
+            r if r == PAD_LOGICAL_H - 3 => 1,
+            r if r == PAD_LOGICAL_H - 2 => 2,
+            _ => 1,
+        };
+        c.rect(inset, row, PAD_LOGICAL_W - inset * 2, 1, PAD_SHELL_FILL);
+    }
+    c.rect(2, PAD_LOGICAL_H - 3, PAD_LOGICAL_W - 4, 1, PAD_SHELL_SHADE);
 
-    // Select and Start pills.
-    c.rect(13, 9, 4, 2, btn_color(pad & 0x04 != 0));
-    c.rect(18, 9, 4, 2, btn_color(pad & 0x08 != 0));
+    // D-pad: a contiguous cross centered at (10, 9), split into non-overlapping arms
+    // around a neutral pivot so pressed directions highlight independently.
+    c.rect(9, 4, 3, 4, btn_color(pad & 0x10 != 0)); // Up
+    c.rect(9, 11, 3, 4, btn_color(pad & 0x20 != 0)); // Down
+    c.rect(5, 8, 4, 3, btn_color(pad & 0x40 != 0)); // Left
+    c.rect(12, 8, 4, 3, btn_color(pad & 0x80 != 0)); // Right
+    c.rect(9, 8, 3, 3, PAD_PIVOT);
 
-    // B and A action buttons, plus an amber turbo-hold indicator bar above
-    // each button so simultaneous normal+turbo presses remain distinguishable.
+    // SELECT / START pills as short rounded keys.
+    let pill = |c: &mut PadCanvas<'_>, x: i32, pressed: bool| {
+        let color = btn_color(pressed);
+        c.rect(x + 1, 12, 3, 1, color);
+        c.rect(x, 13, 5, 1, color);
+        c.rect(x + 1, 14, 3, 1, color);
+    };
+    pill(&mut c, 17, pad & 0x04 != 0);
+    pill(&mut c, 23, pad & 0x08 != 0);
+
+    // Player index badge centered between the D-pad and the face buttons.
+    c.rect(21, 2, 5, 1, PAD_BADGE);
+    c.rect(20, 3, 7, 5, PAD_BADGE);
+    c.rect(21, 8, 5, 1, PAD_BADGE);
+    c.player_digit(player, 22, 3, PAD_GLYPH_OFF);
+
+    // Amber turbo indicators above each face button so a simultaneous
+    // normal+turbo press still shows the white face plus the turbo marker.
     if turbo.1 {
-        c.rect(25, 5, 3, 1, PAD_TURBO);
+        c.rect(29, 5, 3, 1, PAD_TURBO);
     }
     if turbo.0 {
-        c.rect(30, 5, 3, 1, PAD_TURBO);
+        c.rect(37, 3, 3, 1, PAD_TURBO);
     }
-    c.rect(25, 7, 3, 3, face_color(pad & 0x02 != 0, turbo.1));
-    c.rect(30, 7, 3, 3, face_color(pad & 0x01 != 0, turbo.0));
 
-    // Player index digit (1..=4).
-    c.player_digit(player, 16, 2);
+    // Round 7x7 face buttons with 3x5 pixel legends. B sits lower-left, A upper-right,
+    // matching the physical NES controller layout.
+    let round_button = |c: &mut PadCanvas<'_>,
+                        bx: i32,
+                        by: i32,
+                        glyph: &[(i32, i32)],
+                        pressed: bool,
+                        turbo_held: bool| {
+        const INSETS: [i32; 7] = [2, 1, 0, 0, 0, 1, 2];
+        let face = face_color(pressed, turbo_held);
+        for (row, inset) in INSETS.iter().enumerate() {
+            c.rect(bx + inset, by + row as i32, 7 - inset * 2, 1, face);
+        }
+        let glyph_rgba = glyph_color(pressed, turbo_held);
+        for &(gx, gy) in glyph {
+            c.rect(bx + 2 + gx, by + 1 + gy, 1, 1, glyph_rgba);
+        }
+    };
+    round_button(&mut c, 27, 7, GLYPH_B, pad & 0x02 != 0, turbo.1);
+    round_button(&mut c, 35, 5, GLYPH_A, pad & 0x01 != 0, turbo.0);
 }
 
 /// Layout in the canonical 256x240 NES pixel space (used by tests and the NSF screen).
@@ -362,10 +489,19 @@ pub struct Crosshair {
 }
 
 impl Crosshair {
-    pub fn at(style: u32, layout: &crate::video_layout::VideoLayout, x: i32, y: i32) -> Option<Self> {
+    pub fn at(
+        style: u32,
+        layout: &crate::video_layout::VideoLayout,
+        x: i32,
+        y: i32,
+    ) -> Option<Self> {
         if !matches!(style, 1 | 2) || layout.client_to_nes(x, y).is_none() {
             return None;
         }
-        Some(Self { style, x: x.try_into().ok()?, y: y.try_into().ok()? })
+        Some(Self {
+            style,
+            x: x.try_into().ok()?,
+            y: y.try_into().ok()?,
+        })
     }
 }

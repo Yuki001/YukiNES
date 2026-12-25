@@ -80,14 +80,21 @@ fn capture_button_uses_scan_code_and_extended_bit_for_both_editors() {
     }
     for (extended, key) in [(false, "Enter"), (true, "Separator")] {
         let chord = [ctrl, (0x0d, 0x1c, extended)];
-        assert_eq!(capture_key_messages(true, &chord).unwrap(), [format!("Ctrl+{key}")]);
+        assert_eq!(
+            capture_key_messages(true, &chord).unwrap(),
+            [format!("Ctrl+{key}")]
+        );
         assert_eq!(capture_key_messages(false, &chord).unwrap(), [key]);
     }
     let chord = [shift, (0x41, 0x1e, false)];
     assert_eq!(capture_key_messages(false, &chord).unwrap(), ["A"]);
     assert_eq!(capture_key_messages(true, &chord).unwrap(), ["Shift+A"]);
-    assert!(capture_key_messages(true, &[ctrl, (0x1b, 1, false)]).unwrap().is_empty());
-    assert!(capture_key_messages(false, &[(0xff, 0, false)]).unwrap().is_empty());
+    assert!(capture_key_messages(true, &[ctrl, (0x1b, 1, false)])
+        .unwrap()
+        .is_empty());
+    assert!(capture_key_messages(false, &[(0xff, 0, false)])
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
@@ -120,7 +127,10 @@ fn legacy_pad_keys_keep_their_identity_in_the_editor() {
 
     let mut cfg = Config::default();
     cfg.set("Pad1", BTreeMap::from([("A", 0x6c), ("B", 0xa3)]));
-    cfg.set("Pad2", BTreeMap::from([("A", "Separator"), ("B", "ControlKey")]));
+    cfg.set(
+        "Pad2",
+        BTreeMap::from([("A", "Separator"), ("B", "ControlKey")]),
+    );
     let mut editor = InputState::new(&cfg, "sample");
     assert_eq!(editor.conflicts().len(), 1);
     assert!(editor.conflict_summary().contains("NumEnter"));
@@ -150,7 +160,10 @@ fn pad_and_shortcut_bindings_remain_distinct_after_restart() {
     ];
     let mut input = input_dialog::InputState::new(&store.values, "sample");
     for (i, (name, _)) in bindings.iter().enumerate() {
-        input.apply_value(input_dialog::pad_base(0) + i as u16, DialogValue::Text((*name).into()));
+        input.apply_value(
+            input_dialog::pad_base(0) + i as u16,
+            DialogValue::Text((*name).into()),
+        );
     }
     assert!(input.conflicts().is_empty());
     input.apply().unwrap();
@@ -184,10 +197,14 @@ fn pad_and_shortcut_bindings_remain_distinct_after_restart() {
         ("VsInsertCoin2", "RMenu", 0x200),
     ];
     let field = |action| {
-        let i = SHORTCUT_DEFAULTS.iter().position(|&(a, _)| a == action).unwrap();
+        let i = SHORTCUT_DEFAULTS
+            .iter()
+            .position(|&(a, _)| a == action)
+            .unwrap();
         ids::SHORTCUT_KEY_BASE + i as u16
     };
-    let mut settings = SettingsState::new_with_devices(&store.values, false, None, dir.path(), vec![]);
+    let mut settings =
+        SettingsState::new_with_devices(&store.values, false, None, dir.path(), vec![]);
     for (action, name, _) in shortcuts {
         settings.apply_value(field(action), DialogValue::Text(name.into()));
     }
@@ -214,11 +231,19 @@ fn pad_and_shortcut_bindings_remain_distinct_after_restart() {
 #[test]
 fn enter_chords_do_not_retrigger_their_parts_on_release() {
     let mut cfg = Config::default();
-    cfg.set("Pad1", BTreeMap::from([("A", "LControlKey"), ("B", "Separator")]));
-    cfg.set("ShortcutKeys", BTreeMap::from([
-        ("Pause", "Enter"), ("SlotPrev", "RControlKey"),
-        ("SaveState", "Ctrl+Enter"), ("LoadState", "Ctrl+Separator"),
-    ]));
+    cfg.set(
+        "Pad1",
+        BTreeMap::from([("A", "LControlKey"), ("B", "Separator")]),
+    );
+    cfg.set(
+        "ShortcutKeys",
+        BTreeMap::from([
+            ("Pause", "Enter"),
+            ("SlotPrev", "RControlKey"),
+            ("SaveState", "Ctrl+Enter"),
+            ("LoadState", "Ctrl+Separator"),
+        ]),
+    );
     for (side, mask) in [("LControlKey", 0x40), ("RControlKey", 0x80)] {
         let ctrl = winforms_key(side).unwrap();
         for (name, action) in [("Enter", "SaveState"), ("Separator", "LoadState")] {
@@ -616,6 +641,114 @@ fn slow_motion_yields_to_fast_disk_and_rewind_then_resumes() {
         effective_speed(&input, false, 2, 750),
         (None, Some(750), false)
     );
+}
+
+#[test]
+fn slot_shortcuts_default_to_number_row_chords_and_route_each_slot() {
+    use yukines_desktop::input::slot_shortcut_target;
+
+    assert_eq!(SHORTCUT_DEFAULTS.len(), 42);
+    let cfg = Config::default();
+    for slot in 1..=10u8 {
+        let digit = if slot == 10 {
+            '0'
+        } else {
+            char::from(b'0' + slot)
+        };
+        let save_action = format!("SaveStateSlot{slot}");
+        let load_action = format!("LoadStateSlot{slot}");
+        let save = SHORTCUT_DEFAULTS
+            .iter()
+            .find(|(action, _)| *action == save_action.as_str())
+            .copied()
+            .unwrap();
+        let load = SHORTCUT_DEFAULTS
+            .iter()
+            .find(|(action, _)| *action == load_action.as_str())
+            .copied()
+            .unwrap();
+        assert_eq!(save.1, format!("Shift+D{digit}"));
+        assert_eq!(load.1, format!("Ctrl+D{digit}"));
+        assert_eq!(slot_shortcut_target(&save_action), Some((slot - 1, true)));
+        assert_eq!(slot_shortcut_target(&load_action), Some((slot - 1, false)));
+
+        let key = winforms_key(&format!("D{digit}")).unwrap();
+        for (modifiers, action) in [
+            (0x0001, save_action.as_str()),
+            (0x0040, load_action.as_str()),
+        ] {
+            let mut router = InputRouter::default();
+            router.key(key, modifiers, true);
+            let actions = poll(&mut router, &cfg, 0).1;
+            assert_eq!(actions.len(), 1, "{action}");
+            assert_eq!(actions[0], action);
+            assert!(poll(&mut router, &cfg, 0).1.is_empty());
+            router.key(key, 0, false);
+            assert!(poll(&mut router, &cfg, 0).1.is_empty());
+
+            // The bare digit is not itself a save/load shortcut.
+            router.key(key, 0, true);
+            let actions = poll(&mut router, &cfg, 0).1;
+            assert!(
+                actions
+                    .iter()
+                    .all(|action| !action.ends_with(&format!("Slot{slot}"))),
+                "bare digit triggered {actions:?}"
+            );
+            router.key(key, 0, false);
+            assert!(poll(&mut router, &cfg, 0).1.is_empty());
+        }
+    }
+    assert_eq!(slot_shortcut_target("SaveStateSlot0"), None);
+    assert_eq!(slot_shortcut_target("LoadStateSlot11"), None);
+    assert_eq!(slot_shortcut_target("SaveState"), None);
+}
+
+#[test]
+fn slot_shortcuts_bind_gamepads_edit_chords_and_reset() {
+    let dir = yukines_tests::TempDirGuard::new("slot-shortcut-gamepad");
+    let mut state =
+        SettingsState::new_with_devices(&Config::default(), false, None, dir.path(), vec![]);
+    let index = SHORTCUT_DEFAULTS
+        .iter()
+        .position(|(action, _)| *action == "SaveStateSlot5")
+        .unwrap();
+    let key = ids::SHORTCUT_KEY_BASE + index as u16;
+    let joy = ids::SHORTCUT_JOY_BASE + index as u16;
+    assert_eq!(state.model.text_at(key), "Shift+D5");
+    state.apply_value(key, DialogValue::Text("Ctrl+Alt+R".into()));
+    state.apply_value(joy, DialogValue::Int(14));
+    state.apply().expect("apply slot shortcut");
+    assert_eq!(
+        state.config.value("ShortcutKeys")["SaveStateSlot5"],
+        "Ctrl+Alt+R"
+    );
+    assert_eq!(state.config.shortcut_button("SaveStateSlot5"), Some(14));
+
+    let mut router = InputRouter::default();
+    let r = winforms_key("R").unwrap();
+    router.key(r, 0x0140, true);
+    assert_eq!(poll(&mut router, &state.config, 0).1, ["SaveStateSlot5"]);
+    router.key(r, 0, false);
+    assert!(poll(&mut router, &state.config, 0).1.is_empty());
+
+    let mut cfg = Config::default();
+    cfg.set(
+        "SdlShortcutButtons",
+        BTreeMap::from([("SaveStateSlot4", 12), ("LoadStateSlot10", 13)]),
+    );
+    let mut router = InputRouter::default();
+    assert_eq!(poll(&mut router, &cfg, 1 << 12).1, ["SaveStateSlot4"]);
+    assert!(poll(&mut router, &cfg, 1 << 12).1.is_empty());
+    assert_eq!(poll(&mut router, &cfg, 1 << 13).1, ["LoadStateSlot10"]);
+
+    state.reset_shortcuts();
+    state.apply().expect("reset shortcuts");
+    assert_eq!(
+        state.config.value("ShortcutKeys")["SaveStateSlot5"],
+        "Shift+D5"
+    );
+    assert_eq!(state.config.shortcut_button("SaveStateSlot5"), None);
 }
 
 #[test]
