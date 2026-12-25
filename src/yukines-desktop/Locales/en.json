@@ -670,6 +670,8 @@
   "settings.shortcuts.action.SaveStateSlot9": "Save to slot 9",
   "settings.shortcuts.action.SaveStateSlot10": "Save to slot 10",
   "settings.shortcuts.action.Screenshot": "Screenshot",
+  "settings.shortcuts.action.ToggleAviRecording": "Start/stop AVI",
+  "settings.shortcuts.action.ToggleMovieRecording": "Start/stop input movie",
   "settings.shortcuts.action.SlotNext": "Next save slot",
   "settings.shortcuts.action.SlotPrev": "Previous save slot",
   "settings.shortcuts.action.SlowMotionHold": "Slow motion (hold)",

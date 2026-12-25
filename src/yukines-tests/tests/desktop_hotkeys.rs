@@ -644,10 +644,191 @@ fn slow_motion_yields_to_fast_disk_and_rewind_then_resumes() {
 }
 
 #[test]
+fn recording_chords_trigger_once_and_never_leak_into_reset_or_microphone() {
+    let mut cfg = Config::default();
+    cfg.set("EnableMic", true);
+    cfg.set("Pad1", BTreeMap::from([("A", "R"), ("B", "M")]));
+    for (letter, action, bare) in [
+        ("R", "ToggleAviRecording", "SoftReset"),
+        ("M", "ToggleMovieRecording", "Microphone"),
+    ] {
+        let key = winforms_key(letter).unwrap();
+        let ctrl = winforms_key("LControlKey").unwrap();
+        let mut router = InputRouter::default();
+        router.key(ctrl, 0x40, true);
+        router.key(key, 0x40, true);
+        let (input, actions) = poll(&mut router, &cfg, 0);
+        assert_eq!(actions, [action]);
+        assert!(!input.mic && input.pad[0] == 0);
+        assert!(poll(&mut router, &cfg, 0).1.is_empty());
+        router.key(ctrl, 0, false);
+        let (input, actions) = poll(&mut router, &cfg, 0);
+        assert!(actions.is_empty() && !input.mic && input.pad[0] == 0);
+        router.key(key, 0, false);
+        assert!(poll(&mut router, &cfg, 0).1.is_empty());
+
+        // The modifier can also be released before the next input sample.
+        router.key(ctrl, 0x40, true);
+        router.key(key, 0x40, true);
+        router.key(ctrl, 0, false);
+        let (input, actions) = poll(&mut router, &cfg, 0);
+        assert_eq!(actions, [action]);
+        assert!(!input.mic && input.pad[0] == 0);
+        router.key(key, 0, false);
+        assert!(poll(&mut router, &cfg, 0).1.is_empty());
+        // A fully released quick tap must not suppress the next plain press.
+        router.key(key, 0x80, true);
+        router.key(key, 0, false);
+        assert_eq!(poll(&mut router, &cfg, 0).1, [action]);
+        router.key(key, 0, true);
+        let (input, actions) = poll(&mut router, &cfg, 0);
+        assert_eq!(actions, [bare]);
+        assert_eq!(input.mic, letter == "M");
+
+        router.clear();
+        router.set_keyboard_connected(true);
+        router.key(key, 0x80, true);
+        assert!(poll(&mut router, &cfg, 0).1.is_empty());
+    }
+}
+
+#[test]
+fn recording_defaults_yield_to_existing_shortcuts_until_the_chord_is_free() {
+    use yukines_desktop::ui::menus::{self, ids as menu, MenuSnapshot};
+
+    let dir = yukines_tests::TempDirGuard::new("recording-legacy-shortcuts");
+    for (action, previous, id) in [
+        ("ToggleAviRecording", "SoftReset", menu::RECORD_AVI),
+        ("ToggleMovieRecording", "SaveState", menu::MOVIE_RECORD),
+    ] {
+        let index = SHORTCUT_DEFAULTS
+            .iter()
+            .position(|(name, _)| *name == action)
+            .unwrap();
+        let default = SHORTCUT_DEFAULTS[index].1;
+        let mut parts = default.rsplit('+');
+        let key = winforms_key(parts.next().unwrap()).unwrap();
+        let modifiers = parts.fold(0, |mask, part| {
+            mask | match part {
+                "Ctrl" => 0x40,
+                "Shift" => 0x01,
+                "Alt" => 0x100,
+                _ => panic!("unknown modifier {part}"),
+            }
+        });
+        let legacy = default.replace("Ctrl", "Control").replace('+', ", ");
+        let mut cfg = Config::default();
+        cfg.set("ShortcutKeys", BTreeMap::from([(previous, legacy)]));
+        cfg.set("SdlShortcutButtons", BTreeMap::from([(action, 14)]));
+        let mut snapshot = MenuSnapshot {
+            has_media: true,
+            ..Default::default()
+        };
+        snapshot.set_recording_shortcuts(&cfg);
+        assert!(!menus::menu_item_state(&snapshot)[&id].0.contains('\t'));
+        let settings = SettingsState::new_with_devices(&cfg, false, None, dir.path(), vec![]);
+        let row = ids::SHORTCUT_KEY_BASE + index as u16;
+        assert_eq!(settings.model.text_at(row), "None");
+
+        let mut router = InputRouter::default();
+        router.key(key, modifiers, true);
+        assert_eq!(poll(&mut router, &cfg, 0).1, [previous]);
+        router.key(key, 0, false);
+        assert_eq!(poll(&mut router, &cfg, 1 << 14).1, [action]);
+        assert!(poll(&mut router, &cfg, 0).1.is_empty());
+
+        // The same router must notice a live edit, including the reverse change.
+        cfg.set("ShortcutKeys", BTreeMap::from([(previous, "None")]));
+        snapshot.set_recording_shortcuts(&cfg);
+        assert!(menus::menu_item_state(&snapshot)[&id].0.contains('\t'));
+        router.key(key, modifiers, true);
+        assert_eq!(poll(&mut router, &cfg, 0).1, [action]);
+        router.key(key, 0, false);
+        assert!(poll(&mut router, &cfg, 0).1.is_empty());
+        cfg.set("ShortcutKeys", BTreeMap::from([(previous, default)]));
+        router.key(key, modifiers, true);
+        assert_eq!(poll(&mut router, &cfg, 0).1, [previous]);
+    }
+}
+
+#[test]
+fn recording_shortcuts_follow_keyboard_and_gamepad_edits_in_both_menu_states() {
+    use yukines_desktop::ui::menus::{self, ids as menu, MenuSnapshot};
+
+    let dir = yukines_tests::TempDirGuard::new("recording-shortcuts");
+    let mut state =
+        SettingsState::new_with_devices(&Config::default(), false, None, dir.path(), vec![]);
+    let index = |action| {
+        SHORTCUT_DEFAULTS
+            .iter()
+            .position(|(name, _)| *name == action)
+            .unwrap() as u16
+    };
+    let avi = index("ToggleAviRecording");
+    let movie = index("ToggleMovieRecording");
+    state.apply_value(
+        ids::SHORTCUT_KEY_BASE + avi,
+        DialogValue::Text("Alt+D3".into()),
+    );
+    state.clear_shortcut(ids::SHORTCUT_CLEAR_BASE + movie);
+    state.apply_value(ids::SHORTCUT_JOY_BASE + movie, DialogValue::Int(14));
+    state.apply().unwrap();
+
+    let mut router = InputRouter::default();
+    let key = winforms_key("D3").unwrap();
+    router.key(key, 0x0100, true);
+    assert_eq!(
+        poll(&mut router, &state.config, 0).1,
+        ["ToggleAviRecording"]
+    );
+    router.key(key, 0, false);
+    for letter in ["M", "R"] {
+        let key = winforms_key(letter).unwrap();
+        router.key(key, 0x40, true);
+        assert!(poll(&mut router, &state.config, 0).1.is_empty());
+        router.key(key, 0, false);
+    }
+    assert_eq!(
+        poll(&mut router, &state.config, 1 << 14).1,
+        ["ToggleMovieRecording"]
+    );
+    assert!(poll(&mut router, &state.config, 1 << 14).1.is_empty());
+
+    for active in [false, true] {
+        let mut snapshot = MenuSnapshot {
+            has_media: true,
+            recording_avi: active,
+            movie_active: active,
+            ..Default::default()
+        };
+        snapshot.set_recording_shortcuts(&state.config);
+        let items = menus::menu_item_state(&snapshot);
+        assert!(items[&menu::RECORD_AVI].0.ends_with("\tAlt+3"));
+        for id in [menu::MOVIE_RECORD, menu::MOVIE_STOP] {
+            assert!(!items[&id].0.contains('\t'));
+        }
+    }
+    state.reset_shortcuts();
+    state.apply().unwrap();
+    let mut snapshot = MenuSnapshot {
+        has_media: true,
+        recording_avi: true,
+        movie_active: true,
+        ..Default::default()
+    };
+    snapshot.set_recording_shortcuts(&state.config);
+    let items = menus::menu_item_state(&snapshot);
+    assert!(items[&menu::RECORD_AVI].0.ends_with("\tCtrl+R"));
+    assert!(items[&menu::MOVIE_STOP].0.ends_with("\tCtrl+M"));
+    assert!(!items[&menu::MOVIE_RECORD].0.contains('\t'));
+    assert_eq!(state.config.shortcut_button("ToggleMovieRecording"), None);
+}
+
+#[test]
 fn slot_shortcuts_default_to_number_row_chords_and_route_each_slot() {
     use yukines_desktop::input::slot_shortcut_target;
 
-    assert_eq!(SHORTCUT_DEFAULTS.len(), 42);
+    assert_eq!(SHORTCUT_DEFAULTS.len(), 44);
     let cfg = Config::default();
     for slot in 1..=10u8 {
         let digit = if slot == 10 {

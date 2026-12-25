@@ -328,6 +328,13 @@ fn menu_and_settings_switch_between_en_zh_ja() {
         assert!(shortcut(menu_ids::SAVE_STATE).contains("F5"));
         assert!(shortcut(menu_ids::LOAD_STATE).contains("F8"));
         assert!(shortcut(menu_ids::SCREENSHOT).contains("F9"));
+        assert!(shortcut(menu_ids::RECORD_AVI).ends_with("\tCtrl+R"));
+        assert!(shortcut(menu_ids::MOVIE_RECORD).ends_with("\tCtrl+M"));
+        assert!(!shortcut(menu_ids::MOVIE_STOP).contains('\t'));
+        for action in ["ToggleAviRecording", "ToggleMovieRecording"] {
+            let label = settings::shortcut_action_label(action);
+            assert!(!label.is_empty() && !label.starts_with("settings.shortcuts."));
+        }
         assert!(shortcut(menu_ids::FULLSCREEN).contains("Alt+Enter"));
         assert!(shortcut(menu_ids::SETTINGS_GENERAL).contains("F12"));
         assert!(items.iter().any(|(id, ..)| *id == menu_ids::LANGUAGE_ITEM));

@@ -17,15 +17,27 @@ pub enum AviCodec {
 }
 
 impl AviCodec {
-    pub fn from_config(config: &crate::config::Config) -> Self {
+    /// The first available choice is the desktop default. Headless writers
+    /// use ZMBV because they cannot open the compressor chooser.
+    pub(crate) fn choices() -> &'static [(&'static str, Self)] {
+        static CODECS: [(&str, AviCodec); 3] = [
+            ("VFW", AviCodec::Vfw(None)),
+            ("ZMBV", AviCodec::Zmbv),
+            ("RGB24", AviCodec::Rgb24),
+        ];
+        &CODECS[usize::from(!vfw::AVAILABLE)..]
+    }
+
+    pub(crate) fn config_index(config: &crate::config::Config) -> usize {
         let value = config.text("RecordCodec", "");
-        if vfw::AVAILABLE && value.eq_ignore_ascii_case("VFW") {
-            Self::Vfw(None)
-        } else if value.eq_ignore_ascii_case("RGB24") {
-            Self::Rgb24
-        } else {
-            Self::default()
-        }
+        Self::choices()
+            .iter()
+            .position(|(key, _)| value.eq_ignore_ascii_case(key))
+            .unwrap_or(0)
+    }
+
+    pub fn from_config(config: &crate::config::Config) -> Self {
+        Self::choices()[Self::config_index(config)].1.clone()
     }
 }
 

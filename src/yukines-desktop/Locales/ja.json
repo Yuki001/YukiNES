@@ -670,6 +670,8 @@
   "settings.shortcuts.action.SaveStateSlot9": "スロット9にセーブ",
   "settings.shortcuts.action.SaveStateSlot10": "スロット10にセーブ",
   "settings.shortcuts.action.Screenshot": "スクリーンショット",
+  "settings.shortcuts.action.ToggleAviRecording": "AVI 録画の開始・停止",
+  "settings.shortcuts.action.ToggleMovieRecording": "ムービーの記録・停止",
   "settings.shortcuts.action.SlotNext": "次のスロット",
   "settings.shortcuts.action.SlotPrev": "前のスロット",
   "settings.shortcuts.action.SlowMotionHold": "スロー再生 (長押し)",

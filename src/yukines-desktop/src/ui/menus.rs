@@ -7,8 +7,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use crate::app_session::FloppyStatus;
-use crate::config::{ShaderSource, DEFAULT_SHADER, RECENT_PRESET_LIMIT};
+use crate::config::{Config, ShaderSource, DEFAULT_SHADER, RECENT_PRESET_LIMIT};
 use crate::i18n::{self, t, tf};
+use crate::input::shortcut_label;
+use super::settings::{AVI_SHORTCUT, MOVIE_SHORTCUT};
 use yukines_bridge::tools::{PALETTE_64_COUNT, PALETTE_PRESETS};
 use yukines_bridge::{DriveUnit, TapeStatus};
 use yukines_native_ui::host::{MenuCommands, MenuHandle, Popup};
@@ -215,6 +217,8 @@ pub struct MenuSnapshot {
     pub recording_avi: bool,
     pub recording_wav: bool,
     pub movie_active: bool,
+    pub avi_shortcut: Option<String>,
+    pub movie_shortcut: Option<String>,
     pub scale: i32,
     pub fullscreen: bool,
     pub always_on_top: bool,
@@ -505,6 +509,11 @@ fn language_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
 }
 
 impl MenuSnapshot {
+    pub fn set_recording_shortcuts(&mut self, cfg: &Config) {
+        self.avi_shortcut = Some(shortcut_label(cfg, AVI_SHORTCUT));
+        self.movie_shortcut = Some(shortcut_label(cfg, MOVIE_SHORTCUT));
+    }
+
     pub fn shader_selection(&self, id: u16) -> Option<ShaderSource> {
         match id {
             ids::SHADER_ITEM if self.shader_presets.is_empty() => Some(ShaderSource::None),
@@ -826,6 +835,18 @@ fn tools_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
     let history = snapshot.has_media && !snapshot.is_nsf && snapshot.tape_status == TapeStatus::Stopped;
     let movie = history && !snapshot.movie_active;
     let fm2 = movie && !snapshot.is_fds && !snapshot.is_studybox;
+    // Keep the translated movie title reusable by the file picker. The
+    // toggle appears only beside the operation it would perform now.
+    let caption = |key: &str, shortcut: &str| {
+        let mut text = t(key);
+        if !shortcut.is_empty() {
+            text.push('\t');
+            text.push_str(&escape(shortcut));
+        }
+        text
+    };
+    let avi_key = snapshot.avi_shortcut.as_deref().unwrap_or(AVI_SHORTCUT.1);
+    let movie_key = snapshot.movie_shortcut.as_deref().unwrap_or(MOVIE_SHORTCUT.1);
     vec![
         action(ids::SCREENSHOT, t("menu.emu.screenshot"), snapshot.has_media),
         action(
@@ -835,11 +856,10 @@ fn tools_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
         ),
         action(
             ids::RECORD_AVI,
-            if snapshot.recording_avi {
-                t("menu.emu.stop_avi")
-            } else {
-                t("menu.emu.record_avi")
-            },
+            caption(
+                if snapshot.recording_avi { "menu.emu.stop_avi" } else { "menu.emu.record_avi" },
+                avi_key,
+            ),
             snapshot.has_media,
         ),
         action(
@@ -853,11 +873,19 @@ fn tools_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
         ),
         SEPARATOR,
         action(ids::HISTORY, t("history.title"), history),
-        action(ids::MOVIE_RECORD, t("movie.record"), movie),
+        action(
+            ids::MOVIE_RECORD,
+            caption("movie.record", if snapshot.movie_active { "" } else { movie_key }),
+            movie,
+        ),
         action(ids::MOVIE_FM2, t("movie.fm2"), fm2),
         action(ids::MOVIE_FM2_ZIP, t("movie.fm2_zip"), fm2),
         action(ids::MOVIE_PLAY, t("movie.play"), movie),
-        action(ids::MOVIE_STOP, t("movie.stop"), snapshot.movie_active),
+        action(
+            ids::MOVIE_STOP,
+            caption("movie.stop", if snapshot.movie_active { movie_key } else { "" }),
+            snapshot.movie_active,
+        ),
         action(
             ids::RESET_LAG_COUNTER,
             t("menu.tools.reset_lag"),

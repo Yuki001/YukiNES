@@ -84,10 +84,32 @@ impl InputState {
     }
 }
 
+// Configuration can change while a game is running. Resolve keyboard chords
+// and conflicts only when that section changes, outside the per-key loop.
+struct KeyboardShortcuts {
+    source: serde_json::Value,
+    bindings: [(&'static str, Option<u32>, u8); SHORTCUT_DEFAULTS.len()],
+}
+
+impl KeyboardShortcuts {
+    fn new(cfg: &Config) -> Self {
+        Self {
+            source: cfg.value("ShortcutKeys").clone(),
+            bindings: SHORTCUT_DEFAULTS.map(|(action, default)| {
+                let value = shortcut_binding(cfg, action, default);
+                let (key, modifiers) = shortcut(value).unwrap_or_default();
+                (action, key, modifiers)
+            }),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct InputRouter {
+    keyboard_shortcuts: Option<KeyboardShortcuts>,
     keys: HashSet<u32>,
     chord_keys: HashSet<u32>,
+    pending_chords: Vec<(u32, u8)>,
     modifiers: u16,
     pending_fullscreen: Option<&'static str>,
     pending_menu: Option<(u32, u8, &'static str)>,
@@ -163,6 +185,9 @@ impl InputRouter {
             if let Some(action) = menu_shortcut(key, groups) {
                 self.pending_menu = Some((key, groups, action));
             }
+            if groups != 0 && key_modifier_group(key) == 0 && !self.keys.contains(&key) {
+                self.pending_chords.push((key, groups));
+            }
         }
         if down {
             self.keys.insert(key);
@@ -209,6 +234,7 @@ impl InputRouter {
     fn clear_keys(&mut self) {
         self.keys.clear();
         self.chord_keys.clear();
+        self.pending_chords.clear();
         self.modifiers = 0;
         self.pending_fullscreen = None;
         self.pending_menu = None;
@@ -305,30 +331,40 @@ impl InputRouter {
         // Resolve chords before standalone keys, independent of the settings row
         // order. Neither half may become a plain binding until it is released.
         let groups = modifier_groups(self.modifiers);
-        let shortcuts = SHORTCUT_DEFAULTS.map(|(action, default)| {
-            let value = cfg.value("ShortcutKeys")[action]
-                .as_str()
-                .filter(|value| !value.is_empty())
-                .unwrap_or(default);
-            let (key, modifiers) = shortcut(value).unwrap_or_default();
+        let keyboard_shortcuts = self
+            .keyboard_shortcuts
+            .get_or_insert_with(|| KeyboardShortcuts::new(cfg));
+        if &keyboard_shortcuts.source != cfg.value("ShortcutKeys") {
+            *keyboard_shortcuts = KeyboardShortcuts::new(cfg);
+        }
+        let shortcuts = keyboard_shortcuts.bindings.map(|(action, key, modifiers)| {
             // An explicit binding takes priority over a menu accelerator.
             if menu.is_some_and(|(k, m, _)| key == Some(k) && modifiers == m) {
                 menu = None;
             }
             let held_key = key.filter(|&key| {
+                // Ctrl can be released in the same pump as the key-down.
+                // A quick Ctrl+R must never become a bare reset or Ctrl+M a mic press.
+                let matched = match self.pending_chords.iter().find(|(k, _)| *k == key) {
+                    Some((_, pressed)) => modifiers == *pressed,
+                    None => {
+                        self.keys.contains(&key) && modifiers == groups & !key_modifier_group(key)
+                    }
+                };
                 !passthrough
-                    && self.keys.contains(&key)
+                    && matched
                     && !keyboard_mapping()
                         .get(&key)
                         .is_some_and(|&key| is_peripheral_key(key))
-                    && modifiers == groups & !key_modifier_group(key)
             });
             if modifiers != 0 && held_key.is_some() {
                 chord_modifiers |= modifiers;
-                self.chord_keys.extend(held_key);
+                self.chord_keys
+                    .extend(held_key.filter(|k| self.keys.contains(k)));
             }
             (action, held_key, modifiers)
         });
+        self.pending_chords.clear();
         if let Some((_, modifiers, _)) = menu {
             chord_modifiers |= modifiers;
         }
@@ -574,6 +610,36 @@ fn modifier_groups(sdl: u16) -> u8 {
     u8::from(sdl & 0x0003 != 0)
         | u8::from(sdl & 0x00c0 != 0) << 1
         | u8::from(sdl & 0x0300 != 0) << 2
+}
+
+pub(crate) fn shortcut_binding<'a>(cfg: &'a Config, action: &str, default: &'a str) -> &'a str {
+    let keys = cfg.value("ShortcutKeys");
+    if let Some(value) = keys[action].as_str().filter(|value| !value.is_empty()) {
+        return value;
+    }
+    // An older profile may already use a new recording default. Compare
+    // parsed chords so legacy names such as "Control, R" also take priority.
+    if matches!(action, "ToggleAviRecording" | "ToggleMovieRecording")
+        && keys.as_object().is_some_and(|map| !map.is_empty())
+        && shortcut(default).is_some_and(|chord| {
+            chord.0.is_some()
+                && SHORTCUT_DEFAULTS
+                    .iter()
+                    .any(|&(name, _)| keys[name].as_str().and_then(shortcut) == Some(chord))
+        })
+    {
+        return "None";
+    }
+    default
+}
+
+pub(crate) fn shortcut_label(cfg: &Config, (action, default): (&str, &str)) -> String {
+    let value = shortcut_binding(cfg, action, default);
+    if matches!(shortcut(value), Some((Some(_), _))) {
+        yukines_native_ui::sdl_input::shortcut_key_label(value)
+    } else {
+        String::new()
+    }
 }
 
 fn shortcut(value: &str) -> Option<(Option<u32>, u8)> {

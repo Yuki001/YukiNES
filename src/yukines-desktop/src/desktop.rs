@@ -611,6 +611,7 @@ fn fill_config_snapshot(
 ) {
     let sample_rate = cfg.int("SampleRate", 48000);
     let _ = sample_rate;
+    snapshot.set_recording_shortcuts(cfg);
     snapshot.scale = cfg.int("Scale", 3).clamp(1, 6);
     snapshot.always_on_top = cfg.always_on_top();
     snapshot.composite_mode = cfg.text("CompositeVideo", "Off").to_string();
@@ -2785,6 +2786,17 @@ impl Desktop {
             "SaveState" => ids::SAVE_STATE,
             "LoadState" => ids::LOAD_STATE,
             "Screenshot" => ids::SCREENSHOT,
+            "ToggleAviRecording" => ids::RECORD_AVI,
+            "ToggleMovieRecording" => {
+                let media = self.media();
+                if media.movie_recording || media.movie_playing {
+                    ids::MOVIE_STOP
+                } else if media.path.is_some() && media.song.is_none() && media.tape_status == TapeStatus::Stopped {
+                    ids::MOVIE_RECORD
+                } else {
+                    return Ok(());
+                }
+            }
             "SlotNext" => ids::SLOT_NEXT,
             "SlotPrev" => ids::SLOT_PREV,
             "FrameAdvance" => ids::FRAME_ADVANCE,
@@ -2797,6 +2809,7 @@ impl Desktop {
             "ResetLagCounter" => ids::RESET_LAG_COUNTER,
             _ => return Ok(()),
         };
+        self.menu_dirty = true;
         self.command(id)
     }
 

@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 use yukines_bridge::tools::{Palette, PALETTE_PRESETS};
 use yukines_bridge::{ExpansionDevice, MouseKind};
 use yukines_native_ui::sdl_input::gamepad_binding;
-use yukines_native_ui::vfw;
 use yukines_native_ui::{
     DialogControlSpec, DialogLayoutSpec, DialogModel, DialogSpec, DialogTabSpec, DialogValue,
 };
@@ -288,14 +287,17 @@ pub const TAB_ABOUT: usize = 5;
 pub use crate::config::{CRT_SHADER, DEFAULT_SHADER};
 
 /// Number of general actions before the per-slot save/load shortcuts.
-pub const GENERAL_SHORTCUT_COUNT: usize = 22;
+pub const GENERAL_SHORTCUT_COUNT: usize = 24;
 /// Save slots share the menu's 0..10 numbering (`StateSlot 0..=9`).
 pub const SLOT_COUNT: usize = 10;
+
+pub(super) const AVI_SHORTCUT: (&str, &str) = ("ToggleAviRecording", "Ctrl+R");
+pub(super) const MOVIE_SHORTCUT: (&str, &str) = ("ToggleMovieRecording", "Ctrl+M");
 
 /// Keyboard defaults shared by the binding rows and the input router.
 /// Per-slot save/load actions follow the general actions:
 /// `SaveStateSlot1..10` (`Shift+1..0`) then `LoadStateSlot1..10` (`Ctrl+1..0`).
-pub const SHORTCUT_DEFAULTS: [(&str, &str); 42] = [
+pub const SHORTCUT_DEFAULTS: [(&str, &str); GENERAL_SHORTCUT_COUNT + 2 * SLOT_COUNT] = [
     ("Pause", "P"),
     ("FrameAdvance", "OemPeriod"),
     ("FastForwardToggle", "Oemtilde"),
@@ -308,6 +310,8 @@ pub const SHORTCUT_DEFAULTS: [(&str, &str); 42] = [
     ("SaveState", "F5"),
     ("LoadState", "F8"),
     ("Screenshot", "F9"),
+    AVI_SHORTCUT,
+    MOVIE_SHORTCUT,
     ("SlotNext", "PageUp"),
     ("SlotPrev", "PageDown"),
     ("Microphone", "M"),
@@ -777,14 +781,7 @@ impl SettingsState {
             ids::RECORD_RESOLUTION,
             nearest_index(&[1, 2], int("RecordResolution", 1)),
         );
-        model.define_index(
-            ids::RECORD_CODEC,
-            match AviCodec::from_config(config) {
-                AviCodec::Zmbv => 0,
-                AviCodec::Rgb24 => 1,
-                AviCodec::Vfw(_) => 2,
-            },
-        );
+        model.define_index(ids::RECORD_CODEC, AviCodec::config_index(config));
         model.define_bool(ids::HIDE_BACKGROUND, flag("HideBackground", false));
         model.define_bool(ids::HIDE_SPRITES, flag("HideSprites", false));
         model.define_index(
@@ -870,10 +867,7 @@ impl SettingsState {
 
         // --- Shortcuts ---------------------------------------------------
         for (index, (action, default)) in SHORTCUT_DEFAULTS.into_iter().enumerate() {
-            let key = config.value("ShortcutKeys")[action]
-                .as_str()
-                .filter(|value| !value.is_empty())
-                .unwrap_or(default);
+            let key = crate::input::shortcut_binding(config, action, default);
             model.define_text(ids::SHORTCUT_KEY_BASE + index as u16, key);
             model.define_int(
                 ids::SHORTCUT_JOY_BASE + index as u16,
@@ -1441,10 +1435,14 @@ impl SettingsState {
             )
         };
         let shader_items = self.shader_items();
-        let mut avi_codecs = vec![t("settings.video.avi_zmbv"), t("settings.video.avi_rgb24")];
-        if vfw::AVAILABLE {
-            avi_codecs.push(t("settings.video.avi_vfw"));
-        }
+        let avi_codecs = AviCodec::choices()
+            .iter()
+            .map(|(_, codec)| match codec {
+                AviCodec::Vfw(_) => t("settings.video.avi_vfw"),
+                AviCodec::Zmbv => t("settings.video.avi_zmbv"),
+                AviCodec::Rgb24 => t("settings.video.avi_rgb24"),
+            })
+            .collect();
         let left = vec![
             DialogLayoutSpec::group(
                 GROUP_BASE + 10,
@@ -2779,14 +2777,9 @@ impl SettingsState {
             "RecordResolution",
             [1, 2][m.index_at(ids::RECORD_RESOLUTION, 0).min(1)],
         );
-        config.set(
-            "RecordCodec",
-            match m.index_at(ids::RECORD_CODEC, 0) {
-                1 => "RGB24",
-                2 if vfw::AVAILABLE => "VFW",
-                _ => "ZMBV",
-            },
-        );
+        let codecs = AviCodec::choices();
+        let selected = codecs.get(m.index_at(ids::RECORD_CODEC, 0)).unwrap_or(&codecs[0]);
+        config.set("RecordCodec", selected.0);
         config.set("HideBackground", m.bool_at(ids::HIDE_BACKGROUND, false));
         config.set("HideSprites", m.bool_at(ids::HIDE_SPRITES, false));
         config.set(

@@ -119,27 +119,33 @@ fn compressed_split_uses_actual_padded_lengths_and_restarts_the_stream() {
 }
 
 #[test]
-fn avi_codec_settings_default_to_zmbv_and_preserve_explicit_rgb24() {
+fn avi_codec_settings_default_to_the_first_platform_choice_and_preserve_saved_codecs() {
     let dir = TempDirGuard::new("avi_codec");
     let mut store = ConfigStore::open(dir.path().into());
-    assert_eq!(AviCodec::from_config(&store.values), AviCodec::Zmbv);
+    let default = if cfg!(windows) { AviCodec::Vfw(None) } else { AviCodec::Zmbv };
+    assert_eq!(AviCodec::from_config(&store.values), default);
     store.values.set("RecordCodec", "unknown");
-    assert_eq!(AviCodec::from_config(&store.values), AviCodec::Zmbv);
-    for (index, codec) in [(1, AviCodec::Rgb24), (0, AviCodec::Zmbv)] {
+    assert_eq!(AviCodec::from_config(&store.values), default);
+    let zmbv = usize::from(cfg!(windows));
+    let mut selected = 0;
+    for (index, key, codec) in [
+        (zmbv + 1, "RGB24", AviCodec::Rgb24),
+        (zmbv, "ZMBV", AviCodec::Zmbv),
+    ] {
         let mut settings =
             SettingsState::new_with_devices(&store.values, false, None, dir.path(), vec![]);
-        assert_eq!(settings.model.index_at(ids::RECORD_CODEC, 99), 1 - index);
+        assert_eq!(settings.model.index_at(ids::RECORD_CODEC, 99), selected);
         settings.apply_value(ids::RECORD_CODEC, DialogValue::Index(index));
         settings.apply().unwrap();
         store.values = settings.config;
         store.save().unwrap();
         store.retry();
-        assert_eq!(
-            store.values.text("RecordCodec", ""),
-            ["ZMBV", "RGB24"][index]
-        );
+        assert_eq!(store.values.text("RecordCodec", ""), key);
         assert_eq!(AviCodec::from_config(&store.values), codec);
+        selected = index;
     }
+    let reopened = SettingsState::new_with_devices(&store.values, false, None, dir.path(), vec![]);
+    assert_eq!(reopened.model.index_at(ids::RECORD_CODEC, 99), zmbv);
 }
 
 #[test]
@@ -147,16 +153,17 @@ fn avi_vfw_setting_round_trips_only_when_the_native_chooser_is_available() {
     let dir = TempDirGuard::new("avi_vfw_codec");
     let mut store = ConfigStore::open(dir.path().into());
     store.values.set("RecordCodec", "vFw");
-    let (index, key, codec) = if vfw::AVAILABLE {
-        (2, "VFW", AviCodec::Vfw(None))
+    let (key, codec) = if vfw::AVAILABLE {
+        ("VFW", AviCodec::Vfw(None))
     } else {
-        (0, "ZMBV", AviCodec::Zmbv)
+        ("ZMBV", AviCodec::Zmbv)
     };
     assert_eq!(AviCodec::from_config(&store.values), codec);
     let mut settings =
         SettingsState::new_with_devices(&store.values, false, None, dir.path(), vec![]);
-    assert_eq!(settings.model.index_at(ids::RECORD_CODEC, 99), index);
-    settings.apply_value(ids::RECORD_CODEC, DialogValue::Index(2));
+    assert_eq!(settings.model.index_at(ids::RECORD_CODEC, 99), 0);
+    settings.apply_value(ids::RECORD_CODEC, DialogValue::Index(1));
+    settings.apply_value(ids::RECORD_CODEC, DialogValue::Index(0));
     settings.apply().unwrap();
     store.values = settings.config;
     store.save().unwrap();

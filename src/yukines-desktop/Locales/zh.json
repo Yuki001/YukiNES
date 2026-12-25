@@ -670,6 +670,8 @@
   "settings.shortcuts.action.SaveStateSlot9": "保存到槽位 9",
   "settings.shortcuts.action.SaveStateSlot10": "保存到槽位 10",
   "settings.shortcuts.action.Screenshot": "保存截图",
+  "settings.shortcuts.action.ToggleAviRecording": "开始 / 停止 AVI 录制",
+  "settings.shortcuts.action.ToggleMovieRecording": "开始 / 停止输入录像",
   "settings.shortcuts.action.SlotNext": "下一个存档槽位",
   "settings.shortcuts.action.SlotPrev": "上一个存档槽位",
   "settings.shortcuts.action.SlowMotionHold": "慢动作（按住）",

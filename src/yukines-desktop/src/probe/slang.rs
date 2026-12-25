@@ -351,7 +351,8 @@ impl Probe<'_> {
         require(self.app.status.contains("failed") && self.is_active(fixtures::PARAMETER)
             && self.center_pixel()? == [0, 0, 0, 255], "failed hot reload replaced the active chain")?;
         write(&file, original)?;
-        self.app.stop_avi()?;
+        self.app.shortcut("ToggleAviRecording")?;
+        require(!self.app.build_snapshot(false).recording_avi, "AVI shortcut did not stop recording")?;
         check_avi(&avi, &frames)?;
         report.push("Async supersession, successful and failed hot reload, Slang screenshot, raw PNG and ordered 2× AVI pixels passed.".into());
         Ok(())
@@ -619,7 +620,8 @@ impl Probe<'_> {
             }
             frames.push(self.step()?);
         }
-        self.app.command(ids::MOVIE_STOP)?;
+        self.app.shortcut("ToggleMovieRecording")?;
+        require(!self.app.build_snapshot(false).movie_active, "movie shortcut did not stop YMV recording")?;
         require(self.app.worker.call(move |engine| engine.start_movie(path, false, false))?.is_none(),
             "unexpected YMV warning")?;
         for original in &frames {
@@ -656,10 +658,11 @@ impl Probe<'_> {
         for _ in 0..8 {
             frames.push(self.step()?);
         }
-        self.app.command(ids::MOVIE_STOP)?;
+        self.app.shortcut("ToggleMovieRecording")?;
         let bytes = fs::read(&archive).map_err(|e| e.to_string())?;
         require(bytes.starts_with(b"PK\x03\x04") && !self.dir.join("recorded.fm2").exists(),
             "compressed FM2 recording produced the wrong file")?;
+        let replay = archive.clone();
         require(self.app.worker.call(move |engine| engine.start_movie(archive, false, false))?.is_none(),
             "unexpected compressed FM2 warning")?;
         for frame in frames {
@@ -667,6 +670,9 @@ impl Probe<'_> {
         }
         require(!self.app.media().movie_playing && self.app.worker.pause.is_paused(),
             "compressed FM2 did not stop on the final frame")?;
+        self.app.worker.call(move |engine| engine.start_movie(replay, false, false))?;
+        self.app.shortcut("ToggleMovieRecording")?;
+        require(!self.app.media().movie_playing, "movie shortcut did not stop FM2 playback")?;
         report.push("FM2 ZIP recording and direct replay matched on all eight frames.".into());
         Ok(())
     }
