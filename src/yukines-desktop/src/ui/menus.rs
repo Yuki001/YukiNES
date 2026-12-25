@@ -76,6 +76,7 @@ pub mod ids {
     pub const RECORD_WAV: u16 = 1216;
     pub const MOVIE_RECORD: u16 = 1273;
     pub const MOVIE_FM2: u16 = 1274;
+    pub const MOVIE_FM2_ZIP: u16 = 1278;
     pub const MOVIE_PLAY: u16 = 1275;
     pub const MOVIE_STOP: u16 = 1276;
     pub const HISTORY: u16 = 1277;
@@ -824,6 +825,7 @@ fn view_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
 fn tools_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
     let history = snapshot.has_media && !snapshot.is_nsf && snapshot.tape_status == TapeStatus::Stopped;
     let movie = history && !snapshot.movie_active;
+    let fm2 = movie && !snapshot.is_fds && !snapshot.is_studybox;
     vec![
         action(ids::SCREENSHOT, t("menu.emu.screenshot"), snapshot.has_media),
         action(
@@ -852,7 +854,8 @@ fn tools_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
         SEPARATOR,
         action(ids::HISTORY, t("history.title"), history),
         action(ids::MOVIE_RECORD, t("movie.record"), movie),
-        action(ids::MOVIE_FM2, t("movie.fm2"), movie && !snapshot.is_fds && !snapshot.is_studybox),
+        action(ids::MOVIE_FM2, t("movie.fm2"), fm2),
+        action(ids::MOVIE_FM2_ZIP, t("movie.fm2_zip"), fm2),
         action(ids::MOVIE_PLAY, t("movie.play"), movie),
         action(ids::MOVIE_STOP, t("movie.stop"), snapshot.movie_active),
         action(

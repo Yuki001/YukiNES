@@ -570,6 +570,25 @@ impl Probe<'_> {
         self.app.worker.call(|_| Ok(()))?;
         require(self.video().1 > live.1, "takeover did not invalidate temporal feedback")?;
         report.push("Movie recording, replay, slider seek, single frame, cancel and takeover passed.".into());
+        let archive = self.dir.join("recorded.fm2.zip");
+        let target = archive.clone();
+        self.app.worker.call(move |engine| engine.start_movie(target, true, true))?;
+        frames.clear();
+        for _ in 0..8 {
+            frames.push(self.step()?);
+        }
+        self.app.command(ids::MOVIE_STOP)?;
+        let bytes = fs::read(&archive).map_err(|e| e.to_string())?;
+        require(bytes.starts_with(b"PK\x03\x04") && !self.dir.join("recorded.fm2").exists(),
+            "compressed FM2 recording produced the wrong file")?;
+        require(self.app.worker.call(move |engine| engine.start_movie(archive, false, false))?.is_none(),
+            "unexpected compressed FM2 warning")?;
+        for frame in frames {
+            require(self.step()?.pixels == frame.pixels, "compressed FM2 replay differs")?;
+        }
+        require(!self.app.media().movie_playing && self.app.worker.pause.is_paused(),
+            "compressed FM2 did not stop on the final frame")?;
+        report.push("FM2 ZIP recording and direct replay matched on all eight frames.".into());
         Ok(())
     }
 

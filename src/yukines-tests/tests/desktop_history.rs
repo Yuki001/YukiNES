@@ -195,6 +195,113 @@ fn fm2_text_uses_rldutsba_order_and_reset_commands() {
 }
 
 #[test]
+fn fm2_zip_round_trip_preserves_plain_movie_and_rom_identity() {
+    use std::io::{Cursor, Read};
+    let dir = yukines_tests::TempDirGuard::new("fm2_zip");
+    let host = machine("games/ny2011.nes");
+    let mut movie = Movie::new(&host, true).unwrap();
+    for i in 0..240 {
+        movie.frames.push(Sample {
+            command: u8::from(i == 17),
+            input: FrameInput {
+                pad: [0x81, 0x42, 0, 0],
+                ..Default::default()
+            },
+        });
+    }
+    let plain = dir.join("plain.fm2");
+    movie.save(&plain).unwrap();
+    let text = std::fs::read(&plain).unwrap();
+    assert_eq!(text, movie.encode().unwrap());
+    for file in ["录像.01.ZIP", "录像.01.fm2.zip"] {
+        let path = dir.join(file);
+        movie.save(&path).unwrap();
+        assert!(!dir.join("录像.01.fm2").exists());
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.len() < text.len());
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        assert_eq!(archive.len(), 1);
+        let mut entry = archive.by_index(0).unwrap();
+        assert_eq!(entry.name(), "录像.01.fm2");
+        assert_eq!(entry.compression(), zip::CompressionMethod::Deflated);
+        let mut unpacked = Vec::new();
+        entry.read_to_end(&mut unpacked).unwrap();
+        assert_eq!(unpacked, text);
+        let replay = Movie::read(&host, &path).unwrap();
+        assert!(replay.is_fm2() && !replay.unverified());
+        assert_eq!(replay.encode().unwrap(), text);
+        assert!(Movie::read(&machine("AccuracyCoin.nes"), &path).is_err());
+    }
+}
+
+#[test]
+fn fm2_zip_checks_entry_count_integrity_and_size_before_playback() {
+    use std::io::{Cursor, Write};
+    use yukines_desktop::i18n::t;
+    let host = machine("games/ny2011.nes");
+    let text = b"version 3\n|0|R..U...A|.LD.TSB.||\n";
+    let zip = |names: &[&str], data: &[u8]| {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for &name in names {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    };
+    let external = zip(&["README.txt", "tas/run.FM2"], text);
+    let movie = Movie::decode(&host, &external).unwrap();
+    assert!(movie.unverified());
+    assert_eq!(movie.frames.at(0).unwrap().input.pad, [0x91, 0x6e, 0, 0]);
+    for names in [&["rom.nes"][..], &["a.fm2", "b.FM2"]] {
+        assert_eq!(
+            Movie::decode(&host, &zip(names, text)).err(),
+            Some(t("movie.zip_count"))
+        );
+    }
+    assert!(Movie::decode(&host, &zip(&["nested.fm2"], &external)).is_err());
+    let mut duplicate = zip(&["a.fm2", "b.fm2"], text);
+    for i in 0..=duplicate.len() - 5 {
+        if &duplicate[i..i + 5] == b"b.fm2" {
+            duplicate[i] = b'a';
+        }
+    }
+    assert_eq!(
+        Movie::decode(&host, &duplicate).err(),
+        Some(t("movie.zip_count"))
+    );
+    let valid = zip(&["tas.fm2"], text);
+    let central = valid.windows(4).position(|b| b == b"PK\x01\x02").unwrap();
+    for (field, value) in [(16, 0u32), (24, 3), (24, u32::MAX - 1)] {
+        // Tamper with the central directory CRC or declared uncompressed length.
+        let mut corrupt = valid.clone();
+        let offset = central + field;
+        corrupt[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        assert!(Movie::decode(&host, &corrupt).is_err());
+    }
+}
+
+#[test]
+fn fm2_zip_command_follows_fm2_recording_availability() {
+    use yukines_desktop::ui::menus::{ids, menu_item_state, MenuSnapshot};
+    let mut snapshot = MenuSnapshot::default();
+    let check = |snapshot: &MenuSnapshot, expected| {
+        let items = menu_item_state(snapshot);
+        for id in [ids::MOVIE_FM2, ids::MOVIE_FM2_ZIP] {
+            assert_eq!(items[&id].2, expected);
+        }
+    };
+    check(&snapshot, false);
+    snapshot.has_media = true;
+    check(&snapshot, true);
+    snapshot.movie_active = true;
+    check(&snapshot, false);
+    snapshot.movie_active = false;
+    snapshot.is_fds = true;
+    check(&snapshot, false);
+}
+
+#[test]
 fn history_can_rewind_past_thirty_seconds_and_evict_by_bytes() {
     let mut h = machine("AccuracyCoin.nes");
     let mut history = History::default();

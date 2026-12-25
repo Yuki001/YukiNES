@@ -117,13 +117,19 @@ impl Desktop {
             return Ok(());
         }
         let record = id != ids::MOVIE_PLAY;
-        let fm2 = id == ids::MOVIE_FM2;
+        let fm2 = matches!(id, ids::MOVIE_FM2 | ids::MOVIE_FM2_ZIP);
         let (title, label, pattern) = match id {
             ids::MOVIE_RECORD => ("movie.record", "movie.native", "*.ymv"),
             ids::MOVIE_FM2 => ("movie.fm2", "movie.standard", "*.fm2"),
-            _ => ("movie.play", "movie.files", "*.ymv;*.fm2"),
+            ids::MOVIE_FM2_ZIP => ("movie.fm2_zip", "movie.zip", "*.zip"),
+            _ => ("movie.play", "movie.files", "*.ymv;*.fm2;*.zip"),
         };
         if let Some(path) = self.pick(&t(title), &t(label), pattern, record)? {
+            if id == ids::MOVIE_FM2_ZIP
+                && !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+            {
+                return Err(t("movie.zip_extension"));
+            }
             // Resume before the worker can finish and re-pause a one-frame movie.
             let pause = self.worker.pause.clone();
             self.status = self.worker

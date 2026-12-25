@@ -2500,7 +2500,8 @@ impl Desktop {
                 }
             }
             ids::HISTORY => self.open_history()?,
-            ids::MOVIE_RECORD | ids::MOVIE_FM2 | ids::MOVIE_PLAY | ids::MOVIE_STOP => self.movie_command(id)?,
+            ids::MOVIE_RECORD | ids::MOVIE_FM2 | ids::MOVIE_FM2_ZIP | ids::MOVIE_PLAY
+            | ids::MOVIE_STOP => self.movie_command(id)?,
             ids::CHEATS => self.open_cheats()?,
             ids::NSF_LIST => self.open_nsf_list()?,
             ids::HEADER_EDITOR => self.open_header()?,
