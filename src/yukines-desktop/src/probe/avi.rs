@@ -94,7 +94,9 @@ fn verify_with_ffprobe_and_ffmpeg(
     let ffmpeg_out = probe_command("ffmpeg")
         .args(["-filter_threads", "1", "-i"])
         .arg(path)
-        .args(["-map", "0:v:0", "-threads", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+        // Count the decoder's actual output. Constant-rate conversion can
+        // duplicate the only frame of a short MPEG-4 volume.
+        .args(["-map", "0:v:0", "-threads", "1", "-fps_mode", "passthrough", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
         .output()
         .map_err(|e| format!("spawn ffmpeg on {path:?}: {e}"))?;
     if !ffmpeg_out.status.success() || !ffmpeg_out.stderr.is_empty()
@@ -201,9 +203,40 @@ fn probe_native_resolution(
 
     let mut formats = vec![(1, AviCodec::Rgb24), (2, AviCodec::Rgb24), (1, AviCodec::Zmbv), (2, AviCodec::Zmbv)];
     if vfw::AVAILABLE {
-        let handler = std::env::var("YUKINES_PROBE_VFW").unwrap_or_else(|_| "MSVC".into());
+        let requested = std::env::var("YUKINES_PROBE_VFW").ok();
+        let handler = requested.as_deref().unwrap_or("MSVC");
         let fourcc = handler.as_bytes().try_into().map_err(|_| "Expected a four-byte VFW handler")?;
         let codec = AviCodec::Vfw(Some(vfw::Config::from_fourcc(fourcc)));
+        if requested.is_some() {
+            // Check both ends of an uninterrupted recording, not just keyframes.
+            const FRAMES: u64 = 120;
+            for factor in [1, 2] {
+                let path = dir.join(format!("vfw_continuous_{factor}x.avi"));
+                let summary = record_n_frames(&path, factor, FRAMES, DEFAULT_MAX_VOLUME_BYTES, codec.clone())?;
+                if summary.total_frames != FRAMES || summary.volumes.len() != 1 || summary.failure_reason.is_some() {
+                    return Err(format!("Incomplete VFW recording: {summary:?}"));
+                }
+                let audit = strict_verify_avi_riff(&path)?;
+                let (meta, _) = verify_with_ffprobe_and_ffmpeg(&path, &audit, 1)?;
+                let expected = match &fourcc.to_ascii_uppercase()[..] {
+                    b"X264" => Some("h264"),
+                    b"IYUV" | b"I420" => Some("rawvideo"),
+                    b"XVID" => Some("mpeg4"),
+                    b"MSVC" => Some("msvideo1"),
+                    b"LAGS" => Some("lagarith"),
+                    _ => None,
+                };
+                if audit.decoded_chunk_count != FRAMES as u32 || audit.codec != AviCodec::Vfw(None)
+                    || expected.is_some_and(|name| !meta.contains(&format!("codec_name={name},")))
+                {
+                    return Err(format!("Unexpected {handler} stream: {meta}"));
+                }
+                report.push_str(&format!(
+                    "[PASS] VFW {handler} {factor}x: {FRAMES} decoded frames, byte-exact PCM, {} bytes, {meta}\n",
+                    summary.volumes[0].file_bytes,
+                ));
+            }
+        }
         // Force re-encoding of a rejected packet as the next volume's first frame.
         let split = record_n_frames(&dir.join("vfw_split.avi"), 1, 3, 1, codec.clone())?;
         if split.volumes.len() != 3 || split.total_frames != 3 {

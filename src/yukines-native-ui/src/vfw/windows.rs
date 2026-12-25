@@ -114,16 +114,68 @@ impl Compressor {
                 String::from_utf8_lossy(&config.handler)
             ));
         }
-        let compressor = Self { hic, active: false };
-        let state = &config.settings.state;
-        if !state.is_empty() {
-            let result =
-                unsafe { ICSendMessage(hic, ICM_SETSTATE, state.as_ptr() as usize, state.len()) };
-            if result < 0 {
-                return Err(format!("VFW ICM_SETSTATE failed ({result})"));
+        Ok(Self { hic, active: false })
+    }
+
+    fn configure(&self, info: &ICINFO, settings: &Settings) -> Result<(), String> {
+        let matches = |field: &[u16], value: &str| {
+            field
+                .iter()
+                .copied()
+                .take_while(|&c| c != 0)
+                .eq(value.encode_utf16())
+        };
+        let x264vfw =
+            info.fccHandler == u32::from_le_bytes(*b"X264") && matches(&info.szName, "x264vfw");
+        let xvid = info.fccHandler == u32::from_le_bytes(*b"XVID")
+            && matches(&info.szName, "XVID")
+            && matches(&info.szDescription, "Xvid MPEG-4 Codec");
+        let mut state = if (x264vfw || xvid) && settings.state.is_empty() {
+            compressor_state(self.hic)?
+        } else {
+            settings.state.clone()
+        };
+        if state.is_empty() {
+            return Ok(());
+        }
+        // x264vfw CONFIG v4 has 26 32-bit fields and three UTF-16 buffers.
+        // Only this ABI is known. The AVI writer needs exactly one packet per
+        // input frame, including the first and last frames of a split volume.
+        // Set b_zerolatency on this HIC only, leaving the user's defaults intact.
+        const V4_SIZE: usize = 26 * 4 + (260 + 260 + 4096) * 2;
+        let known_x264 = x264vfw && state.len() == V4_SIZE && state[..4] == 4i32.to_le_bytes();
+        if known_x264 {
+            // In File mode the codec writes elsewhere and returns no AVI packets.
+            const OUTPUT_MODE: usize = 16 * 4 + 260 * 2;
+            if state[OUTPUT_MODE..OUTPUT_MODE + 4] != 0i32.to_le_bytes() {
+                return Err("x264vfw: choose VFW output mode instead of File for AVI.".into());
+            }
+            state[7 * 4..8 * 4].copy_from_slice(&1i32.to_le_bytes());
+        } else if xvid {
+            // Xvid copies its entire CONFIG regardless of the length parameter.
+            // Reject a mismatch before restoring a chooser snapshot.
+            let size = unsafe { ICSendMessage(self.hic, ICM_GETSTATE, 0, 0) };
+            if size != state.len() as isize {
+                return Err("Xvid configuration size changed".into());
+            }
+            // Known Xvid CONFIG layouts share this prefix up to the zone table.
+            // B-VOPs would insert 0x7f placeholders and lose queued frames at close.
+            const USE_BVOP: usize = 960;
+            if matches!(state.len(), 3540 | 3552 | 10448)
+                && state[USE_BVOP..USE_BVOP + 4] == 1i32.to_le_bytes()
+            {
+                state[USE_BVOP..USE_BVOP + 4].copy_from_slice(&0i32.to_le_bytes());
             }
         }
-        Ok(compressor)
+        let result =
+            unsafe { ICSendMessage(self.hic, ICM_SETSTATE, state.as_ptr() as usize, state.len()) };
+        if result < 0 || (known_x264 && result != V4_SIZE as isize) {
+            return Err(format!("VFW ICM_SETSTATE failed ({result})"));
+        }
+        if xvid && compressor_state(self.hic)? != state {
+            return Err("Xvid did not accept the recording settings".into());
+        }
+        Ok(())
     }
 
     fn default_quality(&self) -> u32 {
@@ -185,6 +237,7 @@ impl Encoder {
         if unsafe { ICGetInfo(hic, &mut info, size_of::<ICINFO>() as u32) } <= 0 {
             return Err("VFW ICGetInfo failed".into());
         }
+        compressor.configure(&info, settings)?;
         let quality = if info.dwFlags & VIDCF_QUALITY == 0 {
             0
         } else {
@@ -193,7 +246,7 @@ impl Encoder {
                 .unwrap_or_else(|| compressor.default_quality())
         };
         let src = (&raw mut input) as usize;
-        let result = unsafe { ICSendMessage(hic, ICM_COMPRESS_QUERY, src, 0) };
+        let result = unsafe { ICSendMessage(hic, ICM_COMPRESS_QUERY, src, 0) } as i32;
         if result != 0 {
             return Err(format!(
                 "VFW rejects {width}x{height} RGB24 input ({result})"
@@ -323,6 +376,9 @@ impl Encoder {
             );
         }
         let data = self.packet.get(..len).ok_or("Invalid VFW packet length")?;
+        if self.handler.eq_ignore_ascii_case(b"XVID") && data == [0x7f] {
+            return Err("Xvid delayed a frame. Disable B-VOPs for AVI recording.".into());
+        }
         if let Some(previous) = &mut self.previous {
             previous.clear();
             previous.extend_from_slice(bgr);
