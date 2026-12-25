@@ -10,6 +10,41 @@ use crate::{
 };
 use std::time::Duration;
 
+/// Deliver the same double-NUL-terminated UTF-16 list as a Shell file drop.
+pub(crate) fn drop_files(target: isize, paths: &[&std::path::Path]) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GMEM_FIXED, GMEM_ZEROINIT};
+    use windows_sys::Win32::UI::Shell::DROPFILES;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SendMessageW, GWL_EXSTYLE, WM_DROPFILES, WS_EX_ACCEPTFILES,
+    };
+
+    let hwnd = target as _;
+    if unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_ACCEPTFILES == 0 {
+        return Err("Window does not accept file drops".into());
+    }
+    let mut names = Vec::new();
+    for path in paths {
+        names.extend(path.as_os_str().encode_wide());
+        names.push(0);
+    }
+    names.push(0);
+    let offset = size_of::<DROPFILES>();
+    unsafe {
+        let block = GlobalAlloc(GMEM_FIXED | GMEM_ZEROINIT, offset + size_of_val(names.as_slice()));
+        if block.is_null() {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let header = block.cast::<DROPFILES>();
+        (*header).pFiles = offset as u32;
+        (*header).fWide = 1;
+        std::ptr::copy_nonoverlapping(names.as_ptr(), block.byte_add(offset).cast(), names.len());
+        // The receiving window takes ownership and calls DragFinish.
+        SendMessageW(hwnd, WM_DROPFILES, block as usize, 0);
+    }
+    Ok(())
+}
+
 pub fn environment() -> Result<String, String> {
     if !is_per_monitor_v2_or_aware() {
         return Err("Process is not PerMonitorV2 DPI aware".into());

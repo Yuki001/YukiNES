@@ -23,12 +23,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     UpdateLayeredWindow, CREATESTRUCTW, CS_DBLCLKS, GWLP_USERDATA, HTCAPTION, HTCLIENT,
     HTTRANSPARENT, IDC_ARROW, LWA_ALPHA, MINMAXINFO, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNA, ULW_ALPHA, WINDOWPOS, WM_CANCELMODE, WM_CAPTURECHANGED,
-    WM_CLOSE, WM_CONTEXTMENU, WM_CREATE, WM_ERASEBKGND, WM_GETMINMAXINFO,
+    WM_CLOSE, WM_CONTEXTMENU, WM_CREATE, WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO,
     WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
     WM_MOUSEMOVE, WM_MOVING, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
     WM_NCRBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_SYSKEYDOWN, WM_SYSKEYUP,
     WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    WS_EX_ACCEPTFILES, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 static REGISTER_SKIN_CLASSES: Once = Once::new();
@@ -162,6 +162,11 @@ unsafe extern "system" fn skin_art_wndproc(
             super::detach_key_window_ime(hwnd);
             let cs = &*(lparam as *const CREATESTRUCTW);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+            0
+        }
+        WM_DROPFILES => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SkinArtState;
+            super::file_drop::dispatch(hwnd, wparam, ptr.as_ref().map(|s| &s.event_tx));
             0
         }
         WM_CLOSE | WM_SETFOCUS | WM_KILLFOCUS | WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
@@ -476,6 +481,11 @@ unsafe extern "system" fn skin_vp_wndproc(
             0
         }
         WM_ERASEBKGND => 1,
+        WM_DROPFILES => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SkinVpState;
+            super::file_drop::dispatch(hwnd, wparam, ptr.as_ref().map(|s| &s.event_tx));
+            0
+        }
         WM_MOUSEACTIVATE => 3, // MA_NOACTIVATE
         WM_CONTEXTMENU => 0,
         WM_CANCELMODE => {
@@ -657,7 +667,7 @@ impl SkinHostWindow {
 
         let artwork_hwnd = unsafe {
             CreateWindowExW(
-                ex_style,
+                ex_style | WS_EX_ACCEPTFILES,
                 art_cls.as_ptr(),
                 title_w.as_ptr(),
                 WS_POPUP | WS_VISIBLE,
@@ -686,7 +696,7 @@ impl SkinHostWindow {
             }));
             let vp_h = unsafe {
                 CreateWindowExW(
-                    WS_EX_LAYERED | WS_EX_NOACTIVATE,
+                    WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_ACCEPTFILES,
                     vp_cls.as_ptr(),
                     std::ptr::null(),
                     WS_POPUP,

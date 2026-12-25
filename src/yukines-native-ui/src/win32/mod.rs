@@ -1,5 +1,6 @@
 pub mod controls;
 pub mod dialog;
+mod file_drop;
 pub mod frame_deadline;
 pub mod menu;
 pub mod pump;

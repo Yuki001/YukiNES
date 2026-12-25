@@ -35,6 +35,13 @@ impl SdlApp {
             if !SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) {
                 return Err("SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) failed".to_string());
             }
+            #[cfg(windows)]
+            {
+                // The message-loop hint doesn't prevent SDL from registering an OLE
+                // drop target. Leave file drops exclusively to our WM_DROPFILES handlers.
+                SDL_SetEventEnabled(SDL_EventType::DROP_FILE.0, false);
+                SDL_SetEventEnabled(SDL_EventType::DROP_TEXT.0, false);
+            }
         }
         Ok(Self {
             #[cfg(target_os = "macos")]

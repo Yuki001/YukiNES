@@ -87,7 +87,6 @@ pub enum Shortcut {
 }
 
 pub type ShortcutDriver = fn(WindowId, Shortcut) -> Result<(), String>;
-pub type DocumentOpener = fn(&Path) -> Result<(), String>;
 
 /// Extra accelerators supplied by the native menu in addition to SDL bindings.
 pub fn menu_shortcuts() -> Option<ShortcutDriver> {
@@ -97,11 +96,16 @@ pub fn menu_shortcuts() -> Option<ShortcutDriver> {
     None
 }
 
-pub fn document_opener() -> Option<DocumentOpener> {
+pub fn open_document(_owner: WindowId, path: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    return Some(backend::probe::open_document);
+    return backend::probe::open_document(path);
     #[cfg(windows)]
-    None
+    backend::probe::window::drop_files(_owner.raw(), &[path])
+}
+
+#[cfg(windows)]
+pub fn drop_on_viewport(target: crate::graphics::RenderTarget, paths: &[&Path]) -> Result<(), String> {
+    backend::probe::window::drop_files(target.raw(), paths)
 }
 
 pub fn refresh_menu(owner: WindowId, bar: &MenuBar, id: u16) -> bool {

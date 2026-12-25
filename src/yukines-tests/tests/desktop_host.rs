@@ -32,6 +32,62 @@ mod thread_affinity {
     assert_impl_all!(PauseWakeHandle: Send, Sync);
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_file_drop_dispatches_one_unicode_file_and_skips_invalid_paths() {
+    use yukines_desktop::native_ui::{
+        host::{pump_once, GameWindow, MenuBar},
+        probe::drop_on_viewport,
+        sdl_host::{SdlApp, SdlWindow, SdlWindowOptions},
+        MenuSpec, UiEvent,
+    };
+
+    let dir = yukines_tests::TempDirGuard::new("drop");
+    let missing = dir.join("missing.nes");
+    let first = dir.join("游戏 🎮 テスト.nes");
+    let second = dir.join("another.zip");
+    fs::write(&first, []).unwrap();
+    fs::write(&second, []).unwrap();
+
+    let sdl = SdlApp::init().unwrap();
+    let window = SdlWindow::create(
+        &sdl,
+        SdlWindowOptions {
+            title: "File drop test",
+            width: 256,
+            height: 240,
+            hidden: true,
+            resizable: false,
+            transparent: false,
+            borderless: false,
+        },
+    )
+    .unwrap();
+    let owner = window.window().unwrap();
+    let menu = MenuBar::build(&MenuSpec { items: vec![] }).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let game = GameWindow::attach(owner, &menu, tx).unwrap();
+    let opened = || {
+        let mut events = Vec::new();
+        pump_once(&sdl, None, &mut events);
+        events.extend(rx.try_iter());
+        events
+            .into_iter()
+            .filter_map(|event| match event {
+                UiEvent::OpenFile(path) => Some(path),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    drop_on_viewport(game.render_target(), &[dir.path(), &missing]).unwrap();
+    assert!(opened().is_empty());
+    drop_on_viewport(game.render_target(), &[&missing, dir.path(), &first, &second]).unwrap();
+    assert_eq!(opened(), [first]);
+    drop_on_viewport(game.render_target(), &[&second]).unwrap();
+    assert_eq!(opened(), [second]);
+}
+
 #[test]
 fn viewport_opacity_is_applied_by_exactly_one_compositor() {
     for opacity in [0.0, 0.01, 0.25, 0.5, 0.77, 1.0] {

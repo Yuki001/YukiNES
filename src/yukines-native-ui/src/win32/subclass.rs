@@ -8,12 +8,12 @@ use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows_sys::Win32::UI::Shell::{
-    DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass,
+    DefSubclassProc, DragAcceptFiles, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetClientRect, GetWindowRect, SendMessageW, SC_KEYMENU, SM_CXMINTRACK,
     SM_CYMINTRACK, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP,
-    WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WM_COMMAND, WM_DPICHANGED, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE,
+    WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WM_COMMAND, WM_DPICHANGED, WM_DROPFILES, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE,
     WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_INITMENUPOPUP, WM_NCDESTROY, WM_SIZING, WM_SYSCOMMAND,
 };
 
@@ -78,6 +78,7 @@ impl ParentSubclassGuard {
             unsafe { drop(Rc::from_raw(raw)) };
             return Err("SetWindowSubclass failed on parent HWND".to_string());
         }
+        unsafe { DragAcceptFiles(hwnd as HWND, 1) };
         Ok(Self {
             hwnd: hwnd as HWND,
             data,
@@ -123,6 +124,7 @@ impl Drop for ParentSubclassGuard {
                 RemoveWindowSubclass(self.hwnd, Some(parent_subclass_proc), PARENT_SUBCLASS_ID)
             } != 0
         {
+            unsafe { DragAcceptFiles(self.hwnd, 0) };
             self.data.installed.set(false);
             // This is the reference transferred to SetWindowSubclass.
             unsafe { drop(Rc::from_raw(Rc::as_ptr(&self.data))) };
@@ -148,6 +150,10 @@ unsafe extern "system" fn parent_subclass_proc(
     let data = Rc::from_raw(data_ptr);
 
     match msg {
+        WM_DROPFILES => {
+            super::file_drop::dispatch(hwnd, wparam, Some(&data.event_tx));
+            return 0;
+        }
         WM_ENTERMENULOOP => {
             data.pause_wake
                 .set_bits(pause_bits::MENU | pause_bits::CANCEL_RECORD_WAIT);

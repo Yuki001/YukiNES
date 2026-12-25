@@ -666,7 +666,14 @@ impl Desktop {
             UiEvent::QuitRequested | UiEvent::CloseRequested | UiEvent::MenuCommand(ids::EXIT) => {
                 return Ok(!self.can_discard_floppy()? || !self.stop_data_recorder()?);
             }
-            UiEvent::OpenFile(path) => self.begin_open(path, false, None)?,
+            UiEvent::OpenFile(path) => {
+                // An earlier event in this batch may have opened a modal picker.
+                if self.worker.pause.load() & pause_bits::MODAL == 0
+                    && self.dialogs.iter().all(|d| d.window.is_modeless())
+                {
+                    self.begin_open(path, false, None)?;
+                }
+            }
             UiEvent::MenuCommand(id) => {
                 if id == ids::SKIN_EXIT {
                     return Ok(!self.can_discard_floppy()? || !self.stop_data_recorder()?);

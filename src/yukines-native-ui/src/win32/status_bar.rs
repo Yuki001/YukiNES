@@ -14,9 +14,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, LoadCursorW,
     IsIconic, IsZoomed, MoveWindow, RegisterClassExW, SendMessageW, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, CREATESTRUCTW, CS_DBLCLKS, CS_OWNDC, GWLP_USERDATA, IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOZORDER, SW_HIDE, SW_SHOWNA, WM_CREATE, WM_ERASEBKGND,
+    SWP_NOZORDER, SW_HIDE, SW_SHOWNA, WM_CREATE, WM_DROPFILES, WM_ERASEBKGND,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SIZE, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE,
+    WM_SIZE, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_ACCEPTFILES, WS_VISIBLE,
 };
 
 static REGISTER_GAME_CHILD: Once = Once::new();
@@ -56,6 +56,11 @@ unsafe extern "system" fn game_child_wndproc(
         WM_CREATE => {
             let cs = &*(lparam as *const CREATESTRUCTW);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+            0
+        }
+        WM_DROPFILES => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const ChildMouseState;
+            super::file_drop::dispatch(hwnd, wparam, ptr.as_ref().map(|s| &s.tx));
             0
         }
         WM_ERASEBKGND => 1,
@@ -160,7 +165,7 @@ impl NormalHost {
         let cls = to_wide_null("YukiNES_GameChild");
         let game_child_hwnd = unsafe {
             CreateWindowExW(
-                0,
+                WS_EX_ACCEPTFILES,
                 cls.as_ptr(),
                 std::ptr::null(),
                 WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,

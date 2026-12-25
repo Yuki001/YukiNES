@@ -116,7 +116,7 @@ impl Probe<'_> {
         cases: &mut Cases,
     ) -> Result<(), String> {
         use yukines_desktop::{i18n, ui::settings};
-        use yukines_native_ui::probe::{document_opener, menu_shortcuts, Shortcut};
+        use yukines_native_ui::probe::{menu_shortcuts, open_document, Shortcut};
         if let Some(press) = menu_shortcuts() {
             press(self.app.main_window, Shortcut::Preferences)?;
         } else {
@@ -152,22 +152,20 @@ impl Probe<'_> {
             require(self.app.worker.pause.load() & pause_bits::MODAL != 0, "Settings lost modal pause")?;
         }
         let id = self.app.window_of_kind("Settings").ok_or("Missing Settings")?;
+        let path = self.dir.join("Open 文档 テスト.nes");
+        write(&path, fixtures::vt_rom())?;
+        open_document(self.app.owner(), &path)?;
+        self.tick()?;
+        require(self.app.media().path.is_none(), "Document opened behind modal settings")?;
         self.click_dialog_button(id, dialog_ids::CANCEL)?;
         require(self.app.worker.pause.load() & pause_bits::MODAL == 0, "Settings leaked modal pause")?;
         report.push("Settings, Apply, live language changes, tab and config persistence passed.".into());
-        let Some(open) = document_opener() else {
-            cases.skip("native.document", "Document-open event unavailable");
-            report.push("SKIP native document-open event unavailable".into());
-            return Ok(());
-        };
-        let path = self.dir.join("Open 文档 テスト.nes");
-        write(&path, fixtures::vt_rom())?;
-        open(&path)?;
+        open_document(self.app.owner(), &path)?;
         self.tick()?;
         require(self.app.media().path.as_deref() == Some(&path), "Native document event did not reach the session")?;
         self.app.command(ids::TURN_OFF)?;
         cases.pass("native.document", "Unicode media path opened");
-        report.push("SDL application delegate opened a Unicode media path.".into());
+        report.push("Native document open respected modal settings and opened a Unicode path.".into());
         Ok(())
     }
 
