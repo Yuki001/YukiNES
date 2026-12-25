@@ -561,7 +561,10 @@ impl DesktopView {
         } else {
             seed
         };
-        if (repeat || frame.is_some() || ready) && self.render(frame.as_ref(), step, seed)? {
+        // set_overlay can invalidate a paused frame after the snapshot was
+        // taken. Redraw immediately, without advancing temporal effects.
+        let redraw = repeat || frame.is_some() || ready || self.last_revision.is_none();
+        if redraw && self.render(frame.as_ref(), step, seed)? {
             self.last_revision = Some(revision);
             self.video_sequence = sequence;
         }

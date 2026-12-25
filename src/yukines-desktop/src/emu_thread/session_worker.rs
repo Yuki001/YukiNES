@@ -58,6 +58,7 @@ pub struct Published {
     pub fast: bool,
     pub slow_speed_permille: Option<u32>,
     pub spectrum: [f32; yukines_desktop::nsf_screen::SPECTRUM_BAR_COUNT],
+    pub wav_failed: bool,
     pub error: Option<String>,
 }
 
@@ -80,6 +81,7 @@ impl Default for Published {
             fast: false,
             slow_speed_permille: None,
             spectrum: [0.0; yukines_desktop::nsf_screen::SPECTRUM_BAR_COUNT],
+            wav_failed: false,
             error: None,
         }
     }
@@ -319,9 +321,16 @@ impl Engine {
     }
 
     pub fn start_wav(&mut self, path: &Path) -> Result<(), String> {
-        self.audio.start_wav(path)
+        self.audio.start_wav(path)?;
+        self.published.lock().expect("published frame poisoned").wav_failed = false;
+        Ok(())
     }
+
     pub fn stop_wav(&mut self) -> Result<(), String> {
+        // A stop command can arrive before the UI observes a failed writer.
+        if self.published.lock().expect("published frame poisoned").wav_failed {
+            return Err(t("tip.wav_failed"));
+        }
         self.audio.stop_wav()
     }
 
@@ -657,13 +666,18 @@ impl Engine {
         let count = host
             .read_audio_i16(&mut self.audio_scratch)
             .map_err(|e| e.to_string())?;
+        let recording_wav = self.audio.wav.is_some();
         if let Err(error) = self.audio.fan_out(
             &mut self.audio_scratch[..count],
             playback,
             input.background,
             self.app.media.song.is_some(),
         ) {
-            self.report_error(error);
+            if let Ok(mut frame) = self.published.lock() {
+                // Playback failures leave the WAV writer attached.
+                frame.wav_failed |= recording_wav && self.audio.wav.is_none();
+                frame.error = Some(error);
+            }
         }
         if self.app.host.frame_count() == before + 1 {
             self.history

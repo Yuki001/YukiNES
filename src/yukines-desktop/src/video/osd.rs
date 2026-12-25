@@ -1,8 +1,12 @@
-//! GPU-composited OSD layout (counters, movie status, and graphical NES pad HUD).
+//! GPU-composited OSD layout (tips, counters, movie status and graphical NES pads).
 //!
 //! The layout is pure data; `yukines-native-ui::text_layer` rasterizes it and
 //! `Shaders/osd.wgsl` composites the layer over the game frame on the GPU *before* the single
 //! `viewportOpacity` multiply in skin mode.
+
+#[path = "tips.rs"]
+mod tips;
+pub use tips::Tips;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Fill {
@@ -75,6 +79,9 @@ const OSD_LAG_ACTIVE: [u8; 4] = [255, 96, 96, 255];
 const OSD_MOVIE_NONE: [u8; 4] = [192, 192, 192, 255];
 const OSD_MOVIE_REC: [u8; 4] = [255, 96, 96, 255];
 const OSD_MOVIE_PLAY: [u8; 4] = [128, 224, 255, 255];
+const TIP_BG: [u8; 4] = [12, 18, 26, 224];
+const TIP_ERROR_BG: [u8; 4] = [70, 16, 22, 232];
+const TIP_ERROR_TEXT: [u8; 4] = [255, 212, 206, 255];
 const PAD_BORDER: [u8; 4] = [20, 20, 26, 240];
 const PAD_SHELL_FILL: [u8; 4] = [208, 208, 214, 172];
 const PAD_SHELL_SHADE: [u8; 4] = [158, 158, 168, 164];
@@ -338,24 +345,116 @@ pub fn layout(state: &OsdState) -> OsdLayout {
     layout_pixels(state, 256, 240)
 }
 
+// The native message face is proportional. Estimate advances in ems so a
+// visible tip doesn't require a native font measurement on every frame.
+fn tip_advance(ch: char) -> f32 {
+    match ch {
+        ' ' | 'i' | 'j' | 'l' | 'I' | '.' | ',' | ':' | ';' | '!' | '\'' => 0.30,
+        'm' | 'w' | 'M' | 'W' | '@' | '%' => 0.90,
+        _ if ch.is_ascii_uppercase() => 0.70,
+        _ if ch.is_ascii() => 0.56,
+        // Font fallback for bold CJK glyphs can advance beyond one em.
+        _ => 1.12,
+    }
+}
+
+fn tip_row(message: &str, error: bool, width: i32, height: i32) -> Option<(Fill, Text)> {
+    let message = message.trim();
+    let available = width - 2 * MARGIN;
+    if message.is_empty() || available < 20 || height - 2 * MARGIN < 16 {
+        return None;
+    }
+    let ems: f32 = message.chars().map(tip_advance).sum();
+    // One em of total horizontal padding. Reduce the font before shortening
+    // unusually long translations, keeping the ellipsis within the panel.
+    let fit = (available as f32 / (ems + 1.0)).floor() as i32;
+    let font = (height / 36).clamp(10, 22).min(fit).max(10);
+    let budget = (available - font) as f32 / font as f32;
+    let mut used = 0.0;
+    let mut text = String::new();
+    for ch in message.chars() {
+        let advance = tip_advance(ch);
+        if ems > budget && used + advance + 1.0 > budget {
+            text.push('…');
+            used += 1.0;
+            break;
+        }
+        text.push(if ch.is_whitespace() || ch.is_control() {
+            ' '
+        } else {
+            ch
+        });
+        used += advance;
+    }
+    let w = ((used * font as f32).ceil() as i32 + font).min(available);
+    // The rasterizer takes an em height. Reserve space for the full native
+    // line cell and its descent, then position both elements above the pads.
+    let panel = Fill {
+        x: MARGIN,
+        y: 0,
+        w,
+        h: (font + 2 * (font / 3)).min(height - 2 * MARGIN),
+        rgba: if error { TIP_ERROR_BG } else { TIP_BG },
+    };
+    let label = Text {
+        x: panel.x + font / 2,
+        y: font / 6,
+        height: font,
+        bold: true,
+        mono: false,
+        rgba: if error { TIP_ERROR_TEXT } else { OSD_FRAME },
+        text,
+    };
+    Some((panel, label))
+}
+
+/// The native text rasterizer accepts at most 4096 pixels per axis. On
+/// larger displays, scale only the overlay and preserve its aspect ratio.
+pub fn raster_size((w, h): (u32, u32)) -> (u32, u32) {
+    let longest = w.max(h);
+    if longest <= 4096 || w == 0 || h == 0 {
+        return (w, h);
+    }
+    let fit = |size: u32| (u64::from(size) * 4096 / u64::from(longest)).max(1) as u32;
+    (fit(w), fit(h))
+}
+
 /// Layout in physical pixels of the viewport layer.
 ///
 /// Text counters stack from the top-left corner and graphical NES controllers sit at the
 /// bottom-left corner, scaled to integer pixels so borders and button glyphs stay sharp.
 pub fn layout_pixels(state: &OsdState, width: i32, height: i32) -> OsdLayout {
+    layout_with_tip(state, width, height, None)
+}
+
+/// Left-align one transient message at the bottom, just above any visible pads.
+/// The boolean in the tip marks errors.
+pub fn layout_with_tip(
+    state: &OsdState,
+    width: i32,
+    height: i32,
+    tip: Option<(&str, bool)>,
+) -> OsdLayout {
     let mut out = OsdLayout::default();
-    if !state.enabled
-        || (!state.show_fps
-            && !state.show_frame_counter
-            && !state.show_lag_counter
-            && !state.show_movie_status
-            && !state.show_input)
-    {
+    if !state.enabled || width < 2 * MARGIN + 8 || height < 2 * MARGIN + 8 {
         return out;
     }
-    if width < 2 * MARGIN + 8 || height < 2 * MARGIN + 8 {
-        return out;
-    }
+    let tip = tip.and_then(|(message, error)| tip_row(message, error, width, height));
+    let tip_space = tip.as_ref().map_or(0, |(panel, _)| panel.h + MARGIN);
+    let hud_height = height - tip_space;
+    let avail_w = width - 2 * MARGIN;
+    let candidates: &[(i32, i32)] = if !state.show_input {
+        &[]
+    } else if state.four_players {
+        &[(4, 1), (2, 2), (1, 4)]
+    } else {
+        &[(2, 1), (1, 2)]
+    };
+    let grid = candidates.iter().find_map(|&(cols, rows)| {
+        let req_w = cols * PAD_LOGICAL_W + (cols - 1) * PAD_LOGICAL_GAP;
+        let req_h = rows * PAD_LOGICAL_H + (rows - 1) * PAD_LOGICAL_GAP;
+        (avail_w >= req_w && hud_height - 2 * MARGIN >= req_h).then_some((cols, rows, req_w, req_h))
+    });
     let mut rows: Vec<(String, [u8; 4])> = Vec::new();
     if state.show_fps {
         rows.push((format!("{:.1} FPS", state.fps), OSD_FPS));
@@ -382,15 +481,18 @@ pub fn layout_pixels(state: &OsdState, width: i32, height: i32) -> OsdLayout {
 
     let mut y_after_text = MARGIN;
     if !rows.is_empty() {
-        let reserve_bottom = if state.show_input {
-            PAD_LOGICAL_H + MARGIN
+        // A transient message should not displace compact multi-row pads.
+        // Drop the last counters first if all three sections cannot fit.
+        let text_bottom = if tip.is_some() {
+            hud_height - MARGIN - grid.map_or(0, |(_, _, _, h)| h + 2)
         } else {
-            0
+            height - MARGIN
         };
-        let avail_text_h = if height - 2 * MARGIN - reserve_bottom >= 8 {
-            height - 2 * MARGIN - reserve_bottom
+        let above_pads = height - 3 * MARGIN - PAD_LOGICAL_H;
+        let avail_text_h = if tip.is_none() && state.show_input && above_pads >= 8 {
+            above_pads
         } else {
-            height - 2 * MARGIN
+            text_bottom - MARGIN
         };
         let longest = rows
             .iter()
@@ -407,7 +509,7 @@ pub fn layout_pixels(state: &OsdState, width: i32, height: i32) -> OsdLayout {
         let step = row_h + 2;
         let mut y = MARGIN;
         for (text, rgba) in rows {
-            if y + row_h > height - MARGIN {
+            if y + row_h > text_bottom {
                 break;
             }
             let row_width = ((text.chars().count() as f32) * advance).ceil() as i32;
@@ -432,24 +534,11 @@ pub fn layout_pixels(state: &OsdState, width: i32, height: i32) -> OsdLayout {
         y_after_text = y;
     }
 
-    if state.show_input {
-        let pad_count = if state.four_players { 4 } else { 2 };
-        let avail_w = width - 2 * MARGIN;
-        let avail_h = height - MARGIN - y_after_text;
+    let mut tip_bottom = height - MARGIN;
+    if let Some((cols, rows, req_w, req_h)) = grid {
+        let avail_h = hud_height - MARGIN - y_after_text;
         let target_scale = (width / 256).min(height / 240).clamp(1, 6);
-        let candidates: &[(i32, i32)] = if pad_count == 4 {
-            &[(4, 1), (2, 2), (1, 4)]
-        } else {
-            &[(2, 1), (1, 2)]
-        };
-        let chosen = candidates.iter().copied().find(|&(cols, rows)| {
-            let req_w = cols * PAD_LOGICAL_W + (cols - 1) * PAD_LOGICAL_GAP;
-            let req_h = rows * PAD_LOGICAL_H + (rows - 1) * PAD_LOGICAL_GAP;
-            avail_w >= req_w && avail_h >= req_h
-        });
-        if let Some((cols, rows)) = chosen {
-            let req_w = cols * PAD_LOGICAL_W + (cols - 1) * PAD_LOGICAL_GAP;
-            let req_h = rows * PAD_LOGICAL_H + (rows - 1) * PAD_LOGICAL_GAP;
+        if avail_h >= req_h {
             let scale = target_scale
                 .min(avail_w / req_w)
                 .min(avail_h / req_h)
@@ -459,7 +548,8 @@ pub fn layout_pixels(state: &OsdState, width: i32, height: i32) -> OsdLayout {
             let gap = PAD_LOGICAL_GAP * scale;
             let total_h = rows * pad_h + (rows - 1) * gap;
             let base_y = height - MARGIN - total_h;
-            for idx in 0..(pad_count as usize) {
+            tip_bottom = base_y - MARGIN;
+            for idx in 0..(cols * rows) as usize {
                 let col = (idx as i32) % cols;
                 let row = (idx as i32) / cols;
                 let ox = MARGIN + col * (pad_w + gap);
@@ -475,6 +565,13 @@ pub fn layout_pixels(state: &OsdState, width: i32, height: i32) -> OsdLayout {
                 );
             }
         }
+    }
+    if let Some((mut panel, mut label)) = tip {
+        panel.y = tip_bottom - panel.h;
+        label.y += panel.y;
+        // Keep text backgrounds in run order, ahead of controller geometry.
+        out.fills.insert(out.text.len(), panel);
+        out.text.push(label);
     }
     out
 }

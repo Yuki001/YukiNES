@@ -114,6 +114,7 @@ impl Desktop {
         if id == ids::MOVIE_STOP {
             self.worker.call(Engine::stop_movie)?;
             self.status = t("movie.stopped");
+            self.tips.show(self.status.clone());
             return Ok(());
         }
         let record = id != ids::MOVIE_PLAY;
@@ -141,6 +142,7 @@ impl Desktop {
                     Ok(warning)
                 })?
                 .unwrap_or_default();
+            self.tips.show(t(if record { "movie.recording" } else { "movie.playing" }));
         }
         Ok(())
     }

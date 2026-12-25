@@ -303,6 +303,15 @@ pub fn layout_with_timing(
     duration_ms: Option<u32>,
     fade_ms: u32,
 ) -> NsfScreenLayout {
+    layout_with_tip(state, duration_ms, fade_ms, None)
+}
+
+pub fn layout_with_tip(
+    state: &NsfScreenState,
+    duration_ms: Option<u32>,
+    fade_ms: u32,
+    tip: Option<(&str, bool)>,
+) -> NsfScreenLayout {
     // NOTE: the full-screen gradient and the spectrum-graph trough are drawn procedurally by
     // `Shaders/nsf-screen.wgsl`; this overlay layer must stay transparent there so the live GPU
     // spectrum bars are not occluded.
@@ -443,7 +452,13 @@ pub fn layout_with_timing(
         text("SPECTRUM  /  Hz", 16, 109, 8, true, MUTED),
         text("SELECT TRACK", 16, 168, 8, true, MUTED),
         text("CLICK TO JUMP", 173, 168, 8, true, MUTED),
-        text("LEFT / RIGHT: TRACK     P: PAUSE", 30, 225, 8, true, MUTED),
+        match tip {
+            Some((message, error)) => {
+                let color = if error { [255, 128, 112, 255] } else { PRIMARY };
+                text(&fit_text(message, 10), 16, 225, 10, true, color)
+            }
+            None => text("LEFT / RIGHT: TRACK     P: PAUSE", 30, 225, 8, true, MUTED),
+        },
         text("|<", 30, 202, 11, false, ACCENT),
         text(if state.paused { "PLAY" } else { "PAUSE" }, 82, 202, 11, false, ACCENT),
         text(">|", 154, 202, 11, false, ACCENT),

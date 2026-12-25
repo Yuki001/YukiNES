@@ -540,7 +540,7 @@ impl LiveDisplay {
         let layer_h = self.layer_h.max(1);
         let (w, h) = match mode {
             OverlayMode::Nsf => (LAYER_W, LAYER_H),
-            OverlayMode::Osd => (layer_w, layer_h),
+            OverlayMode::Osd => yukines_desktop::osd::raster_size((layer_w, layer_h)),
         };
         let _ = self.ensure_overlay_gpu()?;
         let layer_format = self.layer_format;
@@ -939,9 +939,8 @@ impl LiveDisplay {
         &self,
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<bool, String> {
-        if self.overlay.as_ref().is_none_or(|overlay| {
-            overlay.rgba.len() != (self.layer_w * self.layer_h * 4) as usize
-        }) {
+        let (w, h) = yukines_desktop::osd::raster_size((self.layer_w, self.layer_h));
+        if self.overlay.as_ref().is_none_or(|overlay| overlay.rgba.len() != (w * h * 4) as usize) {
             return Ok(false);
         }
         let Some(og) = self.overlay_gpu.as_ref() else {

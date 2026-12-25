@@ -145,6 +145,8 @@ fn quick_slots_prefer_portable_saves_and_preserve_legacy_and_manual_files() {
     let old_bytes = app.host.save_state().unwrap();
     fs::write(&legacy, &old_bytes).unwrap();
     assert!(app.media.slots_used()[9]);
+    assert!(!app.media.slot_is_empty(9));
+    assert!(app.media.slot_is_empty(0));
     app.host.direct_save_ram_mut().unwrap()[0] = 0x22;
     app.state(Some(manual.clone()), 9, true).unwrap();
     assert!(!saves.exists());
@@ -160,6 +162,7 @@ fn quick_slots_prefer_portable_saves_and_preserve_legacy_and_manual_files() {
     assert_eq!(app.host.direct_save_ram().unwrap()[0], 0x33);
     assert!(app.state(None, 0, false).is_err());
     fs::write(&quick, b"broken").unwrap();
+    assert!(!app.media.slot_is_empty(9));
     assert!(app.state(None, 9, false).is_err());
     app.unload().unwrap();
     assert_eq!(app.media.slots_used(), [false; 10]);
@@ -798,4 +801,47 @@ fn slow_motion_wait_is_interrupted_for_commands_pause_step_and_release() {
     worker.set_input(InputState::default(), false);
     wait_frame(slow, timeout);
     assert_eq!(worker.published.lock().unwrap().slow_speed_permille, None);
+}
+
+#[test]
+fn wav_writer_failure_survives_stop_until_recording_restarts() {
+    use std::time::{Duration, Instant};
+    use yukines_desktop::emu_thread::session_worker::{Engine, SessionWorker};
+    use yukines_desktop::native_ui::{pause_bits, PauseWakeHandle};
+
+    let dir = TempDir::new();
+    let rom = dir.0.join("mono.nes");
+    let wav = dir.0.join("failed.wav");
+    fs::write(&rom, nes_image()).unwrap();
+    let pause = PauseWakeHandle::new();
+    pause.set_bits(pause_bits::USER);
+    let worker = SessionWorker::start(pause.clone(), false, &dir.0).unwrap();
+    assert!(!worker.published.lock().unwrap().wav_failed);
+    worker.call(move |engine| {
+        // Feed a stereo writer mono blocks. An odd sample count forces
+        // append to fail without relying on disk speed or a full device.
+        let mut cfg = Config::default();
+        cfg.set("EnableAudio", false);
+        let mut live = cfg.live();
+        engine.app.open(rom, &BootConfig::default(), live.clone(), Palette::default(), false)?;
+        engine.after_media_change()?;
+        live.stereo = true;
+        engine.configure_audio(&mut live, &cfg);
+        engine.start_wav(&wav)
+    }).unwrap();
+    pause.clear_bits(pause_bits::USER);
+    let start = Instant::now();
+    while !worker.published.lock().unwrap().wav_failed {
+        assert!(start.elapsed() < Duration::from_secs(3));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    pause.set_bits(pause_bits::USER);
+    assert!(worker.call(Engine::stop_wav).is_err());
+    let blocked = dir.0.join("missing").join("blocked.wav");
+    assert!(worker.call(move |engine| engine.start_wav(&blocked)).is_err());
+    assert!(worker.published.lock().unwrap().wav_failed);
+    let retry = dir.0.join("retry.wav");
+    worker.call(move |engine| engine.start_wav(&retry)).unwrap();
+    assert!(!worker.published.lock().unwrap().wav_failed);
+    worker.call(Engine::stop_wav).unwrap();
 }

@@ -68,6 +68,7 @@ fn run_cases(dir: &Path, report: &mut Vec<String>, cases: &mut Cases) -> Result<
     report.push("Startup failure fell back to display.wgsl and preserved the saved selection.".into());
 
     cases.pass("slang.fallback", "Saved preset survives startup failure");
+    probe.state_tips(report)?;
     probe.outputs(report)?;
     cases.pass("slang.outputs", report.last().cloned().unwrap_or_default());
     probe.parameters(report)?;
@@ -239,6 +240,75 @@ impl Probe<'_> {
         let pixel = ((rect.y + rect.h / 2) as usize * width as usize + (rect.x + rect.w / 2) as usize) * 4;
         rgba.get(pixel..pixel + 4).and_then(|bytes| bytes.try_into().ok())
             .ok_or_else(|| "Viewport has not rendered its current size".into())
+    }
+
+    fn state_tips(&mut self, report: &mut Vec<String>) -> Result<(), String> {
+        use yukines_desktop::i18n::{self, t, tf};
+        let language = i18n::current_code();
+        let paused = self.app.view.capture()?;
+        let raw = self.app.worker.frame();
+        let video = self.video();
+        let slot = [("slot", "3")];
+        i18n::set_language("zh")?;
+        self.app.shortcut("SaveStateSlot3")?;
+        self.app.update_and_present(false)?;
+        require(self.app.slot() == 2 && self.app.tips.current(Instant::now())
+            == Some((tf("tip.slot_saved", &slot).as_str(), false)), "wrong quick-save tip")?;
+        let saved = self.app.view.capture()?;
+        require(saved != paused, "paused quick-save did not redraw the viewport")?;
+        self.app.save_screenshot(&self.dir.join("tip-save-zh.png"), false)?;
+        require(self.app.shortcut("LoadStateSlot10").is_err(), "slot 10 should be empty")?;
+        self.app.update_and_present(false)?;
+        require(self.app.slot() == 2 && self.app.tips.current(Instant::now())
+            == Some((tf("tip.slot_empty", &[("slot", "10")]).as_str(), true)),
+            "empty-slot error changed the selected slot or displayed the wrong number")?;
+        require(self.app.view.capture()? != saved, "paused error did not replace the success tip")?;
+        self.app.save_screenshot(&self.dir.join("tip-empty-zh.png"), false)?;
+        require(self.video() == video && self.app.worker.frame().pixels == raw.pixels,
+            "tips changed the raw game or advanced the paused timeline")?;
+        self.expire_tips()?;
+        require(self.app.view.capture()? == paused, "expired tip left pixels on the paused frame")?;
+
+        i18n::set_language("ja")?;
+        self.app.command(ids::LOAD_STATE)?;
+        self.app.update_and_present(false)?;
+        require(self.app.tips.current(Instant::now()) == Some((tf("tip.slot_loaded", &slot).as_str(), false)),
+            "menu load did not report the selected slot")?;
+        self.app.save_screenshot(&self.dir.join("tip-load-ja.png"), false)?;
+        i18n::set_language("en")?;
+        let invalid = self.dir.join("invalid.state");
+        write(&invalid, b"invalid state")?;
+        require(self.app.state(Some(invalid), false).is_err()
+            && self.app.tips.current(Instant::now()) == Some((t("tip.file_load_failed").as_str(), true)),
+            "invalid file did not show a load error")?;
+        self.app.update_and_present(false)?;
+        self.app.save_screenshot(&self.dir.join("tip-error-en.png"), false)?;
+        let blocked = self.dir.join("missing-dir").join("save.state");
+        require(self.app.state(Some(blocked), true).is_err()
+            && self.app.tips.current(Instant::now()) == Some((t("tip.file_save_failed").as_str(), true)),
+            "failed write did not show a save error")?;
+        let states = super::DataDirectory::States;
+        let original = states.configured(&self.app.store.values).to_owned();
+        states.set(&mut self.app.store.values, "invalid.state");
+        self.app.tips.clear();
+        require(self.app.command(ids::SAVE_STATE_AS).is_err()
+            && self.app.tips.current(Instant::now()) == Some((t("tip.file_save_failed").as_str(), true)),
+            "invalid destination folder did not show a save error")?;
+        states.set(&mut self.app.store.values, &original);
+        let empty = self.dir.join("empty.avi");
+        self.app.start_avi(empty.clone())?;
+        self.app.command(ids::RECORD_AVI)?;
+        require(!empty.exists() && self.app.tips.current(Instant::now()) == Some((t("tip.avi_empty").as_str(), false)),
+            "empty recording was reported as saved")?;
+        self.expire_tips()?;
+        i18n::set_language(&language)?;
+        report.push("Paused OSD tips for slots, empty slots, invalid files and failed writes passed.".into());
+        Ok(())
+    }
+
+    fn expire_tips(&mut self) -> Result<(), String> {
+        self.app.tips.current(Instant::now() + Duration::from_secs(4));
+        self.app.update_and_present(false)
     }
 
     fn outputs(&mut self, report: &mut Vec<String>) -> Result<(), String> {
@@ -462,10 +532,17 @@ impl Probe<'_> {
         require((host.viewport_opacity() - 0.5).abs() < 0.01, "skin did not apply viewport opacity")?;
         require(!self.app.view.premultiplied() || (self.app.view.last_present_opacity() - 0.5).abs() < 0.01,
             "premultiplied skin did not apply opacity in Present")?;
+        let language = yukines_desktop::i18n::current_code();
+        yukines_desktop::i18n::set_language("zh")?;
+        self.app.shortcut("SaveStateSlot3")?;
+        self.app.update_and_present(false)?;
+        self.app.save_screenshot(&self.dir.join("skin-tip.png"), false)?;
         self.app.command(ids::SHOW_INPUT)?;
         self.tick()?;
         require(self.center_pixel()? == fixtures::LUT_RGBA, "OSD changed the game's straight RGBA")?;
         self.app.save_screenshot(&self.dir.join("skin-viewport.png"), false)?;
+        self.expire_tips()?;
+        yukines_desktop::i18n::set_language(&language)?;
         let skin_window = self.app.owner();
         for hold in [false, false, true] {
             self.fullscreen_shortcut(true, !hold)?;
@@ -533,6 +610,8 @@ impl Probe<'_> {
         let record = path.clone();
         require(self.app.worker.call(move |engine| engine.start_movie(record, true, false))?.is_none(),
             "unexpected YMV warning")?;
+        require(self.app.shortcut("LoadStateSlot10").is_err() && self.app.media().movie_recording,
+            "loading an empty slot interrupted recording")?;
         let mut frames = Vec::new();
         for index in 0..8 {
             if index == 2 {
@@ -601,6 +680,7 @@ impl Probe<'_> {
         require(self.app.view.capture()? == paused, "paused redraw advanced the temporal chain")?;
         let state = self.dir.join("temporal.state");
         self.app.state(Some(state.clone()), true)?;
+        self.expire_tips()?;
         for _ in 0..13 {
             self.step()?;
         }
@@ -620,6 +700,8 @@ impl Probe<'_> {
         self.app.state(Some(state.clone()), false)?;
         self.wait("temporal after read-state", |p| p.is_active(fixtures::TEMPORAL))?;
         require(self.video().1 > epoch, "load state did not invalidate the timeline")?;
+        require(self.app.view.display().overlay_present(), "file load did not show a tip")?;
+        self.expire_tips()?;
         require(self.app.view.capture()? == paused, "load state retained temporal feedback from later frames")?;
 
         // Soft reset and hard reset must not reload or rebuild the active shader.

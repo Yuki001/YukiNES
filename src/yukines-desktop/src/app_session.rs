@@ -179,6 +179,13 @@ impl MediaStatus {
         Some(path)
     }
 
+    /// A missing slot can be reported before interrupting a movie or prompting
+    /// to discard disk changes. Let inaccessible or corrupt files fail on load.
+    pub fn slot_is_empty(&self, slot: u8) -> bool {
+        self.slot_path(slot, false)
+            .is_some_and(|path| matches!(path.try_exists(), Ok(false)))
+    }
+
     pub fn slots_used(&self) -> [bool; 10] {
         std::array::from_fn(|slot| {
             self.slot_path(slot as u8, false).is_some_and(|path| path.is_file())

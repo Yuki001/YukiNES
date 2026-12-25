@@ -822,6 +822,104 @@ fn osd_layout_stacks_rows_and_respects_toggles() {
 }
 
 #[test]
+fn osd_preserves_the_viewport_aspect_ratio_above_the_text_layer_limit() {
+    assert_eq!(osd::raster_size((3840, 2160)), (3840, 2160));
+    assert_eq!(osd::raster_size((5120, 1440)), (4096, 1152));
+    assert_eq!(osd::raster_size((2880, 5120)), (2304, 4096));
+    assert_eq!(osd::raster_size((0, 0)), (0, 0));
+}
+
+#[test]
+fn osd_tips_replace_each_other_and_expire_without_emulation_frames() {
+    use std::time::{Duration, Instant};
+    let mut tips = osd::Tips::default();
+    assert_eq!(tips.current(Instant::now()), None);
+    tips.show("saved".into());
+    let now = Instant::now();
+    assert_eq!(tips.current(now + Duration::from_secs(1)), Some(("saved", false)));
+    assert_eq!(tips.current(now + Duration::from_secs(2)), None);
+    tips.show("loaded".into());
+    tips.error("empty".into());
+    let now = Instant::now();
+    assert_eq!(tips.current(now + Duration::from_secs(2)), Some(("empty", true)));
+    assert_eq!(tips.current(now + Duration::from_secs(3)), None);
+    tips.show("slot".into());
+    tips.clear();
+    assert_eq!(tips.current(Instant::now()), None);
+}
+
+#[test]
+fn osd_tip_needs_only_a_game_and_distinguishes_errors() {
+    let game = OsdState {
+        enabled: true,
+        ..Default::default()
+    };
+    let tip = Some(("Saved to slot 3", false));
+    assert!(osd::layout_with_tip(&OsdState::default(), 256, 240, tip).is_empty());
+    assert!(osd::layout_with_tip(&game, 256, 240, None).is_empty());
+    assert!(osd::layout_with_tip(&game, 256, 240, Some(("  ", true))).is_empty());
+    for message in [
+        "Saved to slot 3",
+        "已读取槽位 3 的存档",
+        "スロット3に保存しました",
+    ] {
+        let normal = osd::layout_with_tip(&game, 256, 240, Some((message, false)));
+        let error = osd::layout_with_tip(&game, 256, 240, Some((message, true)));
+        assert_eq!(normal.text.len(), 1);
+        assert_eq!(normal.fills.len(), 1);
+        let label = &normal.text[0];
+        let bg = normal.fills[0];
+        assert_eq!(label.text, message);
+        assert!(!label.mono);
+        assert!(bg.y > 120 && bg.y + bg.h < 240);
+        assert_eq!(bg.x, 240 - bg.y - bg.h);
+        assert_eq!(label.height, 10);
+        assert!(bg.x < label.x && bg.y < label.y);
+        assert!(label.y + label.height < bg.y + bg.h);
+        assert_ne!(bg.rgba, error.fills[0].rgba);
+        assert_ne!(label.rgba, error.text[0].rgba);
+    }
+}
+
+#[test]
+fn osd_tip_fits_between_counters_and_pads_and_shortens_long_messages() {
+    let hud = OsdState {
+        enabled: true,
+        show_fps: true,
+        show_frame_counter: true,
+        show_lag_counter: true,
+        show_movie_status: true,
+        show_input: true,
+        four_players: true,
+        ..Default::default()
+    };
+    let message = "スロット10のステートを読み込めませんでした\n请检查文件";
+    for (w, h) in [(32, 24), (80, 60), (128, 96), (256, 240), (769, 720)] {
+        let layout = osd::layout_with_tip(&hud, w, h, Some((message, true)));
+        let label = layout.text.last().unwrap();
+        assert!(!label.text.contains('\n'));
+        if w <= 128 {
+            assert!(label.text.ends_with('…'));
+        } else if w == 769 {
+            assert_eq!(label.text, message.replace('\n', " "));
+            assert_eq!(layout.text.len(), 5);
+        }
+        let index = layout.text.len() - 1;
+        let bg = layout.fills[index];
+        assert!(bg.x >= 0 && bg.x + bg.w <= w && bg.y >= 0 && bg.y + bg.h <= h);
+        assert_eq!(bg.x, 4);
+        assert!(layout.fills[..index].iter().all(|r| r.y + r.h < bg.y));
+        let pads = &layout.fills[index + 1..];
+        if w >= 128 {
+            assert!(!pads.is_empty(), "missing controller HUD at {w}x{h}");
+            assert_eq!(Some(bg.x), pads.iter().map(|r| r.x).min());
+            assert_eq!(Some(bg.y + bg.h + 4), pads.iter().map(|r| r.y).min());
+        }
+        assert!(pads.iter().all(|r| r.y > bg.y + bg.h));
+    }
+}
+
+#[test]
 fn nsf_screen_layout_and_hit_test_match_the_reference_geometry() {
     let state = NsfScreenState {
         title: "Example".into(),

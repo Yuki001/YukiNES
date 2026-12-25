@@ -102,6 +102,7 @@ struct Desktop {
     skin: Option<LoadedSkin>,
     router: InputRouter,
     status: String,
+    tips: osd::Tips,
     recorder: Option<OffscreenRecorder>,
     wav: bool,
     study_bios_override: Option<PathBuf>,
@@ -438,6 +439,7 @@ pub fn run(start: Startup) -> Result<(), String> {
         if let Some(recorder) = &mut app.recorder {
             if let Err(error) = recording::pump(&app.worker, recorder) {
                 let _ = app.stop_avi();
+                app.tips.error(t("tip.avi_failed"));
                 app.status = error;
             }
         }
@@ -554,6 +556,7 @@ fn create_desktop(
         skin: None,
         router: InputRouter::default(),
         status: String::new(),
+        tips: osd::Tips::default(),
         recorder: None,
         wav: false,
         study_bios_override: start.study_bios,
@@ -2216,8 +2219,12 @@ impl Desktop {
             }
             ids::FAST_FORWARD => self.router.toggle_fast(),
             ids::SLOW_MOTION => self.router.toggle_slow(),
-            ids::SOFT_RESET | ids::HARD_RESET => self.worker
-                .call(move |engine| engine.reset_from_menu(id == ids::SOFT_RESET))?,
+            ids::SOFT_RESET | ids::HARD_RESET => {
+                let soft = id == ids::SOFT_RESET;
+                let result = self.worker.call(move |engine| engine.reset_from_menu(soft));
+                let success = if soft { "tip.soft_reset" } else { "tip.hard_reset" };
+                self.tip_result(result, success, "tip.reset_failed")?;
+            }
             ids::TURN_OFF => {
                 if !self.can_discard_floppy()? || !self.stop_data_recorder()? {
                     return Ok(());
@@ -2229,6 +2236,7 @@ impl Desktop {
                     engine.after_media_change()
                 })?;
                 self.router.reset_speed_toggles();
+                self.tips.clear();
                 self.apply_video();
                 self.overlay_key = None;
             }
@@ -2328,10 +2336,7 @@ impl Desktop {
                         .fds_switch_next_side()
                         .map_err(|e| e.to_string())
                 })?;
-                let disk = (side / 2 + 1).to_string();
-                let letter = if side % 2 == 0 { "A" } else { "B" };
-                let label = tf("menu.emu.fds_disk_side", &[("disk", &disk), ("side", letter)]);
-                self.status = tf("status.fds_switched", &[("side", &label)]);
+                self.fds_switched(side);
             }
             ids::VS_COIN1 => {
                 self.worker.call(|engine| {
@@ -2383,6 +2388,7 @@ impl Desktop {
                         .fds_change_disk(side)
                         .map_err(|e| e.to_string())
                 })?;
+                self.fds_switched(side);
             }
             ids::TAPE_INSERT => {
                 if let Some(path) = self.pick(
@@ -2428,10 +2434,7 @@ impl Desktop {
                 }
             }
             ids::SLOT_ITEM..=ids::SLOT_ITEM_END => {
-                self.store
-                    .values
-                    .set("StateSlot", i32::from(id - ids::SLOT_ITEM));
-                self.save_preferences();
+                self.select_slot((id - ids::SLOT_ITEM) as u8);
             }
             ids::SLOT_NEXT | ids::SLOT_PREV => {
                 let slot = if id == ids::SLOT_NEXT {
@@ -2439,8 +2442,7 @@ impl Desktop {
                 } else {
                     (self.slot() + 9) % 10
                 };
-                self.store.values.set("StateSlot", slot);
-                self.save_preferences();
+                self.select_slot(slot);
             }
             ids::SCREENSHOT => {
                 if let Some(path) = self.pick(
@@ -2449,7 +2451,7 @@ impl Desktop {
                     "*.png",
                     true,
                 )? {
-                    self.save_screenshot(&path, false)?;
+                    self.capture_screenshot(&path, false)?;
                 }
             }
             ids::SCREENSHOT_1X => {
@@ -2459,12 +2461,13 @@ impl Desktop {
                     "*.png",
                     true,
                 )? {
-                    self.save_screenshot(&path, true)?;
+                    self.capture_screenshot(&path, true)?;
                 }
             }
             ids::RECORD_AVI => {
                 if self.recorder.is_some() {
-                    self.stop_avi()?;
+                    let saved = self.stop_avi().inspect_err(|_| self.tips.error(t("tip.avi_failed")))?;
+                    self.tips.show(t(if saved { "tip.avi_saved" } else { "tip.avi_empty" }));
                 } else {
                     if self.media().path.is_none() {
                         return Err(t("status.err_open_media_avi"));
@@ -2475,15 +2478,21 @@ impl Desktop {
                         "*.avi",
                         true,
                     )? {
-                        self.start_avi(path)?;
+                        let result = self.start_avi(path);
+                        // Cancelling the codec picker leaves the recorder idle.
+                        if result.is_err() || self.recorder.is_some() {
+                            self.tip_result(result, "tip.avi_started", "tip.avi_failed")?;
+                        }
                     }
                 }
             }
             ids::RECORD_WAV => {
                 if self.wav {
-                    self.worker.call(Engine::stop_wav)?;
+                    let result = self.worker.call(Engine::stop_wav);
                     self.wav = false;
-                    self.apply_live()?;
+                    let settings = self.apply_live();
+                    self.tip_result(result, "tip.wav_saved", "tip.wav_failed")?;
+                    settings?;
                 } else {
                     if self.media().path.is_none() {
                         return Err(t("status.err_open_media_wav"));
@@ -2494,7 +2503,8 @@ impl Desktop {
                         "*.wav",
                         true,
                     )? {
-                        self.worker.call(move |engine| engine.start_wav(&path))?;
+                        let result = self.worker.call(move |engine| engine.start_wav(&path));
+                        self.tip_result(result, "tip.wav_started", "tip.wav_failed")?;
                         self.wav = true;
                     }
                 }
@@ -2827,6 +2837,31 @@ impl Desktop {
         self.store.values.int("StateSlot", 0).clamp(0, 9) as u8
     }
 
+    fn select_slot(&mut self, slot: u8) {
+        self.store.values.set("StateSlot", slot);
+        self.save_preferences();
+        self.tips.show(tf("status.slot", &[("slot", &(slot + 1).to_string())]));
+    }
+
+    fn fds_switched(&mut self, side: i32) {
+        let disk = (side / 2 + 1).to_string();
+        let letter = if side % 2 == 0 { "A" } else { "B" };
+        let label = tf("menu.emu.fds_disk_side", &[("disk", &disk), ("side", letter)]);
+        self.status = tf("status.fds_switched", &[("side", &label)]);
+        self.tips.show(self.status.clone());
+    }
+
+    // Keep diagnostic details in the status bar and show a short localized
+    // result in the viewport only after the operation actually completes.
+    fn tip_result(&mut self, result: Result<(), String>, success: &str, failure: &str) -> Result<(), String> {
+        if result.is_ok() {
+            self.tips.show(t(success));
+        } else {
+            self.tips.error(t(failure));
+        }
+        result
+    }
+
     fn toggle_pause(&self) {
         if self.worker.pause.load() & pause_bits::USER != 0 {
             self.worker.pause.clear_bits(pause_bits::USER);
@@ -2850,20 +2885,31 @@ impl Desktop {
             "*.cht" | "*.cht;*.xml;*.json" => Some(DataDirectory::Cheats),
             _ => None,
         };
-        let directory = match kind {
-            Some(kind) => kind.for_dialog(&self.store.values, &self.dir, save)?,
-            None => None,
-        };
-        self.with_modal_pause(|app| {
-            choose_file_in(
-                app.owner(),
-                title,
-                label,
-                patterns,
-                &t("common.all_files"),
-                save,
-                directory.as_deref(),
-            )
+        let directory = kind.map_or(Ok(None), |kind| {
+            kind.for_dialog(&self.store.values, &self.dir, save)
+        });
+        directory.and_then(|directory| {
+            self.with_modal_pause(|app| {
+                choose_file_in(
+                    app.owner(),
+                    title,
+                    label,
+                    patterns,
+                    &t("common.all_files"),
+                    save,
+                    directory.as_deref(),
+                )
+            })
+        }).inspect_err(|_| {
+            let key = match kind {
+                Some(DataDirectory::States) if save => "tip.file_save_failed",
+                Some(DataDirectory::States) => "tip.file_load_failed",
+                Some(DataDirectory::Screenshots) => "tip.screenshot_failed",
+                Some(DataDirectory::Avi) => "tip.avi_failed",
+                Some(DataDirectory::Wav) => "tip.wav_failed",
+                _ => return,
+            };
+            self.tips.error(t(key));
         })
     }
 
@@ -2970,6 +3016,7 @@ impl Desktop {
         }
         self.router.reset_speed_toggles();
         self.router.set_keyboard_connected(false);
+        self.tips.clear();
         self.worker.pause.clear_bits(pause_bits::USER);
         self.apply_video();
         self.view.set_overlay(None)?;
@@ -3000,11 +3047,18 @@ impl Desktop {
         slot: u8,
         save: bool,
     ) -> Result<(), String> {
+        let quick = path.is_none();
+        let slot_number = (slot + 1).to_string();
+        let message = |key| tf(key, &[("slot", &slot_number)]);
+        if quick && !save && self.media().slot_is_empty(slot) {
+            let empty = message("tip.slot_empty");
+            self.tips.error(empty.clone());
+            return Err(empty);
+        }
         if !save && !self.can_discard_floppy()? {
             return Ok(());
         }
-        let quick = path.is_none();
-        self.worker.call(move |engine| {
+        let result = self.worker.call(move |engine| {
             if !save {
                 engine.stop_movie()?;
             }
@@ -3014,13 +3068,24 @@ impl Desktop {
             } else {
                 engine.after_media_change()
             }
-        })?;
+        });
+        let (success, failure) = match (quick, save) {
+            (true, true) => ("tip.slot_saved", "tip.slot_save_failed"),
+            (true, false) => ("tip.slot_loaded", "tip.slot_load_failed"),
+            (false, true) => ("tip.file_saved", "tip.file_save_failed"),
+            (false, false) => ("tip.file_loaded", "tip.file_load_failed"),
+        };
+        if let Err(error) = result {
+            self.tips.error(message(failure));
+            return Err(error);
+        }
         if quick && self.slot() != slot {
             self.store.values.set("StateSlot", i32::from(slot));
             self.save_preferences();
         }
         self.cached_slots_used = self.media().slots_used();
         self.menu_dirty = true;
+        self.tips.show(message(success));
         Ok(())
     }
 
@@ -3618,6 +3683,7 @@ impl Desktop {
                 elapsed_secs: media.nsf_elapsed_ms as f64 / 1000.0,
                 paused: self.worker.pause.is_paused(),
             };
+            let tip = self.tips.current(Instant::now());
             let key = hash_text(&[
                 state.title.clone(),
                 state.artist.clone(),
@@ -3627,10 +3693,11 @@ impl Desktop {
                 (media.nsf_elapsed_ms / 1000).to_string(),
                 format!("{:?}:{}", media.nsf_duration_ms, media.nsf_fade_ms),
                 state.paused.to_string(),
+                tip.map(|(message, error)| format!("{error}:{message}")).unwrap_or_default(),
             ]);
             if self.overlay_key != Some(key) {
-                let layout = yukines_desktop::nsf_screen::layout_with_timing(
-                    &state, media.nsf_duration_ms, media.nsf_fade_ms,
+                let layout = yukines_desktop::nsf_screen::layout_with_tip(
+                    &state, media.nsf_duration_ms, media.nsf_fade_ms, tip,
                 );
                 let rgba = render_layout(&layout.fills, &layout.lines, &layout.text)?;
                 let bars = SpectrumBars {
@@ -3659,7 +3726,9 @@ impl Desktop {
         let show_frame_counter = cfg.flag("ShowFrameCounterOsd", false);
         let show_lag_counter = cfg.flag("ShowLagCounterOsd", false);
         let show_movie_status = cfg.flag("ShowMovieStatusOsd", false);
-        if !show_fps
+        let tip = self.tips.current(Instant::now());
+        if tip.is_none()
+            && !show_fps
             && !show_input
             && !show_frame_counter
             && !show_lag_counter
@@ -3689,18 +3758,9 @@ impl Desktop {
             turbo,
             enabled: media.path.is_some(),
         };
-        // The OSD is composited after the display pass, so it is rasterized at the real layer
-        // size: no downscale with 2x filters, no rotation/flip distortion, no right-edge clipping.
-        let (layer_w, layer_h) = self.view.target_size();
-        if layer_w == 0 || layer_h == 0 || layer_w > 4096 || layer_h > 4096 {
-            // The rasterizer caps layers at 4096px; skip the OSD rather than erroring every frame.
-            if self.overlay_key.is_some() || self.view.display().overlay_present() {
-                self.view.set_overlay(None)?;
-                self.overlay_key = None;
-            }
-            return Ok(());
-        }
-        let layout = osd::layout_pixels(&osd_state, layer_w as i32, layer_h as i32);
+        // Compose in viewport coordinates after filters, rotation and flipping.
+        let (layer_w, layer_h) = osd::raster_size(self.view.target_size());
+        let layout = osd::layout_with_tip(&osd_state, layer_w as i32, layer_h as i32, tip);
         if layout.is_empty() {
             if self.overlay_key.is_some() || self.view.display().overlay_present() {
                 self.view.set_overlay(None)?;
@@ -3720,6 +3780,11 @@ impl Desktop {
             self.overlay_key = Some(key);
         }
         Ok(())
+    }
+
+    fn capture_screenshot(&mut self, path: &Path, raw: bool) -> Result<(), String> {
+        let result = self.save_screenshot(path, raw);
+        self.tip_result(result, "tip.screenshot_saved", "tip.screenshot_failed")
     }
 
     fn save_screenshot(&self, path: &Path, raw: bool) -> Result<(), String> {
@@ -3761,7 +3826,8 @@ impl Desktop {
         Ok(())
     }
 
-    fn stop_avi(&mut self) -> Result<(), String> {
+    // The writer discards empty volumes when recording is stopped while paused.
+    fn stop_avi(&mut self) -> Result<bool, String> {
         if let Some(recorder) = self.recorder.take() {
             let result = recording::finish(&self.worker, recorder);
             // Apply deferred audio format changes even if the disk writer failed.
@@ -3774,8 +3840,9 @@ impl Desktop {
                 return Err(summary.bad_seq_errors.join("; "));
             }
             settings?;
+            return Ok(summary.total_frames > 0);
         }
-        Ok(())
+        Ok(false)
     }
 
     fn stop_recordings(&mut self) -> Result<(), String> {
@@ -3799,7 +3866,7 @@ impl Desktop {
     }
 
     fn update_status(&mut self) {
-        let (media, fast, slow) = {
+        let (media, fast, slow, wav_failed) = {
             let mut frame = self
                 .worker
                 .published
@@ -3810,8 +3877,16 @@ impl Desktop {
                 // Worker notifications include automatic movie completion and pause.
                 self.menu_dirty = true;
             }
-            (frame.media.clone(), frame.fast, frame.slow_speed_permille)
+            (frame.media.clone(), frame.fast, frame.slow_speed_permille, frame.wav_failed)
         };
+        if self.wav && wav_failed {
+            self.wav = false;
+            self.menu_dirty = true;
+            self.tips.error(t("tip.wav_failed"));
+            if let Err(error) = self.apply_live() {
+                self.status = error;
+            }
+        }
         let now = Instant::now();
         let elapsed = now.duration_since(self.fps_last).as_secs_f64();
         if elapsed >= 0.5 {
