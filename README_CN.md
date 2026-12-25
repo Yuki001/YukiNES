@@ -104,4 +104,4 @@ cargo build --release -p yukines-libretro --locked
 - 缩放 — [xBRZ](https://sourceforge.net/projects/xbrz/) (Zenju)、hq2x (Maxim Stepin)
 - Scanline 和 CRT 预设改编自 Roc-Y / 脑浆油条的《荧光点 v3.2》
 
-[GPL-2.0-or-later](LICENSE) · [第三方许可与致谢](LICENSES.md)
+[GPL-2.0-or-later](LICENSE) · [第三方许可与致谢](LICENSES.md) · [贡献指南](CONTRIBUTING_CN.md)

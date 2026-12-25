@@ -104,4 +104,4 @@ When running a desktop build directly, keep `Shaders/`, `Skins/` and `Locales/` 
 - Scaling — [xBRZ](https://sourceforge.net/projects/xbrz/) (Zenju), hq2x (Maxim Stepin)
 - Scanline and CRT presets adapted from Phosphor Dot v3.2 by Roc-Y / 脑浆油条
 
-[GPL-2.0-or-later](LICENSE) · [Third-party licenses and credits](LICENSES.md)
+[GPL-2.0-or-later](LICENSE) · [Third-party licenses and credits](LICENSES.md) · [Contributing](CONTRIBUTING.md)
