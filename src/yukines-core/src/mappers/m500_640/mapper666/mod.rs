@@ -229,7 +229,10 @@ impl Mapper for Mapper666 {
             0x4150 => regs.scanline,
             0x4151 => regs.status,
             0x4154 => regs.irq_age,
-            0x4157 => u8::from(regs.parity) << 7,
+            // The write immediately after OAM DMA marks PUT. Report that
+            // phase as negative so BMI +0 aligns controller reads to GET,
+            // away from DMC reload halts. Keep the saved counter unchanged.
+            0x4157 => u8::from(!regs.parity) << 7,
             0x4160 => 0x66,
             0x4161 => u8::from(regs.pending) << 7,
             0x4162 => 0xff,

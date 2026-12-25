@@ -77,13 +77,14 @@ fn irq_tracks_rendered_dots_and_real_status_or_vector_reads_acknowledge_it() {
     assert_eq!(e.bus().peek(0x4151), 0xC0);
     assert_eq!(e.bus().peek(0x4154), 0);
     write(&mut e, &[(0x4157, 0)]);
+    assert_eq!(e.bus().peek(0x4157), 0x80);
     e.bus_mut().tick_cart();
     let state = e.save_state().unwrap();
     let mut restored = board();
     for addr in [0x4151, 0xFFFA, 0xFFFB] {
         restored.load_state(&state).unwrap();
         assert_eq!(restored.bus().peek(0x4154), 1);
-        assert_eq!(restored.bus().peek(0x4157), 0x80);
+        assert_eq!(restored.bus().peek(0x4157), 0);
         let expected = restored.bus().peek(addr);
         assert_eq!(restored.bus().peek(0x4161), 0x80);
         assert!(restored.cart().irq_line());
@@ -96,6 +97,59 @@ fn irq_tracks_rendered_dots_and_real_status_or_vector_reads_acknowledge_it() {
     e.bus_mut().ppu.dot = 268;
     e.bus_mut().tick_ppu();
     assert!(!e.cart().irq_line());
+}
+
+#[test]
+fn controller_polling_after_oam_dma_keeps_all_eight_bits_during_dmc_reloads() {
+    let mut e = board();
+    let setup = [
+        0xa9, 0x00, 0x8d, 0x14, 0x40, // OAM DMA from page zero
+        0x8d, 0x57, 0x41, // calibrate parity immediately after DMA
+        0xa9, 0x4f, 0x8d, 0x10, 0x40, // looping DMC, fastest rate
+        0xa9, 0x10, 0x8d, 0x13, 0x40, 0x8d, 0x15, 0x40, // length and enable
+    ];
+    #[rustfmt::skip]
+    let poll = [
+        0xa9, 0x01, 0x8d, 0x16, 0x40, 0x4a, 0x8d, 0x16, 0x40, // strobe
+        0xa2, 0x08, 0xad, 0x57, 0x41, 0x30, 0x00, // LDX #8; LDA $4157; BMI +0
+        // ROL absolute ends on GET so a reload deferred by its writes
+        // still halts on PUT. Each iteration takes 20 cycles before DMA.
+        0xad, 0x16, 0x40, 0x4a, 0x2e, 0x00, 0x00, // LDA $4016; LSR A; ROL $0000
+        0x24, 0x01, 0xca, 0xd0, 0xf4, // BIT $01; DEX; BNE
+        0x4c, setup.len() as u8, 0x80,
+    ];
+    let prg = &mut e.cart_mut().data.prg;
+    prg[..setup.len()].copy_from_slice(&setup);
+    prg[setup.len()..setup.len() + poll.len()].copy_from_slice(&poll);
+    prg[0x7ffc..0x7ffe].copy_from_slice(&0x8000u16.to_le_bytes());
+    e.reset();
+    let start = 0x8000 + setup.len() as u16;
+    for _ in 0..8 {
+        e.step_cpu();
+    }
+    let mut delayed = 0;
+    for buttons in 0..=u8::MAX {
+        assert_eq!(e.cpu().pc, start);
+        e.set_buttons1(buttons);
+        for _ in 0..7 {
+            e.step_cpu();
+        }
+        for bit in 0..8 {
+            let before = e.cpu().cycle;
+            e.step_cpu();
+            delayed += usize::from(e.cpu().cycle - before > 4);
+            assert!(
+                e.bus().apu.put_cycle,
+                "expected GET for {buttons:#04x} bit {bit}"
+            );
+            for _ in 0..5 {
+                e.step_cpu();
+            }
+        }
+        assert_eq!(e.bus().peek(0), buttons.reverse_bits());
+        e.step_cpu();
+    }
+    assert!(delayed > 0, "DMC must actually interrupt the polling loop");
 }
 
 #[test]

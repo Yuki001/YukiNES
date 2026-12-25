@@ -158,9 +158,17 @@
     {
       "name": "m666_fpga",
       "mapper": 666,
-      "description": "FPGA auto-increment and stride-32 block fill wrap at 8 KiB",
+      "description": "CPU phase after calibration, FPGA auto-increment and stride-32 block fill wrap at 8 KiB",
       "rom": {"mapper":666,"prg_16k":3,"chr_8k":3},
       "steps": [
+        {"op":"cpu_write","addr":"0x4157","val":0},
+        {"op":"cpu_read","addr":"0x4157","expect":128},
+        {"op":"cpu_tick","cycles":1},
+        {"op":"cpu_read","addr":"0x4157","expect":0},
+        {"op":"cpu_tick","cycles":2},
+        {"op":"cpu_read","addr":"0x4157","expect":0},
+        {"op":"cpu_write","addr":"0x4157","val":255},
+        {"op":"cpu_read","addr":"0x4157","expect":128},
         {"op":"cpu_write","addr":"0x4110","val":254},
         {"op":"cpu_write","addr":"0x4111","val":159},
         {"op":"cpu_write","addr":"0x4112","val":11},
