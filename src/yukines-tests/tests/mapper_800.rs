@@ -54,6 +54,21 @@ fn transfer(e: &mut Emulator, source: u16, dest: u16, length: u16, mode: u8) {
 }
 
 #[test]
+fn cpu_dma_shifts_both_pads_without_polling_them_for_lag() {
+    let mut e = multicart();
+    e.set_buttons1(1);
+    e.bus_mut().input.controller1.latch_shift();
+    e.bus_mut().input.controller2.latch_shift();
+    transfer(&mut e, 0x4016, 0x100, 2, 0);
+    assert_eq!(e.bus().peek(0x100) & 1, 1);
+    assert_eq!(e.bus().peek(0x101) & 1, 0);
+    e.bus_mut().ppu.scanline = 239;
+    e.bus_mut().ppu.dot = 340;
+    e.bus_mut().tick_ppu();
+    assert_eq!(e.lag_count(), 1);
+}
+
+#[test]
 fn dma_uses_live_cpu_and_ppu_windows_and_latches_the_parameters() {
     let mut e = multicart();
     e.bus_mut().cpu_write(0x404D, 0x80, 0);

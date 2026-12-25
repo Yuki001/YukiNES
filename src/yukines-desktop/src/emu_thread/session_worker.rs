@@ -9,6 +9,7 @@ use yukines_bridge::TapeStatus;
 use yukines_bridge::{LiveConfig, PointerInput};
 use yukines_desktop::config::Config;
 use yukines_desktop::input::InputState;
+use yukines_desktop::osd::MovieOsdStatus;
 use yukines_desktop::{
     history::{History, STRIDE},
     i18n::t,
@@ -45,6 +46,12 @@ pub struct Published {
     pub video_epoch: u64,
     pub video_sequence: u64,
     pub video_count: usize,
+    pub frame_count: u64,
+    pub lag_count: u64,
+    pub last_frame_lagged: bool,
+    pub movie_osd: MovieOsdStatus,
+    pub active_pads: [u8; 4],
+    pub active_turbo: [(bool, bool); 4],
     pub video_direction: i32,
     pub frame: RgbaFrame,
     pub media: MediaStatus,
@@ -61,6 +68,12 @@ impl Default for Published {
             video_epoch: 0,
             video_sequence: 0,
             video_count: 0,
+            frame_count: 0,
+            lag_count: 0,
+            last_frame_lagged: false,
+            movie_osd: MovieOsdStatus::None,
+            active_pads: [0; 4],
+            active_turbo: [(false, false); 4],
             video_direction: 1,
             frame: RgbaFrame::default(),
             media: MediaStatus::default(),
@@ -191,6 +204,7 @@ enum MovieMode {
 pub struct Engine {
     pub history: History,
     movie: Option<MovieMode>,
+    completed_movie: MovieOsdStatus,
     pending_reset: u8,
     pub app: AppSession,
     audio: Audio,
@@ -211,6 +225,8 @@ pub struct Engine {
     battery_deadline: Instant,
     input_epoch: u64,
     secondary_aim: (i32, i32),
+    last_pads: [u8; 4],
+    last_turbo: [(bool, bool); 4],
 }
 
 /// Keep the selected multiplier in the transition key, including uncapped FDS loads.
@@ -238,6 +254,7 @@ impl Engine {
         Self {
             history: History::default(),
             movie: None,
+            completed_movie: MovieOsdStatus::None,
             pending_reset: 0,
             app: AppSession::with_save_dir(save_dir),
             audio: Audio::new(),
@@ -258,6 +275,8 @@ impl Engine {
             battery_deadline: Instant::now() + Duration::from_secs(30),
             input_epoch: 0,
             secondary_aim: (128, 120),
+            last_pads: [0; 4],
+            last_turbo: [(false, false); 4],
         }
     }
 
@@ -307,6 +326,7 @@ impl Engine {
             }
         }
         self.movie = None;
+        self.completed_movie = MovieOsdStatus::None;
         self.pending_reset = 0;
         self.app.media.movie_recording = false;
         self.app.media.movie_playing = false;
@@ -317,6 +337,25 @@ impl Engine {
         self.stop_movie()?;
         self.history.clear();
         Ok(())
+    }
+
+    pub fn reset_lag_count(&mut self) -> Result<(), String> {
+        self.app.host.reset_lag_count();
+        self.history.split_next_frame();
+        Ok(())
+    }
+
+    fn movie_osd_status(&self) -> MovieOsdStatus {
+        match &self.movie {
+            None => self.completed_movie,
+            Some(MovieMode::Record(_, movie)) => MovieOsdStatus::Recording {
+                frame: movie.frames.len(),
+            },
+            Some(MovieMode::Play(movie, index)) => MovieOsdStatus::Playing {
+                frame: *index,
+                total: movie.frames.len(),
+            },
+        }
     }
 
     pub fn start_movie(&mut self, path: PathBuf, record: bool, fm2: bool) -> Result<Option<String>, String> {
@@ -336,6 +375,7 @@ impl Engine {
             self.reset_runtime_state(VideoUpdate::Discontinuity)?;
         }
         let warning = movie.warning();
+        self.completed_movie = MovieOsdStatus::None;
         self.movie = Some(if record {
             MovieMode::Record(path, movie)
         } else {
@@ -365,6 +405,8 @@ impl Engine {
         } else {
             self.stop_movie()?;
         }
+        self.last_pads = input.pad;
+        self.last_turbo = [(false, false); 4];
         self.app.refresh();
         if !held {
             self.clear_audio()?;
@@ -418,6 +460,8 @@ impl Engine {
         self.frame_advance = false;
         self.advance_limit = None;
         self.input_epoch = 0;
+        self.last_pads = [0; 4];
+        self.last_turbo = [(false, false); 4];
         self.interrupt_timeline()?;
         self.app.host.rewind_clear();
         self.battery_deadline = Instant::now() + Duration::from_secs(30);
@@ -466,7 +510,17 @@ impl Engine {
 
     fn update_status(&mut self) {
         self.app.refresh();
+        let frame_count = self.app.host.frame_count().max(0) as u64;
+        let lag_count = self.app.host.lag_count();
+        let last_frame_lagged = self.app.host.last_frame_lagged();
+        let movie_osd = self.movie_osd_status();
         if let Ok(mut frame) = self.published.lock() {
+            frame.frame_count = frame_count;
+            frame.lag_count = lag_count;
+            frame.last_frame_lagged = last_frame_lagged;
+            frame.movie_osd = movie_osd;
+            frame.active_pads = self.last_pads;
+            frame.active_turbo = self.last_turbo;
             frame.media = self.app.media.clone();
         }
     }
@@ -493,7 +547,14 @@ impl Engine {
                     frame.video_direction = direction;
                 }
             }
-            frame.video_count = self.app.host.frame_count() as usize;
+            let frame_count = self.app.host.frame_count().max(0) as u64;
+            frame.video_count = frame_count as usize;
+            frame.frame_count = frame_count;
+            frame.lag_count = self.app.host.lag_count();
+            frame.last_frame_lagged = self.app.host.last_frame_lagged();
+            frame.movie_osd = self.movie_osd_status();
+            frame.active_pads = self.last_pads;
+            frame.active_turbo = self.last_turbo;
             frame.frame = current.clone();
             frame.spectrum = self.audio.spectrum;
             frame.media = self.app.media.clone();
@@ -553,6 +614,17 @@ impl Engine {
         host.apply_input(&frame_input).map_err(|e| e.to_string())?;
         let before = host.frame_count();
         host.step_frame().map_err(|e| e.to_string())?;
+        if host.frame_count() != before {
+            self.completed_movie = MovieOsdStatus::None;
+        }
+        if self.completed_movie == MovieOsdStatus::None {
+            self.last_pads = frame_input.pad;
+            self.last_turbo = if playing {
+                [(false, false); 4]
+            } else {
+                input.pad.map(|buttons| (buttons & 0x100 != 0, buttons & 0x200 != 0))
+            };
+        }
         let complete = Instant::now();
         if self.measure {
             if let Some(previous) = self.stats.last_completion {
@@ -589,6 +661,7 @@ impl Engine {
         } else {
             self.history.clear();
         }
+        let mut movie_finished = false;
         match &mut self.movie {
             Some(MovieMode::Record(_, movie)) => {
                 let input = if movie.is_fm2() {
@@ -607,9 +680,7 @@ impl Engine {
             Some(MovieMode::Play(movie, index)) => {
                 *index += 1;
                 if *index == movie.frames.len() {
-                    self.stop_movie()?;
-                    self.pause.set_bits(pause_bits::USER);
-                    self.report_error(t("movie.finished"));
+                    movie_finished = true;
                 }
             }
             None => {}
@@ -635,8 +706,17 @@ impl Engine {
         if self.app.media.fds.is_some() {
             self.app.media.fds = self.app.host.fds_status();
         }
+        if movie_finished {
+            let last = self.movie_osd_status();
+            self.stop_movie()?;
+            self.completed_movie = last;
+            self.pause.set_bits(pause_bits::USER);
+        }
         let current = self.publish_current(VideoUpdate::Advance(1));
         self.stats.published += 1;
+        if movie_finished {
+            self.report_error(t("movie.finished"));
+        }
         let mut queue = self.queue.inner.lock().expect("record queue poisoned");
         if queue.recording {
             queue.last_produced_seq += 1;

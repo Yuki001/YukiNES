@@ -59,6 +59,23 @@ fn mapper405_declarative_banking() {
 }
 
 #[test]
+fn um6578_pad_dma_does_not_cancel_lag() {
+    let mut e = load(&image(405, 0));
+    e.set_buttons1(1);
+    e.bus_mut().input.controller1.latch_shift();
+    for (i, v) in [0x16, 0x40, 0, 0x50, 1, 0].into_iter().enumerate() {
+        write(&mut e, 0x404a + i as u16, v);
+    }
+    write(&mut e, 0x4048, 0xe0);
+    e.bus_mut().tick_cart();
+    e.bus_mut().tick_cart();
+    assert_eq!(read(&mut e, 0x5000) & 1, 1);
+    assert_eq!(read(&mut e, 0x5001) & 1, 0);
+    e.step_frame();
+    assert_eq!(e.lag_count(), 1);
+}
+
+#[test]
 fn um6578_timer_dma_and_upper_ram_resume_in_fresh_machine() {
     let rom = image(405, 0);
     let mut e = load(&rom);
@@ -402,6 +419,10 @@ fn um6578_parallel_buttons_and_serial_battery_are_independent() {
         e.set_buttons1(button);
         assert_eq!(read(&mut e, 0x4026), !line);
     }
+    // Reading $4026 in Bandai parallel-pad mode marks the frame as input-polled.
+    e.step_frame();
+    assert_eq!(e.lag_count(), 0);
+    assert!(!e.last_frame_lagged());
     // START, device select, word address, data, STOP on the 24C02.
     for v in [3, 2] {
         write(&mut e, 0x4026, v);
@@ -416,6 +437,10 @@ fn um6578_parallel_buttons_and_serial_battery_are_independent() {
         write(&mut e, 0x4026, 3);
         assert_eq!(read(&mut e, 0x4026), 0);
     }
+    // EEPROM reads on $4026 must not falsely cancel lag frames.
+    e.step_frame();
+    assert_eq!(e.lag_count(), 1);
+    assert!(e.last_frame_lagged());
     for v in [0, 2, 3] {
         write(&mut e, 0x4026, v);
     }

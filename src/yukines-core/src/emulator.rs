@@ -28,6 +28,17 @@ use std::sync::Arc;
 const VS_PROT_STATE_TAG: &[u8; 4] = b"VSPR";
 /// Optional trailing save-state tag for FDS manual-eject / auto-insert state.
 const FDS_AUTO_STATE_TAG: &[u8; 4] = b"FDSA";
+/// Optional self-delimited tag for lag-frame tracking state.
+pub(crate) const LAG_TRAILER_TAG: &[u8; 4] = b"LAGC";
+pub(crate) const LAG_TRAILER_PAYLOAD_LEN: usize = 13;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StateContents {
+    Machine,
+    WithLag,
+    // Replay carries its own LAGC block after the presentation data.
+    Checkpoint,
+}
 
 /// Borrowed ARGB8888 pixels and their matching dimensions and stride.
 #[derive(Clone, Copy, Debug)]
@@ -521,6 +532,29 @@ impl Emulator {
     /// Completed frames since power-on.
     pub fn frame_count(&self) -> i64 {
         self.bus().ppu.frame_count
+    }
+
+    /// Cumulative frames completed without any CPU read of an input port.
+    pub fn lag_count(&self) -> u64 {
+        self.machine
+            .as_ref()
+            .map(|c| c.bus.input.lag_count())
+            .unwrap_or(0)
+    }
+
+    /// True if the most recently completed frame had no CPU input poll.
+    pub fn last_frame_lagged(&self) -> bool {
+        self.machine
+            .as_ref()
+            .map(|c| c.bus.input.last_frame_lagged())
+            .unwrap_or(false)
+    }
+
+    /// Resets the cumulative lag frame counter to zero.
+    pub fn reset_lag_count(&mut self) {
+        if let Some(core) = self.machine.as_mut() {
+            core.bus.input.reset_lag_count();
+        }
     }
 
     /// Enables or disables instruction tracing.
@@ -1319,6 +1353,7 @@ impl Emulator {
             core.bus.apu.clear_epsm_mix();
         }
         core.bus.ppu.soft_reset();
+        core.bus.input.clear_frame_poll();
         core.bus.reset_um6578();
         if let Some(device) = &mut core.bus.cart.data.plug_through {
             device.reset(false);
@@ -1392,8 +1427,29 @@ impl Emulator {
         Ok(dst)
     }
 
+    /// Serializes the full machine state plus an optional lag-counter section
+    /// for frontends that display and restore lag counts across save slots.
+    pub fn save_state_with_lag(&self) -> EmuResult<Vec<u8>> {
+        let mut dst = Vec::with_capacity(16 * 1024 + LAG_TRAILER_PAYLOAD_LEN);
+        self.save_state_with_lag_into(&mut dst)?;
+        Ok(dst)
+    }
+
+    fn save_state_with_lag_into(&self, dst: &mut Vec<u8>) -> EmuResult<()> {
+        self.save_state_inner(dst, StateContents::WithLag)
+    }
+
     /// Serializes the full machine state into `dst`, reusing its allocation.
+    ///
+    /// Writes the raw core save-state format without the optional frontend
+    /// lag-counter section so fixed-size consumers (such as Libretro) keep a
+    /// deterministic layout.
     pub fn save_state_into(&self, dst: &mut Vec<u8>) -> EmuResult<()> {
+        self.save_state_inner(dst, StateContents::Machine)
+    }
+
+    fn save_state_inner(&self, dst: &mut Vec<u8>, contents: StateContents) -> EmuResult<()> {
+        let include_lag = contents == StateContents::WithLag;
         if self.nsf.is_some() {
             return Err(EmuError::Unsupported(
                 "Save states are not available during NSF playback.".to_string(),
@@ -1454,7 +1510,7 @@ impl Emulator {
         core.bus.ppu.save_overclock_latch(&mut w);
         if !kind.is_vt() {
             core.bus.ppu.save_bus_decay(&mut w);
-            core.save_vs_peer(&mut w);
+            core.save_vs_peer(&mut w, contents != StateContents::Machine);
             if self.is_vs_system() || core.bus.cart.data.mapper_number == 124 {
                 w.write_bytes(b"VSIN");
                 w.write_u8(self.vs_coin_frames as u8);
@@ -1464,6 +1520,14 @@ impl Emulator {
                 // exchanges Start/Select or forces a protection line.
                 w.write_bytes(b"VBTN");
                 w.write_bytes(&[self.buttons1, self.buttons2]);
+            }
+            if include_lag {
+                let (count, lagged, polled) = core.bus.input.lag_state();
+                if count != 0 || lagged || polled {
+                    w.write_bytes(LAG_TRAILER_TAG);
+                    w.write_i64(count as i64);
+                    w.write_u8(u8::from(lagged) | (u8::from(polled) << 1));
+                }
             }
         }
         if kind.is_vt() {
@@ -1493,6 +1557,14 @@ impl Emulator {
                 core.bus.apu.save_vt32_state(&mut w);
                 w.write_bool(core.bus.ppu.vt32_remove_blueish_cast());
             }
+            if include_lag {
+                let (count, lagged, polled) = core.bus.input.lag_state();
+                if count != 0 || lagged || polled {
+                    w.write_bytes(LAG_TRAILER_TAG);
+                    w.write_i64(count as i64);
+                    w.write_u8(u8::from(lagged) | (u8::from(polled) << 1));
+                }
+            }
             VtState::write(
                 &mut w,
                 kind,
@@ -1504,8 +1576,14 @@ impl Emulator {
         Ok(())
     }
 
-    /// Restores a state previously produced by [`Emulator::save_state`].
+    /// Restores a state previously produced by [`Emulator::save_state`] or
+    /// [`Emulator::save_state_with_lag`]. A rejected state leaves the live machine intact.
     pub fn load_state(&mut self, data: &[u8]) -> EmuResult<()> {
+        self.load_transaction(|emu| emu.load_state_unchecked(data))
+    }
+
+    // Internal snapshots and the outer replay transaction already own a rollback point.
+    fn load_state_unchecked(&mut self, data: &[u8]) -> EmuResult<()> {
         let mut r = StateReader::new(data);
         let magic = r.read_bytes(STATE_MAGIC.len())?;
         if magic != STATE_MAGIC {
@@ -1609,6 +1687,7 @@ impl Emulator {
             core.bus.cart.mapper.fds_reset_auto_insert_runtime();
         }
         core.bus.ppu.load_overclock_latch(&mut r)?;
+        let mut lag_state = (0u64, false, false);
         if let Some(mut vt_state) = vt_state {
             core.bus.ram[0x800..].copy_from_slice(vt_state.high_ram);
             if let (Some(old), Some(new)) = (&mut core.bus.vt_regs, &mut vt_state.regs) {
@@ -1651,6 +1730,14 @@ impl Emulator {
                         core.bus.apu.enable_vt32();
                     }
                 }
+                if r.consume_prefix(LAG_TRAILER_TAG) {
+                    let count = r.read_i64()? as u64;
+                    let flags = r.read_u8()?;
+                    if flags & !0x03 != 0 {
+                        return Err(EmuError::corrupt_state("Invalid lag counter flags."));
+                    }
+                    lag_state = (count, flags & 1 != 0, flags & 2 != 0);
+                }
                 if !r.is_empty() {
                     return Err(EmuError::corrupt_state(
                         "Unexpected bytes in v14 VT hardware state.",
@@ -1667,10 +1754,24 @@ impl Emulator {
         }
         let mut pulses = [0; 3];
         let mut cabinet_buttons = None;
-        if !kind.is_vt() && r.consume_prefix(b"VSIN") {
-            pulses = [r.read_u8()?, r.read_u8()?, r.read_u8()?].map(|n| i32::from(n.min(4)));
-            if r.consume_prefix(b"VBTN") {
-                cabinet_buttons = Some([r.read_u8()?, r.read_u8()?]);
+        if !kind.is_vt() {
+            if r.consume_prefix(b"VSIN") {
+                pulses = [r.read_u8()?, r.read_u8()?, r.read_u8()?].map(|n| i32::from(n.min(4)));
+                if r.consume_prefix(b"VBTN") {
+                    cabinet_buttons = Some([r.read_u8()?, r.read_u8()?]);
+                }
+            }
+            if r.consume_prefix(LAG_TRAILER_TAG) {
+                let count = r.read_i64()? as u64;
+                let flags = r.read_u8()?;
+                if flags & !0x03 != 0 {
+                    return Err(EmuError::corrupt_state("Invalid lag counter flags."));
+                }
+                lag_state = (count, flags & 1 != 0, flags & 2 != 0);
+            } else if (1..LAG_TRAILER_TAG.len()).contains(&r.remaining())
+                && LAG_TRAILER_TAG.starts_with(r.read_bytes(r.remaining())?)
+            {
+                return Err(EmuError::corrupt_state("Truncated lag counter tag."));
             }
         }
         let sound_mode = core.bus.vt369_sound_mode();
@@ -1690,6 +1791,7 @@ impl Emulator {
             bus.input.vs_coin = pulses[0] != 0;
             bus.input.vs_coin2 = pulses[1] != 0;
             bus.input.vs_service = pulses[2] != 0;
+            bus.input.set_lag_state(lag_state);
         }
         self.composite_active = false;
         Ok(())
@@ -1774,6 +1876,7 @@ impl Emulator {
             saved_open_bus_stamp,
             saved_composite_phases,
             saved_fs_indices,
+            saved_lag_state,
             saved_expansion_transient,
             saved_apu_filters,
         ) = {
@@ -1796,6 +1899,7 @@ impl Emulator {
                     core.bus.ppu.raw_frame_building,
                 ),
                 input.four_score_indices(),
+                input.lag_state(),
                 input.snapshot_expansion_transient(),
                 core.bus.apu.snapshot_filter_state(),
             )
@@ -1809,7 +1913,7 @@ impl Emulator {
                 peer.bus.apu.snapshot_filter_state(),
             )
         });
-        self.save_state_into(state_scratch)?;
+        self.save_state_inner(state_scratch, StateContents::Checkpoint)?;
         let count = frames.min(4);
         for _ in 0..count {
             self.step_frame();
@@ -1820,7 +1924,7 @@ impl Emulator {
         out_pixels.clear();
         out_pixels.extend_from_slice(view.pixels);
 
-        let restore = self.load_state(state_scratch);
+        let restore = self.load_state_unchecked(state_scratch);
         self.vs_coin_frames = saved_vs_coin;
         self.vs_coin2_frames = saved_vs_coin2;
         self.vs_service_frames = saved_vs_service;
@@ -1844,6 +1948,7 @@ impl Emulator {
             core.bus.input.vs_coin2 = saved_input_vs.1;
             core.bus.input.vs_service = saved_input_vs.2;
             core.bus.input.set_four_score_indices(saved_fs_indices);
+            core.bus.input.set_lag_state(saved_lag_state);
             core.bus
                 .input
                 .restore_expansion_transient(saved_expansion_transient);
@@ -1874,8 +1979,10 @@ impl Emulator {
         }
         let before = core.bus.ppu.frame_count;
         core.step_cpu();
-        if let Some(frames) = &mut core.bus.playchoice_frames {
-            *frames -= u32::from(core.bus.ppu.frame_count != before);
+        if core.bus.ppu.frame_count != before {
+            if let Some(frames) = &mut core.bus.playchoice_frames {
+                *frames -= 1;
+            }
         }
     }
 
@@ -1908,7 +2015,7 @@ impl Emulator {
         }
         let frame = self.frame_count();
         let mut scratch = self.rewind.take_scratch();
-        if self.save_state_into(&mut scratch).is_ok() {
+        if self.save_state_with_lag_into(&mut scratch).is_ok() {
             self.rewind.push(frame, scratch, capacity);
         } else {
             self.rewind.recycle_scratch(scratch);

@@ -41,6 +41,10 @@ impl Mapper for Mapper188 {
         false
     }
 
+    fn read_is_input_poll(&self, _cart: &CartData, addr: u16) -> bool {
+        (0x6000..=0x7FFF).contains(&addr)
+    }
+
     fn peek_cpu_wram(&self, _cart: &CartData, _addr: u16, ctx: &CpuBusCtx) -> u8 {
         (ctx.open_bus & 0xF8) | (u8::from(ctx.mic_active) << 2) | (!ctx.pad1 & 3)
     }

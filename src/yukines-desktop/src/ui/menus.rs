@@ -122,6 +122,10 @@ pub mod ids {
     pub const RECENT_PRESET_ITEM: u16 = 1490;
     pub const SHOW_FPS: u16 = 1406;
     pub const SHOW_INPUT: u16 = 1407;
+    pub const SHOW_FRAME_COUNTER: u16 = 1426;
+    pub const SHOW_LAG_COUNTER: u16 = 1427;
+    pub const SHOW_MOVIE_STATUS: u16 = 1428;
+    pub const RESET_LAG_COUNTER: u16 = 1429;
     pub const VSYNC: u16 = 1408;
     pub const SETTINGS_GENERAL: u16 = 1409;
     pub const SETTINGS_VIDEO: u16 = 1410;
@@ -220,6 +224,9 @@ pub struct MenuSnapshot {
     pub palette: String,
     pub show_fps: bool,
     pub show_input: bool,
+    pub show_frame_counter: bool,
+    pub show_lag_counter: bool,
+    pub show_movie_status: bool,
     pub vsync: bool,
     pub skins: Vec<SkinEntry>,
     pub active_skin: Option<String>,
@@ -792,6 +799,24 @@ fn view_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
             snapshot.show_input,
             true,
         ),
+        check(
+            ids::SHOW_FRAME_COUNTER,
+            t("menu.options.show_frame_counter"),
+            snapshot.show_frame_counter,
+            true,
+        ),
+        check(
+            ids::SHOW_LAG_COUNTER,
+            t("menu.options.show_lag_counter"),
+            snapshot.show_lag_counter,
+            true,
+        ),
+        check(
+            ids::SHOW_MOVIE_STATUS,
+            t("menu.options.show_movie_status"),
+            snapshot.show_movie_status,
+            true,
+        ),
         check(ids::VSYNC, t("menu.options.vsync"), snapshot.vsync, true),
     ]
 }
@@ -830,6 +855,11 @@ fn tools_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
         action(ids::MOVIE_FM2, t("movie.fm2"), movie && !snapshot.is_fds && !snapshot.is_studybox),
         action(ids::MOVIE_PLAY, t("movie.play"), movie),
         action(ids::MOVIE_STOP, t("movie.stop"), snapshot.movie_active),
+        action(
+            ids::RESET_LAG_COUNTER,
+            t("menu.tools.reset_lag"),
+            snapshot.has_media && !snapshot.is_nsf,
+        ),
         SEPARATOR,
         action(ids::CHEATS, t("menu.emu.cheats"), snapshot.has_media),
         action(ids::NSF_LIST, t("menu.emu.nsf_list"), snapshot.is_nsf),
@@ -1110,6 +1140,24 @@ pub fn fixed_states(snapshot: &MenuSnapshot) -> Vec<(u16, String, Option<bool>, 
             ids::SHOW_INPUT,
             t("menu.options.show_input"),
             Some(snapshot.show_input),
+            true,
+        ),
+        (
+            ids::SHOW_FRAME_COUNTER,
+            t("menu.options.show_frame_counter"),
+            Some(snapshot.show_frame_counter),
+            true,
+        ),
+        (
+            ids::SHOW_LAG_COUNTER,
+            t("menu.options.show_lag_counter"),
+            Some(snapshot.show_lag_counter),
+            true,
+        ),
+        (
+            ids::SHOW_MOVIE_STATUS,
+            t("menu.options.show_movie_status"),
+            Some(snapshot.show_movie_status),
             true,
         ),
         (

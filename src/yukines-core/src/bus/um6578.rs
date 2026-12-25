@@ -322,7 +322,7 @@ impl Bus {
             let index = usize::from(page) * 0x8000 + usize::from(src & 0x7fff);
             physical(&self.cart.data, index)
         } else {
-            self.cpu_read(src, 0)
+            self.dma_cpu_read(src, 0)
         };
         if control & 0x20 == 0 {
             self.ppu.um6578.as_mut().unwrap().write(dst, value);

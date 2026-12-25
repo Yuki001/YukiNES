@@ -1022,6 +1022,50 @@ fn dual_cabinet() -> Vec<u8> {
 }
 
 #[test]
+fn vs_dual_assigns_peer_polls_to_the_primary_frame_by_cpu_cycle() {
+    // The primary takes six cycles (INC $0000), the peer reads $4016 on cycle 4.
+    // A read on the cycle that enters scanline 240 belongs to the next frame.
+    for (boundary, expected) in [(5, [false, true]), (4, [true, false])] {
+        let mut rom = dual_cabinet();
+        rom[16..22].copy_from_slice(&[0xee, 0, 0, 0x4c, 3, 0x80]);
+        rom[32784..32790].copy_from_slice(&[0xad, 0x16, 0x40, 0x4c, 3, 0x80]);
+        let mut e = load(&rom);
+        e.bus_mut().ppu.scanline = 239;
+        e.bus_mut().ppu.dot = 341 - boundary * 3;
+        for lagged in expected {
+            e.step_frame();
+            assert_eq!(e.last_frame_lagged(), lagged, "boundary cycle {boundary}");
+        }
+        assert_eq!(e.lag_count(), 1);
+    }
+}
+
+#[test]
+fn vs_dual_keeps_a_peer_read_ahead_of_the_primary_across_restore() {
+    let mut rom = dual_cabinet();
+    rom[16..19].copy_from_slice(&[0x4c, 0, 0x80]);
+    rom[32784..32790].copy_from_slice(&[0xad, 0x17, 0x40, 0x4c, 3, 0x80]);
+    let mut e = load(&rom);
+    e.bus_mut().ppu.scanline = 239;
+    e.bus_mut().ppu.dot = 341 - 4 * 3;
+    e.step_cpu(); // Primary at cycle 3, peer has already read on cycle 4.
+    let state = e.save_state_with_lag().unwrap();
+    let mut replay = Vec::new();
+    e.save_replay_into(&mut replay).unwrap();
+    for source in 0..3 {
+        match source {
+            1 => e.load_state(&state).unwrap(),
+            2 => e.load_replay(&replay).unwrap(),
+            _ => {}
+        }
+        e.step_frame();
+        assert!(e.last_frame_lagged());
+        e.step_frame();
+        assert!(!e.last_frame_lagged());
+    }
+}
+
+#[test]
 fn vs_dual_cpus_exchange_data_via_irq_and_restore_an_in_flight_handshake() {
     let rom = dual_cabinet();
     let mut e = load(&rom);

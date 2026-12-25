@@ -444,10 +444,7 @@ pub fn run(start: Startup) -> Result<(), String> {
         if let Err(error) = app.tick_history() {
             app.status = error;
         }
-        if let Err(error) = app.update_overlay() {
-            app.status = error;
-        }
-        if let Err(error) = app.present(aim_changed) {
+        if let Err(error) = app.update_and_present(aim_changed) {
             app.status = error;
         }
         app.update_status();
@@ -617,6 +614,9 @@ fn fill_config_snapshot(
     snapshot.composite_merge_fields = cfg.flag("CompositeMergeFields", false);
     snapshot.show_fps = cfg.flag("ShowFpsOsd", false);
     snapshot.show_input = cfg.flag("ShowInputOsd", false);
+    snapshot.show_frame_counter = cfg.flag("ShowFrameCounterOsd", false);
+    snapshot.show_lag_counter = cfg.flag("ShowLagCounterOsd", false);
+    snapshot.show_movie_status = cfg.flag("ShowMovieStatusOsd", false);
     snapshot.vsync = cfg.flag("VideoVSync", false);
     snapshot.slot = cfg.int("StateSlot", 0).clamp(0, 9) as u8;
     snapshot.skins = skins.to_vec();
@@ -636,14 +636,20 @@ fn shader_dir_or_default() -> PathBuf {
 }
 
 impl Desktop {
-    fn present(&mut self, repeat: bool) -> Result<(), String> {
+    fn update_and_present(&mut self, repeat: bool) -> Result<(), String> {
+        let snapshot = self.view.snapshot_published(&self.worker);
+        let overlay = self.update_overlay_from(&snapshot);
+        if overlay.is_err() {
+            self.overlay_key = None;
+            let _ = self.view.set_overlay(None);
+        }
         let previous = self.view.display().shader_generation();
-        if self.view.present(&self.worker, repeat)? {
+        if self.view.present_snapshot(snapshot, repeat || overlay.is_err())? {
             self.resize_normal_client(None)?;
         }
         self.sync_shader_activation(previous);
         self.handle_shader_notice();
-        Ok(())
+        overlay
     }
 
     fn show_popup(&mut self, x: i32, y: i32) -> Result<bool, String> {
@@ -694,7 +700,7 @@ impl Desktop {
                 let (x, y) = self.normal.game_to_client(x, y);
                 return self.show_popup(x, y);
             }
-            UiEvent::WindowExposed => self.present(true)?,
+            UiEvent::WindowExposed => self.update_and_present(true)?,
             UiEvent::SkinScaleChanged if self.skin.is_some() && !self.fullscreen => {
                 self.apply_skin_visuals()?;
             }
@@ -2641,6 +2647,31 @@ impl Desktop {
                 self.overlay_key = None;
                 self.save_preferences();
             }
+            ids::SHOW_FRAME_COUNTER => {
+                let value = !self.store.values.flag("ShowFrameCounterOsd", false);
+                self.store.values.set("ShowFrameCounterOsd", value);
+                self.overlay_key = None;
+                self.save_preferences();
+            }
+            ids::SHOW_LAG_COUNTER => {
+                let value = !self.store.values.flag("ShowLagCounterOsd", false);
+                self.store.values.set("ShowLagCounterOsd", value);
+                self.overlay_key = None;
+                self.save_preferences();
+            }
+            ids::SHOW_MOVIE_STATUS => {
+                let value = !self.store.values.flag("ShowMovieStatusOsd", false);
+                self.store.values.set("ShowMovieStatusOsd", value);
+                self.overlay_key = None;
+                self.save_preferences();
+            }
+            ids::RESET_LAG_COUNTER => {
+                let media = self.media();
+                if media.path.is_some() && media.song.is_none() {
+                    self.worker.call(Engine::reset_lag_count)?;
+                    self.overlay_key = None;
+                }
+            }
             ids::VSYNC => {
                 let vsync = !self.store.values.flag("VideoVSync", false);
                 self.store.values.set("VideoVSync", vsync);
@@ -2747,6 +2778,9 @@ impl Desktop {
             "VsInsertCoin1" => ids::VS_COIN1,
             "VsInsertCoin2" => ids::VS_COIN2,
             "VsServiceButton" => ids::VS_SERVICE,
+            "ToggleFrameCounter" => ids::SHOW_FRAME_COUNTER,
+            "ToggleLagCounter" => ids::SHOW_LAG_COUNTER,
+            "ResetLagCounter" => ids::RESET_LAG_COUNTER,
             _ => return Ok(()),
         };
         self.command(id)
@@ -3524,16 +3558,20 @@ impl Desktop {
         self.last_snapshot_refresh = Instant::now();
     }
 
-    fn update_overlay(&mut self) -> Result<(), String> {
-        let media = self.media();
-        let cfg = self.effective(&media);
-        let (spectrum, revision) = {
-            let frame = self.worker
-                .published
-                .lock()
-                .expect("published frame poisoned");
-            (frame.spectrum, frame.revision)
-        };
+    fn update_overlay_from(
+        &mut self,
+        snapshot: &crate::desktop_view::PresentSnapshot,
+    ) -> Result<(), String> {
+        let media = &snapshot.media;
+        let spectrum = snapshot.spectrum;
+        let revision = snapshot.revision;
+        let frame_count = snapshot.frame_count;
+        let lag_count = snapshot.lag_count;
+        let last_frame_lagged = snapshot.last_frame_lagged;
+        let movie_status = snapshot.movie_osd;
+        let active_pads = snapshot.active_pads;
+        let active_turbo = snapshot.active_turbo;
+        let cfg = self.effective(media);
         self.last_revision = revision;
         if media.song.is_some() {
             let (song, total) = media.song.unwrap_or((1, 1));
@@ -3594,29 +3632,37 @@ impl Desktop {
 
         let show_fps = cfg.flag("ShowFpsOsd", false);
         let show_input = cfg.flag("ShowInputOsd", false);
-        if !show_fps && !show_input {
+        let show_frame_counter = cfg.flag("ShowFrameCounterOsd", false);
+        let show_lag_counter = cfg.flag("ShowLagCounterOsd", false);
+        let show_movie_status = cfg.flag("ShowMovieStatusOsd", false);
+        if !show_fps
+            && !show_input
+            && !show_frame_counter
+            && !show_lag_counter
+            && !show_movie_status
+        {
             if self.overlay_key.is_some() || self.view.display().overlay_present() {
                 self.view.set_overlay(None)?;
                 self.overlay_key = None;
             }
             return Ok(());
         }
-        let input = *self.worker.input.lock().expect("input poisoned");
+        let pads = active_pads.map(u16::from);
+        let turbo = active_turbo;
         let osd_state = OsdState {
             show_fps,
             fps: self.fps,
+            show_frame_counter,
+            frame_count,
+            show_lag_counter,
+            lag_count,
+            last_frame_lagged,
+            show_movie_status,
+            movie_status,
             show_input,
-            pads: [input.pad[0], input.pad[1]],
-            turbo: [
-                (
-                    input.pad[0] & 0x100 != 0,
-                    input.pad[0] & 0x200 != 0,
-                ),
-                (
-                    input.pad[1] & 0x100 != 0,
-                    input.pad[1] & 0x200 != 0,
-                ),
-            ],
+            four_players: media.four_players,
+            pads,
+            turbo,
             enabled: media.path.is_some(),
         };
         // The OSD is composited after the display pass, so it is rasterized at the real layer
@@ -3638,13 +3684,7 @@ impl Desktop {
             }
             return Ok(());
         }
-        let mut key_parts: Vec<String> = layout
-            .text
-            .iter()
-            .map(|run| format!("{}@{}x{}", run.text, run.x, run.height))
-            .collect();
-        key_parts.push(format!("{layer_w}x{layer_h}"));
-        let key = hash_text(&key_parts);
+        let key = hash_osd(layer_w, layer_h, &layout);
         if self.overlay_key != Some(key) {
             let rgba = render_layout_sized(layer_w as i32, layer_h as i32, &layout.fills, &[], &layout.text)?;
             self.view.set_overlay(Some(&Overlay {
@@ -3720,6 +3760,8 @@ impl Desktop {
                 .expect("published frame poisoned");
             if let Some(error) = frame.error.take() {
                 self.status = error;
+                // Worker notifications include automatic movie completion and pause.
+                self.menu_dirty = true;
             }
             (frame.media.clone(), frame.fast, frame.slow_speed_permille)
         };
@@ -3848,6 +3890,16 @@ fn hash_text(parts: &[String]) -> u64 {
     for part in parts {
         part.hash(&mut hasher);
     }
+    hasher.finish()
+}
+
+fn hash_osd(layer_w: u32, layer_h: u32, layout: &osd::OsdLayout) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    layer_w.hash(&mut hasher);
+    layer_h.hash(&mut hasher);
+    layout.fills.hash(&mut hasher);
+    layout.text.hash(&mut hasher);
     hasher.finish()
 }
 

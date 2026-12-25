@@ -144,12 +144,7 @@ impl Movie {
             }
             return host.reset().map_err(|e| e.to_string());
         }
-        let backup = host.save_replay().map_err(|e| e.to_string())?;
-        if let Err(err) = host.load_replay(&self.initial) {
-            host.load_replay(&backup).map_err(|e| e.to_string())?;
-            return Err(err.to_string());
-        }
-        Ok(())
+        host.load_replay(&self.initial).map_err(|e| e.to_string())
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {

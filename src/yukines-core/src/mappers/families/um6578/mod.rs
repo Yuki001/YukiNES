@@ -225,6 +225,17 @@ impl Mapper for Um6578Board {
         }
         self.peek_cpu(cart, addr, ctx)
     }
+    fn read_is_input_poll(&self, cart: &CartData, addr: u16) -> bool {
+        if addr != 0x4026 || (self.port & 128 == 0 && self.eeprom.is_some()) {
+            return false;
+        }
+        let bandai = cart.mapper_number == 405
+            && (matches!(cart.input_device, 0 | 0x38)
+                || (cart.input_device == 1 && cart.rom_crc32 == 0xe2fb_b532));
+        (bandai && self.port == 0xff && matches!(self.out, 0xf9 | 0xfe))
+            || (cart.mapper_number == 405 && cart.submapper == 2)
+    }
+
     fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         let pad = ctx.pad1;
         // Older ZR1313 dumps advertise standard pads despite using GPIO.

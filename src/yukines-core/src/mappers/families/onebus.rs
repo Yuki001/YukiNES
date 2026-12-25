@@ -1294,6 +1294,12 @@ impl Mapper for MapperOneBus {
         self.sync_native(cart, regs);
     }
 
+    fn read_is_input_poll(&self, _cart: &CartData, addr: u16) -> bool {
+        self.gpio
+            .as_deref()
+            .is_some_and(|gpio| gpio.is_input_poll(addr))
+    }
+
     fn cpu_read_vt(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx, regs: &VtRegFile) -> u8 {
         if (0x4140..=0x415F).contains(&addr) && addr != 0x415C {
             if let Some(gpio) = self.gpio.as_deref_mut() {

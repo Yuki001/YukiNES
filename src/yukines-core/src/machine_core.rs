@@ -35,10 +35,12 @@ impl MachineCore {
             return;
         };
         let frame = self.bus.ppu.frame_count;
+        let lag_before = self.bus.input.lag_count();
         let audio = self.bus.apu.available();
         self.cpu.step(&mut self.bus);
         peer.advance_vs(&mut self.bus, self.cpu.cycle);
         if self.bus.cart.data.vs_hardware_type == 5 {
+            peer.bus.vs.merge_polls(&mut self.bus, &self.cpu, frame, lag_before);
             self.bus.apu.mix_vs_samples(&mut peer.bus.apu, audio);
         }
         if frame != self.bus.ppu.frame_count {

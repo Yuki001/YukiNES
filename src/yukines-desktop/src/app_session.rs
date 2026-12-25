@@ -469,7 +469,8 @@ impl AppSession {
         self.media.has_data_recorder = self.host.has_tape();
         self.media.tape_status = self.host.tape_status();
         self.media.tape_has_destination = self.tape_destination.is_some();
-        self.media.four_players = self.host.controller_mode().has_four_players();
+        self.media.four_players =
+            self.host.controller_mode().has_four_players() || self.media.is_vs_dual;
         let nsf = self.host.nsf_info();
         self.media.song = nsf
             .as_ref()

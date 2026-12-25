@@ -208,6 +208,10 @@ fn menu_has_seven_roots_and_all_required_commands() {
         ids::SHADER_ITEM,
         ids::SHOW_FPS,
         ids::SHOW_INPUT,
+        ids::SHOW_FRAME_COUNTER,
+        ids::SHOW_LAG_COUNTER,
+        ids::SHOW_MOVIE_STATUS,
+        ids::RESET_LAG_COUNTER,
         ids::SETTINGS_GENERAL,
         ids::SETTINGS_VIDEO,
         ids::SETTINGS_AUDIO,
@@ -601,51 +605,130 @@ fn osd_layout_stacks_rows_and_respects_toggles() {
         show_fps: true,
         fps: 60.1,
         show_input: true,
-        pads: [0x53, 0x8c],
-        turbo: [(true, false), (false, true)],
+        pads: [0x53, 0x8c, 0, 0],
+        turbo: [(true, false), (false, true), (false, false), (false, false)],
+        ..Default::default()
     };
     let layout = osd::layout(&state);
-    assert_eq!(layout.text.len(), 3);
-    assert_eq!(layout.fills.len(), 3);
+    assert_eq!(layout.text.len(), 1);
     assert!(layout.text[0].text.contains("60.1"));
     assert_eq!(layout.text[0].y, 4);
-    assert_eq!(layout.text[1].y, 16);
-    assert_eq!(layout.text[2].y, 28);
-    for (fill, text) in layout.fills.iter().zip(&layout.text) {
-        assert_eq!(fill.y, text.y);
-        assert!(fill.w > 0 && fill.h > 0);
-        assert!(fill.x + fill.w <= 256);
-    }
-    assert_eq!(
-        osd::input_row("P1", 0x53, (true, false)),
-        "P1 < ^ . .  B* A* TB. TA* St. Se."
-    );
-    assert_eq!(osd::input_row("P2", 0, (false, false)), "P2 . . . .  B. A. TB. TA. St. Se.");
+    // 1 FPS background fill + 2 graphical NES controller widgets.
+    assert!(layout.fills.len() > 20);
+    // Gamepad widgets sit cleanly at the bottom-left without overlapping the top FPS row.
+    let pad_fills = &layout.fills[1..];
+    assert!(pad_fills.iter().all(|fill| fill.y >= layout.fills[0].y + layout.fills[0].h));
+    // Pressed buttons render pure white; Turbo B (when B is not held) renders amber.
+    assert!(pad_fills.iter().any(|fill| fill.rgba == [255, 255, 255, 255]));
+    assert!(pad_fills.iter().any(|fill| fill.rgba == [255, 210, 64, 255]));
 
-    // The OSD is rasterized at the real viewport size and composited after the display pass:
-    // every row must fit completely, including the long controller rows, at any viewport size.
-    for (w, h) in [(256, 198), (320, 240), (512, 480), (720, 548), (1280, 960)] {
-        let layout = osd::layout_pixels(&state, w, h);
-        assert_eq!(layout.text.len(), 3, "{w}x{h}");
-        for (fill, text) in layout.fills.iter().zip(&layout.text) {
-            assert_eq!(fill.x, 4);
-            assert!(
-                fill.x + fill.w + 2 <= w,
-                "OSD row {:?} at {w}x{h} overflows the viewport ({} + {} > {w})",
-                text.text,
-                fill.x,
-                fill.w
-            );
-            assert!(fill.y + fill.h <= h);
-            assert!(fill.h >= 8);
+    // Input-only mode produces graphical pad fills with zero text runs.
+    let input_only = osd::layout(&OsdState {
+        enabled: true,
+        show_input: true,
+        pads: [0x01, 0, 0, 0],
+        ..Default::default()
+    });
+    assert!(input_only.text.is_empty());
+    assert!(!input_only.fills.is_empty());
+
+    // Four-player mode draws all four controller widgets without clipping or overlap.
+    let four_p = OsdState {
+        enabled: true,
+        show_fps: true,
+        fps: 60.0,
+        show_frame_counter: true,
+        frame_count: 321,
+        show_lag_counter: true,
+        lag_count: 14,
+        last_frame_lagged: true,
+        show_movie_status: true,
+        movie_status: osd::MovieOsdStatus::None,
+        show_input: true,
+        four_players: true,
+        pads: [0x01, 0x02, 0x10, 0x80],
+        turbo: [(false, false); 4],
+    };
+    let tas_layout = osd::layout(&four_p);
+    assert_eq!(tas_layout.text.len(), 4);
+    assert_eq!(tas_layout.text[1].text, "Frame: 321");
+    assert_eq!(tas_layout.text[2].text, "Lag: 14 *");
+    assert_eq!(tas_layout.text[2].rgba, [255, 96, 96, 255]);
+    assert_eq!(tas_layout.text[3].text, "No Movie");
+
+    let rec = osd::layout(&OsdState {
+        movie_status: osd::MovieOsdStatus::Recording { frame: 45 },
+        last_frame_lagged: false,
+        ..four_p
+    });
+    assert_eq!(rec.text[1].text, "Frame: 45");
+    assert_eq!(rec.text[2].text, "Lag: 14");
+    assert_ne!(rec.text[2].rgba, [255, 96, 96, 255]);
+    assert_eq!(rec.text[3].text, "REC 45");
+
+    let play = osd::layout(&OsdState {
+        movie_status: osd::MovieOsdStatus::Playing { frame: 45, total: 120 },
+        ..four_p
+    });
+    assert_eq!(play.text[1].text, "Frame: 45/120");
+    assert_eq!(play.text[3].text, "PLAY 45/120");
+
+    // Simultaneous normal A + Turbo A shows both white button face and amber turbo indicator bar.
+    let both_turbo = osd::layout(&OsdState {
+        enabled: true,
+        show_input: true,
+        pads: [0x01, 0, 0, 0],
+        turbo: [(true, false), (false, false), (false, false), (false, false)],
+        ..Default::default()
+    });
+    assert!(both_turbo.fills.iter().any(|fill| fill.rgba == [255, 255, 255, 255]));
+    assert!(both_turbo.fills.iter().any(|fill| fill.rgba == [255, 210, 64, 255]));
+
+    // Both 2-player and 4-player layouts fit completely inside every viewport size,
+    // including tiny viewports where widgets fall back to 2x2 or omit cleanly without overlap.
+    for sample in [&state, &four_p] {
+        for (w, h) in [
+            (32, 24),
+            (80, 60),
+            (128, 96),
+            (256, 40),
+            (256, 198),
+            (320, 240),
+            (512, 480),
+            (720, 548),
+            (1280, 960),
+        ] {
+            let fitted = osd::layout_pixels(sample, w, h);
+            let text_count = fitted.text.len();
+            let text_bottom = fitted.fills[..text_count]
+                .iter()
+                .map(|fill| fill.y + fill.h)
+                .max()
+                .unwrap_or(0);
+            for pair in fitted.fills[..text_count].windows(2) {
+                assert!(pair[0].y + pair[0].h <= pair[1].y);
+            }
+            for fill in &fitted.fills {
+                assert!(
+                    fill.x >= 0 && fill.x + fill.w <= w,
+                    "OSD fill overflows horizontally at {w}x{h}: {fill:?}"
+                );
+                assert!(
+                    fill.y >= 0 && fill.y + fill.h <= h,
+                    "OSD fill overflows vertically at {w}x{h}: {fill:?}"
+                );
+            }
+            for pad_fill in &fitted.fills[text_count..] {
+                assert!(
+                    pad_fill.y >= text_bottom,
+                    "Gamepad widget overlaps top text rows at {w}x{h}"
+                );
+            }
         }
-        // Rows stay ordered and never overlap.
-        assert!(layout.fills[0].y + layout.fills[0].h <= layout.fills[1].y);
-        assert!(layout.fills[1].y + layout.fills[1].h <= layout.fills[2].y);
-        // The controller row carries the complete tail.
-        assert!(layout.text[1].text.ends_with("Se."));
-        assert!(layout.text[2].text.ends_with("Se*"));
     }
+    // 128x96 with 4P + 4 text rows must still render the 4P widgets in a 2x2 grid below the text.
+    let compact_4p = osd::layout_pixels(&four_p, 128, 96);
+    assert!(compact_4p.fills.len() > compact_4p.text.len());
 
     let off = osd::layout(&OsdState {
         enabled: true,

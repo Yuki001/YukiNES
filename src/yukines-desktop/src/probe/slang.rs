@@ -182,8 +182,7 @@ impl Probe<'_> {
         if let Some(recorder) = &mut self.app.recorder {
             recording::pump(&self.app.worker, recorder)?;
         }
-        self.app.update_overlay()?;
-        self.app.present(true)?;
+        self.app.update_and_present(true)?;
         self.app.update_status();
         self.sdl.delay_precise(2_000_000);
         Ok(())

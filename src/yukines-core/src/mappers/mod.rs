@@ -310,6 +310,12 @@ pub trait Mapper: Send {
         None
     }
 
+    /// Returns true if a CPU read from `addr` currently polls a board-wired
+    /// input peripheral (for lag-frame tracking).
+    fn read_is_input_poll(&self, _cart: &CartData, _addr: u16) -> bool {
+        false
+    }
+
     // ---- lifecycle ----
     fn power_on(&mut self, _cart: &mut CartData) {}
 

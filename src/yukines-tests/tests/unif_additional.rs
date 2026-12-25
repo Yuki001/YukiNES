@@ -3,6 +3,20 @@ use yukines_core::rom::unif::{self, BoardKind};
 use yukines_tests::nes2_spec::{load_batch, parse_json, run_case, synthesize_unif};
 
 #[test]
+fn transformer_only_scancode_reads_count_as_input_polls() {
+    use yukines_core::{bus::Bus, machine::Machine, mappers::unif::transformer::Transformer, rom::CartData, Cartridge};
+    let cart = Cartridge::new(CartData::default(), Box::new(Transformer::new()));
+    let mut bus = Bus::new(cart, None, Machine::Ntsc);
+    for addr in 0x5000..=0x5004 {
+        bus.cpu_read(addr, 0);
+        bus.ppu.scanline = 239;
+        bus.ppu.dot = 340;
+        bus.tick_ppu();
+        assert_eq!(bus.input.last_frame_lagged(), matches!(addr, 0x5002 | 0x5003));
+    }
+}
+
+#[test]
 fn board_names_select_the_expected_mapper_and_wiring() {
     let names = [
         ("UNL-LH09", 42, 0),

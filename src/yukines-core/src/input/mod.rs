@@ -213,6 +213,9 @@ pub struct InputPorts {
     snes_pads: [Option<SnesController>; 2],
     fs_index1: usize,
     fs_index2: usize,
+    lag_count: u64,
+    last_frame_lagged: bool,
+    input_polled: bool,
 }
 
 impl Default for InputPorts {
@@ -252,6 +255,9 @@ impl Default for InputPorts {
             snes_pads: [None, None],
             fs_index1: 0,
             fs_index2: 0,
+            lag_count: 0,
+            last_frame_lagged: false,
+            input_polled: false,
         }
     }
 }
@@ -449,6 +455,14 @@ impl InputPorts {
 
     pub(crate) fn yuxing_data(&self, extended: bool) -> u8 {
         self.expansion.keyboard.as_ref().map_or(0, |keyboard| keyboard.yuxing_data(extended))
+    }
+
+    pub(crate) fn has_pc95_keyboard(&self) -> bool {
+        self.expansion.keyboard.as_ref().is_some_and(Keyboard::pc95)
+    }
+
+    pub(crate) fn has_yuxing_keyboard(&self) -> bool {
+        self.expansion.keyboard.as_ref().is_some_and(|k| k.kind == KeyboardKind::Yuxing)
     }
 
     pub fn has_keyboard(&self) -> bool {
@@ -834,6 +848,46 @@ impl InputPorts {
     pub(crate) fn set_four_score_indices(&mut self, indices: (usize, usize)) {
         self.fs_index1 = indices.0;
         self.fs_index2 = indices.1;
+    }
+
+    pub(crate) fn mark_polled(&mut self) {
+        self.input_polled = true;
+    }
+
+    pub(crate) fn finish_frame(&mut self) {
+        if !self.input_polled {
+            self.lag_count = self.lag_count.saturating_add(1);
+            self.last_frame_lagged = true;
+        } else {
+            self.last_frame_lagged = false;
+        }
+        self.input_polled = false;
+    }
+
+    pub(crate) fn clear_frame_poll(&mut self) {
+        self.input_polled = false;
+    }
+
+    pub fn lag_count(&self) -> u64 {
+        self.lag_count
+    }
+
+    pub fn last_frame_lagged(&self) -> bool {
+        self.last_frame_lagged
+    }
+
+    pub fn reset_lag_count(&mut self) {
+        self.lag_count = 0;
+    }
+
+    pub(crate) fn lag_state(&self) -> (u64, bool, bool) {
+        (self.lag_count, self.last_frame_lagged, self.input_polled)
+    }
+
+    pub(crate) fn set_lag_state(&mut self, (count, lagged, polled): (u64, bool, bool)) {
+        self.lag_count = count;
+        self.last_frame_lagged = lagged;
+        self.input_polled = polled;
     }
 
     pub(crate) fn snapshot_expansion_transient(&self) -> ExpansionTransientSnapshot {

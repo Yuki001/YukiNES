@@ -228,3 +228,209 @@ fn direct_battery_only_exposes_stable_live_nonvolatile_work_ram() {
         assert_eq!(session.export_battery_bytes().unwrap(), before);
     }
 }
+
+fn nrom_program(code: &[u8]) -> Vec<u8> {
+    let mut rom = nrom();
+    rom[16..16 + code.len()].copy_from_slice(code);
+    rom
+}
+
+#[test]
+fn lag_counter_tracks_input_polls_and_survives_state_replay_and_run_ahead() {
+    // JMP $8000 (never polls $4016/$4017) -> every completed frame is a lag frame.
+    let idle = nrom_program(&[0x4C, 0x00, 0x80]);
+    let mut session = HostSession::new();
+    session.load_bytes(&idle, "idle.nes").unwrap();
+    assert_eq!(session.lag_count(), 0);
+    assert!(!session.last_frame_lagged());
+    for i in 1..=5 {
+        session.step_frame().unwrap();
+        assert_eq!(session.frame_count(), i);
+        assert_eq!(session.lag_count(), i as u64);
+        assert!(session.last_frame_lagged());
+    }
+
+    // Run-ahead speculation must not mutate the live lag counter.
+    let mut live = session.live_config().clone();
+    live.run_ahead_frames = 2;
+    session.set_live_config(live).unwrap();
+    assert!(session.compute_run_ahead(true).unwrap());
+    assert_eq!(session.lag_count(), 5);
+    assert!(session.last_frame_lagged());
+
+    // Save states and replays both preserve lag state across resets and loads.
+    let saved_state = session.save_state().unwrap();
+    let saved_replay = session.save_replay().unwrap();
+
+    // Soft reset keeps cumulative lag; manual reset clears it; power cycle clears it.
+    session.soft_reset().unwrap();
+    assert_eq!(session.lag_count(), 5);
+    session.reset_lag_count();
+    assert_eq!(session.lag_count(), 0);
+    session.step_frame().unwrap();
+    assert_eq!(session.lag_count(), 1);
+
+    session.load_state(&saved_state).unwrap();
+    assert_eq!(session.lag_count(), 5);
+    assert!(session.last_frame_lagged());
+
+    session.reset().unwrap();
+    assert_eq!(session.lag_count(), 0);
+    assert!(!session.last_frame_lagged());
+
+    session.load_replay(&saved_replay).unwrap();
+    assert_eq!(session.lag_count(), 5);
+    assert!(session.last_frame_lagged());
+
+    // Legacy state buffers without a lag trailer still load cleanly and reset lag.
+    let mut raw_state = Vec::new();
+    session.save_state_into(&mut raw_state).unwrap();
+    session.load_state(&raw_state).unwrap();
+    assert_eq!(session.lag_count(), 0);
+    assert!(!session.last_frame_lagged());
+
+    // LDA $4016; JMP $8000 -> polls input every frame, zero lag frames.
+    let polling = nrom_program(&[0xAD, 0x16, 0x40, 0x4C, 0x00, 0x80]);
+    session.load_bytes(&polling, "polling.nes").unwrap();
+    for i in 1..=5 {
+        session.step_frame().unwrap();
+        assert_eq!(session.frame_count(), i);
+        assert_eq!(session.lag_count(), 0);
+        assert!(!session.last_frame_lagged());
+    }
+
+    // LDA $4017; JMP $8000 -> polling port 2 alone also counts as an input poll.
+    let poll_p2 = nrom_program(&[0xAD, 0x17, 0x40, 0x4C, 0x00, 0x80]);
+    session.load_bytes(&poll_p2, "poll_p2.nes").unwrap();
+    session.step_frame().unwrap();
+    assert_eq!(session.lag_count(), 0);
+    assert!(!session.last_frame_lagged());
+
+    // STA $4016; JMP $8000 -> strobe writes without reads still count as lag.
+    let write_only = nrom_program(&[0x8D, 0x16, 0x40, 0x4C, 0x00, 0x80]);
+    session.load_bytes(&write_only, "write_only.nes").unwrap();
+    session.step_frame().unwrap();
+    assert_eq!(session.lag_count(), 1);
+    assert!(session.last_frame_lagged());
+}
+
+#[test]
+fn save_state_raw_wram_ending_with_lag_magic_loads_losslessly() {
+    let mut rom = nrom_program(&[0x4C, 0x00, 0x80]);
+    rom[6] |= 2; // Battery-backed WRAM so NROM serializes WRAM at the end of cartridge state.
+    let mut emu = yukines_core::Emulator::new();
+    emu.config.auto_save_battery = false;
+    emu.config.load_battery_from_disk = false;
+    emu.load_rom_from_bytes(&rom, "decoy.nes").unwrap();
+
+    // Fill the final 17 bytes of WRAM with a payload that mimics a lag trailer.
+    let decoy = [
+        b'L', b'A', b'G', b'C', 1, 0, 0, 0, 0, 0, 0, 0, 1, b'L', b'A', b'G', b'C',
+    ];
+    let wram_len = emu.cart().data.wram.len();
+    assert!(wram_len >= decoy.len());
+    emu.cart_mut().data.wram[wram_len - decoy.len()..].copy_from_slice(&decoy);
+
+    let mut raw = Vec::new();
+    emu.save_state_into(&mut raw).unwrap();
+    emu.cart_mut().data.wram.fill(0);
+
+    // Loading the raw save state must restore WRAM verbatim without stripping the decoy bytes.
+    emu.load_state(&raw).unwrap();
+    assert_eq!(
+        &emu.cart().data.wram[wram_len - decoy.len()..],
+        &decoy,
+        "raw WRAM bytes matching LAGC must never be mistaken for a lag trailer"
+    );
+    assert_eq!(emu.lag_count(), 0);
+
+    // Corrupt lag flags appended to a valid state must be rejected rather than silently ignored.
+    let mut corrupt = raw.clone();
+    corrupt.extend_from_slice(b"LAGC");
+    corrupt.extend_from_slice(&7u64.to_le_bytes());
+    corrupt.push(0x80); // invalid flags bit
+    assert!(emu.load_state(&corrupt).is_err());
+
+    // Replay checkpoints omit the lag block at default (0, false, false), include it when
+    // non-default, and reject invalid flags.
+    let mut replay_zero = Vec::new();
+    emu.save_replay_into(&mut replay_zero).unwrap();
+    assert_ne!(&replay_zero[replay_zero.len() - 17..replay_zero.len() - 13], b"LAGC");
+    emu.step_frame();
+    assert_eq!(emu.lag_count(), 1);
+    let mut replay_lag = Vec::new();
+    emu.save_replay_into(&mut replay_lag).unwrap();
+    assert_eq!(&replay_lag[replay_lag.len() - 17..replay_lag.len() - 13], b"LAGC");
+
+    let mut bad_replay = replay_lag.clone();
+    let flags_pos = bad_replay.len() - 5; // 4-byte state_len + 1-byte flags
+    bad_replay[flags_pos] = 0x80;
+    assert!(emu.load_replay(&bad_replay).is_err());
+}
+
+#[test]
+fn rejected_state_and_replay_preserve_machine_battery_and_lag() {
+    let mut rom = nrom_program(&[0x4c, 0, 0x80]);
+    rom[6] |= 2;
+    let mut session = HostSession::new();
+    session.set_battery_mode(BatteryMode::HostManaged);
+    session.load_bytes(&rom, "rollback.nes").unwrap();
+    session.direct_save_ram_mut().unwrap().fill(0x31);
+    session.step_frame().unwrap();
+    let mut state = session.save_state().unwrap();
+    let mut replay = session.save_replay().unwrap();
+    assert_eq!(&state[state.len() - 13..state.len() - 9], b"LAGC");
+    *state.last_mut().unwrap() = 0x80;
+    let flags = replay.len() - 5;
+    replay[flags] = 0x80;
+
+    session.step_frame().unwrap();
+    session.direct_save_ram_mut().unwrap().fill(0xa7);
+    session.system_ram_mut().unwrap()[42] = 0x53;
+    let before = session.save_replay().unwrap();
+    let battery = session.export_battery_bytes().unwrap();
+    let live = session.save_state().unwrap();
+    let pixels = session.frame_view().unwrap().pixels.to_vec();
+    for (bytes, is_replay) in [
+        (&state[..], false),
+        (&state[..state.len() - 14], false),
+        (&state[..state.len() - 10], false),
+        (&state[..state.len() - 1], false),
+        (&replay[..], true),
+    ] {
+        let result = if is_replay {
+            session.load_replay(bytes)
+        } else {
+            session.load_state(bytes)
+        };
+        assert!(result.is_err());
+        assert_eq!(session.lag_count(), 2);
+        assert!(session.last_frame_lagged());
+        assert!(session.direct_save_ram().unwrap().iter().all(|&b| b == 0xa7));
+        assert_eq!(session.export_battery_bytes().unwrap(), battery);
+        assert_eq!(session.save_state().unwrap(), live);
+        assert_eq!(session.save_replay().unwrap(), before);
+        assert_eq!(session.frame_view().unwrap().pixels, pixels);
+    }
+}
+
+#[test]
+fn dma_peek_and_step_cpu_follow_exact_lag_frame_rules() {
+    let idle = nrom_program(&[0x4C, 0x00, 0x80]);
+    let mut emu = yukines_core::Emulator::new();
+    emu.load_rom_from_bytes(&idle, "idle.nes").unwrap();
+
+    // Debugger peek and DMA bus fetch must not cancel lag.
+    let _ = emu.bus().peek_cpu(0x4016, 0);
+    let _ = emu.bus_mut().dma_fetch(0x4016, 0);
+    assert_eq!(emu.lag_count(), 0);
+
+    // Stepping instruction-by-instruction via MachineCore::step_cpu must settle
+    // the lag counter at the exact PPU frame boundary.
+    let start_frame = emu.frame_count();
+    while emu.frame_count() == start_frame {
+        emu.machine.as_mut().unwrap().step_cpu();
+    }
+    assert_eq!(emu.lag_count(), 1);
+    assert!(emu.last_frame_lagged());
+}

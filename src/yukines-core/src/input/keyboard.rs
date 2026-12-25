@@ -363,7 +363,7 @@ impl Keyboard {
         }
     }
 
-    fn pc95(&self) -> bool {
+    pub(super) fn pc95(&self) -> bool {
         matches!(self.kind, KeyboardKind::Asder | KeyboardKind::LittleCom)
     }
 

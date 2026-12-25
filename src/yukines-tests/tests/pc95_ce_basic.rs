@@ -55,6 +55,22 @@ fn board_registers() {
 }
 
 #[test]
+fn keyboard_poll_requires_the_board_specific_matrix() {
+    for (mapper, addr) in [(365, 0x4906), (531, 0x4906), (169, 0x4207)] {
+        let mut e = load(&image(mapper, 0));
+        for device in [ExpansionDevice::None, ExpansionDevice::FamilyBasicKeyboard, ExpansionDevice::Auto] {
+            e.config.expansion_device = device;
+            e.reconnect_devices();
+            read(&mut e, addr);
+            e.bus_mut().ppu.scanline = 239;
+            e.bus_mut().ppu.dot = 340;
+            e.bus_mut().tick_ppu();
+            assert_eq!(e.last_frame_lagged(), device != ExpansionDevice::Auto, "{mapper} {device:?}");
+        }
+    }
+}
+
+#[test]
 fn pc95_direct_keyboard_is_active_low_and_independent_of_strobe() {
     for (mapper, header) in [(365, 1), (531, 1), (531, 0x26)] {
         let mut rom = image(mapper, 0);

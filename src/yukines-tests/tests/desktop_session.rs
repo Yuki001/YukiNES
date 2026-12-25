@@ -662,6 +662,66 @@ fn slow_motion_scales_playback_watermarks_without_resetting_recorded_dsp() {
 }
 
 #[test]
+fn finished_movie_survives_paused_commands_until_the_next_live_frame() {
+    use std::time::{Duration, Instant};
+    use yukines_desktop::emu_thread::session_worker::{Engine, SessionWorker};
+    use yukines_desktop::input::InputState;
+    use yukines_desktop::movie::{Movie, Sample};
+    use yukines_desktop::native_ui::{pause_bits, PauseWakeHandle};
+    use yukines_desktop::osd::MovieOsdStatus;
+
+    let dir = TempDir::new();
+    let path = dir.0.join("end.nes");
+    let movie_path = dir.0.join("end.ymv");
+    fs::write(&path, nes_image()).unwrap();
+    let pause = PauseWakeHandle::new();
+    pause.set_bits(pause_bits::USER);
+    let worker = SessionWorker::start(pause.clone(), false, &dir.0).unwrap();
+    worker.set_input(InputState { pad: [0x100, 0, 0, 0], ..Default::default() }, false);
+    worker.call(move |engine| {
+        open_game(&mut engine.app, &path);
+        engine.after_media_change()?;
+        let mut movie = Movie::new(&engine.app.host, false)?;
+        movie.frames.push(Sample {
+            input: yukines_bridge::FrameInput { pad: [2, 1, 0, 0], ..Default::default() },
+            command: 0,
+        });
+        movie.save(&movie_path)?;
+        engine.start_movie(movie_path, false, false)?;
+        Ok(())
+    }).unwrap();
+    let wait = |seq| {
+        let start = Instant::now();
+        while worker.published.lock().unwrap().video_sequence < seq {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    pause.clear_bits(pause_bits::USER);
+    wait(1);
+    assert!(pause.is_paused());
+    worker.call(Engine::reset_lag_count).unwrap();
+    worker.call(|engine| engine.app.state(None, 1, true)).unwrap();
+    {
+        let frame = worker.published.lock().unwrap();
+        assert_eq!(frame.movie_osd, MovieOsdStatus::Playing { frame: 1, total: 1 });
+        assert!(!frame.media.movie_playing && !frame.media.movie_recording);
+        assert_eq!(frame.active_pads, [2, 1, 0, 0]);
+        assert_eq!(frame.active_turbo, [(false, false); 4]);
+        assert_eq!(frame.lag_count, 0);
+    }
+    worker.call(|engine| {
+        engine.frame_advance = true;
+        Ok(())
+    }).unwrap();
+    wait(2);
+    let frame = worker.published.lock().unwrap();
+    assert_eq!(frame.movie_osd, MovieOsdStatus::None);
+    assert_eq!(frame.active_turbo[0], (true, false));
+    assert_eq!(frame.active_pads, [0; 4]);
+}
+
+#[test]
 fn slow_motion_wait_is_interrupted_for_commands_pause_step_and_release() {
     use std::time::{Duration, Instant};
     use yukines_desktop::emu_thread::session_worker::SessionWorker;

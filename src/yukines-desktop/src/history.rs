@@ -30,6 +30,7 @@ pub struct History {
     head: usize,
     seconds: usize,
     limit: usize,
+    force_split: bool,
 }
 
 impl Default for History {
@@ -51,6 +52,7 @@ impl History {
             head: 0,
             seconds,
             limit,
+            force_split: false,
         }
     }
     pub fn configure(&mut self, cfg: &Config, fps: f64) {
@@ -64,6 +66,13 @@ impl History {
     }
     pub fn clear(&mut self) {
         *self = Self::new(self.seconds, self.limit);
+    }
+    /// Starts a fresh checkpoint segment on the next frame so a host-side
+    /// counter reset (such as clearing the lag counter) survives later seeks.
+    pub fn split_next_frame(&mut self) {
+        if !self.is_empty() {
+            self.force_split = true;
+        }
     }
     pub fn len(&self) -> usize {
         self.head - self.oldest
@@ -102,9 +111,12 @@ impl History {
         let span = (host.target_fps() * 10.0).round() as usize;
         // Split large machine states sooner so eviction can retain the
         // newest frames even when ten seconds would exceed the budget.
-        if self.segments.back().is_none_or(|s| {
-            s.inputs.len() >= span || (s.inputs.len() % STRIDE == 0 && s.bytes() > self.limit / 3)
-        }) {
+        if self.force_split
+            || self.segments.back().is_none_or(|s| {
+                s.inputs.len() >= span || (s.inputs.len() % STRIDE == 0 && s.bytes() > self.limit / 3)
+            })
+        {
+            self.force_split = false;
             if let Some(s) = self.segments.back_mut() {
                 s.states.seal();
                 self.sealed_bytes += s.bytes();

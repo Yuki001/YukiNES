@@ -1,3 +1,4 @@
+use crate::app_session::MediaStatus;
 use crate::emu_thread::session_worker::SessionWorker;
 use crate::video::live_display::{DisplayCounts, LiveDisplay, Overlay};
 use crate::video::readback::DisplayParams;
@@ -9,6 +10,7 @@ use std::path::Path;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use yukines_desktop::config::Config;
+use yukines_desktop::osd::MovieOsdStatus;
 use yukines_desktop::skin::definition::LoadedSkin;
 use yukines_desktop::skin::manager::{self, CanvasPlan};
 use yukines_desktop::video_frame::{RgbaFrame, NES_SIZE};
@@ -16,6 +18,25 @@ use yukines_desktop::video_layout::FrameCrop;
 use yukines_native_ui::graphics::RenderTarget;
 use yukines_native_ui::skin::{SkinSpec, SkinWindow, ViewportBlend};
 use yukines_native_ui::{RectI32, SkinGeometrySpec, UiEvent};
+
+/// Atomic snapshot of one published video frame and its matching OSD metadata.
+pub struct PresentSnapshot {
+    pub revision: u64,
+    pub frame: Option<RgbaFrame>,
+    pub video_epoch: u64,
+    pub video_sequence: u64,
+    pub video_direction: i32,
+    pub vs_dual: bool,
+    pub seed: FrameStep,
+    pub frame_count: u64,
+    pub lag_count: u64,
+    pub last_frame_lagged: bool,
+    pub movie_osd: MovieOsdStatus,
+    pub active_pads: [u8; 4],
+    pub active_turbo: [(bool, bool); 4],
+    pub spectrum: [f32; yukines_desktop::nsf_screen::SPECTRUM_BAR_COUNT],
+    pub media: MediaStatus,
+}
 
 pub struct DesktopView {
     surface: Option<ActiveSurface>,
@@ -463,29 +484,64 @@ impl DesktopView {
         self.video_sequence
     }
 
+    /// Captures the latest published video frame and synchronized OSD metadata
+    /// under a single lock so overlay rasterization and presentation always
+    /// correspond to the exact same emulated frame.
+    pub fn snapshot_published(&self, worker: &SessionWorker) -> PresentSnapshot {
+        let published = worker.published.lock().expect("published frame poisoned");
+        PresentSnapshot {
+            revision: published.revision,
+            frame: (Some(published.revision) != self.last_revision)
+                .then(|| published.frame.clone()),
+            video_epoch: published.video_epoch,
+            video_sequence: published.video_sequence,
+            video_direction: published.video_direction,
+            vs_dual: published.media.is_vs_dual
+                && published.frame.size == (2 * NES_SIZE.0, NES_SIZE.1),
+            seed: FrameStep::Simulation {
+                count: published.video_count,
+                fps: if published.media.target_fps > 0.0 {
+                    published.media.target_fps as f32
+                } else {
+                    60.0
+                },
+                direction: if published.video_direction < 0 { -1 } else { 1 },
+            },
+            frame_count: published.frame_count,
+            lag_count: published.lag_count,
+            last_frame_lagged: published.last_frame_lagged,
+            movie_osd: published.movie_osd,
+            active_pads: published.active_pads,
+            active_turbo: published.active_turbo,
+            spectrum: published.spectrum,
+            media: published.media.clone(),
+        }
+    }
+
     /// Returns whether the visible frame geometry changed.
     pub fn present(&mut self, worker: &SessionWorker, repeat: bool) -> Result<bool, String> {
+        let snapshot = self.snapshot_published(worker);
+        self.present_snapshot(snapshot, repeat)
+    }
+
+    /// Presents a previously captured [`PresentSnapshot`], returning whether
+    /// the visible frame geometry changed.
+    pub fn present_snapshot(
+        &mut self,
+        snapshot: PresentSnapshot,
+        repeat: bool,
+    ) -> Result<bool, String> {
         let ready = self.display.poll_shader()?;
-        let (revision, frame, epoch, sequence, direction, vs_dual, seed) = {
-            let published = worker.published.lock().expect("published frame poisoned");
-            (
-                published.revision,
-                (Some(published.revision) != self.last_revision).then(|| published.frame.clone()),
-                published.video_epoch,
-                published.video_sequence,
-                published.video_direction,
-                published.media.is_vs_dual && published.frame.size == (2 * NES_SIZE.0, NES_SIZE.1),
-                FrameStep::Simulation {
-                    count: published.video_count,
-                    fps: if published.media.target_fps > 0.0 {
-                        published.media.target_fps as f32
-                    } else {
-                        60.0
-                    },
-                    direction: if published.video_direction < 0 { -1 } else { 1 },
-                },
-            )
-        };
+        let PresentSnapshot {
+            revision,
+            frame,
+            video_epoch: epoch,
+            video_sequence: sequence,
+            video_direction: direction,
+            vs_dual,
+            seed,
+            ..
+        } = snapshot;
         let previous_size = self.display_size;
         if let Some(frame) = frame.as_ref().filter(|frame| {
             self.source_size != frame.size || self.vs_dual != vs_dual

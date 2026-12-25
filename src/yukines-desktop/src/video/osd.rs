@@ -1,10 +1,10 @@
-//! GPU-composited OSD layout (FPS + controller input), in 256x240 NES pixel space.
+//! GPU-composited OSD layout (counters, movie status, and graphical NES pad HUD).
 //!
 //! The layout is pure data; `yukines-native-ui::text_layer` rasterizes it and
 //! `Shaders/osd.wgsl` composites the layer over the game frame on the GPU *before* the single
 //! `viewportOpacity` multiply in skin mode.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Fill {
     pub x: i32,
     pub y: i32,
@@ -13,7 +13,7 @@ pub struct Fill {
     pub rgba: [u8; 4],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Text {
     pub x: i32,
     pub y: i32,
@@ -22,6 +22,19 @@ pub struct Text {
     pub mono: bool,
     pub rgba: [u8; 4],
     pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum MovieOsdStatus {
+    #[default]
+    None,
+    Recording {
+        frame: usize,
+    },
+    Playing {
+        frame: usize,
+        total: usize,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -40,36 +53,157 @@ impl OsdLayout {
 pub struct OsdState {
     pub show_fps: bool,
     pub fps: f32,
+    pub show_frame_counter: bool,
+    pub frame_count: u64,
+    pub show_lag_counter: bool,
+    pub lag_count: u64,
+    pub last_frame_lagged: bool,
+    pub show_movie_status: bool,
+    pub movie_status: MovieOsdStatus,
     pub show_input: bool,
-    pub pads: [u16; 2],
-    pub turbo: [(bool, bool); 2],
+    pub four_players: bool,
+    pub pads: [u16; 4],
+    pub turbo: [(bool, bool); 4],
     pub enabled: bool,
 }
 
 const OSD_BG: [u8; 4] = [0, 0, 0, 140];
 const OSD_FPS: [u8; 4] = [0, 255, 0, 255];
-const OSD_INPUT: [u8; 4] = [255, 255, 255, 255];
+const OSD_FRAME: [u8; 4] = [255, 255, 255, 255];
+const OSD_LAG: [u8; 4] = [255, 224, 128, 255];
+const OSD_LAG_ACTIVE: [u8; 4] = [255, 96, 96, 255];
+const OSD_MOVIE_NONE: [u8; 4] = [192, 192, 192, 255];
+const OSD_MOVIE_REC: [u8; 4] = [255, 96, 96, 255];
+const OSD_MOVIE_PLAY: [u8; 4] = [128, 224, 255, 255];
+const PAD_SHELL_FILL: [u8; 4] = [204, 204, 204, 184];
+const PAD_BORDER: [u8; 4] = [17, 17, 17, 240];
+const PAD_IDLE: [u8; 4] = [17, 17, 17, 255];
+const PAD_PRESSED: [u8; 4] = [255, 255, 255, 255];
+const PAD_TURBO: [u8; 4] = [255, 210, 64, 255];
 const MARGIN: i32 = 4;
+/// Logical dimensions (in 1x NES pixels) of one graphical NES controller widget.
+pub const PAD_LOGICAL_W: i32 = 35;
+pub const PAD_LOGICAL_H: i32 = 14;
+const PAD_LOGICAL_GAP: i32 = 2;
 /// Consolas advance width is ~0.60 of the font height.
 const ADVANCE_RATIO: f32 = 0.60;
 
-/// Formats one controller row exactly like the reference (`P1 < ^ v > B* A* TB* TA* St* Se*`).
-pub fn input_row(label: &str, pad: u16, turbo: (bool, bool)) -> String {
-    let pressed = |bit: u16| if pad & bit != 0 { '*' } else { '.' };
-    let arrow = |bit: u16, glyph: char| if pad & bit != 0 { glyph } else { '.' };
-    format!(
-        "{label} {} {} {} {}  B{} A{} TB{} TA{} St{} Se{}",
-        arrow(0x40, '<'),
-        arrow(0x10, '^'),
-        arrow(0x20, 'v'),
-        arrow(0x80, '>'),
-        pressed(0x02),
-        pressed(0x01),
-        if turbo.1 { '*' } else { '.' },
-        if turbo.0 { '*' } else { '.' },
-        pressed(0x08),
-        pressed(0x04),
-    )
+pub fn frame_row(frame_count: u64, movie_status: MovieOsdStatus) -> String {
+    match movie_status {
+        MovieOsdStatus::None => format!("Frame: {frame_count}"),
+        MovieOsdStatus::Recording { frame } => format!("Frame: {frame}"),
+        MovieOsdStatus::Playing { frame, total } => format!("Frame: {frame}/{total}"),
+    }
+}
+
+pub fn lag_row(lag_count: u64, lagged: bool) -> String {
+    if lagged {
+        format!("Lag: {lag_count} *")
+    } else {
+        format!("Lag: {lag_count}")
+    }
+}
+
+pub fn movie_status_row(movie_status: MovieOsdStatus) -> String {
+    match movie_status {
+        MovieOsdStatus::None => "No Movie".to_string(),
+        MovieOsdStatus::Recording { frame } => format!("REC {frame}"),
+        MovieOsdStatus::Playing { frame, total } => format!("PLAY {frame}/{total}"),
+    }
+}
+
+struct PadCanvas<'a> {
+    fills: &'a mut Vec<Fill>,
+    origin_x: i32,
+    origin_y: i32,
+    scale: i32,
+}
+
+impl PadCanvas<'_> {
+    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, rgba: [u8; 4]) {
+        self.fills.push(Fill {
+            x: self.origin_x + x * self.scale,
+            y: self.origin_y + y * self.scale,
+            w: w * self.scale,
+            h: h * self.scale,
+            rgba,
+        });
+    }
+
+    /// Draws a crisp 3x5 pixel bitmap digit (`1`..=`4`) at `(dx, dy)` in controller coordinates.
+    fn player_digit(&mut self, player: usize, dx: i32, dy: i32) {
+        let rects: &[(i32, i32, i32, i32)] = match player {
+            1 => &[(1, 0, 1, 4), (0, 1, 1, 1), (0, 4, 3, 1)],
+            2 => &[(0, 0, 3, 1), (2, 1, 1, 1), (0, 2, 3, 1), (0, 3, 1, 1), (0, 4, 3, 1)],
+            3 => &[(0, 0, 3, 1), (2, 1, 1, 1), (0, 2, 3, 1), (2, 3, 1, 1), (0, 4, 3, 1)],
+            4 => &[(0, 0, 1, 2), (0, 2, 2, 1), (2, 0, 1, 5)],
+            _ => &[],
+        };
+        for &(rx, ry, rw, rh) in rects {
+            self.rect(dx + rx, dy + ry, rw, rh, PAD_IDLE);
+        }
+    }
+}
+
+/// Draws one 35x14 NES controller widget with non-overlapping border, D-pad, Select/Start,
+/// B/A (with amber Turbo indicator), and player index badge.
+fn push_controller_widget(
+    fills: &mut Vec<Fill>,
+    origin_x: i32,
+    origin_y: i32,
+    scale: i32,
+    player: usize,
+    pad: u16,
+    turbo: (bool, bool),
+) {
+    let mut c = PadCanvas {
+        fills,
+        origin_x,
+        origin_y,
+        scale,
+    };
+    // Non-overlapping 1-unit outer border around the translucent controller shell.
+    c.rect(0, 0, PAD_LOGICAL_W, 1, PAD_BORDER);
+    c.rect(0, PAD_LOGICAL_H - 1, PAD_LOGICAL_W, 1, PAD_BORDER);
+    c.rect(0, 1, 1, PAD_LOGICAL_H - 2, PAD_BORDER);
+    c.rect(PAD_LOGICAL_W - 1, 1, 1, PAD_LOGICAL_H - 2, PAD_BORDER);
+    c.rect(1, 1, PAD_LOGICAL_W - 2, PAD_LOGICAL_H - 2, PAD_SHELL_FILL);
+
+    let btn_color = |pressed: bool| if pressed { PAD_PRESSED } else { PAD_IDLE };
+    let face_color = |pressed: bool, turbo_held: bool| {
+        if pressed {
+            PAD_PRESSED
+        } else if turbo_held {
+            PAD_TURBO
+        } else {
+            PAD_IDLE
+        }
+    };
+
+    // D-pad arms and center pivot.
+    c.rect(5, 3, 3, 3, btn_color(pad & 0x10 != 0));
+    c.rect(5, 9, 3, 3, btn_color(pad & 0x20 != 0));
+    c.rect(2, 6, 3, 3, btn_color(pad & 0x40 != 0));
+    c.rect(8, 6, 3, 3, btn_color(pad & 0x80 != 0));
+    c.rect(5, 6, 3, 3, PAD_IDLE);
+
+    // Select and Start pills.
+    c.rect(13, 9, 4, 2, btn_color(pad & 0x04 != 0));
+    c.rect(18, 9, 4, 2, btn_color(pad & 0x08 != 0));
+
+    // B and A action buttons, plus an amber turbo-hold indicator bar above
+    // each button so simultaneous normal+turbo presses remain distinguishable.
+    if turbo.1 {
+        c.rect(25, 5, 3, 1, PAD_TURBO);
+    }
+    if turbo.0 {
+        c.rect(30, 5, 3, 1, PAD_TURBO);
+    }
+    c.rect(25, 7, 3, 3, face_color(pad & 0x02 != 0, turbo.1));
+    c.rect(30, 7, 3, 3, face_color(pad & 0x01 != 0, turbo.0));
+
+    // Player index digit (1..=4).
+    c.player_digit(player, 16, 2);
 }
 
 /// Layout in the canonical 256x240 NES pixel space (used by tests and the NSF screen).
@@ -79,66 +213,141 @@ pub fn layout(state: &OsdState) -> OsdLayout {
 
 /// Layout in physical pixels of the viewport layer.
 ///
-/// The OSD is composited *after* the display pass, so it must be rasterized at the real layer
-/// size: the font grows with the viewport yet is always capped so the longest row (the P1/P2
-/// controller line) fits completely inside the layer and is never clipped on the right edge.
+/// Text counters stack from the top-left corner and graphical NES controllers sit at the
+/// bottom-left corner, scaled to integer pixels so borders and button glyphs stay sharp.
 pub fn layout_pixels(state: &OsdState, width: i32, height: i32) -> OsdLayout {
     let mut out = OsdLayout::default();
-    if !state.enabled || (!state.show_fps && !state.show_input) {
+    if !state.enabled
+        || (!state.show_fps
+            && !state.show_frame_counter
+            && !state.show_lag_counter
+            && !state.show_movie_status
+            && !state.show_input)
+    {
         return out;
     }
-    let width = width.max(32);
-    let height = height.max(24);
+    if width < 2 * MARGIN + 8 || height < 2 * MARGIN + 8 {
+        return out;
+    }
     let mut rows: Vec<(String, [u8; 4])> = Vec::new();
     if state.show_fps {
         rows.push((format!("{:.1} FPS", state.fps), OSD_FPS));
     }
-    if state.show_input {
-        for player in 0..2 {
-            rows.push((
-                input_row(
-                    &format!("P{}", player + 1),
-                    state.pads[player],
-                    state.turbo[player],
-                ),
-                OSD_INPUT,
-            ));
+    if state.show_frame_counter {
+        rows.push((frame_row(state.frame_count, state.movie_status), OSD_FRAME));
+    }
+    if state.show_lag_counter {
+        let color = if state.last_frame_lagged {
+            OSD_LAG_ACTIVE
+        } else {
+            OSD_LAG
+        };
+        rows.push((lag_row(state.lag_count, state.last_frame_lagged), color));
+    }
+    if state.show_movie_status {
+        let color = match state.movie_status {
+            MovieOsdStatus::None => OSD_MOVIE_NONE,
+            MovieOsdStatus::Recording { .. } => OSD_MOVIE_REC,
+            MovieOsdStatus::Playing { .. } => OSD_MOVIE_PLAY,
+        };
+        rows.push((movie_status_row(state.movie_status), color));
+    }
+
+    let mut y_after_text = MARGIN;
+    if !rows.is_empty() {
+        let reserve_bottom = if state.show_input {
+            PAD_LOGICAL_H + MARGIN
+        } else {
+            0
+        };
+        let avail_text_h = if height - 2 * MARGIN - reserve_bottom >= 8 {
+            height - 2 * MARGIN - reserve_bottom
+        } else {
+            height - 2 * MARGIN
+        };
+        let longest = rows
+            .iter()
+            .map(|(text, _)| text.chars().count())
+            .max()
+            .unwrap_or(1) as f32;
+        let max_row_h = ((avail_text_h as f32 / rows.len() as f32) - 2.0).max(8.0);
+        let natural_row = (height as f32 / 24.0).clamp(10.0, 34.0).min(max_row_h);
+        let available_w = (width - 2 * MARGIN).max(1) as f32;
+        let fit_h = (available_w / longest.max(1.0)) / ADVANCE_RATIO;
+        let font_height = natural_row.min(fit_h).max(8.0);
+        let advance = font_height * ADVANCE_RATIO;
+        let row_h = font_height.round() as i32;
+        let step = row_h + 2;
+        let mut y = MARGIN;
+        for (text, rgba) in rows {
+            if y + row_h > height - MARGIN {
+                break;
+            }
+            let row_width = ((text.chars().count() as f32) * advance).ceil() as i32;
+            out.fills.push(Fill {
+                x: MARGIN,
+                y,
+                w: row_width.min(width - 2 * MARGIN).max(1),
+                h: row_h,
+                rgba: OSD_BG,
+            });
+            out.text.push(Text {
+                x: MARGIN,
+                y,
+                height: row_h,
+                bold: false,
+                mono: true,
+                rgba,
+                text,
+            });
+            y += step;
         }
+        y_after_text = y;
     }
-    let longest = rows
-        .iter()
-        .map(|(text, _)| text.chars().count())
-        .max()
-        .unwrap_or(1) as f32;
-    let natural_row = (height as f32 / 24.0).clamp(10.0, 34.0);
-    let mut advance = natural_row * ADVANCE_RATIO;
-    let available = (width - 2 * MARGIN - 2).max(8) as f32;
-    let fit = available / longest.max(1.0);
-    if advance > fit {
-        advance = fit;
-    }
-    let font_height = (advance / ADVANCE_RATIO).max(8.0);
-    let step = font_height.round() as i32 + 2;
-    let mut y = MARGIN;
-    for (text, rgba) in rows {
-        let row_width = ((text.chars().count() as f32) * advance).ceil() as i32;
-        out.fills.push(Fill {
-            x: MARGIN,
-            y,
-            w: row_width.min(width - 2 * MARGIN).max(1),
-            h: font_height.round() as i32,
-            rgba: OSD_BG,
+
+    if state.show_input {
+        let pad_count = if state.four_players { 4 } else { 2 };
+        let avail_w = width - 2 * MARGIN;
+        let avail_h = height - MARGIN - y_after_text;
+        let target_scale = (width / 256).min(height / 240).clamp(1, 6);
+        let candidates: &[(i32, i32)] = if pad_count == 4 {
+            &[(4, 1), (2, 2), (1, 4)]
+        } else {
+            &[(2, 1), (1, 2)]
+        };
+        let chosen = candidates.iter().copied().find(|&(cols, rows)| {
+            let req_w = cols * PAD_LOGICAL_W + (cols - 1) * PAD_LOGICAL_GAP;
+            let req_h = rows * PAD_LOGICAL_H + (rows - 1) * PAD_LOGICAL_GAP;
+            avail_w >= req_w && avail_h >= req_h
         });
-        out.text.push(Text {
-            x: MARGIN,
-            y,
-            height: font_height.round() as i32,
-            bold: false,
-            mono: true,
-            rgba,
-            text,
-        });
-        y += step;
+        if let Some((cols, rows)) = chosen {
+            let req_w = cols * PAD_LOGICAL_W + (cols - 1) * PAD_LOGICAL_GAP;
+            let req_h = rows * PAD_LOGICAL_H + (rows - 1) * PAD_LOGICAL_GAP;
+            let scale = target_scale
+                .min(avail_w / req_w)
+                .min(avail_h / req_h)
+                .max(1);
+            let pad_w = PAD_LOGICAL_W * scale;
+            let pad_h = PAD_LOGICAL_H * scale;
+            let gap = PAD_LOGICAL_GAP * scale;
+            let total_h = rows * pad_h + (rows - 1) * gap;
+            let base_y = height - MARGIN - total_h;
+            for idx in 0..(pad_count as usize) {
+                let col = (idx as i32) % cols;
+                let row = (idx as i32) / cols;
+                let ox = MARGIN + col * (pad_w + gap);
+                let oy = base_y + row * (pad_h + gap);
+                push_controller_widget(
+                    &mut out.fills,
+                    ox,
+                    oy,
+                    scale,
+                    idx + 1,
+                    state.pads[idx],
+                    state.turbo[idx],
+                );
+            }
+        }
     }
     out
 }

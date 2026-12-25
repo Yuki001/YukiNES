@@ -476,6 +476,24 @@ impl HostSession {
         }
     }
 
+    pub fn lag_count(&self) -> u64 {
+        if self.emu.is_loaded() {
+            self.emu.lag_count()
+        } else {
+            0
+        }
+    }
+
+    pub fn last_frame_lagged(&self) -> bool {
+        self.emu.is_loaded() && self.emu.last_frame_lagged()
+    }
+
+    pub fn reset_lag_count(&mut self) {
+        if self.emu.is_loaded() {
+            self.emu.reset_lag_count();
+        }
+    }
+
     pub fn target_fps(&self) -> f64 {
         match self.machine().unwrap_or(Machine::Ntsc) {
             Machine::Ntsc => 39_375_000.0 / 655_171.0,
@@ -531,11 +549,14 @@ impl HostSession {
         Ok(&mut self.stereo_scratch)
     }
 
+    /// Saves the full machine state plus the optional frontend lag-counter section.
     pub fn save_state(&self) -> EmuResult<Vec<u8>> {
         self.require_loaded()?;
-        self.emu.save_state()
+        self.emu.save_state_with_lag()
     }
 
+    /// Saves the raw core machine state without the optional lag-counter section
+    /// (used by fixed-size buffers such as Libretro serialization).
     pub fn save_state_into(&self, dst: &mut Vec<u8>) -> EmuResult<()> {
         self.require_loaded()?;
         self.emu.save_state_into(dst)
@@ -543,8 +564,8 @@ impl HostSession {
 
     pub fn load_state(&mut self, data: &[u8]) -> EmuResult<()> {
         self.require_loaded()?;
-        self.run_ahead_valid = false;
         self.emu.load_state(data)?;
+        self.run_ahead_valid = false;
         self.apply_live_state();
         Ok(())
     }
@@ -562,8 +583,8 @@ impl HostSession {
 
     pub fn load_replay(&mut self, data: &[u8]) -> EmuResult<()> {
         self.require_loaded()?;
-        self.run_ahead_valid = false;
         self.emu.load_replay(data)?;
+        self.run_ahead_valid = false;
         self.apply_live_state();
         Ok(())
     }

@@ -275,6 +275,15 @@ impl Gpio {
             && cart.wram.len() >= 512
     }
 
+    pub fn is_input_poll(&self, addr: u16) -> bool {
+        addr == 0x414B
+            && self.ports[1].mask & (1 << 3) == 0
+            && self
+                .parallel
+                .as_ref()
+                .is_some_and(super::mapper496::Parallel::is_input_poll)
+    }
+
     pub fn read(&mut self, addr: u16, cart: &CartData) -> u8 {
         let value = self.peek(addr, cart);
         let index = usize::from((addr >> 3) & 3);

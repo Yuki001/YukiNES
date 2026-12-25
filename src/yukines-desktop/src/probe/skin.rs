@@ -873,10 +873,18 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
     let osd_state = OsdState {
         show_fps: true,
         fps: 60.1,
+        show_frame_counter: true,
+        frame_count: 120,
+        show_lag_counter: true,
+        lag_count: 3,
+        last_frame_lagged: true,
+        show_movie_status: true,
+        movie_status: osd::MovieOsdStatus::None,
         show_input: true,
-        pads: [0x13, 0x84],
-        turbo: [(true, false), (false, true)],
+        pads: [0x13, 0x84, 0, 0],
+        turbo: [(true, false), (false, true), (false, false), (false, false)],
         enabled: true,
+        ..Default::default()
     };
     let osd_layout = osd::layout_pixels(&osd_state, lw as i32, lh as i32);
     let fits = osd_layout
@@ -951,13 +959,13 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
     }
     view.crosshair = None;
 
-    // The P1/P2 rows must be complete: their tail (TA* St* Se*) has to be painted well into the
-    // right half of the layer, and nothing may touch the last column.
-    let row_band = lh as usize / 24 + 4;
+    // The bottom-left graphical controller widgets must be painted completely and stay
+    // clear of the right and bottom edges.
+    let pad_band_top = (oh as usize).saturating_sub((oh as usize / 6).max(32));
     let mut input_pixels = 0;
     let mut rightmost = 0usize;
     let mut touches_edge = false;
-    for y in row_band..(row_band * 3 + 8).min(oh as usize) {
+    for y in pad_band_top..oh as usize {
         for x in 0..ow as usize {
             let base = (y * ow as usize + x) * 4;
             let bright = osd_rgba[base..base + 3].iter().any(|c| *c > 150);
@@ -971,13 +979,13 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
         }
     }
     report.check(
-        input_pixels > 50,
-        format!("GPU OSD draws the controller input rows ({input_pixels} pixels)"),
+        input_pixels > 200,
+        format!("GPU OSD draws the graphical controller widgets ({input_pixels} pixels)"),
     );
     report.check(
-        rightmost > ow as usize * 2 / 5 && !touches_edge,
+        rightmost >= (osd::PAD_LOGICAL_W * 2) as usize && !touches_edge,
         format!(
-            "controller rows are complete and unclipped (rightmost pixel x={rightmost} of {ow})"
+            "controller widgets are complete and unclipped (rightmost pixel x={rightmost} of {ow})"
         ),
     );
 

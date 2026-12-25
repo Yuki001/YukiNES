@@ -296,19 +296,35 @@ impl Bus {
             .read_register((addr & 7) as u8, &mut self.cart, self.game_genie.as_ref())
     }
 
-    fn read_expansion(&mut self, addr: u16, ctx: &CpuBusCtx) -> u8 {
+    fn read_expansion<const CPU_ACCESS: bool>(&mut self, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if self.cart.data.console_type == 1 && matches!(self.cart.data.vs_hardware_type, 1..=3) {
             if let Some(value) = self.read_vs_protection(addr) {
                 return value;
             }
         }
         if let Some(regs) = self.vt_regs.as_deref() {
-            if let Some(value) = self.read_vt369(addr).or_else(|| self.vt_port(addr, regs)) {
+            if let Some(value) = self.read_vt369(addr) {
                 return value;
+            }
+            let casino_poll = CPU_ACCESS
+                && addr == 0x410F
+                && regs.reg4100[13] & 0xc0 == 0x80
+                && self.input.casino_iop3().is_some();
+            if let Some(value) = self.vt_port(addr, regs) {
+                if casino_poll {
+                    self.input.mark_polled();
+                }
+                return value;
+            }
+            if CPU_ACCESS && self.cart.mapper.read_is_input_poll(&self.cart.data, addr) {
+                self.input.mark_polled();
             }
             let Cartridge { data, mapper } = &mut self.cart;
             mapper.cpu_read_vt(data, addr, ctx, regs)
         } else if self.mapper_has_exp_reads {
+            if CPU_ACCESS && self.cart.mapper.read_is_input_poll(&self.cart.data, addr) {
+                self.input.mark_polled();
+            }
             self.cart.cpu_read_exp(addr, ctx)
         } else {
             self.open_bus
@@ -425,7 +441,7 @@ impl Bus {
         self.mapper_bus_engine = false;
         for offset in 0..transfer.length {
             let value = match transfer.source {
-                TransferSource::Cpu(a) => self.cpu_read(a.wrapping_add(offset), cpu_cycle),
+                TransferSource::Cpu(a) => self.dma_cpu_read(a.wrapping_add(offset), cpu_cycle),
                 TransferSource::Ppu(a) => self.transfer_ppu_read(a.wrapping_add(offset)),
                 TransferSource::Fill(v) => v,
             };
@@ -450,7 +466,7 @@ impl Bus {
             };
             for index in 0..count {
                 let addr = base.wrapping_add(index);
-                let value = self.cpu_read(addr, cpu_cycle);
+                let value = self.dma_cpu_read(addr, cpu_cycle);
                 self.ppu.write_register(
                     register & 7,
                     value,
@@ -509,14 +525,42 @@ impl Bus {
     #[inline]
     pub fn cpu_read(&mut self, addr: u16, cpu_cycle: i64) -> u8 {
         if self.is_vt369() {
-            self.cpu_read_inner::<true>(addr, cpu_cycle)
+            self.cpu_read_with_access::<true, true>(addr, cpu_cycle)
         } else {
-            self.cpu_read_inner::<false>(addr, cpu_cycle)
+            self.cpu_read_with_access::<false, true>(addr, cpu_cycle)
+        }
+    }
+
+    /// Bus DMA read using the CPU address map without counting as a CPU input poll.
+    #[inline]
+    pub(crate) fn dma_cpu_read(&mut self, addr: u16, cpu_cycle: i64) -> u8 {
+        if self.is_vt369() {
+            self.cpu_read_with_access::<true, false>(addr, cpu_cycle)
+        } else {
+            self.cpu_read_with_access::<false, false>(addr, cpu_cycle)
         }
     }
 
     #[inline]
     pub(crate) fn cpu_read_inner<const VT369: bool>(&mut self, addr: u16, cpu_cycle: i64) -> u8 {
+        self.cpu_read_with_access::<VT369, true>(addr, cpu_cycle)
+    }
+
+    #[inline]
+    pub(crate) fn dma_cpu_read_inner<const VT369: bool>(
+        &mut self,
+        addr: u16,
+        cpu_cycle: i64,
+    ) -> u8 {
+        self.cpu_read_with_access::<VT369, false>(addr, cpu_cycle)
+    }
+
+    #[inline]
+    fn cpu_read_with_access<const VT369: bool, const CPU_ACCESS: bool>(
+        &mut self,
+        addr: u16,
+        cpu_cycle: i64,
+    ) -> u8 {
         self.cpu_address_bus = addr;
         // Zero page and stack always address internal RAM. Only the mirror
         // windows involve mapper routing, and RAM cheats need the full path.
@@ -532,14 +576,18 @@ impl Bus {
             let ctx = self.cpu_ctx(cpu_cycle);
             self.cart.cpu_read(addr, &ctx)
         } else {
-            return self.cpu_read_mapped::<VT369>(addr, cpu_cycle);
+            return self.cpu_read_mapped::<VT369, CPU_ACCESS>(addr, cpu_cycle);
         };
         self.open_bus = value;
         self.internal_bus = value;
         value
     }
 
-    fn cpu_read_mapped<const VT369: bool>(&mut self, addr: u16, cpu_cycle: i64) -> u8 {
+    fn cpu_read_mapped<const VT369: bool, const CPU_ACCESS: bool>(
+        &mut self,
+        addr: u16,
+        cpu_cycle: i64,
+    ) -> u8 {
         let ctx = self.cpu_ctx(cpu_cycle);
         let mut v;
         if addr == 0xfffa {
@@ -547,7 +595,7 @@ impl Bus {
                 device.nmi_vector();
             }
         }
-        if let Some(value) = self.read_device(addr) {
+        if let Some(value) = self.read_device::<CPU_ACCESS>(addr) {
             v = value;
         } else if VT369 && matches!(addr, 0x1000..=0x1FFF | 0x3000..=0x3FFF) {
             v = self.read_vt369(addr).unwrap();
@@ -568,6 +616,13 @@ impl Bus {
                 v
             };
         } else if addr == 0x4016 || addr == 0x4017 {
+            if CPU_ACCESS && self.vs.secondary {
+                if self.cart.data.vs_hardware_type == 5 {
+                    self.vs.record_poll(cpu_cycle);
+                }
+            } else if CPU_ACCESS {
+                self.input.mark_polled();
+            }
             let remapped = if self.mapper_remaps_ports {
                 self.cart
                     .mapper
@@ -604,7 +659,7 @@ impl Bus {
             };
         } else if addr < 0x6000 {
             // expansion area: mappers without registers there leave the bus floating
-            v = self.read_expansion(addr, &ctx);
+            v = self.read_expansion::<CPU_ACCESS>(addr, &ctx);
         } else if VT369 && addr < 0x8000 && self.vt369_rom_window() {
             v = self.read_prg(addr, &ctx);
         } else if addr < 0x8000 {
@@ -617,6 +672,9 @@ impl Bus {
             } else if self.cart.mapper.wram_enabled() {
                 self.cart.data.wram[(addr & 0x1FFF) as usize]
             } else {
+                if CPU_ACCESS && self.cart.mapper.read_is_input_poll(&self.cart.data, addr) {
+                    self.input.mark_polled();
+                }
                 self.cart.cpu_read_wram(addr, &ctx)
             };
         } else {
@@ -803,7 +861,7 @@ impl Bus {
         self.data_pins_not_floating = false;
         let ctx = self.cpu_ctx(cpu_cycle);
         let mut v;
-        if let Some(value) = self.read_device(addr) {
+        if let Some(value) = self.read_device::<false>(addr) {
             v = value;
             self.data_pins_not_floating = true;
         } else if addr >= 0x8000 || (addr >= 0x6000 && self.vt369_rom_window()) {
@@ -823,7 +881,7 @@ impl Bus {
             self.data_pins_not_floating = true;
         } else if addr >= 0x4020 {
             v = if addr < 0x6000 {
-                self.read_expansion(addr, &ctx)
+                self.read_expansion::<false>(addr, &ctx)
             } else if self.vs.ram_blocked() {
                 self.open_bus
             } else if self.cart.mapper.wram_enabled() {
@@ -861,7 +919,7 @@ impl Bus {
         v
     }
 
-    fn read_device(&mut self, addr: u16) -> Option<u8> {
+    fn read_device<const CPU_ACCESS: bool>(&mut self, addr: u16) -> Option<u8> {
         if self.ppu.um6578.is_some()
             && (0x4200..=0x4207).contains(&addr)
             && self.cart.data.mapper_number == 602
@@ -869,10 +927,39 @@ impl Bus {
             let ctx = self.cpu_ctx(0);
             return Some(self.cart.cpu_read_exp(addr, &ctx));
         }
-        if addr == 0x4020 && self.ppu.um6578.is_some() {
-            if let Some(keyboard) = &mut self.input.at_keyboard {
-                return Some(std::mem::replace(&mut keyboard.input, 0xff));
+        if self.ppu.um6578.is_some() {
+            if addr == 0x4020 {
+                if let Some(keyboard) = &mut self.input.at_keyboard {
+                    let value = std::mem::replace(&mut keyboard.input, 0xff);
+                    if CPU_ACCESS {
+                        self.input.mark_polled();
+                    }
+                    return Some(value);
+                }
             }
+            if CPU_ACCESS {
+                let um_input_read = (addr == 0x4017
+                    && self.cart.data.mapper_number == 405
+                    && self.cart.data.submapper == 2)
+                    || (matches!(addr, 0x4020 | 0x4022)
+                        && (self.input.um_mouse.as_ref().is_some_and(|m| m.ps2)
+                            || self.input.at_keyboard.is_some()))
+                    || (matches!(addr, 0x4023 | 0x4024)
+                        && self.input.um_mouse.as_ref().is_some_and(|m| !m.ps2))
+                    || (addr == 0x4026
+                        && self.cart.mapper.read_is_input_poll(&self.cart.data, addr));
+                if um_input_read {
+                    self.input.mark_polled();
+                }
+            }
+        }
+        if CPU_ACCESS
+            && ((addr == 0x4906 && matches!(self.cart.data.mapper_number, 365 | 531)
+                && self.input.has_pc95_keyboard())
+                || (addr == 0x4207 && self.cart.data.mapper_number == 169
+                    && self.input.has_yuxing_keyboard()))
+        {
+            self.input.mark_polled();
         }
         self.peek_device(addr)
     }
@@ -964,6 +1051,7 @@ impl Bus {
 
     #[inline]
     pub(crate) fn tick_ppu_dots<const DOTS: usize>(&mut self) {
+        let before = self.ppu.frame_count;
         if let Some(regs) = self.vt_regs.as_deref() {
             for _ in 0..DOTS {
                 self.ppu
@@ -978,6 +1066,9 @@ impl Bus {
                 self.ppu
                     .tick_without_mapper_observer(&mut self.cart, self.game_genie.as_ref());
             }
+        }
+        if self.ppu.frame_count != before && !self.vs.secondary {
+            self.input.finish_frame();
         }
     }
 

@@ -86,6 +86,10 @@ impl Transformer {
 }
 
 impl Mapper for Transformer {
+    fn read_is_input_poll(&self, _cart: &CartData, addr: u16) -> bool {
+        matches!(addr, 0x5000 | 0x5001 | 0x5004)
+    }
+
     fn has_exp_reads(&self) -> bool {
         true
     }

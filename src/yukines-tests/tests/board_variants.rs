@@ -242,6 +242,56 @@ fn response(e: &mut Emulator, delay: usize) -> u8 {
 }
 
 #[test]
+fn vt369_rejected_gpio_state_cannot_replace_live_eeprom() {
+    let mut e = load(&image(496));
+    e.cart_mut().data.wram[..256].fill(0x24);
+    let mut truncated = e.save_state().unwrap();
+    // Remove the final GPIO byte, leaving the fixed VT register suffix valid.
+    let suffix = 1 + 0x800 + 1 + 2 * 256 + 2 + b"VT14".len();
+    truncated.remove(truncated.len() - suffix - 1);
+    e.step_frame();
+    e.cart_mut().data.wram[..256].fill(0x81);
+    let before = e.save_state_with_lag().unwrap();
+    let battery = e.cart().battery_bytes();
+    let mut damaged = before.clone();
+    let flags = damaged.len() - suffix - 1;
+    assert_eq!(&damaged[flags - 12..flags - 8], b"LAGC");
+    damaged[flags] = 0x40;
+    for state in [truncated, damaged] {
+        assert!(e.load_state(&state).is_err());
+        assert_eq!(e.cart().battery_bytes(), battery);
+        assert_eq!(e.save_state_with_lag().unwrap(), before);
+    }
+}
+
+#[test]
+fn vt369_parallel_poll_requires_ready_input_on_d3() {
+    let rom = image(496);
+    let mut e = load(&rom);
+    write(&mut e, 0x4148, 0xf4);
+    command(&mut e, &[0]);
+    tick(&mut e, 49);
+    assert_eq!(read(&mut e, 0x414b) & 2, 0);
+    let finish = |e: &mut Emulator| {
+        e.bus_mut().ppu.scanline = 239;
+        e.bus_mut().ppu.dot = 340;
+        e.bus_mut().tick_ppu();
+    };
+    finish(&mut e);
+    assert_eq!(e.lag_count(), 1);
+    tick(&mut e, 1);
+    write(&mut e, 0x4148, 0xfc);
+    assert_eq!(read(&mut e, 0x414b) & 2, 2);
+    finish(&mut e);
+    assert_eq!(e.lag_count(), 2);
+    let mut e = resume(&mut e, &rom);
+    write(&mut e, 0x4148, 0xf4);
+    assert_eq!(read(&mut e, 0x414b) & 2, 2);
+    finish(&mut e);
+    assert!(!e.last_frame_lagged());
+}
+
+#[test]
 fn vt369_inverter_eeprom_mouse_and_partial_command_resume() {
     let rom = image(496);
     let mut e = load(&rom);
@@ -264,6 +314,9 @@ fn vt369_inverter_eeprom_mouse_and_partial_command_resume() {
     write(&mut restored, 0x4148, 0xf4);
     command(&mut restored, &[0xb, 0xd3]);
     assert_eq!(response(&mut restored, 50), 0x87);
+    // EEPROM response reads on $414B must not cancel lag frames.
+    restored.step_frame();
+    assert_eq!(restored.lag_count(), 1);
     e.bus_mut().input.set_mouse(15, -10, true, false);
     let mut e = resume(&mut e, &rom);
     e.set_buttons1(0x41);
@@ -272,6 +325,11 @@ fn vt369_inverter_eeprom_mouse_and_partial_command_resume() {
     assert_eq!(response(&mut e, 10), 0x80);
     assert_eq!(response(&mut e, 10), !54u8);
     assert_eq!(response(&mut e, 10), 79);
+    // Command 0 pad+mouse response reads on $414B must count as an input poll.
+    let lag_before = e.lag_count();
+    e.step_frame();
+    assert_eq!(e.lag_count(), lag_before);
+    assert!(!e.last_frame_lagged());
 }
 
 #[test]

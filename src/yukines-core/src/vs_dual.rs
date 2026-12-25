@@ -14,9 +14,49 @@ pub(crate) struct VsPort {
     pub secondary: bool,
     pub irq: bool,
     request: bool,
+    // A secondary instruction may finish ahead of the primary CPU.
+    polls: std::collections::VecDeque<i64>,
 }
 
 impl VsPort {
+    pub fn record_poll(&mut self, cycle: i64) {
+        self.polls.push_back(cycle);
+    }
+
+    pub fn merge_polls(
+        &mut self,
+        main: &mut Bus,
+        cpu: &crate::cpu::Cpu6502,
+        frame_before: i64,
+        lag_before: u64,
+    ) {
+        if self.polls.is_empty() {
+            return;
+        }
+        // PPU dots precede the CPU read. Count complete CPU cycles since
+        // scanline 240, including the PAL fractional dot accumulator.
+        let ppu = &main.ppu;
+        let boundary = (frame_before != ppu.frame_count).then(|| {
+            let dots = (i64::from(ppu.scanline) - 240) * 341 + i64::from(ppu.dot);
+            let elapsed = if main.machine == Machine::Pal {
+                (dots * 5 + i64::from(cpu.dot_accum())) / 16
+            } else {
+                dots / 3
+            };
+            cpu.cycle - elapsed
+        });
+        while let Some(&cycle) = self.polls.front().filter(|&&c| c <= cpu.cycle) {
+            self.polls.pop_front();
+            if boundary.is_some_and(|start| cycle < start) {
+                // Correct the just-finished frame without losing a later main read.
+                let (_, _, polled) = main.input.lag_state();
+                main.input.set_lag_state((lag_before, false, polled));
+            } else {
+                main.input.mark_polled();
+            }
+        }
+    }
+
     pub fn write(&mut self, value: u8) {
         if self.active {
             self.request = value & 2 == 0;
@@ -167,6 +207,7 @@ impl MachineCore {
 
     pub(crate) fn reset_vs_peer(&mut self) {
         if let Some(peer) = &mut self.vs_peer {
+            peer.bus.vs.polls.clear();
             peer.bus.apu.soft_reset();
             peer.bus.ppu.soft_reset();
             peer.bus.cart.reset();
@@ -206,7 +247,7 @@ impl MachineCore {
         main.vs.irq = self.bus.vs.request;
     }
 
-    pub(crate) fn save_vs_peer(&self, w: &mut StateWriter) {
+    pub(crate) fn save_vs_peer(&self, w: &mut StateWriter, include_polls: bool) {
         if let Some(peer) = &self.vs_peer {
             w.write_bytes(b"VSDS");
             w.write_bool(self.bus.vs.request);
@@ -219,6 +260,14 @@ impl MachineCore {
             // skips on one CRT let the two beams drift relative to each other.
             for &pixel in peer.bus.ppu.framebuffer.iter() {
                 w.write_u32(pixel);
+            }
+            let polls = &peer.bus.vs.polls;
+            if include_polls && !polls.is_empty() {
+                w.write_bytes(b"VSPL");
+                w.write_u16(polls.len() as u16);
+                for &cycle in polls {
+                    w.write_u16((cycle - self.cpu.cycle) as u16);
+                }
             }
         }
     }
@@ -249,6 +298,19 @@ impl MachineCore {
         peer.bus.ppu.load_overclock_latch(r)?;
         for pixel in peer.bus.ppu.framebuffer.iter_mut() {
             *pixel = r.read_u32()?;
+        }
+        let polls = &mut peer.bus.vs.polls;
+        polls.clear();
+        if r.consume_prefix(b"VSPL") {
+            let mut last = self.cpu.cycle;
+            for _ in 0..r.read_u16()? {
+                let cycle = self.cpu.cycle.checked_add(i64::from(r.read_u16()?));
+                let Some(cycle) = cycle.filter(|&c| last < c && c <= peer.cpu.cycle) else {
+                    return Err(crate::EmuError::corrupt_state("Invalid VS input poll cycle."));
+                };
+                polls.push_back(cycle);
+                last = cycle;
+            }
         }
         peer.bus.ppu.has_raw_frame = false;
         peer.bus.ppu.raw_frame_building = false;

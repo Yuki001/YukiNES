@@ -164,9 +164,13 @@ impl Bus {
         let ratio = if self.machine == Machine::Pal { 16 } else { 15 };
         let phase = vt.clock.ppu_phase + quantum * ratio;
         vt.clock.ppu_phase = phase % 30;
+        let before = self.ppu.frame_count;
         for _ in 0..phase / 30 {
             self.ppu
                 .tick_vt(&mut self.cart, self.game_genie.as_ref(), regs);
+        }
+        if self.ppu.frame_count != before && !self.vs.secondary {
+            self.input.finish_frame();
         }
     }
 
@@ -221,7 +225,7 @@ impl Bus {
             return false;
         };
         let pins = (self.cpu_address_bus, self.open_bus, self.internal_bus);
-        let value = self.cpu_read_inner::<true>(dma.source, cycle);
+        let value = self.dma_cpu_read_inner::<true>(dma.source, cycle);
         (self.cpu_address_bus, self.open_bus, self.internal_bus) = pins;
         let regs = self.vt_regs.as_deref().unwrap();
         if dma.vram {

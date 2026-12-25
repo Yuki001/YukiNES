@@ -263,6 +263,24 @@ fn clock_switching_preserves_psg_pitch_and_sample_positions() {
 }
 
 #[test]
+fn fast_dma_from_both_pad_ports_preserves_lag() {
+    let mut emu = load(&rom(425, 0, LOOP, &[]));
+    let bus = emu.bus_mut();
+    write(bus, 0x201D, 1);
+    write(bus, 0x201E, 1);
+    write(bus, 0x411C, 0x80);
+    write(bus, 0x4024, 0x16);
+    write(bus, 0x4034, 2);
+    write(bus, 0x4014, 0x40);
+    let dot = emu.bus().ppu.dot;
+    emu.step_cpu();
+    emu.step_cpu();
+    assert_eq!(emu.bus().ppu.dot, dot);
+    emu.step_frame();
+    assert_eq!(emu.lag_count(), 1);
+}
+
+#[test]
 fn fast_dma_latched_vram_target_and_expanded_oam() {
     let image = rom(425, 0, LOOP, &[]);
     let mut emu = load(&image);

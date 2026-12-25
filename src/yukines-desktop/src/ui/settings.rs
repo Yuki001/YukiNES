@@ -163,6 +163,9 @@ pub mod ids {
     pub const COLOR_TUNING: u16 = 1139;
     pub const OSD_FPS: u16 = 1122;
     pub const OSD_INPUT: u16 = 1123;
+    pub const OSD_FRAME: u16 = 1140;
+    pub const OSD_LAG: u16 = 1141;
+    pub const OSD_MOVIE_STATUS: u16 = 1142;
     pub const CROSSHAIR: u16 = 1137;
     pub const UNLIMITED_SPRITES: u16 = 1124;
     pub const OVERCLOCK: u16 = 1125;
@@ -250,7 +253,7 @@ pub const TAB_ABOUT: usize = 5;
 pub use crate::config::{CRT_SHADER, DEFAULT_SHADER};
 
 /// Keyboard defaults shared by the binding rows and the input router.
-pub const SHORTCUT_DEFAULTS: [(&str, &str); 19] = [
+pub const SHORTCUT_DEFAULTS: [(&str, &str); 22] = [
     ("Pause", "P"),
     ("FrameAdvance", "OemPeriod"),
     ("FastForwardToggle", "Oemtilde"),
@@ -270,6 +273,9 @@ pub const SHORTCUT_DEFAULTS: [(&str, &str); 19] = [
     ("VsInsertCoin1", "None"),
     ("VsInsertCoin2", "None"),
     ("VsServiceButton", "None"),
+    ("ToggleFrameCounter", "None"),
+    ("ToggleLagCounter", "None"),
+    ("ResetLagCounter", "None"),
 ];
 
 /// Built-in presentation presets (`display.wgsl`, `Shaders/slangp/*.slangp`, `Shaders/*.display.wgsl`).
@@ -661,6 +667,9 @@ impl SettingsState {
         model.define_text(ids::PALETTE_FILE, config.text("PaletteFile", ""));
         model.define_bool(ids::OSD_FPS, flag("ShowFpsOsd", false));
         model.define_bool(ids::OSD_INPUT, flag("ShowInputOsd", false));
+        model.define_bool(ids::OSD_FRAME, flag("ShowFrameCounterOsd", false));
+        model.define_bool(ids::OSD_LAG, flag("ShowLagCounterOsd", false));
+        model.define_bool(ids::OSD_MOVIE_STATUS, flag("ShowMovieStatusOsd", false));
         model.define_index(ids::CROSSHAIR, config.crosshair_style() as usize);
         model.define_index(ids::UNLIMITED_SPRITES, config.sprite_limit());
         model.define_index(
@@ -1405,45 +1414,70 @@ impl SettingsState {
                 ),
             ),
             DialogLayoutSpec::group(
-                GROUP_BASE + 13,
-                t("settings.video.group_palette"),
+                GROUP_BASE + 15,
+                t("settings.video.group_ppu"),
                 DialogLayoutSpec::vstack(
                     6,
                     vec![
                         labels.row_w(
-                            126,
-                            &t("settings.video.palette_preset"),
+                            LABEL_COLUMN_DIP,
+                            &t("settings.video.unlimited_sprites"),
                             DialogControlSpec::combo(
-                                ids::PALETTE,
-                                palette_names().map(palette_display_label).collect(),
-                                m.index_at(ids::PALETTE, 0),
-                                170,
+                                ids::UNLIMITED_SPRITES,
+                                vec![
+                                    t("common.off"),
+                                    t("settings.video.sprite_adaptive"),
+                                    t("settings.video.sprite_unlimited"),
+                                ],
+                                m.index_at(ids::UNLIMITED_SPRITES, 0),
+                                140,
                             ),
                         ),
-                        labels.browse_row(
-                            126,
-                            &t("settings.video.custom_pal"),
-                            DialogControlSpec::edit(
-                                ids::PALETTE_FILE,
-                                m.text_at(ids::PALETTE_FILE),
+                        labels.row_w(
+                            LABEL_COLUMN_DIP,
+                            &t("settings.video.overclock_before_nmi"),
+                            DialogControlSpec::combo(
+                                ids::OVERCLOCK_BEFORE_NMI,
+                                OVERCLOCK_LINES
+                                    .iter()
+                                    .map(|lines| {
+                                        if *lines == 0 {
+                                            t("common.off")
+                                        } else {
+                                            let count = lines.to_string();
+                                            tf("settings.video.overclock_lines", &[("lines", &count)])
+                                        }
+                                    })
+                                    .collect(),
+                                m.index_at(ids::OVERCLOCK_BEFORE_NMI, 0),
+                                140,
                             ),
-                            DialogControlSpec::button(ids::PALETTE_BROWSE, browse, false),
                         ),
-                        DialogLayoutSpec::hstack(
-                            6,
-                            vec![
-                                DialogLayoutSpec::spacer(),
-                                DialogLayoutSpec::Control(DialogControlSpec::button(
-                                    ids::COLOR_TUNING,
-                                    t("settings.video.open_color_tuning"),
-                                    false,
-                                )),
-                                DialogLayoutSpec::Control(DialogControlSpec::button(
-                                    ids::PALETTE_EDITOR,
-                                    t("settings.video.open_palette_editor"),
-                                    false,
-                                )),
-                            ],
+                        labels.row_w(
+                            LABEL_COLUMN_DIP,
+                            &t("settings.video.overclock"),
+                            DialogControlSpec::combo(
+                                ids::OVERCLOCK,
+                                OVERCLOCK_LINES
+                                    .iter()
+                                    .map(|lines| {
+                                        if *lines == 0 {
+                                            t("common.off")
+                                        } else {
+                                            let count = lines.to_string();
+                                            tf("settings.video.overclock_lines", &[("lines", &count)])
+                                        }
+                                    })
+                                    .collect(),
+                                m.index_at(ids::OVERCLOCK, 0),
+                                140,
+                            ),
+                        ),
+                        check_row(
+                            ids::HIDE_BACKGROUND,
+                            t("settings.video.hide_bg"),
+                            ids::HIDE_SPRITES,
+                            t("settings.video.hide_sprites"),
                         ),
                     ],
                 ),
@@ -1558,11 +1592,31 @@ impl SettingsState {
                 DialogLayoutSpec::vstack(
                     6,
                     vec![
+                        DialogLayoutSpec::hstack(
+                            8,
+                            vec![
+                                DialogLayoutSpec::Control(DialogControlSpec::check(
+                                    ids::OSD_FPS,
+                                    t("settings.video.osd_fps"),
+                                    m.bool_at(ids::OSD_FPS, false),
+                                )),
+                                DialogLayoutSpec::Control(DialogControlSpec::check(
+                                    ids::OSD_FRAME,
+                                    t("settings.video.osd_frame"),
+                                    m.bool_at(ids::OSD_FRAME, false),
+                                )),
+                                DialogLayoutSpec::Control(DialogControlSpec::check(
+                                    ids::OSD_LAG,
+                                    t("settings.video.osd_lag"),
+                                    m.bool_at(ids::OSD_LAG, false),
+                                )),
+                            ],
+                        ),
                         check_row(
-                            ids::OSD_FPS,
-                            t("settings.video.osd_fps"),
                             ids::OSD_INPUT,
                             t("settings.video.osd_input"),
+                            ids::OSD_MOVIE_STATUS,
+                            t("settings.video.osd_movie_status"),
                         ),
                         labels.row_w(
                             LABEL_COLUMN_SM_DIP,
@@ -1605,70 +1659,45 @@ impl SettingsState {
                 ),
             ),
             DialogLayoutSpec::group(
-                GROUP_BASE + 15,
-                t("settings.video.group_ppu"),
+                GROUP_BASE + 13,
+                t("settings.video.group_palette"),
                 DialogLayoutSpec::vstack(
                     6,
                     vec![
                         labels.row_w(
-                            LABEL_COLUMN_DIP,
-                            &t("settings.video.unlimited_sprites"),
+                            126,
+                            &t("settings.video.palette_preset"),
                             DialogControlSpec::combo(
-                                ids::UNLIMITED_SPRITES,
-                                vec![
-                                    t("common.off"),
-                                    t("settings.video.sprite_adaptive"),
-                                    t("settings.video.sprite_unlimited"),
-                                ],
-                                m.index_at(ids::UNLIMITED_SPRITES, 0),
-                                140,
+                                ids::PALETTE,
+                                palette_names().map(palette_display_label).collect(),
+                                m.index_at(ids::PALETTE, 0),
+                                170,
                             ),
                         ),
-                        labels.row_w(
-                            LABEL_COLUMN_DIP,
-                            &t("settings.video.overclock_before_nmi"),
-                            DialogControlSpec::combo(
-                                ids::OVERCLOCK_BEFORE_NMI,
-                                OVERCLOCK_LINES
-                                    .iter()
-                                    .map(|lines| {
-                                        if *lines == 0 {
-                                            t("common.off")
-                                        } else {
-                                            let count = lines.to_string();
-                                            tf("settings.video.overclock_lines", &[("lines", &count)])
-                                        }
-                                    })
-                                    .collect(),
-                                m.index_at(ids::OVERCLOCK_BEFORE_NMI, 0),
-                                140,
+                        labels.browse_row(
+                            126,
+                            &t("settings.video.custom_pal"),
+                            DialogControlSpec::edit(
+                                ids::PALETTE_FILE,
+                                m.text_at(ids::PALETTE_FILE),
                             ),
+                            DialogControlSpec::button(ids::PALETTE_BROWSE, browse, false),
                         ),
-                        labels.row_w(
-                            LABEL_COLUMN_DIP,
-                            &t("settings.video.overclock"),
-                            DialogControlSpec::combo(
-                                ids::OVERCLOCK,
-                                OVERCLOCK_LINES
-                                    .iter()
-                                    .map(|lines| {
-                                        if *lines == 0 {
-                                            t("common.off")
-                                        } else {
-                                            let count = lines.to_string();
-                                            tf("settings.video.overclock_lines", &[("lines", &count)])
-                                        }
-                                    })
-                                    .collect(),
-                                m.index_at(ids::OVERCLOCK, 0),
-                                140,
-                            ),
-                        ),
-                        check_row(
-                            ids::HIDE_BACKGROUND,
-                            t("settings.video.hide_bg"),
-                            ids::HIDE_SPRITES,
-                            t("settings.video.hide_sprites"),
+                        DialogLayoutSpec::hstack(
+                            6,
+                            vec![
+                                DialogLayoutSpec::spacer(),
+                                DialogLayoutSpec::Control(DialogControlSpec::button(
+                                    ids::COLOR_TUNING,
+                                    t("settings.video.open_color_tuning"),
+                                    false,
+                                )),
+                                DialogLayoutSpec::Control(DialogControlSpec::button(
+                                    ids::PALETTE_EDITOR,
+                                    t("settings.video.open_palette_editor"),
+                                    false,
+                                )),
+                            ],
                         ),
                     ],
                 ),
@@ -2474,6 +2503,9 @@ impl SettingsState {
         config.set("PaletteFile", m.text_at(ids::PALETTE_FILE).to_string());
         config.set("ShowFpsOsd", m.bool_at(ids::OSD_FPS, false));
         config.set("ShowInputOsd", m.bool_at(ids::OSD_INPUT, false));
+        config.set("ShowFrameCounterOsd", m.bool_at(ids::OSD_FRAME, false));
+        config.set("ShowLagCounterOsd", m.bool_at(ids::OSD_LAG, false));
+        config.set("ShowMovieStatusOsd", m.bool_at(ids::OSD_MOVIE_STATUS, false));
         config.set("LightGunCrosshair", m.index_at(ids::CROSSHAIR, 0).min(2));
         config.set_sprite_limit(m.index_at(ids::UNLIMITED_SPRITES, 0));
         config.set(

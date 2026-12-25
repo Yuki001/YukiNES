@@ -124,12 +124,17 @@ impl Desktop {
             _ => ("movie.play", "movie.files", "*.ymv;*.fm2"),
         };
         if let Some(path) = self.pick(&t(title), &t(label), pattern, record)? {
+            // Resume before the worker can finish and re-pause a one-frame movie.
+            let pause = self.worker.pause.clone();
             self.status = self.worker
-                .call(move |engine| engine.start_movie(path, record, fm2))?
+                .call(move |engine| {
+                    let warning = engine.start_movie(path, record, fm2)?;
+                    if !record {
+                        pause.clear_bits(pause_bits::USER);
+                    }
+                    Ok(warning)
+                })?
                 .unwrap_or_default();
-            if !record {
-                self.worker.pause.clear_bits(pause_bits::USER);
-            }
         }
         Ok(())
     }
