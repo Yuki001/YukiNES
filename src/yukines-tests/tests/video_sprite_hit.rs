@@ -1,6 +1,6 @@
 #![allow(non_snake_case)]
 
-//! 2005 sprite-hit ROMs, which report through the on-screen text console (P3/T09).
+//! Sprite memory timing and the 2005 sprite-hit ROMs (P3/T09).
 
 use yukines_core::Emulator;
 use yukines_tests::{
@@ -10,7 +10,54 @@ use yukines_tests::{
 };
 
 fn sprite_hit(name: &str) {
-    console::assert_passed(&testrom_path(&format!("sprite_hit/{name}.nes")), 900, |_| {});
+    console::assert_passed(
+        &testrom_path(&format!("sprite_hit/{name}.nes")),
+        900,
+        |_| {},
+    );
+}
+
+#[test]
+fn late_oam_dma_cannot_overwrite_the_first_sprites_when_rendering_resumes() {
+    let mut rom = build(Spec::default());
+    // LDA #$07, STA $4014, NOP. The DMA holds the following opcode fetch.
+    rom[16..22].copy_from_slice(&[0xa9, 7, 0x8d, 0x14, 0x40, 0xea]);
+    rom[16 + 0x3ffc..16 + 0x3ffe].copy_from_slice(&0x8000u16.to_le_bytes());
+    for mask in [0, 0x08, 0x10, 0x18] {
+        let mut emu = Emulator::new();
+        emu.load_rom_from_bytes(&rom, "late-oam-dma.nes").unwrap();
+        emu.step_cpu();
+        let bus = emu.bus_mut();
+        bus.ram[0x700..0x780].fill(0x21);
+        bus.ram[0x780..0x800].fill(0xff);
+        bus.ppu.oam.fill(0);
+        bus.ppu.oam_addr = 0;
+        bus.cpu_write(0x2001, mask, 0);
+        bus.ppu.scanline = 258;
+        bus.ppu.dot = 206;
+        emu.step_cpu();
+        assert!(emu.cpu().oam_dma_active());
+        let pending = emu.save_state().unwrap();
+
+        for restore in [false, true] {
+            if restore {
+                emu.load_state(&pending).unwrap();
+            }
+            emu.step_cpu();
+            assert!(!emu.cpu().oam_dma_active());
+            let ppu = &emu.bus().ppu;
+            assert_eq!(ppu.scanline, 1);
+            // The transfer begins in vblank. Its tail crosses the OAMADDR
+            // reset on pre-render dot 257 and ends during visible rendering.
+            assert_eq!(ppu.oam[..128], [0x21; 128]);
+            assert_eq!(&ppu.oam[128..132], &[0xff, 0xff, 0xe3, 0xff]);
+            if mask == 0 {
+                assert_eq!(&ppu.oam[252..], &[0xff, 0xff, 0xe3, 0xff]);
+            } else {
+                assert_eq!(&ppu.oam[136..], &[0; 120]);
+            }
+        }
+    }
 }
 
 #[test]

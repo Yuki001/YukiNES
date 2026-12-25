@@ -47,7 +47,7 @@ fn make_cart() -> CartData {
     let mut cart = CartData {
         prg: vec![0xFFu8; 0x10_0000], // 1 MiB
         chr: vec![0xFFu8; 0x10_0000], // 1 MiB
-        wram: vec![0u8; 0x8000],     // 32 KiB
+        wram: vec![0u8; 0x8000],      // 32 KiB
         chr_is_ram: false,
         chr_rom_size: 0x10_0000,
         prg_ram_save_size: 0x8000,
@@ -208,6 +208,37 @@ fn mapper682_flash_persistence_and_rollback() {
 }
 
 #[test]
+fn mapper682_observes_dma_even_when_rendering_blocks_ppu_writes() {
+    let mut rom = make_rainbow_ines(4, 4);
+    // LDA #$07, STA $4014, NOP.
+    rom[16..22].copy_from_slice(&[0xa9, 7, 0x8d, 0x14, 0x40, 0xea]);
+    let mut emu = Emulator::new();
+    emu.load_rom_from_bytes(&rom, "rainbow_dma.nes").unwrap();
+    emu.step_cpu();
+    let bus = emu.bus_mut();
+    let y: [u8; 64] = std::array::from_fn(|i| 0x80 + i as u8);
+    for (sprite, row) in bus.ram[0x700..0x800].chunks_exact_mut(4).zip(y) {
+        sprite.copy_from_slice(&[row, 0, 0, 0]);
+    }
+    bus.ppu.oam.fill(0xff);
+    bus.cpu_write(0x2003, 0, 0);
+    bus.cpu_write(0x2001, 0x18, 0);
+    bus.ppu.scanline = 40;
+    bus.ppu.dot = 0;
+    emu.step_cpu();
+    assert!(emu.cpu().oam_dma_active());
+    emu.step_cpu();
+    assert!(!emu.cpu().oam_dma_active());
+    assert_eq!(emu.bus().ppu.oam, [0xff; 256]);
+
+    // Rainbow tracks the Y coordinates on the bus independently of PPU OAM.
+    // Only serialize the mapper so the DMA source page cannot match here.
+    let mut state = StateWriter::new();
+    emu.cart().mapper.save_state(&mut state);
+    assert!(state.into_bytes().windows(y.len()).any(|rows| rows == y));
+}
+
+#[test]
 fn mapper682_savestate_roundtrip_rendering() {
     let rom = make_rainbow_ines(4, 4);
     let mut emu = Emulator::new();
@@ -218,7 +249,9 @@ fn mapper682_savestate_roundtrip_rendering() {
         emu.step_frame();
     }
     assert!(
-        emu.framebuffer().iter().any(|&px| px != emu.framebuffer()[0]),
+        emu.framebuffer()
+            .iter()
+            .any(|&px| px != emu.framebuffer()[0]),
         "rendered frame should contain visible pattern pixels"
     );
 

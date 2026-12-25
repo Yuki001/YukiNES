@@ -654,10 +654,25 @@ impl Ppu {
         self.nmi_asserted = false;
     }
 
-    /// OAM DMA write (`$2004` put cycle): bypasses the rendering-state check of
-    /// the CPU `$2004` write path. Attribute bits 2-4 are unimplemented.
-    pub fn oam_dma_write(&mut self, mut value: u8) {
-        if (self.oam_addr & 3) == 2 {
+    /// Each DMA PUT goes through OAMDATA. A transfer that runs past
+    /// vblank must respect rendering even if it began with OAM writable.
+    pub fn oam_dma_write(&mut self, value: u8) {
+        self.write_oam_data::<false>(value);
+    }
+
+    fn write_oam_data<const VT: bool>(&mut self, mut value: u8) {
+        if self.render_enabled()
+            && (self.scanline < 240 || self.scanline == self.pre_render_scanline())
+        {
+            // Sprite evaluation owns OAM. The write still bumps its address.
+            self.oam_addr = if VT {
+                (self.oam_addr.wrapping_add(1) & !3) | (self.oam_addr & 3)
+            } else {
+                self.oam_addr.wrapping_add(4) & 0xFC
+            };
+            return;
+        }
+        if !VT && (self.oam_addr & 3) == 2 {
             value &= 0xE3;
         }
         self.oam[self.oam_addr as usize] = value;
@@ -2249,7 +2264,7 @@ impl Ppu {
     fn write_register_inner<const VT: bool>(
         &mut self,
         reg: u8,
-        mut value: u8,
+        value: u8,
         cart: &mut Cartridge,
         gg: Option<&GameGenieBios>,
         dma: bool,
@@ -2315,26 +2330,7 @@ impl Ppu {
                 // OAMADDR
                 self.oam_addr = value;
             }
-            4 => {
-                // OAMDATA
-                if self.render_enabled()
-                    && (self.scanline < 240 || self.scanline == self.pre_render_scanline())
-                {
-                    // Rendering blocks the write, but the internal OAM address
-                    // still advances to the next aligned sprite entry.
-                    self.oam_addr = if VT {
-                        (self.oam_addr.wrapping_add(1) & !3) | (self.oam_addr & 3)
-                    } else {
-                        self.oam_addr.wrapping_add(4) & 0xFC
-                    };
-                    return;
-                }
-                if !VT && (self.oam_addr & 3) == 2 {
-                    value &= 0xE3; // attribute bits 2-4 do not exist
-                }
-                self.oam[self.oam_addr as usize] = value;
-                self.oam_addr = self.oam_addr.wrapping_add(1);
-            }
+            4 => self.write_oam_data::<VT>(value),
             5 => {
                 // PPUSCROLL
                 if !self.w {
