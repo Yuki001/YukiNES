@@ -150,6 +150,45 @@ fn vt02_irq_can_use_dot_256_or_filtered_pa12() {
     }
 }
 
+#[test]
+fn vt02_background_pa12_clocks_once_per_line_across_dummy_fetches() {
+    const SPLIT: i32 = 112;
+    for phase in 0..3 {
+        let mut emu = vt02(256, 0);
+        let bus = emu.bus_mut();
+        write(bus, 0x2000, 0x10); // Background at $1000, sprites at $0000.
+        write(bus, 0x2001, 0x18);
+        while bus.ppu.dot < 260 {
+            bus.tick_ppu();
+        }
+        write(bus, 0x410B, 0);
+        write(bus, 0x4101, SPLIT as u8);
+        write(bus, 0x4102, 0);
+        write(bus, 0x4104, 0);
+
+        // First rising edge at dot 325 loads the counter. Each subsequent
+        // line must decrement it at dot 325, never at the first visible tile.
+        let advance = |bus: &mut Bus, end: i32| {
+            for dot in bus.ppu.scanline * 341 + bus.ppu.dot..end {
+                if dot % 3 == phase {
+                    bus.tick_cart();
+                }
+                bus.tick_ppu();
+            }
+        };
+        advance(bus, 55 * 341 + 339);
+        let state = emu.save_state().unwrap();
+        let mut restored = vt02(256, 0);
+        restored.load_state(&state).unwrap();
+        for bus in [emu.bus_mut(), restored.bus_mut()] {
+            advance(bus, SPLIT * 341 + 324);
+            assert!(!bus.cart.irq_line(), "early IRQ at phase {phase}");
+            bus.tick_ppu();
+            assert!(bus.cart.irq_line(), "missing IRQ at phase {phase}");
+        }
+    }
+}
+
 fn play_secondary(bus: &mut Bus) {
     write(bus, 0x4035, 15);
     for (addr, data) in [

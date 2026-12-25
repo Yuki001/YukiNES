@@ -982,6 +982,12 @@ impl Ppu {
             self.addr_bus = 0x2000 | (self.v & 0x0FFF);
         } else if self.dot == 338 || self.dot == 340 {
             self.read_render_bus::<VT>(cart, gg, regs);
+            if VT && self.dot == 340 {
+                // OneBus drives the background pattern address again after
+                // the last dummy read. Otherwise PA12 stays low long enough
+                // to count the first $1000 tile as a second scanline edge.
+                self.addr_bus = self.bg_pat_addr | (u16::from(self.nt_byte) << 4) | (self.v >> 12);
+            }
         }
     }
 
