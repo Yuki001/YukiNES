@@ -10,6 +10,8 @@ use yukines_native_ui::{pause_bits, PauseWakeHandle};
 pub struct QueuedRecordFrame {
     pub frame_seq: u64,
     pub frame: RgbaFrame,
+    pub fps: f64,
+    pub pcm: Vec<i16>,
 }
 
 pub enum EmuCmd {
@@ -253,10 +255,12 @@ fn emu_loop(
                 g.last_produced_seq = seq;
                 let frame = QueuedRecordFrame {
                     frame_seq: seq,
+                    fps: 60.0,
                     frame: RgbaFrame {
                         size: NES_SIZE,
                         pixels: rgba.into(),
                     },
+                    pcm: Vec::new(),
                 };
                 if g.queue.len() < 8 {
                     g.queue.push_back(frame);

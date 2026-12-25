@@ -1,5 +1,5 @@
 use super::{create_desktop, ids, manager, pump_once, recording, ConfigStore, Desktop, ShaderSource, Startup};
-use crate::probe::slang_fixtures as fixtures;
+use crate::probe::{avi::movi_packets, slang_fixtures as fixtures};
 use crate::video::live_display::OverlayMode;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -47,7 +47,7 @@ fn run_cases(dir: &Path, report: &mut Vec<String>, cases: &mut Cases) -> Result<
     config.values.set_shader_source(None, &missing);
     config.values.set("EnableAudio", false);
     config.values.set("RecordResolution", 2);
-    // check_avi compares uncompressed BGR rows at fixed RIFF offsets.
+    // check_avi compares uncompressed BGR rows in the interleaved AVI.
     config.values.set("RecordCodec", "RGB24");
     config.save().map_err(|error| error.to_string())?;
 
@@ -749,9 +749,12 @@ fn check_avi(path: &Path, frames: &[RgbaFrame]) -> Result<(), String> {
     let audit = strict_verify_avi_riff(path)?;
     require((audit.width, audit.height) == (512, 480)
         && audit.decoded_chunk_count as usize == frames.len(), "AVI size or recorded frame count changed")?;
+    require(audit.audio.is_some() && audit.audio_frames > 0, "Muted playback lost the AVI audio stream")?;
     let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    let packets = movi_packets(&bytes, &audit, b"00dc")?;
+    require(packets.len() == frames.len(), "Missing RGB24 packets in interleaved AVI")?;
     let frame_bytes = (audit.width * audit.height * 3) as usize;
-    for (index, frame) in frames.iter().enumerate() {
+    for (index, (frame, payload)) in frames.iter().zip(packets).enumerate() {
         let (src_w, src_h) = (frame.size.0 as usize, frame.size.1 as usize);
         let mut expected = Vec::with_capacity(frame_bytes);
         for y in (0..src_h * 2).rev() {
@@ -766,9 +769,6 @@ fn check_avi(path: &Path, frames: &[RgbaFrame]) -> Result<(), String> {
                 ]);
             }
         }
-        let frame_start = 224 + index * (8 + frame_bytes) + 8;
-        let payload = bytes.get(frame_start..frame_start + frame_bytes)
-            .ok_or("Expected uncompressed RGB24 frame data")?;
         require(payload == expected.as_slice(), &format!("2× AVI frame {} differs from 2× nearest-neighbor", index + 1))?;
     }
     Ok(())

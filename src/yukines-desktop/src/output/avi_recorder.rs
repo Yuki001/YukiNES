@@ -1,3 +1,4 @@
+use crate::wav_writer::AudioFormat;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -25,30 +26,50 @@ impl AviCodec {
 const OFS_RIFF_SIZE: u64 = 4;
 const OFS_AVIH_TOTAL_FRAMES: u64 = 48;
 const OFS_STRH_LENGTH: u64 = 140;
-const HEADER_SIZE: u64 = 224;
-const HDRL_LIST_SIZE: u32 = 192;
-const STRL_LIST_SIZE: u32 = 116;
+const VIDEO_HEADER_SIZE: usize = 212; // RIFF + hdrl through the video strl
+const AUDIO_LIST_SIZE: usize = 100; // LIST strl with a 56-byte strh and 16-byte PCM strf
+
+// Keep the fractional console frame rate. Rounding NTSC to 60 Hz would
+// introduce several seconds of drift per hour against the native PCM clock.
+fn video_timebase(fps: f64) -> (u32, u32) {
+    let scale = if fps.fract() == 0.0 { 1 } else { 1_000_000 };
+    ((fps * f64::from(scale)).round() as u32, scale)
+}
+
+fn pcm_header(h: &mut Vec<u8>, format: AudioFormat, fps: f64) -> usize {
+    let start = h.len();
+    let align = format.channels * 2;
+    let bytes_per_sec = format.rate * u32::from(align);
+    h.extend_from_slice(b"LIST");
+    h.extend_from_slice(&(AUDIO_LIST_SIZE as u32 - 8).to_le_bytes());
+    h.extend_from_slice(b"strlstrh");
+    h.extend_from_slice(&56u32.to_le_bytes());
+    h.extend_from_slice(b"auds");
+    h.extend_from_slice(&[0; 16]); // handler, flags, priority, language and initial frames
+    h.extend_from_slice(&u32::from(align).to_le_bytes());
+    h.extend_from_slice(&bytes_per_sec.to_le_bytes());
+    h.extend_from_slice(&0u32.to_le_bytes());
+    let length_pos = h.len();
+    h.extend_from_slice(&0u32.to_le_bytes()); // number of interleaved sample frames
+    let buffer = (f64::from(format.rate) / fps).ceil() as u32 * u32::from(align);
+    h.extend_from_slice(&buffer.to_le_bytes());
+    h.extend_from_slice(&u32::MAX.to_le_bytes());
+    h.extend_from_slice(&u32::from(align).to_le_bytes());
+    h.extend_from_slice(&[0; 8]);
+    h.extend_from_slice(b"strf");
+    h.extend_from_slice(&16u32.to_le_bytes());
+    h.extend_from_slice(&1u16.to_le_bytes()); // WAVE_FORMAT_PCM
+    h.extend_from_slice(&format.channels.to_le_bytes());
+    h.extend_from_slice(&format.rate.to_le_bytes());
+    h.extend_from_slice(&bytes_per_sec.to_le_bytes());
+    h.extend_from_slice(&align.to_le_bytes());
+    h.extend_from_slice(&16u16.to_le_bytes());
+    debug_assert_eq!(h.len() - start, AUDIO_LIST_SIZE);
+    length_pos
+}
 
 /// Default 3.8 GB safety split threshold below the 4 GiB RIFF limit.
 pub const DEFAULT_MAX_VOLUME_BYTES: u64 = 3_800_000_000;
-
-/// Companion metadata noting independent continuous WAV alignment across AVI volume splits.
-#[derive(Debug, Clone)]
-pub struct CompanionWavContinuity {
-    pub wav_path: Option<PathBuf>,
-    pub start_frame_seq: u64,
-    pub sample_rate: u32,
-    pub fps: u32,
-}
-
-impl CompanionWavContinuity {
-    pub fn description(&self) -> String {
-        format!(
-            "wav={:?}, start_seq={}, rate={}Hz, fps={}",
-            self.wav_path, self.start_frame_seq, self.sample_rate, self.fps
-        )
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct AviVolumeMeta {
@@ -75,12 +96,16 @@ pub struct RiffAudit {
     pub bi_size: u32,
     pub width: u32,
     pub height: u32,
+    pub audio: Option<AudioFormat>,
+    pub audio_frames: u32,
+    pub movi_start: u64,
     pub movi_list_size: u32,
     pub idx1_size: u32,
     pub decoded_chunk_count: u32,
 }
 
 struct IndexEntry {
+    id: [u8; 4],
     offset: u32,
     size: u32,
     key: bool,
@@ -92,7 +117,12 @@ pub struct StandardAviWriter {
     path: PathBuf,
     width: u32,
     height: u32,
-    fps: u32,
+    fps: f64,
+    audio: Option<AudioFormat>,
+    audio_frames: u32,
+    audio_length_pos: Option<u64>,
+    pcm: Vec<u8>,
+    header_size: u64,
     frame_bytes: u32,
     zmbv: Option<zmbv::Encoder>,
     index: Vec<IndexEntry>,
@@ -113,6 +143,25 @@ impl StandardAviWriter {
         fps: u32,
         codec: AviCodec,
     ) -> Result<Self, String> {
+        Self::open(path, width, height, f64::from(fps.max(1)), None, codec)
+    }
+
+    fn open(
+        path: &Path,
+        width: u32,
+        height: u32,
+        fps: f64,
+        audio: Option<AudioFormat>,
+        codec: AviCodec,
+    ) -> Result<Self, String> {
+        if !(1.0..=1000.0).contains(&fps) {
+            return Err("Invalid AVI frame rate".into());
+        }
+        if let Some(format) = audio {
+            if !(1..=2).contains(&format.channels) || !(8_000..=192_000).contains(&format.rate) {
+                return Err("Unsupported AVI audio format".into());
+            }
+        }
         if width == 0 || height == 0 {
             return Err("Empty AVI dimensions".into());
         }
@@ -137,7 +186,12 @@ impl StandardAviWriter {
             path: path.to_path_buf(),
             width,
             height,
-            fps: fps.max(1),
+            fps,
+            audio,
+            audio_frames: 0,
+            audio_length_pos: None,
+            pcm: Vec::new(),
+            header_size: 0,
             frame_bytes,
             zmbv: (codec == AviCodec::Zmbv).then(zmbv::Encoder::new),
             index: Vec::new(),
@@ -152,26 +206,29 @@ impl StandardAviWriter {
     fn write_header(&mut self) -> Result<(), String> {
         let compressed = self.zmbv.is_some();
         let sample_size = if compressed { 0 } else { self.frame_bytes };
-        let mut h = Vec::with_capacity(HEADER_SIZE as usize);
+        let (rate, scale) = video_timebase(self.fps);
+        let mut h = Vec::with_capacity(VIDEO_HEADER_SIZE + AUDIO_LIST_SIZE + 12);
         h.extend_from_slice(b"RIFF");
         h.extend_from_slice(&0u32.to_le_bytes()); // offset 4: patched on finish
         h.extend_from_slice(b"AVI ");
 
-        // offset 12: LIST 'hdrl' (size 192 = 4 + (8+56) + (8+116))
+        // offset 12: LIST 'hdrl'
         h.extend_from_slice(b"LIST");
-        h.extend_from_slice(&HDRL_LIST_SIZE.to_le_bytes());
+        h.extend_from_slice(&0u32.to_le_bytes());
         h.extend_from_slice(b"hdrl");
 
         // offset 24: avih (56 bytes payload, offset 32..88)
         h.extend_from_slice(b"avih");
         h.extend_from_slice(&56u32.to_le_bytes());
-        h.extend_from_slice(&(1_000_000u32 / self.fps).to_le_bytes()); // 32: dwMicroSecPerFrame
-        h.extend_from_slice(&(self.frame_bytes.saturating_mul(self.fps)).to_le_bytes()); // 36: dwMaxBytesPerSec
+        h.extend_from_slice(&((1_000_000.0 / self.fps).round() as u32).to_le_bytes()); // 32: dwMicroSecPerFrame
+        let audio_bytes = self.audio.map_or(0, |a| a.rate * u32::from(a.channels) * 2);
+        let max_bytes = (f64::from(self.frame_bytes) * self.fps).ceil() as u32;
+        h.extend_from_slice(&max_bytes.saturating_add(audio_bytes).to_le_bytes()); // 36: dwMaxBytesPerSec
         h.extend_from_slice(&0u32.to_le_bytes()); // 40: dwPaddingGranularity
         h.extend_from_slice(&0x10u32.to_le_bytes()); // 44: dwFlags (AVIF_HASINDEX)
         h.extend_from_slice(&0u32.to_le_bytes()); // 48: dwTotalFrames (patched)
         h.extend_from_slice(&0u32.to_le_bytes()); // 52: dwInitialFrames
-        h.extend_from_slice(&1u32.to_le_bytes()); // 56: dwStreams
+        h.extend_from_slice(&(1 + u32::from(self.audio.is_some())).to_le_bytes()); // 56: dwStreams
         h.extend_from_slice(&self.frame_bytes.to_le_bytes()); // 60: dwSuggestedBufferSize
         h.extend_from_slice(&self.width.to_le_bytes()); // 64: dwWidth
         h.extend_from_slice(&self.height.to_le_bytes()); // 68: dwHeight
@@ -179,7 +236,7 @@ impl StandardAviWriter {
 
         // offset 88: LIST 'strl' (size 116 = 4 + (8+56) + (8+40))
         h.extend_from_slice(b"LIST");
-        h.extend_from_slice(&STRL_LIST_SIZE.to_le_bytes());
+        h.extend_from_slice(&116u32.to_le_bytes());
         h.extend_from_slice(b"strl");
 
         // offset 100: strh (56 bytes payload, offset 108..164)
@@ -190,8 +247,8 @@ impl StandardAviWriter {
         h.extend_from_slice(&0u32.to_le_bytes()); // 116: dwFlags
         h.extend_from_slice(&0u32.to_le_bytes()); // 120: wPriority + wLanguage
         h.extend_from_slice(&0u32.to_le_bytes()); // 124: dwInitialFrames
-        h.extend_from_slice(&1u32.to_le_bytes()); // 128: dwScale
-        h.extend_from_slice(&self.fps.to_le_bytes()); // 132: dwRate
+        h.extend_from_slice(&scale.to_le_bytes()); // 128: dwScale
+        h.extend_from_slice(&rate.to_le_bytes()); // 132: dwRate
         h.extend_from_slice(&0u32.to_le_bytes()); // 136: dwStart
         h.extend_from_slice(&0u32.to_le_bytes()); // 140: dwLength (patched at standard offset 140)
         h.extend_from_slice(&self.frame_bytes.to_le_bytes()); // 144: dwSuggestedBufferSize
@@ -219,12 +276,16 @@ impl StandardAviWriter {
         h.extend_from_slice(&self.frame_bytes.to_le_bytes()); // 192: biSizeImage
         h.extend_from_slice(&[0u8; 16]); // 196..212: XPels, YPels, ClrUsed, ClrImportant
 
-        // offset 212: LIST 'movi'
+        debug_assert_eq!(h.len(), VIDEO_HEADER_SIZE);
+        if let Some(audio) = self.audio {
+            self.audio_length_pos = Some(pcm_header(&mut h, audio, self.fps) as u64);
+        }
+        let hdrl_size = h.len() as u32 - 20;
+        h[16..20].copy_from_slice(&hdrl_size.to_le_bytes());
         h.extend_from_slice(b"LIST");
-        h.extend_from_slice(&0u32.to_le_bytes()); // 216: movi_size_pos
-        h.extend_from_slice(b"movi"); // 220..224
-
-        debug_assert_eq!(h.len() as u64, HEADER_SIZE);
+        h.extend_from_slice(&0u32.to_le_bytes());
+        h.extend_from_slice(b"movi");
+        self.header_size = h.len() as u64;
         self.file
             .write_all(&h)
             .map_err(|e| format!("write avi header: {e}"))?;
@@ -234,23 +295,30 @@ impl StandardAviWriter {
     /// Exact for RGB24. For ZMBV the next packet is estimated at its uncompressed
     /// size. Volume rotation always uses the actual encoded length.
     pub fn predicted_total_bytes_after_next_frame(&self) -> u64 {
-        self.size_before_next_payload() + u64::from(self.frame_bytes)
+        self.size_before_next_payload(0) + u64::from(self.frame_bytes)
     }
 
-    fn size_before_next_payload(&self) -> u64 {
-        let index = 8 + 16 * (u64::from(self.frames()) + 1);
-        HEADER_SIZE + self.movi_bytes + 8 + index
+    // Budget the entire pair including both index records before accepting
+    // either packet. A volume boundary can never separate a frame from its PCM.
+    fn size_before_next_payload(&self, pcm_bytes: u64) -> u64 {
+        let entries = self.index.len() as u64 + 1 + u64::from(self.audio.is_some());
+        let audio = if self.audio.is_some() {
+            8 + pcm_bytes
+        } else {
+            0
+        };
+        self.header_size + self.movi_bytes + 8 + audio + 8 + 16 * entries
     }
 
     pub fn write_rgba_top_down(&mut self, rgba: &[u8]) -> Result<(), String> {
-        self.write_if_fits(rgba, u32::MAX as u64)?
+        self.write_if_fits(rgba, &[], u32::MAX as u64)?
             .then_some(())
             .ok_or_else(|| "AVI volume exceeded RIFF size limit".into())
     }
 
     /// A rejected packet advances the compressor. Close this volume and re-encode
     /// that frame as a keyframe in a fresh writer.
-    fn write_if_fits(&mut self, rgba: &[u8], limit: u64) -> Result<bool, String> {
+    fn write_if_fits(&mut self, rgba: &[u8], samples: &[i16], limit: u64) -> Result<bool, String> {
         if self.finished {
             return Err("Cannot append to a finalized AVI volume".into());
         }
@@ -260,8 +328,18 @@ impl StandardAviWriter {
             .get(..w * h * 4)
             .ok_or("RGBA frame shorter than expected dimensions")?;
         let frames = self.frames();
-        let base_bytes = self.size_before_next_payload();
-        let key = self.zmbv.is_none() || frames % self.fps.saturating_mul(2) == 0;
+        let added = match self.audio {
+            Some(format) if samples.len() % usize::from(format.channels) == 0 => {
+                samples.len() / usize::from(format.channels)
+            }
+            Some(_) => return Err("Incomplete AVI audio sample frame".into()),
+            None if samples.is_empty() => 0,
+            None => return Err("Unexpected samples for video-only AVI".into()),
+        };
+        let pcm_bytes = u32::try_from(std::mem::size_of_val(samples))
+            .map_err(|_| "AVI PCM packet too large")?;
+        let base_bytes = self.size_before_next_payload(u64::from(pcm_bytes));
+        let key = self.zmbv.is_none() || frames % (self.fps * 2.0).round() as u32 == 0;
         let payload = if let Some(encoder) = &mut self.zmbv {
             encoder
                 .encode(rgba, w, key)
@@ -289,22 +367,41 @@ impl StandardAviWriter {
         if total > u32::MAX as u64 {
             return Err("AVI frame exceeds RIFF size limit".into());
         }
+        let video_offset = 4 + self.movi_bytes;
+        let video_bytes = 8 + padded_bytes;
         self.file
             .write_all(b"00dc")
             .and_then(|_| self.file.write_all(&size.to_le_bytes()))
             .and_then(|_| self.file.write_all(payload))
-            .map_err(|e| format!("write AVI packet: {e}"))?;
-        if size & 1 != 0 {
+            .and_then(|_| self.file.write_all(&[0][..(size & 1) as usize]))
+            .map_err(|e| format!("write AVI video packet: {e}"))?;
+        if self.audio.is_some() {
+            self.pcm.clear();
+            self.pcm
+                .extend(samples.iter().flat_map(|s| s.to_le_bytes()));
             self.file
-                .write_all(&[0])
-                .map_err(|e| format!("write AVI pad: {e}"))?;
+                .write_all(b"01wb")
+                .and_then(|_| self.file.write_all(&pcm_bytes.to_le_bytes()))
+                .and_then(|_| self.file.write_all(&self.pcm))
+                .map_err(|e| format!("write AVI audio packet: {e}"))?;
         }
         self.index.push(IndexEntry {
-            offset: (4 + self.movi_bytes) as u32, // Relative to the 'movi' FOURCC
+            id: *b"00dc",
+            offset: video_offset as u32,
             size,
             key,
         });
-        self.movi_bytes += 8 + padded_bytes;
+        self.movi_bytes += video_bytes;
+        if self.audio.is_some() {
+            self.index.push(IndexEntry {
+                id: *b"01wb",
+                offset: (4 + self.movi_bytes) as u32,
+                size: pcm_bytes,
+                key: true,
+            });
+            self.audio_frames += added as u32;
+            self.movi_bytes += 8 + u64::from(pcm_bytes);
+        }
         Ok(true)
     }
 
@@ -319,13 +416,22 @@ impl StandardAviWriter {
         self.finished = true;
 
         let frames = self.frames();
+        // On an interrupted write discard any incomplete pair before closing.
+        let end = self.header_size + self.movi_bytes;
+        self.file
+            .seek(SeekFrom::Start(end))
+            .and_then(|_| self.file.set_len(end))
+            .map_err(|e| format!("finalize AVI packets: {e}"))?;
         self.file
             .write_all(b"idx1")
-            .and_then(|_| self.file.write_all(&(16 * frames).to_le_bytes()))
+            .and_then(|_| {
+                self.file
+                    .write_all(&(16 * self.index.len() as u32).to_le_bytes())
+            })
             .map_err(|e| format!("write idx1 header: {e}"))?;
         for entry in &self.index {
             let mut rec = [0u8; 16];
-            rec[0..4].copy_from_slice(b"00dc");
+            rec[0..4].copy_from_slice(&entry.id);
             rec[4] = if entry.key { 0x10 } else { 0 }; // AVIIF_KEYFRAME
             rec[8..12].copy_from_slice(&entry.offset.to_le_bytes());
             rec[12..16].copy_from_slice(&entry.size.to_le_bytes());
@@ -341,6 +447,12 @@ impl StandardAviWriter {
         let riff_size = u32::try_from(file_size - 8)
             .map_err(|_| "AVI volume exceeded 4 GiB RIFF u32 limit".to_string())?;
         let movi_size = (4 + self.movi_bytes) as u32;
+        if let Some(pos) = self.audio_length_pos {
+            self.file
+                .seek(SeekFrom::Start(pos))
+                .and_then(|_| self.file.write_all(&self.audio_frames.to_le_bytes()))
+                .map_err(|e| format!("patch AVI audio length: {e}"))?;
+        }
 
         self.file
             .seek(SeekFrom::Start(OFS_RIFF_SIZE))
@@ -349,7 +461,7 @@ impl StandardAviWriter {
             .and_then(|_| self.file.write_all(&frames.to_le_bytes()))
             .and_then(|_| self.file.seek(SeekFrom::Start(OFS_STRH_LENGTH)))
             .and_then(|_| self.file.write_all(&frames.to_le_bytes()))
-            .and_then(|_| self.file.seek(SeekFrom::Start(216)))
+            .and_then(|_| self.file.seek(SeekFrom::Start(self.header_size - 8)))
             .and_then(|_| self.file.write_all(&movi_size.to_le_bytes()))
             .and_then(|_| self.file.flush())
             .map_err(|e| format!("patch avi headers: {e}"))?;
@@ -361,7 +473,7 @@ impl StandardAviWriter {
     }
 
     pub fn frames(&self) -> u32 {
-        self.index.len() as u32
+        self.index.len() as u32 / (1 + u32::from(self.audio.is_some()))
     }
 }
 
@@ -378,14 +490,14 @@ pub struct SplitAviRecorder {
     codec: AviCodec,
     width: u32,
     height: u32,
-    fps: u32,
+    fps: f64,
+    audio: Option<AudioFormat>,
     max_volume_bytes: u64,
     next_part_num: u32,
     current_writer: Option<StandardAviWriter>,
     current_first_seq: u64,
     current_last_seq: u64,
     closed_volumes: Vec<AviVolumeMeta>,
-    pub wav_continuity: CompanionWavContinuity,
 }
 
 impl SplitAviRecorder {
@@ -395,15 +507,14 @@ impl SplitAviRecorder {
         height: u32,
         fps: u32,
         max_volume_bytes: u64,
-        wav_continuity: CompanionWavContinuity,
     ) -> Result<Self, String> {
         Self::with_codec(
             base_path,
             width,
             height,
-            fps,
+            f64::from(fps),
             max_volume_bytes,
-            wav_continuity,
+            None,
             AviCodec::default(),
         )
     }
@@ -412,25 +523,25 @@ impl SplitAviRecorder {
         base_path: &Path,
         width: u32,
         height: u32,
-        fps: u32,
+        fps: f64,
         max_volume_bytes: u64,
-        wav_continuity: CompanionWavContinuity,
+        audio: Option<AudioFormat>,
         codec: AviCodec,
     ) -> Result<Self, String> {
-        let first = StandardAviWriter::with_codec(base_path, width, height, fps, codec)?;
+        let first = StandardAviWriter::open(base_path, width, height, fps, audio, codec)?;
         Ok(Self {
             base_path: base_path.to_path_buf(),
             codec,
             width,
             height,
-            fps: fps.max(1),
+            fps,
+            audio,
             max_volume_bytes: max_volume_bytes.min(u32::MAX as u64),
             next_part_num: 2,
             current_writer: Some(first),
             current_first_seq: 0,
             current_last_seq: 0,
             closed_volumes: Vec::new(),
-            wav_continuity,
         })
     }
 
@@ -493,7 +604,7 @@ impl SplitAviRecorder {
             frame_count: writer.frames(),
             width: self.width,
             height: self.height,
-            fps: self.fps,
+            fps: self.fps.round() as u32,
             file_bytes,
         });
         Ok(())
@@ -505,10 +616,21 @@ impl SplitAviRecorder {
         (width, height): (u32, u32),
         rgba: &[u8],
     ) -> Result<(), String> {
+        self.write_frame_with_audio(frame_seq, (width, height), rgba, &[], self.fps)
+    }
+
+    pub fn write_frame_with_audio(
+        &mut self,
+        frame_seq: u64,
+        (width, height): (u32, u32),
+        rgba: &[u8],
+        pcm: &[i16],
+        fps: f64,
+    ) -> Result<(), String> {
         let writer = self.current_writer.as_mut().ok_or("No active AVI writer")?;
         let empty = writer.frames() == 0;
-        let dimensions_changed = (self.width, self.height) != (width, height);
-        if dimensions_changed || !writer.write_if_fits(rgba, self.max_volume_bytes)? {
+        let format_changed = (self.width, self.height, self.fps) != (width, height, fps);
+        if format_changed || !writer.write_if_fits(rgba, pcm, self.max_volume_bytes)? {
             self.close_active_volume()?;
             // The first frame may already have changed size while the writer was starting.
             let next_path = if empty {
@@ -517,11 +639,12 @@ impl SplitAviRecorder {
                 self.next_available_part_path()?
             };
             let mut next =
-                StandardAviWriter::with_codec(&next_path, width, height, self.fps, self.codec)?;
-            next.write_rgba_top_down(rgba)?;
+                StandardAviWriter::open(&next_path, width, height, fps, self.audio, self.codec)?;
+            next.write_if_fits(rgba, pcm, self.max_volume_bytes)?;
             self.current_writer = Some(next);
             self.width = width;
             self.height = height;
+            self.fps = fps;
             self.current_first_seq = frame_seq;
         } else if empty {
             self.current_first_seq = frame_seq;
@@ -531,14 +654,12 @@ impl SplitAviRecorder {
     }
 
     pub fn finish(mut self) -> Result<Vec<AviVolumeMeta>, String> {
-        let _wav_desc = self.wav_continuity.description();
         self.close_active_volume()?;
         Ok(self.closed_volumes)
     }
 }
 
-/// Strictly validates RIFF/AVI structure, exact header offsets (`hdrl` size, `strh.dwLength` @ 140,
-/// `strf` 40 bytes), `movi` frame chunks, and every `idx1` offset.
+/// Check stream metadata, interleaving and every index record against its packet.
 pub fn strict_verify_avi_riff(path: &Path) -> Result<RiffAudit, String> {
     let mut file =
         File::open(path).map_err(|e| format!("open {} for RIFF audit: {e}", path.display()))?;
@@ -546,11 +667,11 @@ pub fn strict_verify_avi_riff(path: &Path) -> Result<RiffAudit, String> {
         .metadata()
         .map_err(|e| format!("stat {}: {e}", path.display()))?
         .len();
-    if file_size < HEADER_SIZE {
+    if file_size < VIDEO_HEADER_SIZE as u64 + 12 {
         return Err(format!("AVI too small ({file_size} bytes)"));
     }
 
-    let mut hdr = [0u8; HEADER_SIZE as usize];
+    let mut hdr = [0u8; VIDEO_HEADER_SIZE];
     file.read_exact(&mut hdr)
         .map_err(|e| format!("read AVI header: {e}"))?;
 
@@ -573,10 +694,9 @@ pub fn strict_verify_avi_riff(path: &Path) -> Result<RiffAudit, String> {
         return Err("Missing LIST hdrl chunk".to_string());
     }
     let hdrl_size = u32_at(&hdr, 16);
-    if hdrl_size != HDRL_LIST_SIZE {
-        return Err(format!(
-            "hdrl LIST size mismatch: expected {HDRL_LIST_SIZE}, got {hdrl_size}"
-        ));
+    let streams = u32_at(&hdr, 56);
+    if !matches!(streams, 1 | 2) || u32_at(&hdr, 128) == 0 || u32_at(&hdr, 132) == 0 {
+        return Err("Invalid AVI stream count or video timebase".into());
     }
     if &hdr[24..28] != b"avih" || u32_at(&hdr, 28) != 56 {
         return Err("Invalid avih chunk header".to_string());
@@ -589,10 +709,8 @@ pub fn strict_verify_avi_riff(path: &Path) -> Result<RiffAudit, String> {
         return Err("Missing LIST strl chunk".to_string());
     }
     let strl_size = u32_at(&hdr, 92);
-    if strl_size != STRL_LIST_SIZE {
-        return Err(format!(
-            "strl size expected {STRL_LIST_SIZE}, got {strl_size}"
-        ));
+    if strl_size != 116 {
+        return Err("Invalid video strl length".into());
     }
     if &hdr[100..104] != b"strh" || u32_at(&hdr, 104) != 56 {
         return Err("Invalid strh chunk header".to_string());
@@ -618,45 +736,92 @@ pub fn strict_verify_avi_riff(path: &Path) -> Result<RiffAudit, String> {
         (b"ZMBV", 32, b"ZMBV") if u32_at(&hdr, 152) == 0 => AviCodec::Zmbv,
         _ => return Err("Unexpected AVI codec or pixel format".into()),
     };
-    if &hdr[212..216] != b"LIST" || &hdr[220..224] != b"movi" {
-        return Err("Missing LIST movi at offset 212".to_string());
+    let (audio, audio_frames) = if streams == 2 {
+        let mut a = [0u8; AUDIO_LIST_SIZE];
+        file.read_exact(&mut a).map_err(|e| e.to_string())?;
+        let format = AudioFormat {
+            rate: u32_at(&a, 88),
+            channels: u16_at(&a, 86),
+        };
+        if &a[..4] != b"LIST"
+            || u32_at(&a, 4) != 92
+            || &a[8..16] != b"strlstrh"
+            || u32_at(&a, 16) != 56
+            || &a[20..24] != b"auds"
+            || &a[76..80] != b"strf"
+            || u32_at(&a, 80) != 16
+            || u16_at(&a, 84) != 1
+            || !(1..=2).contains(&format.channels)
+            || !(8_000..=192_000).contains(&format.rate)
+            || u16_at(&a, 98) != 16
+        {
+            return Err("Invalid AVI PCM format".into());
+        }
+        let align = u32::from(format.channels) * 2;
+        if u32_at(&a, 40) != align
+            || u32_at(&a, 44) != format.rate * align
+            || u32_at(&a, 64) != align
+            || u32_at(&a, 92) != format.rate * align
+            || u32::from(u16_at(&a, 96)) != align
+        {
+            return Err("Invalid AVI PCM alignment or rate".into());
+        }
+        (Some(format), u32_at(&a, 52))
+    } else {
+        (None, 0)
+    };
+    let mut movi = [0; 12];
+    file.read_exact(&mut movi).map_err(|e| e.to_string())?;
+    let movi_start = file.stream_position().map_err(|e| e.to_string())?;
+    if &movi[..4] != b"LIST" || &movi[8..] != b"movi" || u64::from(hdrl_size) + 32 != movi_start {
+        return Err("Invalid hdrl length or missing LIST movi".into());
     }
-    let movi_list_size = u32_at(&hdr, 216);
-    let movi_end = 220u64 + (movi_list_size as u64);
-    if movi_end + 8 > file_size {
-        return Err("movi LIST overflows file".to_string());
+    let movi_list_size = u32_at(&movi, 4);
+    let movi_end = movi_start - 4 + u64::from(movi_list_size);
+    if movi_list_size < 4 || movi_end + 8 > file_size {
+        return Err("movi LIST overflows file".into());
     }
 
     let expected_frame_bytes = (u64::from(width) * 3)
         .next_multiple_of(4)
         .checked_mul(u64::from(height))
         .ok_or("Invalid AVI dimensions")?;
-    let mut chunk_pos = HEADER_SIZE;
+    let mut chunk_pos = movi_start;
+    let mut audio_bytes = 0u64;
     let mut ch_hdr = [0u8; 8];
     file.seek(SeekFrom::Start(movi_end))
         .and_then(|_| file.read_exact(&mut ch_hdr))
         .map_err(|e| format!("read idx1 header: {e}"))?;
     let idx1_size = u32_at(&ch_hdr, 4);
     if &ch_hdr[..4] != b"idx1"
-        || u64::from(idx1_size) != 16 * u64::from(avih_total_frames)
+        || u64::from(idx1_size) != 16 * u64::from(avih_total_frames) * u64::from(streams)
         || movi_end + 8 + u64::from(idx1_size) != file_size
     {
         return Err("Invalid idx1 header or length".into());
     }
 
-    for i in 0..avih_total_frames {
+    for i in 0..idx1_size / 16 {
         let mut entry = [0u8; 16];
         file.seek(SeekFrom::Start(movi_end + 8 + u64::from(i) * 16))
             .and_then(|_| file.read_exact(&mut entry))
             .map_err(|e| format!("read idx1 entry {i}: {e}"))?;
         file.seek(SeekFrom::Start(chunk_pos))
             .and_then(|_| file.read_exact(&mut ch_hdr))
-            .map_err(|e| format!("read 00dc at {chunk_pos}: {e}"))?;
-        if &ch_hdr[0..4] != b"00dc" {
-            return Err(format!("Expected 00dc chunk at {chunk_pos}"));
+            .map_err(|e| format!("read packet at {chunk_pos}: {e}"))?;
+        let is_pcm = i % streams == 1;
+        let id = if is_pcm { b"01wb" } else { b"00dc" };
+        if &ch_hdr[..4] != id {
+            return Err(format!("Unexpected AVI packet at {chunk_pos}"));
         }
         let sz = u32_at(&ch_hdr, 4);
-        let key = if codec == AviCodec::Zmbv {
+        let key = if is_pcm {
+            let align = 2 * u32::from(audio.unwrap().channels);
+            if sz % align != 0 {
+                return Err("Incomplete AVI PCM packet".into());
+            }
+            audio_bytes += u64::from(sz);
+            true
+        } else if codec == AviCodec::Zmbv {
             let mut packet = [0; 7];
             file.read_exact(&mut packet[..1])
                 .map_err(|e| e.to_string())?;
@@ -678,9 +843,9 @@ pub fn strict_verify_avi_riff(path: &Path) -> Result<RiffAudit, String> {
             }
             true
         };
-        if &entry[..4] != b"00dc"
+        if &entry[..4] != id
             || u32_at(&entry, 4) != if key { 0x10 } else { 0 }
-            || 220 + u64::from(u32_at(&entry, 8)) != chunk_pos
+            || movi_start - 4 + u64::from(u32_at(&entry, 8)) != chunk_pos
             || u32_at(&entry, 12) != sz
         {
             return Err(format!("idx1 entry {i} does not match frame"));
@@ -691,7 +856,16 @@ pub fn strict_verify_avi_riff(path: &Path) -> Result<RiffAudit, String> {
         return Err("movi end/count mismatch".into());
     }
 
+    if let Some(a) = audio {
+        if audio_bytes != u64::from(audio_frames) * u64::from(a.channels) * 2 {
+            return Err("AVI PCM stream length mismatch".into());
+        }
+    }
+
     Ok(RiffAudit {
+        audio,
+        audio_frames,
+        movi_start,
         codec,
         file_size,
         riff_declared_size,

@@ -1,5 +1,6 @@
 use crate::desktop_view::DesktopView;
 use crate::emu_thread::session_worker::{Engine, SessionWorker};
+use crate::probe::avi::movi_packets;
 use crate::recording;
 use crate::video::readback::OffscreenRecorder;
 use std::fmt::Write as _;
@@ -8,9 +9,11 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use yukines_bridge::tools::Palette;
 use yukines_bridge::{BootConfig, LiveConfig};
+use yukines_desktop::avi_recorder::strict_verify_avi_riff;
 use yukines_desktop::config::Config;
 use yukines_desktop::input::InputState;
 use yukines_desktop::skin::{definition::LoadedSkin, manager};
+use yukines_desktop::wav_writer::AudioFormat;
 use yukines_native_ui::host::{pump_once, GameWindow, MenuBar};
 use yukines_native_ui::sdl_host::{SdlApp, SdlWindow, SdlWindowOptions};
 use yukines_native_ui::{pause_bits, MenuSpec, PauseWakeHandle, UiEvent};
@@ -191,7 +194,7 @@ fn run_matrix(
             .as_ref()
             .err()
             .cloned()
-            .unwrap_or_else(|| "AVI/WAV at native rate".into()),
+            .unwrap_or_else(|| "Matching AVI/WAV PCM at native rate".into()),
     );
     if let Err(error) = result {
         failures += 1;
@@ -487,8 +490,15 @@ impl Harness<'_> {
                 || summary.last_seq != frames
                 || !summary.bad_seq_errors.is_empty()
                 || summary.failure_reason.is_some()
+                || summary.volumes.is_empty()
             {
                 return Err(format!("AVI sequence mismatch: {summary:?}"));
+            }
+            for volume in &summary.volumes {
+                let audit = strict_verify_avi_riff(&volume.path)?;
+                if audit.audio != Some(AudioFormat::new(48_000, true)) || audit.audio_frames == 0 {
+                    return Err(format!("Missing or invalid AVI PCM: {audit:?}"));
+                }
             }
         }
         if case.mode == Mode::RecordingBackpressure && stats.record_blocked == 0 {
@@ -622,15 +632,29 @@ impl Harness<'_> {
         let (accepted, summary) = recording::finish(&self.worker, recorder)?;
         let (stats, audio) = self.worker.take_stats()?;
         let pcm = std::fs::read(wav).map_err(|e| e.to_string())?;
-        let frames = pcm.len().saturating_sub(44) / 4;
+        let samples = pcm.get(44..).ok_or("Truncated WAV header")?;
+        let frames = samples.len() / 4;
+        let [volume] = summary.volumes.as_slice() else {
+            return Err(format!("Unexpected AVI volumes during speed changes: {summary:?}"));
+        };
+        let audit = strict_verify_avi_riff(&volume.path)?;
+        let avi = std::fs::read(&volume.path).map_err(|e| e.to_string())?;
+        let packets = movi_packets(&avi, &audit, b"01wb")?;
+        if audit.audio != Some(AudioFormat::new(48_000, true))
+            || audit.audio_frames as usize != frames
+            || !packets.into_iter().flatten().eq(samples)
+        {
+            return Err(format!("AVI PCM differs from simultaneous WAV ({frames} sample frames): {audit:?}"));
+        }
         let _ = writeln!(report,
-            "Speed changes PAL 100%/12.5%/100%: release={latency:?} AVI={accepted} WAV frames={frames} audio={audio:?}");
+            "Speed changes PAL 100%/12.5%/100%: release={latency:?} AVI={accepted} matching AVI/WAV PCM frames={frames} audio={audio:?}");
         if accepted != 24
             || summary.total_frames != 24
             || summary.last_seq != 24
             || !summary.bad_seq_errors.is_empty()
             || summary.failure_reason.is_some()
-            || summary.volumes.first().is_none_or(|v| v.fps != 50)
+            || volume.fps != 50
+            || pcm.get(22..24) != Some(&2u16.to_le_bytes()[..])
             || pcm.get(24..28) != Some(&48_000u32.to_le_bytes()[..])
             || frames.abs_diff(24 * 960) > 480
             || !stats

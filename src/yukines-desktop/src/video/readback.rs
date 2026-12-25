@@ -1,6 +1,4 @@
-use crate::output::avi_recorder::{
-    AviCodec, AviVolumeMeta, CompanionWavContinuity, SplitAviRecorder,
-};
+use crate::output::avi_recorder::{AviCodec, AviVolumeMeta, SplitAviRecorder};
 use crate::video::shader_lib::{
     load_display_shader_with_fallback, locate_shaders_dir,
 };
@@ -13,6 +11,7 @@ use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use yukines_desktop::video_frame::NES_SIZE;
+use yukines_desktop::wav_writer::AudioFormat;
 use yukines_native_ui::{pause_bits, PauseWakeHandle};
 
 #[derive(Debug, Clone, Copy)]
@@ -76,6 +75,8 @@ enum DiskMsg {
         width: u32,
         height: u32,
         rgba: Vec<u8>,
+        pcm: Vec<i16>,
+        fps: f64,
     },
     Finish {
         expected_last_seq: u64,
@@ -89,9 +90,9 @@ pub struct AviStreamConfig {
     pub base_path: PathBuf,
     pub factor: u32,
     pub source_size: (u32, u32),
-    pub fps: u32,
+    pub fps: f64,
     pub max_volume_bytes: u64,
-    pub wav_continuity: CompanionWavContinuity,
+    pub audio: Option<AudioFormat>,
     pub pause_wake: PauseWakeHandle,
     pub simulated_disk_fail_at_seq: Option<u64>,
 }
@@ -101,6 +102,8 @@ struct ReadbackSlot {
     in_flight: bool,
     mapped_ready: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>>,
     frame_seq: u64,
+    pcm: Vec<i16>,
+    fps: f64,
     width: u32,
     height: u32,
 }
@@ -745,6 +748,8 @@ impl OffscreenRecorder {
                 in_flight: false,
                 mapped_ready: Arc::new(Mutex::new(None)),
                 frame_seq: 0,
+                pcm: Vec::new(),
+                fps: 0.0,
                 width: 0,
                 height: 0,
             })
@@ -815,7 +820,7 @@ impl OffscreenRecorder {
     }
 
     pub fn submit_frame(&mut self, frame_seq: u64, rgba: &[u8]) -> Result<bool, String> {
-        self.submit_native_frame(frame_seq, NES_SIZE, rgba)
+        self.submit_native_frame(frame_seq, NES_SIZE, rgba, Vec::new(), 60.0)
     }
 
     pub fn submit_native_frame(
@@ -823,6 +828,8 @@ impl OffscreenRecorder {
         frame_seq: u64,
         size: (u32, u32),
         rgba: &[u8],
+        pcm: Vec<i16>,
+        fps: f64,
     ) -> Result<bool, String> {
         if let Some((seq, msg)) = self.check_failure() {
             return Err(format!("Recording aborted at first_unwritten_seq={seq}: {msg}"));
@@ -887,6 +894,8 @@ impl OffscreenRecorder {
         }
         slot.in_flight = true;
         slot.frame_seq = frame_seq;
+        slot.pcm = pcm;
+        slot.fps = fps;
         let ready_flag = Arc::clone(&slot.mapped_ready);
         slot.buffer
             .slice(..size)
@@ -958,6 +967,8 @@ impl OffscreenRecorder {
                     width,
                     height,
                     rgba: unpadded,
+                    pcm: std::mem::take(&mut slot.pcm),
+                    fps: slot.fps,
                 }
             };
             slot.buffer.unmap();
@@ -1011,6 +1022,17 @@ impl OffscreenRecorder {
     }
 }
 
+impl Drop for OffscreenRecorder {
+    fn drop(&mut self) {
+        // A failure while draining may bypass Finish. Release the sender and
+        // wait for all header repairs before the output path can be reused.
+        self.disk_tx.take();
+        if let Some(thread) = self.disk_thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 fn run_disk_writer(
     rx: Receiver<DiskMsg>,
     avi_cfg: Option<AviStreamConfig>,
@@ -1037,7 +1059,7 @@ fn run_disk_writer(
                 h,
                 c.fps,
                 c.max_volume_bytes,
-                c.wav_continuity,
+                c.audio,
                 c.codec,
             )
         })
@@ -1062,6 +1084,8 @@ fn run_disk_writer(
                 width,
                 height,
                 rgba,
+                pcm,
+                fps,
             } => {
                 let already_failed = async_failure.lock().map(|g| g.is_some()).unwrap_or(false);
                 if already_failed {
@@ -1100,7 +1124,7 @@ fn run_disk_writer(
 
                 if !disk_delay.is_zero() { std::thread::sleep(disk_delay); }
                 if let Some(rec) = split_recorder.as_mut() {
-                    if let Err(e) = rec.write_frame(frame_seq, (width, height), &rgba) {
+                    if let Err(e) = rec.write_frame_with_audio(frame_seq, (width, height), &rgba, &pcm, fps) {
                         if let Ok(mut g) = async_failure.lock() {
                             *g = Some((frame_seq, e));
                         }

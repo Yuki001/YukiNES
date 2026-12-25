@@ -1,5 +1,5 @@
 use crate::emu_thread::session_worker::SessionWorker;
-use crate::output::avi_recorder::{AviCodec, CompanionWavContinuity, DEFAULT_MAX_VOLUME_BYTES};
+use crate::output::avi_recorder::{AviCodec, DEFAULT_MAX_VOLUME_BYTES};
 use crate::video::readback::{AviStreamConfig, OffscreenRecorder, WrittenSummary};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -18,20 +18,16 @@ pub fn start(
     if fps == 0.0 {
         return Err("Open media before recording AVI.".into());
     }
+    let audio = worker.call(|engine| Ok(engine.audio_format()))?;
     let recorder = OffscreenRecorder::new_session_avi(
         AviStreamConfig {
             codec,
             base_path: path,
             factor,
             source_size,
-            fps: fps.round() as u32,
+            fps,
             max_volume_bytes: DEFAULT_MAX_VOLUME_BYTES,
-            wav_continuity: CompanionWavContinuity {
-                wav_path: None,
-                start_frame_seq: 1,
-                sample_rate: 0,
-                fps: fps.round() as u32,
-            },
+            audio: Some(audio),
             pause_wake: worker.pause.clone(),
             simulated_disk_fail_at_seq: None,
         },
@@ -53,7 +49,13 @@ pub fn pump(worker: &SessionWorker, recorder: &mut OffscreenRecorder) -> Result<
         let Some(frame) = worker.queue.pop_for_gpu(&worker.pause) else {
             break;
         };
-        if !recorder.submit_native_frame(frame.frame_seq, frame.frame.size, &frame.frame.pixels)? {
+        if !recorder.submit_native_frame(
+            frame.frame_seq,
+            frame.frame.size,
+            &frame.frame.pixels,
+            frame.pcm,
+            frame.fps,
+        )? {
             return Err(format!("AVI could not accept frame {}", frame.frame_seq));
         }
     }
@@ -70,7 +72,13 @@ pub fn finish(
         while !recorder.has_free_slot() {
             recorder.poll_completions(true)?;
         }
-        if !recorder.submit_native_frame(frame.frame_seq, frame.frame.size, &frame.frame.pixels)? {
+        if !recorder.submit_native_frame(
+            frame.frame_seq,
+            frame.frame.size,
+            &frame.frame.pixels,
+            frame.pcm,
+            frame.fps,
+        )? {
             return Err(format!("AVI could not drain frame {}", frame.frame_seq));
         }
     }

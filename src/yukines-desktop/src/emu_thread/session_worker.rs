@@ -285,9 +285,11 @@ impl Engine {
         let device = cfg.text("OutputDeviceName", "");
         self.slow_speed_permille = cfg.slow_speed_permille();
         self.fast_speed = cfg.int("FastForwardSpeed", 0).clamp(0, 16) as u32;
-        if let Some(wav) = &self.audio.wav {
-            live.sample_rate = wav.format.rate as i32;
-            live.stereo = wav.format.channels == 2;
+        // Both file headers describe the same PCM stream. Keep its format
+        // stable until the last active recorder has stopped.
+        if self.audio.wav.is_some() || self.recording_avi() {
+            live.sample_rate = self.audio.format.rate as i32;
+            live.stereo = self.audio.format.channels == 2;
         }
         let format = AudioFormat::new(live.sample_rate, live.stereo);
         let reopen =
@@ -310,6 +312,10 @@ impl Engine {
     pub fn clear_audio(&mut self) -> Result<(), String> {
         self.deadline = Instant::now();
         self.audio.reset()
+    }
+
+    pub fn audio_format(&self) -> AudioFormat {
+        self.audio.format
     }
 
     pub fn start_wav(&mut self, path: &Path) -> Result<(), String> {
@@ -470,6 +476,10 @@ impl Engine {
             self.report_error(error);
         }
         Ok(())
+    }
+
+    fn recording_avi(&self) -> bool {
+        self.queue.inner.lock().expect("record queue poisoned").recording
     }
 
     pub fn begin_recording(&self) {
@@ -685,12 +695,7 @@ impl Engine {
             }
             None => {}
         }
-        let is_recording = self
-            .queue
-            .inner
-            .lock()
-            .expect("record queue poisoned")
-            .recording;
+        let is_recording = self.recording_avi();
         self.app
             .host
             .compute_run_ahead(!playing && matches!(playback, Playback::Normal) && !is_recording)
@@ -718,11 +723,16 @@ impl Engine {
             self.report_error(t("movie.finished"));
         }
         let mut queue = self.queue.inner.lock().expect("record queue poisoned");
-        if queue.recording {
+        // A stopped PlayChoice timer can return without advancing the machine.
+        if queue.recording && self.app.host.frame_count() != before {
             queue.last_produced_seq += 1;
             let frame = QueuedRecordFrame {
                 frame_seq: queue.last_produced_seq,
                 frame: current,
+                fps: self.app.host.target_fps(),
+                // fan_out applies effects in place. Playback mute and speed
+                // changes affect the device only, just as for WAV output.
+                pcm: self.audio_scratch[..count].to_vec(),
             };
             if queue.queue.len() < 8 {
                 queue.queue.push_back(frame);

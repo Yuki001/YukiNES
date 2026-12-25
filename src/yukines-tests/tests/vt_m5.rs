@@ -4,9 +4,7 @@ use std::path::PathBuf;
 use yukines_bridge::{HostSession, Vt03PaletteStyle, Vt369SoundMode};
 use yukines_core::vt::palette::{vt03_colors, vt32_colors};
 use yukines_core::Emulator;
-use yukines_desktop::avi_recorder::{
-    strict_verify_avi_riff, CompanionWavContinuity, SplitAviRecorder,
-};
+use yukines_desktop::avi_recorder::{strict_verify_avi_riff, SplitAviRecorder};
 use yukines_desktop::config::{Config, ConfigStore};
 use yukines_desktop::native_ui::DialogValue;
 use yukines_desktop::ui::settings::{ids, SettingsState};
@@ -114,20 +112,7 @@ fn native_screenshot_uses_frame_dimensions_and_overscan_scales_proportionally() 
 fn avi_rotates_volumes_on_native_size_changes_with_contiguous_sequence() {
     let dir = TestDir::new("avi");
     let path = dir.0.join("vt.avi");
-    let mut recorder = SplitAviRecorder::new(
-        &path,
-        256,
-        240,
-        60,
-        u64::MAX,
-        CompanionWavContinuity {
-            wav_path: None,
-            start_frame_seq: 1,
-            sample_rate: 48000,
-            fps: 60,
-        },
-    )
-    .unwrap();
+    let mut recorder = SplitAviRecorder::new(&path, 256, 240, 60, u64::MAX).unwrap();
     // The first frame may arrive at a new size before any frames get written.
     let sequence = [HIRES, HIRES, STANDARD, STANDARD, HIRES];
     for (index, (w, h)) in sequence.into_iter().enumerate() {

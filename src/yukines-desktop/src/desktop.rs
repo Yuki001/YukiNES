@@ -3737,13 +3737,17 @@ impl Desktop {
 
     fn stop_avi(&mut self) -> Result<(), String> {
         if let Some(recorder) = self.recorder.take() {
-            let (_, summary) = recording::finish(&self.worker, recorder)?;
+            let result = recording::finish(&self.worker, recorder);
+            // Apply deferred audio format changes even if the disk writer failed.
+            let settings = self.apply_live();
+            let (_, summary) = result?;
             if let Some(reason) = summary.failure_reason {
                 return Err(reason);
             }
             if !summary.bad_seq_errors.is_empty() {
                 return Err(summary.bad_seq_errors.join("; "));
             }
+            settings?;
         }
         Ok(())
     }

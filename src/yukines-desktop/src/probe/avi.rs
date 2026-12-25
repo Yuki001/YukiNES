@@ -1,6 +1,6 @@
 use crate::emu_thread::generate_deterministic_frame;
 use crate::output::avi_recorder::{
-    strict_verify_avi_riff, AviCodec, CompanionWavContinuity, DEFAULT_MAX_VOLUME_BYTES,
+    strict_verify_avi_riff, AviCodec, RiffAudit, DEFAULT_MAX_VOLUME_BYTES,
 };
 use crate::probe::save_rgba_png;
 use crate::video::readback::{
@@ -11,7 +11,40 @@ use std::path::Path;
 use std::process::Command;
 use yukines_desktop::video_frame::NES_SIZE;
 use yukines_desktop::video_layout::FrameCrop;
+use yukines_desktop::wav_writer::AudioFormat;
 use yukines_native_ui::PauseWakeHandle;
+
+const AUDIO: AudioFormat = AudioFormat { rate: 48_000, channels: 2 };
+const SAMPLES_PER_FRAME: u32 = AUDIO.rate / 60;
+
+// Independent channel values and a continuous ramp expose dropped or reordered packets.
+fn probe_pcm(seq: u64) -> Vec<i16> {
+    let start = (seq - 1) * u64::from(SAMPLES_PER_FRAME);
+    (start..start + u64::from(SAMPLES_PER_FRAME))
+        .flat_map(|i| [i as i16, !(i as i16)])
+        .collect()
+}
+
+/// Extract one stream from a previously audited AVI, skipping interleaved packets and padding.
+pub(crate) fn movi_packets<'a>(
+    bytes: &'a [u8],
+    audit: &RiffAudit,
+    kind: &[u8; 4],
+) -> Result<Vec<&'a [u8]>, String> {
+    let start = audit.movi_start as usize;
+    let end = start - 4 + audit.movi_list_size as usize;
+    let mut data = bytes.get(start..end).ok_or("Truncated AVI movi list")?;
+    let mut packets = Vec::new();
+    while !data.is_empty() {
+        let (header, rest) = data.split_first_chunk::<8>().ok_or("Truncated AVI chunk header")?;
+        let len = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
+        data = rest.get(len.next_multiple_of(2)..).ok_or("Truncated AVI chunk")?;
+        if &header[..4] == kind {
+            packets.push(&rest[..len]);
+        }
+    }
+    Ok(packets)
+}
 
 fn probe_command(tool: &str) -> Command {
     let mut command = yukines_native_ui::system::background_command(tool);
@@ -21,12 +54,17 @@ fn probe_command(tool: &str) -> Command {
 
 fn verify_with_ffprobe_and_ffmpeg(
     path: &Path,
-    expected_w: u32,
-    expected_h: u32,
-    expected_frames: u32,
+    audit: &RiffAudit,
+    first_seq: u64,
 ) -> Result<(String, Vec<u8>), String> {
+    let (expected_w, expected_h) = (audit.width, audit.height);
+    let expected_frames = audit.decoded_chunk_count;
+    if audit.audio != Some(AUDIO) || audit.audio_frames != expected_frames * SAMPLES_PER_FRAME {
+        return Err(format!("Unexpected audio format or sample count on {path:?}: {audit:?}"));
+    }
     let ffprobe_out = probe_command("ffprobe")
         .args([
+            "-select_streams", "v:0",
             "-show_entries",
             "stream=codec_name,width,height,nb_read_frames,r_frame_rate",
             "-count_frames",
@@ -56,7 +94,7 @@ fn verify_with_ffprobe_and_ffmpeg(
     let ffmpeg_out = probe_command("ffmpeg")
         .args(["-filter_threads", "1", "-i"])
         .arg(path)
-        .args(["-threads", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+        .args(["-map", "0:v:0", "-threads", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
         .output()
         .map_err(|e| format!("spawn ffmpeg on {path:?}: {e}"))?;
     if !ffmpeg_out.status.success() || !ffmpeg_out.stderr.is_empty()
@@ -66,6 +104,22 @@ fn verify_with_ffprobe_and_ffmpeg(
             "ffmpeg decode error on {path:?} ({}): {}",
             ffmpeg_out.status,
             String::from_utf8_lossy(&ffmpeg_out.stderr)
+        ));
+    }
+    let audio = probe_command("ffmpeg")
+        .arg("-i")
+        .arg(path)
+        .args(["-map", "0:a:0", "-f", "s16le", "-"])
+        .output()
+        .map_err(|e| format!("spawn ffmpeg for PCM on {path:?}: {e}"))?;
+    let expected = (first_seq..first_seq + u64::from(expected_frames))
+        .flat_map(probe_pcm)
+        .flat_map(i16::to_le_bytes);
+    if !audio.status.success() || !audio.stderr.is_empty() || !audio.stdout.iter().copied().eq(expected) {
+        return Err(format!(
+            "Decoded PCM mismatch on {path:?} starting at frame {first_seq} ({} bytes): {}",
+            audio.stdout.len(),
+            String::from_utf8_lossy(&audio.stderr)
         ));
     }
     Ok((meta.replace('\r', "").replace('\n', ", "), ffmpeg_out.stdout))
@@ -84,14 +138,9 @@ fn record_n_frames(
         source_size: NES_SIZE,
         base_path: base_path.to_path_buf(),
         factor,
-        fps: 60,
+        fps: 60.0,
         max_volume_bytes,
-        wav_continuity: CompanionWavContinuity {
-            wav_path: Some(base_path.with_extension("wav")),
-            start_frame_seq: 1,
-            sample_rate: 48000,
-            fps: 60,
-        },
+        audio: Some(AUDIO),
         pause_wake: pw.clone(),
         simulated_disk_fail_at_seq: None,
     };
@@ -103,7 +152,7 @@ fn record_n_frames(
             if pw.is_record_wait_canceled() || rec.check_failure().is_some() {
                 break;
             }
-            if rec.submit_frame(seq, &frame)? {
+            if rec.submit_native_frame(seq, NES_SIZE, &frame, probe_pcm(seq), 60.0)? {
                 break;
             }
             rec.poll_completions(true)?;
@@ -158,14 +207,9 @@ fn probe_native_resolution(
                 base_path: dir.join(format!("{prefix}dynamic_{factor}x.avi")),
                 factor,
                 source_size: NES_SIZE,
-                fps: 60,
+                fps: 60.0,
                 max_volume_bytes: DEFAULT_MAX_VOLUME_BYTES,
-                wav_continuity: CompanionWavContinuity {
-                    wav_path: None,
-                    start_frame_seq: 1,
-                    sample_rate: 48000,
-                    fps: 60,
-                },
+                audio: Some(AUDIO),
                 pause_wake: PauseWakeHandle::new(),
                 simulated_disk_fail_at_seq: None,
             },
@@ -181,7 +225,8 @@ fn probe_native_resolution(
         .into_iter()
         .enumerate()
         {
-            if !recorder.submit_native_frame(index as u64 + 1, size, pixels)? {
+            let seq = index as u64 + 1;
+            if !recorder.submit_native_frame(seq, size, pixels, probe_pcm(seq), 60.0)? {
                 return Err("Dynamic AVI recorder ran out of staging slots".into());
             }
         }
@@ -206,10 +251,10 @@ fn probe_native_resolution(
             {
                 return Err(format!("Invalid dynamic AVI volume: {volume:?}"));
             }
-            verify_with_ffprobe_and_ffmpeg(&volume.path, w, h, audit.decoded_chunk_count)?;
+            verify_with_ffprobe_and_ffmpeg(&volume.path, &audit, first)?;
         }
         report.push_str(&format!(
-            "[PASS] Dynamic AVI {codec:?} {factor}x: 256x240 -> 512x480 -> 256x240, 4 contiguous frames in 3 volumes\n"
+            "[PASS] Dynamic AVI {codec:?} {factor}x: 256x240 -> 512x480 -> 256x240, 4 frames and byte-exact PCM in 3 volumes\n"
         ));
     }
     Ok(())
@@ -240,32 +285,33 @@ pub fn run_avi_probe(
         }
         let vol = &summary.volumes[0];
         let audit = strict_verify_avi_riff(&vol.path)?;
-        if audit.hdrl_size != 192
+        if audit.hdrl_size != 292
             || audit.strl_size != 116
             || audit.strh_length_at_140 != 20
             || audit.avih_total_frames != 20
             || audit.decoded_chunk_count != 20
             || audit.strf_chunk_size != 40
             || audit.bi_size != 40
-            || audit.idx1_size != 20 * 16
+            || audit.idx1_size != 20 * 2 * 16
             || audit.riff_declared_size as u64 + 8 != audit.file_size
             || audit.width != ew
             || audit.height != eh
         {
             return Err(format!("{tag}: RIFF header audit mismatch: {audit:?}"));
         }
-        let (ff_meta, raw_rgb) = verify_with_ffprobe_and_ffmpeg(&vol.path, ew, eh, 20)?;
+        let (ff_meta, raw_rgb) = verify_with_ffprobe_and_ffmpeg(&vol.path, &audit, 1)?;
         let compressed = avi_dir.join(format!("zmbv_{tag}.avi"));
         let z = record_n_frames(&compressed, factor, 20, DEFAULT_MAX_VOLUME_BYTES, AviCodec::Zmbv)?;
         let za = strict_verify_avi_riff(&compressed)?;
-        let (meta, compressed_rgb) = verify_with_ffprobe_and_ffmpeg(&compressed, ew, eh, 20)?;
+        let (meta, compressed_rgb) = verify_with_ffprobe_and_ffmpeg(&compressed, &za, 1)?;
         if z.volumes.len() != 1 || za.codec != AviCodec::Zmbv || !meta.contains("codec_name=zmbv")
+            || (za.width, za.height, za.decoded_chunk_count) != (ew, eh, 20)
             || za.file_size >= vol.file_bytes || compressed_rgb != raw_rgb
         {
             return Err(format!("{tag}: ZMBV size, codec or decoded RGB mismatch: {za:?}"));
         }
         report.push_str(&format!(
-            "[PASS] {tag} ZMBV matches RGB24 pixel-for-pixel ({} vs {} bytes)\n",
+            "[PASS] {tag} ZMBV matches RGB24 pixel-for-pixel ({} vs {} bytes), 48 kHz stereo PCM verified byte-for-byte\n",
             za.file_size, vol.file_bytes
         ));
         report.push_str(&format!(
@@ -281,7 +327,7 @@ pub fn run_avi_probe(
         ));
         cases.pass(
             &format!("recording.{tag}"),
-            format!("RGB24 and ZMBV decoded at {ew}x{eh}"),
+            format!("RGB24 and ZMBV decoded at {ew}x{eh} with byte-exact stereo PCM"),
         );
     }
 
@@ -292,10 +338,10 @@ pub fn run_avi_probe(
     let sentinel = b"DO_NOT_OVERWRITE_PART002";
     fs::write(&pre_existing_part2, sentinel).map_err(|e| e.to_string())?;
 
-    // Each 512x480 frame = 737,280 + 8 = 737,288 bytes; cap at 2,000,000 bytes -> 2 frames/vol, so 6 frames -> 3 exact volumes!
+    // Two 512x480 RGB frames plus their PCM fit under the cap, but three do not.
     let split_summary = record_n_frames(&split_base, 2, 6, 2_000_000, AviCodec::Rgb24)?;
-    if split_summary.volumes.len() < 3 {
-        return Err(format!("Expected >= 3 split volumes, got {}", split_summary.volumes.len()));
+    if split_summary.volumes.len() != 3 {
+        return Err(format!("Expected 3 split volumes, got {}", split_summary.volumes.len()));
     }
     let sentinel_after = fs::read(&pre_existing_part2).map_err(|e| e.to_string())?;
     if sentinel_after.as_slice() != sentinel {
@@ -317,9 +363,15 @@ pub fn run_avi_probe(
     if unexpected_part5.exists() {
         return Err("Trailing empty 0-frame volume split_test_part005.avi was created!".to_string());
     }
-    for v in &split_summary.volumes {
+    for (i, v) in split_summary.volumes.iter().enumerate() {
         let audit = strict_verify_avi_riff(&v.path)?;
-        let (ff_meta, _) = verify_with_ffprobe_and_ffmpeg(&v.path, v.width, v.height, v.frame_count)?;
+        let first = 2 * i as u64 + 1;
+        if (v.first_seq, v.last_seq, v.frame_count) != (first, first + 1, 2)
+            || (audit.width, audit.height, audit.decoded_chunk_count) != (512, 480, 2)
+        {
+            return Err(format!("Split volume frame range mismatch: {v:?}"));
+        }
+        let (ff_meta, _) = verify_with_ffprobe_and_ffmpeg(&v.path, &audit, first)?;
         if v.file_bytes > 2_000_000 {
             return Err(format!("Split volume {:?} exceeded cap 2_000_000: {}", v.path, v.file_bytes));
         }
@@ -336,7 +388,7 @@ pub fn run_avi_probe(
 
     cases.pass(
         "recording.split",
-        "Collision avoidance and volume boundaries",
+        "Collision avoidance, volume boundaries and continuous PCM",
     );
     // 3. Simulated disk-full mid-stream abort: wakes emulator via CANCEL_RECORD_WAIT and reports exact first_unwritten_seq
     let fail_disk_base = avi_dir.join("fail_disk.avi");
@@ -346,14 +398,9 @@ pub fn run_avi_probe(
         source_size: NES_SIZE,
         base_path: fail_disk_base.clone(),
         factor: 2,
-        fps: 60,
+        fps: 60.0,
         max_volume_bytes: DEFAULT_MAX_VOLUME_BYTES,
-        wav_continuity: CompanionWavContinuity {
-            wav_path: None,
-            start_frame_seq: 1,
-            sample_rate: 48000,
-            fps: 60,
-        },
+        audio: Some(AUDIO),
         pause_wake: pw.clone(),
         simulated_disk_fail_at_seq: Some(4),
     };
@@ -365,7 +412,7 @@ pub fn run_avi_probe(
             if pw.is_record_wait_canceled() || rec_fail.check_failure().is_some() {
                 break;
             }
-            if rec_fail.submit_frame(seq, &f)? {
+            if rec_fail.submit_native_frame(seq, NES_SIZE, &f, probe_pcm(seq), 60.0)? {
                 break;
             }
             rec_fail.poll_completions(true)?;
@@ -395,14 +442,9 @@ pub fn run_avi_probe(
         source_size: NES_SIZE,
         base_path: devlost_base,
         factor: 2,
-        fps: 60,
+        fps: 60.0,
         max_volume_bytes: DEFAULT_MAX_VOLUME_BYTES,
-        wav_continuity: CompanionWavContinuity {
-            wav_path: None,
-            start_frame_seq: 1,
-            sample_rate: 48000,
-            fps: 60,
-        },
+        audio: None,
         pause_wake: pw2.clone(),
         simulated_disk_fail_at_seq: None,
     };
