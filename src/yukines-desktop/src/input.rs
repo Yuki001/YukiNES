@@ -18,7 +18,12 @@ const DEFAULT_PADS: [[&str; 10]; 2] = [
 
 const SNES_EXTRA_KEYS: [[Key; 4]; 2] = [
     [Key::A, Key::S, Key::D, Key::F],
-    [Key::NumpadDot, Key::NumpadPlus, Key::NumpadMinus, Key::NumpadMultiply],
+    [
+        Key::NumpadDot,
+        Key::NumpadPlus,
+        Key::NumpadMinus,
+        Key::NumpadMultiply,
+    ],
 ];
 
 #[derive(Clone, Copy, Default)]
@@ -134,7 +139,11 @@ impl InputRouter {
             return;
         }
         // Reserve plain Escape while fullscreen, even with an emulated keyboard attached.
-        if down && fullscreen && modifier_groups(modifiers) == 0 && binding_key("Escape") == Some(key) {
+        if down
+            && fullscreen
+            && modifier_groups(modifiers) == 0
+            && binding_key("Escape") == Some(key)
+        {
             self.pending_fullscreen = Some("ExitFullscreen");
             return;
         }
@@ -142,7 +151,10 @@ impl InputRouter {
         if down && !self.keyboard_passthrough() {
             let groups = modifier_groups(modifiers);
             if groups == 4
-                && matches!(keyboard_mapping().get(&key), Some(Key::Enter | Key::NumpadEnter))
+                && matches!(
+                    keyboard_mapping().get(&key),
+                    Some(Key::Enter | Key::NumpadEnter)
+                )
             {
                 // Keep Enter out of the held keys so it cannot also trigger Start.
                 self.pending_fullscreen = Some("Fullscreen");
@@ -239,7 +251,9 @@ impl InputRouter {
                 }
             }
         }
-        let peripheral_keys = self.expansion_device.map_or(&[][..], ExpansionDevice::controller_keys);
+        let peripheral_keys = self
+            .expansion_device
+            .map_or(&[][..], ExpansionDevice::controller_keys);
         let vb_keys = [
             (ports.value("Port1Device").as_str() == Some("VirtualBoyController"))
                 .then_some([Key::Q, Key::W]),
@@ -284,7 +298,9 @@ impl InputRouter {
         let mut menu = self.pending_menu.take().filter(|(key, _, _)| {
             focused
                 && !passthrough
-                && !keyboard_mapping().get(key).is_some_and(|&k| is_peripheral_key(k))
+                && !keyboard_mapping()
+                    .get(key)
+                    .is_some_and(|&k| is_peripheral_key(k))
         });
         // Resolve chords before standalone keys, independent of the settings row
         // order. Neither half may become a plain binding until it is released.
@@ -300,8 +316,11 @@ impl InputRouter {
                 menu = None;
             }
             let held_key = key.filter(|&key| {
-                !passthrough && self.keys.contains(&key)
-                    && !keyboard_mapping().get(&key).is_some_and(|&key| is_peripheral_key(key))
+                !passthrough
+                    && self.keys.contains(&key)
+                    && !keyboard_mapping()
+                        .get(&key)
+                        .is_some_and(|&key| is_peripheral_key(key))
                     && modifiers == groups & !key_modifier_group(key)
             });
             if modifiers != 0 && held_key.is_some() {
@@ -314,8 +333,12 @@ impl InputRouter {
             chord_modifiers |= modifiers;
         }
         if chord_modifiers != 0 {
-            self.chord_keys.extend(self.keys.iter().copied()
-                .filter(|&key| key_modifier_group(key) & chord_modifiers != 0));
+            self.chord_keys.extend(
+                self.keys
+                    .iter()
+                    .copied()
+                    .filter(|&key| key_modifier_group(key) & chord_modifiers != 0),
+            );
         }
         consumed.extend(&self.chord_keys);
         for (action, key, modifiers) in shortcuts {
@@ -324,7 +347,8 @@ impl InputRouter {
             if from_gamepad && suppress {
                 self.blocked_buttons |= button;
             }
-            let from_keyboard = key.is_some_and(|key| modifiers != 0 || !self.chord_keys.contains(&key));
+            let from_keyboard =
+                key.is_some_and(|key| modifiers != 0 || !self.chord_keys.contains(&key));
             if from_keyboard {
                 consumed.extend(key);
             }
@@ -419,37 +443,119 @@ impl InputRouter {
     }
 }
 
+/// Maps a per-slot shortcut action to its zero-based save slot and save/load direction.
+pub fn slot_shortcut_target(action: &str) -> Option<(u8, bool)> {
+    let (rest, save) = action
+        .strip_prefix("SaveStateSlot")
+        .map(|rest| (rest, true))
+        .or_else(|| {
+            action
+                .strip_prefix("LoadStateSlot")
+                .map(|rest| (rest, false))
+        })?;
+    let slot = rest.parse::<u8>().ok()?;
+    if (1..=10).contains(&slot) {
+        Some((slot - 1, save))
+    } else {
+        None
+    }
+}
+
 fn keyboard_mapping() -> &'static HashMap<u32, Key> {
     use Key::*;
     static MAPPING: OnceLock<HashMap<u32, Key>> = OnceLock::new();
     MAPPING.get_or_init(|| {
-        let letters = [A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z];
+        let letters = [
+            A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+        ];
         let digits = [Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9];
-        let number_pad = [Numpad0, Numpad1, Numpad2, Numpad3, Numpad4, Numpad5, Numpad6, Numpad7, Numpad8, Numpad9];
+        let number_pad = [
+            Numpad0, Numpad1, Numpad2, Numpad3, Numpad4, Numpad5, Numpad6, Numpad7, Numpad8,
+            Numpad9,
+        ];
         let function = [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12];
         let named = [
-            ("Enter", Enter), ("Back", Backspace), ("Space", Space), ("Tab", Tab),
-            ("Escape", Esc), ("Up", Up), ("Down", Down), ("Left", Left), ("Right", Right),
-            ("PageUp", PageUp), ("PageDown", PageDown), ("Home", Home), ("End", End),
-            ("Insert", Insert), ("Delete", Delete), ("CapsLock", CapsLock), ("NumLock", NumLock),
-            ("Pause", Pause), ("LShiftKey", LeftShift), ("RShiftKey", RightShift),
-            ("LControlKey", LeftCtrl), ("RControlKey", RightCtrl), ("LMenu", LeftAlt), ("RMenu", RightAlt),
-            ("Apps", Menu), ("Oem1", Semicolon), ("OemPlus", Equal), ("OemComma", Comma),
-            ("LWin", LeftMeta), ("RWin", RightMeta), ("Snapshot", PrintScreen),
+            ("Enter", Enter),
+            ("Back", Backspace),
+            ("Space", Space),
+            ("Tab", Tab),
+            ("Escape", Esc),
+            ("Up", Up),
+            ("Down", Down),
+            ("Left", Left),
+            ("Right", Right),
+            ("PageUp", PageUp),
+            ("PageDown", PageDown),
+            ("Home", Home),
+            ("End", End),
+            ("Insert", Insert),
+            ("Delete", Delete),
+            ("CapsLock", CapsLock),
+            ("NumLock", NumLock),
+            ("Pause", Pause),
+            ("LShiftKey", LeftShift),
+            ("RShiftKey", RightShift),
+            ("LControlKey", LeftCtrl),
+            ("RControlKey", RightCtrl),
+            ("LMenu", LeftAlt),
+            ("RMenu", RightAlt),
+            ("Apps", Menu),
+            ("Oem1", Semicolon),
+            ("OemPlus", Equal),
+            ("OemComma", Comma),
+            ("LWin", LeftMeta),
+            ("RWin", RightMeta),
+            ("Snapshot", PrintScreen),
             ("F13", ScrollLock),
-            ("OemMinus", Minus), ("OemPeriod", Dot), ("Oem2", Slash), ("Oem3", Grave),
-            ("Oem4", LeftBracket), ("Oem5", Backslash), ("Oem6", RightBracket),
-            ("Oem7", Apostrophe), ("Oem102", Underscore), ("Multiply", NumpadMultiply),
-            ("Add", NumpadPlus), ("Separator", NumpadEnter), ("Subtract", NumpadMinus),
-            ("Decimal", NumpadDot), ("Divide", NumpadDivide), ("KanaMode", Kana),
-            ("OemYen", Yen), ("OemRo", Underscore),
+            ("OemMinus", Minus),
+            ("OemPeriod", Dot),
+            ("Oem2", Slash),
+            ("Oem3", Grave),
+            ("Oem4", LeftBracket),
+            ("Oem5", Backslash),
+            ("Oem6", RightBracket),
+            ("Oem7", Apostrophe),
+            ("Oem102", Underscore),
+            ("Multiply", NumpadMultiply),
+            ("Add", NumpadPlus),
+            ("Separator", NumpadEnter),
+            ("Subtract", NumpadMinus),
+            ("Decimal", NumpadDot),
+            ("Divide", NumpadDivide),
+            ("KanaMode", Kana),
+            ("OemYen", Yen),
+            ("OemRo", Underscore),
         ];
-        (b'a'..=b'z').map(u32::from).zip(letters)
+        (b'a'..=b'z')
+            .map(u32::from)
+            .zip(letters)
             .chain((b'0'..=b'9').map(u32::from).zip(digits))
-            .chain(number_pad.into_iter().enumerate().filter_map(|(i, key)| Some((binding_key(&format!("NumPad{i}"))?, key))))
-            .chain(function.into_iter().enumerate().filter_map(|(i, key)| Some((binding_key(&format!("F{}", i + 1))?, key))))
-            .chain(named.into_iter().filter_map(|(name, key)| Some((binding_key(name)?, key))))
-            .chain([(b'@', AtSign), (b':', Colon), (b'^', Caret), (b'_', Underscore)].map(|(code, key)| (u32::from(code), key)))
+            .chain(
+                number_pad
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, key)| Some((binding_key(&format!("NumPad{i}"))?, key))),
+            )
+            .chain(
+                function
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, key)| Some((binding_key(&format!("F{}", i + 1))?, key))),
+            )
+            .chain(
+                named
+                    .into_iter()
+                    .filter_map(|(name, key)| Some((binding_key(name)?, key))),
+            )
+            .chain(
+                [
+                    (b'@', AtSign),
+                    (b':', Colon),
+                    (b'^', Caret),
+                    (b'_', Underscore),
+                ]
+                .map(|(code, key)| (u32::from(code), key)),
+            )
             .collect()
     })
 }
