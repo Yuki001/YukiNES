@@ -46,6 +46,212 @@ fn config() -> Config {
     cfg
 }
 
+#[cfg(windows)]
+#[test]
+fn capture_button_uses_scan_code_and_extended_bit_for_both_editors() {
+    use yukines_desktop::native_ui::probe::capture_key_messages;
+
+    let ctrl = (0x11, 0x1d, false);
+    let shift = (0x10, 0x2a, false);
+    for (key, expected) in [
+        ((0x0d, 0x1c, false), "Enter"),
+        ((0x0d, 0x1c, true), "Separator"),
+        (shift, "LShiftKey"),
+        ((0x10, 0x36, false), "RShiftKey"),
+        (ctrl, "LControlKey"),
+        ((0x11, 0x1d, true), "RControlKey"),
+        ((0x12, 0x38, false), "LMenu"),
+        ((0x12, 0x38, true), "RMenu"),
+        ((0x31, 0x02, false), "D1"),
+        ((0x61, 0x4f, false), "NumPad1"),
+        ((0x23, 0x4f, false), "NumPad1"),
+        ((0x23, 0x4f, true), "End"),
+        ((0x6b, 0x4e, false), "Add"),
+        ((0x6f, 0x35, true), "Divide"),
+        ((0xbf, 0x35, false), "Oem2"),
+        ((0xdc, 0x7d, false), "OemYen"),
+        ((0xe2, 0x73, false), "OemRo"),
+    ] {
+        for shortcut in [false, true] {
+            let captured = capture_key_messages(shortcut, &[key]).unwrap();
+            assert_eq!(captured, [expected], "{key:?}, shortcut={shortcut}");
+            assert!(winforms_key(&captured[0]).is_some());
+        }
+    }
+    for (extended, key) in [(false, "Enter"), (true, "Separator")] {
+        let chord = [ctrl, (0x0d, 0x1c, extended)];
+        assert_eq!(capture_key_messages(true, &chord).unwrap(), [format!("Ctrl+{key}")]);
+        assert_eq!(capture_key_messages(false, &chord).unwrap(), [key]);
+    }
+    let chord = [shift, (0x41, 0x1e, false)];
+    assert_eq!(capture_key_messages(false, &chord).unwrap(), ["A"]);
+    assert_eq!(capture_key_messages(true, &chord).unwrap(), ["Shift+A"]);
+    assert!(capture_key_messages(true, &[ctrl, (0x1b, 1, false)]).unwrap().is_empty());
+    assert!(capture_key_messages(false, &[(0xff, 0, false)]).unwrap().is_empty());
+}
+
+#[test]
+fn keycaps_are_distinct_without_changing_the_binding_names() {
+    use yukines_desktop::native_ui::sdl_input::shortcut_key_label;
+    for (name, label) in [
+        ("Enter", "Enter"),
+        ("Separator", "NumEnter"),
+        ("Ctrl+Enter", "Ctrl+Enter"),
+        ("Ctrl+Separator", "Ctrl+NumEnter"),
+        ("Control, Shift, Separator", "Ctrl+Shift+NumEnter"),
+        ("LShiftKey", "LShift"),
+        ("RShiftKey", "RShift"),
+        ("LControlKey", "LCtrl"),
+        ("RControlKey", "RCtrl"),
+        ("LMenu", "LAlt"),
+        ("RMenu", "RAlt"),
+        ("Oem2", "/"),
+        ("Divide", "Num/"),
+        ("D1", "1"),
+        ("NumPad1", "NumPad1"),
+    ] {
+        assert_eq!(shortcut_key_label(name), label);
+    }
+}
+
+#[test]
+fn legacy_pad_keys_keep_their_identity_in_the_editor() {
+    use yukines_desktop::ui::input_dialog::InputState;
+
+    let mut cfg = Config::default();
+    cfg.set("Pad1", BTreeMap::from([("A", 0x6c), ("B", 0xa3)]));
+    cfg.set("Pad2", BTreeMap::from([("A", "Separator"), ("B", "ControlKey")]));
+    let mut editor = InputState::new(&cfg, "sample");
+    assert_eq!(editor.conflicts().len(), 1);
+    assert!(editor.conflict_summary().contains("NumEnter"));
+    editor.apply().unwrap();
+    assert_eq!(editor.config.value("Pad1")["A"], "Separator");
+    assert_eq!(editor.config.value("Pad1")["B"], "RControlKey");
+    assert_eq!(winforms_key("ControlKey"), winforms_key("LControlKey"));
+    assert_eq!(winforms_key("Return"), winforms_key("Enter"));
+}
+
+#[test]
+fn pad_and_shortcut_bindings_remain_distinct_after_restart() {
+    use yukines_desktop::config::ConfigStore;
+    use yukines_desktop::ui::input_dialog::{self, PAD_BUTTONS};
+
+    let dir = yukines_tests::TempDirGuard::new("physical-keys");
+    let mut store = ConfigStore::open(dir.path().into());
+    let bindings = [
+        ("Enter", 0),
+        ("Separator", 0),
+        ("LShiftKey", 0x01),
+        ("RShiftKey", 0x02),
+        ("LControlKey", 0x40),
+        ("RControlKey", 0x80),
+        ("LMenu", 0x100),
+        ("RMenu", 0x200),
+    ];
+    let mut input = input_dialog::InputState::new(&store.values, "sample");
+    for (i, (name, _)) in bindings.iter().enumerate() {
+        input.apply_value(input_dialog::pad_base(0) + i as u16, DialogValue::Text((*name).into()));
+    }
+    assert!(input.conflicts().is_empty());
+    input.apply().unwrap();
+    store.values = input.config;
+    store.save().unwrap();
+    let mut store = ConfigStore::open(dir.path().into());
+    let reopened = input_dialog::InputState::new(&store.values, "sample");
+    let mut router = InputRouter::default();
+    for (i, (name, mods)) in bindings.into_iter().enumerate() {
+        assert_eq!(store.values.value("Pad1")[PAD_BUTTONS[i]], name);
+        assert_eq!(reopened.pads[0].get(i), name);
+        let key = winforms_key(name).unwrap();
+        router.key(key, mods, true);
+        let (input, actions) = poll(&mut router, &store.values, 0);
+        assert_eq!(input.pad, [1 << i, 0, 0, 0], "{name}");
+        assert!(actions.is_empty());
+        router.key(key, 0, false);
+        assert_eq!(poll(&mut router, &store.values, 0).0.pad, [0; 4]);
+    }
+
+    let shortcuts = [
+        ("Pause", "Enter", 0),
+        ("FrameAdvance", "Separator", 0),
+        ("SaveState", "Ctrl+Enter", 0x40),
+        ("LoadState", "Ctrl+Separator", 0x80),
+        ("SoftReset", "LShiftKey", 0x01),
+        ("HardReset", "RShiftKey", 0x02),
+        ("SlotPrev", "LControlKey", 0x40),
+        ("SlotNext", "RControlKey", 0x80),
+        ("VsInsertCoin1", "LMenu", 0x100),
+        ("VsInsertCoin2", "RMenu", 0x200),
+    ];
+    let field = |action| {
+        let i = SHORTCUT_DEFAULTS.iter().position(|&(a, _)| a == action).unwrap();
+        ids::SHORTCUT_KEY_BASE + i as u16
+    };
+    let mut settings = SettingsState::new_with_devices(&store.values, false, None, dir.path(), vec![]);
+    for (action, name, _) in shortcuts {
+        settings.apply_value(field(action), DialogValue::Text(name.into()));
+    }
+    settings.apply().unwrap();
+    store.values = settings.config;
+    store.save().unwrap();
+    let cfg = ConfigStore::open(dir.path().into()).values;
+    let reopened = SettingsState::new_with_devices(&cfg, false, None, dir.path(), vec![]);
+    let mut router = InputRouter::default();
+    for (action, name, mods) in shortcuts {
+        assert_eq!(cfg.value("ShortcutKeys")[action], name);
+        assert_eq!(reopened.model.text_at(field(action)), name);
+        let key = winforms_key(name.strip_prefix("Ctrl+").unwrap_or(name)).unwrap();
+        router.key(key, mods, true);
+        let (input, actions) = poll(&mut router, &cfg, 0);
+        assert_eq!(actions, [action], "{name}");
+        assert_eq!(input.pad, [0; 4]);
+        assert!(poll(&mut router, &cfg, 0).1.is_empty());
+        router.key(key, 0, false);
+        assert!(poll(&mut router, &cfg, 0).1.is_empty());
+    }
+}
+
+#[test]
+fn enter_chords_do_not_retrigger_their_parts_on_release() {
+    let mut cfg = Config::default();
+    cfg.set("Pad1", BTreeMap::from([("A", "LControlKey"), ("B", "Separator")]));
+    cfg.set("ShortcutKeys", BTreeMap::from([
+        ("Pause", "Enter"), ("SlotPrev", "RControlKey"),
+        ("SaveState", "Ctrl+Enter"), ("LoadState", "Ctrl+Separator"),
+    ]));
+    for (side, mask) in [("LControlKey", 0x40), ("RControlKey", 0x80)] {
+        let ctrl = winforms_key(side).unwrap();
+        for (name, action) in [("Enter", "SaveState"), ("Separator", "LoadState")] {
+            let enter = winforms_key(name).unwrap();
+            for ctrl_first in [false, true] {
+                let mut router = InputRouter::default();
+                router.key(ctrl, mask, true);
+                router.key(enter, mask, true);
+                let (input, actions) = poll(&mut router, &cfg, 0);
+                assert_eq!(actions, [action]);
+                assert_eq!(input.pad, [0; 4]);
+                if ctrl_first {
+                    router.key(ctrl, 0, false);
+                } else {
+                    router.key(enter, mask, false);
+                }
+                let (input, actions) = poll(&mut router, &cfg, 0);
+                assert!(actions.is_empty());
+                assert_eq!(input.pad, [0; 4]);
+                router.key(if ctrl_first { enter } else { ctrl }, 0, false);
+                assert!(poll(&mut router, &cfg, 0).1.is_empty());
+                router.key(enter, 0, true);
+                let (input, actions) = poll(&mut router, &cfg, 0);
+                if name == "Enter" {
+                    assert_eq!(actions, ["Pause"]);
+                } else {
+                    assert_eq!(input.pad[0], 2);
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn escape_exits_only_fullscreen_and_does_not_leak_to_the_guest() {
     let cfg = Config::default();

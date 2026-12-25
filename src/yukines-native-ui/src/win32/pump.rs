@@ -11,8 +11,8 @@ use windows_sys::Win32::UI::Input::{
     RAWINPUTHEADER, RIDEV_REMOVE, RID_INPUT, RIM_TYPEMOUSE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, IsDialogMessageW, PeekMessageW, TranslateMessage, KF_ALTDOWN, KF_EXTENDED,
-    KF_REPEAT, MSG, PM_REMOVE, WM_INPUT, WM_SYSCHAR, WM_SYSKEYDOWN,
+    DispatchMessageW, IsChild, IsDialogMessageW, PeekMessageW, TranslateMessage, KF_ALTDOWN,
+    KF_EXTENDED, KF_REPEAT, MSG, PM_REMOVE, WM_INPUT, WM_SYSCHAR, WM_SYSKEYDOWN,
 };
 
 thread_local! {
@@ -115,16 +115,22 @@ pub fn pump_once(sdl_app: &SdlApp, active_dialog_hwnd: Option<isize>, events: &m
             if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) == 0 {
                 break;
             }
+            let in_dialog = active_dialog_hwnd.is_some_and(|dlg| {
+                let dlg = hwnd_from_isize(dlg);
+                !dlg.is_null() && (msg.hwnd == dlg || IsChild(dlg, msg.hwnd) != 0)
+            });
             if let Some(dlg) = active_dialog_hwnd {
                 if dlg != 0 && IsDialogMessageW(hwnd_from_isize(dlg), &msg) != 0 {
                     continue;
                 }
             }
-            if let Some(key) = alt_enter(&msg) {
-                // Route once through InputRouter. Translating this key would
-                // also send WM_SYSCHAR to the native menu.
-                events.push(key);
-                continue;
+            if !in_dialog {
+                if let Some(key) = alt_enter(&msg) {
+                    // Route once through InputRouter. Translating this key would
+                    // also send WM_SYSCHAR to the native menu.
+                    events.push(key);
+                    continue;
+                }
             }
             if msg.message == WM_INPUT && raw_mouse_active() {
                 events.extend(raw_mouse_message(&msg));

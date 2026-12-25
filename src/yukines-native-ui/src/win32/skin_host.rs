@@ -1437,22 +1437,9 @@ pub fn run_click_target_window(
 }
 
 unsafe fn skin_logical_key(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<UiEvent> {
-    use crate::sdl_input::{winforms_key, winforms_vk_name};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
-    let extended = lparam & (1 << 24) != 0;
-    let vk = match wparam as u32 {
-        0x10 if (lparam >> 16) & 0xff == 0x36 => 0xa1,
-        0x11 if extended => 0xa3,
-        0x12 if extended => 0xa5,
-        vk => vk,
-    };
-    let keycode = match (vk, extended) {
-        (0x0d, true) => winforms_key("Separator")?,
-        (0x15 | 0xf2, _) => winforms_key("KanaMode")?,
-        (0xdc, _) if (lparam >> 16) & 0xff == 0x7d => winforms_key("OemYen")?,
-        (0xe2, _) if (lparam >> 16) & 0xff == 0x73 => winforms_key("OemRo")?,
-        _ => winforms_key(&winforms_vk_name(vk)?)?,
-    };
+    let name = super::message_key_name(wparam as u32, lparam)?;
+    let keycode = crate::sdl_input::binding_key(&name)?;
     let mask = [(0xa0, 0x1), (0xa1, 0x2), (0xa2, 0x40), (0xa3, 0x80), (0xa4, 0x100), (0xa5, 0x200)];
     let modifiers = mask.into_iter().filter(|(key, _)| GetKeyState(*key) < 0).map(|(_, bit)| bit).fold(0, |a, b| a | b);
     Some(UiEvent::LogicalKey { keycode, modifiers, down: msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN, repeat: lparam & (1 << 30) != 0 })

@@ -82,6 +82,7 @@ impl InputState {
 #[derive(Default)]
 pub struct InputRouter {
     keys: HashSet<u32>,
+    chord_keys: HashSet<u32>,
     modifiers: u16,
     pending_fullscreen: Option<&'static str>,
     pending_menu: Option<(u32, u8, &'static str)>,
@@ -155,6 +156,7 @@ impl InputRouter {
             self.keys.insert(key);
         } else {
             self.keys.remove(&key);
+            self.chord_keys.remove(&key);
         }
     }
 
@@ -194,6 +196,7 @@ impl InputRouter {
 
     fn clear_keys(&mut self) {
         self.keys.clear();
+        self.chord_keys.clear();
         self.modifiers = 0;
         self.pending_fullscreen = None;
         self.pending_menu = None;
@@ -227,9 +230,13 @@ impl InputRouter {
         let mut active = HashSet::new();
         let mut consumed = HashSet::new();
         let passthrough = self.keyboard_passthrough();
+        let mut chord_modifiers = 0;
         if let Some(action) = self.pending_fullscreen.take() {
             if focused && (!passthrough || action == "ExitFullscreen") {
                 actions.push(action);
+                if action == "Fullscreen" {
+                    chord_modifiers = 4;
+                }
             }
         }
         let peripheral_keys = self.expansion_device.map_or(&[][..], ExpansionDevice::controller_keys);
@@ -279,7 +286,10 @@ impl InputRouter {
                 && !passthrough
                 && !keyboard_mapping().get(key).is_some_and(|&k| is_peripheral_key(k))
         });
-        for (action, default) in SHORTCUT_DEFAULTS {
+        // Resolve chords before standalone keys, independent of the settings row
+        // order. Neither half may become a plain binding until it is released.
+        let groups = modifier_groups(self.modifiers);
+        let shortcuts = SHORTCUT_DEFAULTS.map(|(action, default)| {
             let value = cfg.value("ShortcutKeys")[action]
                 .as_str()
                 .filter(|value| !value.is_empty())
@@ -289,16 +299,32 @@ impl InputRouter {
             if menu.is_some_and(|(k, m, _)| key == Some(k) && modifiers == m) {
                 menu = None;
             }
+            let held_key = key.filter(|&key| {
+                !passthrough && self.keys.contains(&key)
+                    && !keyboard_mapping().get(&key).is_some_and(|&key| is_peripheral_key(key))
+                    && modifiers == groups & !key_modifier_group(key)
+            });
+            if modifiers != 0 && held_key.is_some() {
+                chord_modifiers |= modifiers;
+                self.chord_keys.extend(held_key);
+            }
+            (action, held_key, modifiers)
+        });
+        if let Some((_, modifiers, _)) = menu {
+            chord_modifiers |= modifiers;
+        }
+        if chord_modifiers != 0 {
+            self.chord_keys.extend(self.keys.iter().copied()
+                .filter(|&key| key_modifier_group(key) & chord_modifiers != 0));
+        }
+        consumed.extend(&self.chord_keys);
+        for (action, key, modifiers) in shortcuts {
             let button = cfg.shortcut_button(action).map_or(0, |bit| 1u64 << bit);
             let from_gamepad = enabled && button != enable && held & button != 0;
             if from_gamepad && suppress {
                 self.blocked_buttons |= button;
             }
-            let from_keyboard = !passthrough && key.is_some_and(|key| {
-                self.keys.contains(&key)
-                    && !keyboard_mapping().get(&key).is_some_and(|&key| is_peripheral_key(key))
-                    && modifiers == modifier_groups(self.modifiers) & !key_modifier_group(key)
-            });
+            let from_keyboard = key.is_some_and(|key| modifiers != 0 || !self.chord_keys.contains(&key));
             if from_keyboard {
                 consumed.extend(key);
             }

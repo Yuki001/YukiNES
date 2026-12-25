@@ -15,6 +15,8 @@ pub use skin::*;
 
 #[cfg(target_os = "macos")]
 pub use backend::menu::menu_title;
+#[cfg(windows)]
+pub use backend::probe::capture_key_messages;
 
 pub type Pixels = (u32, u32, Vec<u8>);
 

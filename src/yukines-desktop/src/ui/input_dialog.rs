@@ -7,7 +7,8 @@ use crate::i18n::{t, tf};
 use crate::ui::dialogs::{footer, SessionAction};
 use serde_json::{json, Map, Value};
 use yukines_native_ui::sdl_input::{
-    GamepadState, DEFAULT_GAMEPAD_BINDING, UNBOUND_GAMEPAD_BUTTON,
+    binding_key, binding_key_name, shortcut_key_label, GamepadState, DEFAULT_GAMEPAD_BINDING,
+    UNBOUND_GAMEPAD_BUTTON,
 };
 use yukines_native_ui::{DialogControlSpec, DialogLayoutSpec, DialogModel, DialogSpec, DialogTabSpec, DialogValue};
 
@@ -68,6 +69,11 @@ impl PadMap {
             for (index, button) in PAD_BUTTONS.iter().enumerate() {
                 if let Some(text) = value[*button].as_str() {
                     map.0[index] = text.to_string();
+                } else if let Some(name) = value[*button].as_u64()
+                    .and_then(|vk| u32::try_from(vk).ok())
+                    .and_then(binding_key_name)
+                {
+                    map.0[index] = name;
                 }
             }
         }
@@ -299,29 +305,25 @@ impl InputState {
 
     /// Keyboard bindings used by more than one pad/button.
     pub fn conflicts(&self) -> Vec<String> {
-        let mut seen: Vec<(String, String)> = Vec::new();
+        let mut seen = std::collections::HashMap::<u32, String>::new();
         let mut conflicts = Vec::new();
         for pad in 0..2 {
             let base = pad_base(pad);
             let pad_num = (pad + 1).to_string();
             for index in 0..PAD_LABELS.len() {
-                let key = self.model.text_at(base + index as u16).to_string();
-                if key.is_empty() {
+                let key = self.model.text_at(base + index as u16);
+                let Some(code) = binding_key(key) else {
                     continue;
-                }
+                };
                 let button = pad_label(index);
                 let owner = tf("input.conflict_owner", &[("pad", &pad_num), ("button", &button)]);
-                match seen
-                    .iter()
-                    .find(|(candidate, _)| candidate.eq_ignore_ascii_case(&key))
-                {
-                    Some((_, existing)) => {
-                        conflicts.push(tf(
-                            "input.conflict_item",
-                            &[("key", &key), ("existing", existing), ("owner", &owner)],
-                        ));
-                    }
-                    None => seen.push((key, owner)),
+                if let Some(existing) = seen.get(&code) {
+                    conflicts.push(tf(
+                        "input.conflict_item",
+                        &[("key", &shortcut_key_label(key)), ("existing", existing), ("owner", &owner)],
+                    ));
+                } else {
+                    seen.insert(code, owner);
                 }
             }
         }

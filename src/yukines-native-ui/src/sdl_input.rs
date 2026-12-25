@@ -226,11 +226,44 @@ pub fn gamepad_binding(index: i64) -> Option<u32> {
         .then_some(index as u32)
 }
 
-/// Display common shortcut keys without changing their stored names.
-pub fn shortcut_key_label(name: &str) -> &str {
+/// Format a single key or a chord for display only. Older bindings use commas.
+pub fn shortcut_key_label(binding: &str) -> String {
+    binding.split(['+', ',']).map(|part| key_label(part.trim())).collect::<Vec<_>>().join("+")
+}
+
+fn key_label(name: &str) -> &str {
     match name {
+        "Return" => "Enter",
+        "Separator" => "NumEnter",
+        "ShiftKey" | "LShiftKey" => "LShift",
+        "RShiftKey" => "RShift",
+        "ControlKey" | "LControlKey" => "LCtrl",
+        "RControlKey" => "RCtrl",
+        "Menu" | "LMenu" => "LAlt",
+        "RMenu" => "RAlt",
+        "Control" => "Ctrl",
+        "Multiply" => "Num*",
+        "Add" => "Num+",
+        "Subtract" => "Num-",
+        "Divide" => "Num/",
+        "Decimal" => "Num.",
+        "Prior" => "PageUp",
+        "Next" => "PageDown",
+        "Capital" => "CapsLock",
+        "Snapshot" => "PrintScreen",
+        "Oem1" | "OemSemicolon" => ";",
+        "OemComma" | "Oemcomma" => ",",
+        "Oem2" | "OemQuestion" => "/",
+        "Oem4" | "OemOpenBrackets" => "[",
+        "Oem5" | "OemPipe" => "\\",
+        "Oem6" | "OemCloseBrackets" => "]",
+        "Oem7" | "OemQuotes" => "'",
+        "Oem102" | "OemBackslash" => "ISO \\",
+        "OemYen" => "¥",
+        "OemRo" => "ろ",
+        digit if matches!(digit.as_bytes(), [b'D', b'0'..=b'9']) => &digit[1..],
         "OemPeriod" => ".",
-        "Oemtilde" | "Oem3" => "`",
+        "Oemtilde" | "OemTilde" | "Oem3" => "`",
         "OemMinus" => "-",
         "OemPlus" | "Oemplus" => "=",
         "Back" => "Backspace",

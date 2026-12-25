@@ -48,6 +48,35 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_NCRBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCOMMAND, WS_EX_TOPMOST,
 };
 
+/// Decode the physical key the same way for capture and skin window events.
+fn message_key_name(vk: u32, lparam: isize) -> Option<String> {
+    let extended = lparam & (1 << 24) != 0;
+    let scan = (lparam as u32 >> 16) & 0xff;
+    let vk = match vk {
+        0x0d if extended => 0x6c, // keypad Enter
+        0x10 if scan == 0x36 => 0xa1,
+        0x10 => 0xa0,
+        0x11 if extended => 0xa3,
+        0x11 => 0xa2,
+        0x12 if extended => 0xa5,
+        0x12 => 0xa4,
+        0x15 | 0xf2 => return Some("KanaMode".into()),
+        0xdc if scan == 0x7d => return Some("OemYen".into()),
+        0xe2 if scan == 0x73 => return Some("OemRo".into()),
+        // With Num Lock off, keypad digits produce non-extended navigation keys.
+        0x0c | 0x21..=0x28 | 0x2d | 0x2e if !extended => match scan {
+            0x47..=0x49 => 0x67 + (scan - 0x47),
+            0x4b..=0x4d => 0x64 + (scan - 0x4b),
+            0x4f..=0x51 => 0x61 + (scan - 0x4f),
+            0x52 => 0x60,
+            0x53 => 0x6e,
+            _ => vk,
+        },
+        _ => vk,
+    };
+    crate::sdl_input::binding_key_name(vk)
+}
+
 pub fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }

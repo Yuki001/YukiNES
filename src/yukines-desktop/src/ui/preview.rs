@@ -31,7 +31,15 @@ pub fn synthetic_ines() -> Vec<u8> {
 
 /// Name + spec for every dialog the M4 milestone must render.
 pub fn all_specs(dir: &Path) -> Vec<(&'static str, DialogSpec)> {
-    let config = Config::default();
+    let mut config = Config::default();
+    config.set("Pad1", serde_json::json!({
+        "A": "LShiftKey", "B": "RShiftKey", "Select": "Separator", "Start": "Enter"
+    }));
+    config.set("ShortcutKeys", serde_json::json!({
+        "SaveState": "Ctrl+Enter", "LoadState": "Ctrl+Separator",
+        "SlotPrev": "LControlKey", "SlotNext": "RControlKey",
+        "VsInsertCoin1": "LMenu", "VsInsertCoin2": "RMenu"
+    }));
     let rom = dir.join("sample.nes");
 
     let mut cheats = CheatsState::new(Some(&rom));

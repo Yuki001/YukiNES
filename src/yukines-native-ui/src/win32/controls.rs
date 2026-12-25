@@ -39,10 +39,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetNextDlgTabItem, GetScrollInfo, GetWindowLongPtrW, GetWindowRect, LoadCursorW, PostMessageW,
     RegisterClassExW, ScrollWindowEx, SendMessageW, SetWindowLongPtrW,
     SetWindowTextW, ShowWindow, BM_CLICK, CREATESTRUCTW, GWL_STYLE, GWLP_USERDATA, IDC_ARROW,
-    SW_SHOW, WM_CLOSE, WM_COMMAND, WM_GETDLGCODE, WM_HSCROLL, WM_KEYDOWN, WM_KILLFOCUS,
+    SW_SHOW, WM_CLOSE, WM_COMMAND, WM_GETDLGCODE, WM_HSCROLL, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
     WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NOTIFY,
     WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT,
-    WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT, WM_SYSKEYDOWN, WM_VSCROLL, WNDCLASSEXW, WS_BORDER, WS_CHILD,
+    WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_VSCROLL, WNDCLASSEXW, WS_BORDER, WS_CHILD,
     WS_EX_CONTROLPARENT,
     SB_VERT,
     WS_CLIPCHILDREN, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
@@ -380,9 +380,8 @@ unsafe fn paint_key_capture(hwnd: HWND, hdc: HDC) {
             (DialogValue::Int(UNBOUND_GAMEPAD_BUTTON), false) => &labels.none_label,
             (DialogValue::Text(key), false) if state.shortcut && key.eq_ignore_ascii_case("none") => &labels.none_label,
             (DialogValue::Int(button), false) => gamepad_button_name(*button),
-            (DialogValue::Text(key), false) if state.shortcut => crate::sdl_input::shortcut_key_label(key),
             (value, false) => {
-                label_owned = value.as_text().to_string();
+                label_owned = crate::sdl_input::shortcut_key_label(value.as_text());
                 label_owned.as_str()
             }
         },
@@ -585,41 +584,40 @@ pub struct KeyCaptureState {
     pub value: DialogValue,
     pub shortcut: bool,
     pub capturing: bool,
+    pending_modifier: Option<u32>,
     pub dialog_id: u32,
     pub control_id: u16,
     pub event_tx: Sender<UiEvent>,
     pub font: HFONT,
 }
 
-pub fn key_display_name(vk: u32) -> String {
-    let mut name = match vk {
-        0x08 => "Back".to_string(),
-        0x09 => "Tab".to_string(),
-        0x0D => "Enter".to_string(),
-        0x1B => "Esc".to_string(),
-        0x20 => "Space".to_string(),
-        0x25 => "Left".to_string(),
-        0x26 => "Up".to_string(),
-        0x27 => "Right".to_string(),
-        0x28 => "Down".to_string(),
-        0x2D => "Insert".to_string(),
-        0x2E => "Delete".to_string(),
-        0x24 => "Home".to_string(),
-        0x23 => "End".to_string(),
-        0x21 => "PageUp".to_string(),
-        0x22 => "PageDown".to_string(),
-        vk if (0x70..=0x87).contains(&vk) => format!("F{}", vk - 0x6F),
-        vk if (0x30..=0x39).contains(&vk) || (0x41..=0x5A).contains(&vk) => {
-            char::from_u32(vk).map(|c| c.to_string()).unwrap_or_default()
+impl KeyCaptureState {
+    fn keyboard_value(&mut self, vk: u32, lparam: LPARAM, down: bool) -> Option<DialogValue> {
+        let mut name = super::message_key_name(vk, lparam)?;
+        let key = crate::sdl_input::binding_key(&name)?;
+        let group = crate::sdl_input::key_modifier_group(key);
+        // A modifier tap binds its physical side. A following key wins before
+        // release, and only shortcut fields store the chord prefixes.
+        if down && group != 0 {
+            self.pending_modifier = Some(key);
+            return None;
         }
-        vk if (0x60..=0x69).contains(&vk) => format!("NumPad{}", vk - 0x60),
-        _ => format!("VK{vk:02X}"),
-    };
-    let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
-    if shift && name.len() == 1 {
-        name = format!("Shift+{name}");
+        if !down && self.pending_modifier != Some(key) {
+            return None;
+        }
+        if self.shortcut {
+            for (modifier, bit, prefix) in [
+                (VK_SHIFT, 1, "Shift+"),
+                (VK_MENU, 4, "Alt+"),
+                (VK_CONTROL, 2, "Ctrl+"),
+            ] {
+                if group != bit && unsafe { GetKeyState(modifier.into()) } < 0 {
+                    name.insert_str(0, prefix);
+                }
+            }
+        }
+        Some(DialogValue::Text(name))
     }
-    name
 }
 
 unsafe extern "system" fn key_capture_wndproc(
@@ -659,6 +657,7 @@ unsafe extern "system" fn key_capture_wndproc(
             let state = state();
             if !state.is_null() {
                 (*state).capturing = true;
+                (*state).pending_modifier = None;
                 InvalidateRect(hwnd, std::ptr::null(), 1);
             }
             SetFocus(hwnd);
@@ -680,39 +679,29 @@ unsafe extern "system" fn key_capture_wndproc(
                 DLGC_BUTTON
             }
         }
-        WM_KEYDOWN | WM_SYSKEYDOWN => {
+        WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
             let state = state();
-            if state.is_null() || !(*state).capturing || (msg == WM_SYSKEYDOWN && !(*state).shortcut) {
+            if state.is_null() || !(*state).capturing {
                 return DefWindowProcW(hwnd, msg, wparam, lparam);
             }
+            let down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
             let vk = wparam as u32;
-            if vk == VK_ESCAPE as u32 {
+            if down && vk == VK_ESCAPE as u32 {
                 (*state).capturing = false;
                 InvalidateRect(hwnd, std::ptr::null(), 1);
                 return 0;
             }
             let gamepad = matches!((*state).value, DialogValue::Int(_));
             let value = if gamepad {
-                if vk != VK_DELETE as u32 {
+                if !down || vk != VK_DELETE as u32 {
                     return 0;
                 }
                 DialogValue::Int(UNBOUND_GAMEPAD_BUTTON)
-            } else if (*state).shortcut {
-                // Wait for the non-modifier key before committing a chord.
-                if matches!(vk as u16, VK_CONTROL | VK_MENU | VK_SHIFT) {
-                    return 0;
-                }
-                let Some(mut name) = crate::sdl_input::binding_key_name(vk) else {
+            } else {
+                let Some(value) = (*state).keyboard_value(vk, lparam, down) else {
                     return 0;
                 };
-                for (modifier, prefix) in [(VK_SHIFT, "Shift+"), (VK_MENU, "Alt+"), (VK_CONTROL, "Ctrl+")] {
-                    if GetKeyState(modifier as i32) < 0 {
-                        name.insert_str(0, prefix);
-                    }
-                }
-                DialogValue::Text(name)
-            } else {
-                DialogValue::Text(key_display_name(vk))
+                value
             };
             (*state).value = value.clone();
             (*state).capturing = false;
@@ -756,6 +745,7 @@ pub fn create_key_capture(
         value,
         shortcut,
         capturing: false,
+        pending_modifier: None,
         dialog_id,
         control_id: id,
         event_tx,

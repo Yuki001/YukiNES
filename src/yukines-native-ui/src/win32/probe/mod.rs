@@ -77,6 +77,57 @@ fn with_shift(down: bool, action: impl FnOnce()) {
     set_thread_shift_state(previous);
 }
 
+/// Drive a message-only capture button with (virtual key, scan code, extended)
+/// presses, then release them in reverse order. Only this thread sees the chord.
+pub fn capture_key_messages(shortcut: bool, keys: &[(u8, u8, bool)]) -> Result<Vec<String>, String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyboardState, SetKeyboardState, VK_MENU,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DestroyWindow, BM_CLICK, HWND_MESSAGE, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    };
+    let mut old = [0; 256];
+    if unsafe { GetKeyboardState(old.as_mut_ptr()) } == 0 {
+        return Err("Cannot read thread keyboard state".into());
+    }
+    controls::ensure_custom_controls();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let button = controls::create_key_capture(
+        HWND_MESSAGE, 1, RECT { left: 0, top: 0, right: 0, bottom: 0 },
+        DialogValue::Text(String::new()), shortcut, 1, tx,
+    );
+    if button.is_null() {
+        return Err("Cannot create capture button".into());
+    }
+    let mut state = [0; 256];
+    unsafe { SendMessageW(button, BM_CLICK, 0, 0) };
+    let presses = keys.iter().map(|key| (key, true));
+    let releases = keys.iter().rev().map(|key| (key, false));
+    for (&(vk, scan, extended), down) in presses.chain(releases) {
+        state[usize::from(vk)] = if down { 0x80 } else { 0 };
+        let msg = match (u16::from(vk) == VK_MENU || state[VK_MENU as usize] != 0, down) {
+            (true, true) => WM_SYSKEYDOWN,
+            (true, false) => WM_SYSKEYUP,
+            (false, true) => WM_KEYDOWN,
+            (false, false) => WM_KEYUP,
+        };
+        let flags = 1 | (isize::from(scan) << 16) | ((extended as isize) << 24)
+            | if down { 0 } else { 3 << 30 };
+        unsafe {
+            SetKeyboardState(state.as_ptr());
+            SendMessageW(button, msg, vk.into(), flags);
+        }
+    }
+    unsafe {
+        SetKeyboardState(old.as_ptr());
+        DestroyWindow(button);
+    }
+    Ok(rx.try_iter().filter_map(|event| match event {
+        crate::UiEvent::DialogValueChanged { value: DialogValue::Text(key), .. } => Some(key),
+        _ => None,
+    }).collect())
+}
+
 pub struct Inspector;
 
 impl ControlInspector for Inspector {
