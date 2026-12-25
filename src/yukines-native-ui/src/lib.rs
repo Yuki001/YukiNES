@@ -1,5 +1,6 @@
 pub mod installation;
 pub mod system;
+pub mod vfw;
 pub mod host;
 pub mod graphics;
 pub mod probe;

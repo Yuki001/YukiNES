@@ -12,7 +12,7 @@ use std::process::Command;
 use yukines_desktop::video_frame::NES_SIZE;
 use yukines_desktop::video_layout::FrameCrop;
 use yukines_desktop::wav_writer::AudioFormat;
-use yukines_native_ui::PauseWakeHandle;
+use yukines_native_ui::{vfw, PauseWakeHandle};
 
 const AUDIO: AudioFormat = AudioFormat { rate: 48_000, channels: 2 };
 const SAMPLES_PER_FRAME: u32 = AUDIO.rate / 60;
@@ -199,8 +199,32 @@ fn probe_native_resolution(
         &scaled,
     )?;
 
-    for (factor, codec) in [(1, AviCodec::Rgb24), (2, AviCodec::Rgb24), (1, AviCodec::Zmbv), (2, AviCodec::Zmbv)] {
-        let prefix = if codec == AviCodec::Zmbv { "zmbv_" } else { "" };
+    let mut formats = vec![(1, AviCodec::Rgb24), (2, AviCodec::Rgb24), (1, AviCodec::Zmbv), (2, AviCodec::Zmbv)];
+    if vfw::AVAILABLE {
+        let handler = std::env::var("YUKINES_PROBE_VFW").unwrap_or_else(|_| "MSVC".into());
+        let fourcc = handler.as_bytes().try_into().map_err(|_| "Expected a four-byte VFW handler")?;
+        let codec = AviCodec::Vfw(Some(vfw::Config::from_fourcc(fourcc)));
+        // Force re-encoding of a rejected packet as the next volume's first frame.
+        let split = record_n_frames(&dir.join("vfw_split.avi"), 1, 3, 1, codec.clone())?;
+        if split.volumes.len() != 3 || split.total_frames != 3 {
+            return Err(format!("VFW split failed: {split:?}"));
+        }
+        for volume in split.volumes {
+            let audit = strict_verify_avi_riff(&volume.path)?;
+            if audit.codec != AviCodec::Vfw(None) || audit.decoded_chunk_count != 1 {
+                return Err(format!("Unexpected VFW stream: {audit:?}"));
+            }
+            verify_with_ffprobe_and_ffmpeg(&volume.path, &audit, volume.first_seq)?;
+        }
+        report.push_str(&format!("[PASS] VFW {handler}: three independently decoded keyframes with PCM\n"));
+        formats.push((1, codec));
+    }
+    for (factor, codec) in formats {
+        let (prefix, expected) = match &codec {
+            AviCodec::Zmbv => ("zmbv_", AviCodec::Zmbv),
+            AviCodec::Rgb24 => ("", AviCodec::Rgb24),
+            AviCodec::Vfw(_) => ("vfw_", AviCodec::Vfw(None)),
+        };
         let mut recorder = OffscreenRecorder::new_session_avi(
             AviStreamConfig {
                 codec,
@@ -245,7 +269,7 @@ fn probe_native_resolution(
         {
             let (w, h) = (size.0 * factor, size.1 * factor);
             let audit = strict_verify_avi_riff(&volume.path)?;
-            if audit.codec != codec || (audit.width, audit.height) != (w, h)
+            if audit.codec != expected || (audit.width, audit.height) != (w, h)
                 || (volume.first_seq, volume.last_seq) != (first, last)
                 || audit.decoded_chunk_count != (last - first + 1) as u32
             {
@@ -254,7 +278,7 @@ fn probe_native_resolution(
             verify_with_ffprobe_and_ffmpeg(&volume.path, &audit, first)?;
         }
         report.push_str(&format!(
-            "[PASS] Dynamic AVI {codec:?} {factor}x: 256x240 -> 512x480 -> 256x240, 4 frames and byte-exact PCM in 3 volumes\n"
+            "[PASS] Dynamic AVI {expected:?} {factor}x: 256x240 -> 512x480 -> 256x240, 4 frames and byte-exact PCM in 3 volumes\n"
         ));
     }
     Ok(())

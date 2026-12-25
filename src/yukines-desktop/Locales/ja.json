@@ -703,6 +703,7 @@
   "settings.video.avi_native": "等倍 (1x)",
   "settings.video.avi_resolution": "AVI解像度",
   "settings.video.avi_rgb24": "RGB24（非圧縮）",
+  "settings.video.avi_vfw": "VFW（録画開始時に選択）",
   "settings.video.avi_zmbv": "ZMBV（可逆圧縮）",
   "settings.video.composite_merge": "コンポジットフィールド合成（ドットクロール軽減）",
   "settings.video.composite_video": "コンポジット映像",

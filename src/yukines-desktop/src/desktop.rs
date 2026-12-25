@@ -2853,22 +2853,28 @@ impl Desktop {
             Some(kind) => kind.for_dialog(&self.store.values, &self.dir, save)?,
             None => None,
         };
+        self.with_modal_pause(|app| {
+            choose_file_in(
+                app.owner(),
+                title,
+                label,
+                patterns,
+                &t("common.all_files"),
+                save,
+                directory.as_deref(),
+            )
+        })
+    }
+
+    fn with_modal_pause<T>(&mut self, action: impl FnOnce(&Self) -> T) -> T {
         self.clear_input();
         let already_modal = self.worker.pause.load() & pause_bits::MODAL != 0;
         self.worker.pause.set_bits(pause_bits::MODAL);
-        let path = choose_file_in(
-            self.owner(),
-            title,
-            label,
-            patterns,
-            &t("common.all_files"),
-            save,
-            directory.as_deref(),
-        );
+        let result = action(self);
         if !already_modal {
             self.worker.pause.clear_bits(pause_bits::MODAL);
         }
-        path
+        result
     }
 
     fn ask(&mut self, title: &str, message: &str) -> bool {
@@ -3725,11 +3731,30 @@ impl Desktop {
     }
 
     fn start_avi(&mut self, path: PathBuf) -> Result<(), String> {
+        use yukines_desktop::avi_recorder::AviCodec;
         let cfg = self.effective(&self.media());
+        let factor = cfg.int("RecordResolution", 1).clamp(1, 2) as u32;
+        let mut codec = AviCodec::from_config(&cfg);
+        if let AviCodec::Vfw(None) = codec {
+            let selected = self.with_modal_pause(|app| {
+                let (width, height) = app.worker.published.lock()
+                    .expect("published frame poisoned").frame.size;
+                yukines_native_ui::vfw::Config::choose(app.owner(), width * factor, height * factor)
+            })?;
+            let Some(config) = selected else {
+                return Ok(());
+            };
+            codec = if config.is_uncompressed() {
+                AviCodec::Rgb24
+            } else {
+                AviCodec::Vfw(Some(config))
+            };
+        }
         self.recorder = Some(recording::start(
-            &self.worker, path,
-            cfg.int("RecordResolution", 1).clamp(1, 2) as u32,
-            yukines_desktop::avi_recorder::AviCodec::from_config(&cfg),
+            &self.worker,
+            path,
+            factor,
+            codec,
             Duration::ZERO,
         )?);
         Ok(())

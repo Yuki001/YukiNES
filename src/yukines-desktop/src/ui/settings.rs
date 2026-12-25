@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use yukines_bridge::tools::{Palette, PALETTE_PRESETS};
 use yukines_bridge::{ExpansionDevice, MouseKind};
 use yukines_native_ui::sdl_input::gamepad_binding;
+use yukines_native_ui::vfw;
 use yukines_native_ui::{
     DialogControlSpec, DialogLayoutSpec, DialogModel, DialogSpec, DialogTabSpec, DialogValue,
 };
@@ -778,7 +779,11 @@ impl SettingsState {
         );
         model.define_index(
             ids::RECORD_CODEC,
-            usize::from(AviCodec::from_config(config) == AviCodec::Rgb24),
+            match AviCodec::from_config(config) {
+                AviCodec::Zmbv => 0,
+                AviCodec::Rgb24 => 1,
+                AviCodec::Vfw(_) => 2,
+            },
         );
         model.define_bool(ids::HIDE_BACKGROUND, flag("HideBackground", false));
         model.define_bool(ids::HIDE_SPRITES, flag("HideSprites", false));
@@ -1436,6 +1441,10 @@ impl SettingsState {
             )
         };
         let shader_items = self.shader_items();
+        let mut avi_codecs = vec![t("settings.video.avi_zmbv"), t("settings.video.avi_rgb24")];
+        if vfw::AVAILABLE {
+            avi_codecs.push(t("settings.video.avi_vfw"));
+        }
         let left = vec![
             DialogLayoutSpec::group(
                 GROUP_BASE + 10,
@@ -1803,7 +1812,7 @@ impl SettingsState {
                             &t("settings.video.avi_codec"),
                             DialogControlSpec::combo(
                                 ids::RECORD_CODEC,
-                                vec![t("settings.video.avi_zmbv"), t("settings.video.avi_rgb24")],
+                                avi_codecs,
                                 m.index_at(ids::RECORD_CODEC, 0),
                                 170,
                             ),
@@ -2772,7 +2781,11 @@ impl SettingsState {
         );
         config.set(
             "RecordCodec",
-            ["ZMBV", "RGB24"][m.index_at(ids::RECORD_CODEC, 0).min(1)],
+            match m.index_at(ids::RECORD_CODEC, 0) {
+                1 => "RGB24",
+                2 if vfw::AVAILABLE => "VFW",
+                _ => "ZMBV",
+            },
         );
         config.set("HideBackground", m.bool_at(ids::HIDE_BACKGROUND, false));
         config.set("HideSprites", m.bool_at(ids::HIDE_SPRITES, false));

@@ -5,7 +5,7 @@ use yukines_desktop::avi_recorder::{
     strict_verify_avi_riff, AviCodec, SplitAviRecorder, StandardAviWriter,
 };
 use yukines_desktop::config::ConfigStore;
-use yukines_desktop::native_ui::DialogValue;
+use yukines_desktop::native_ui::{vfw, DialogValue};
 use yukines_desktop::ui::settings::{ids, SettingsState};
 use yukines_desktop::wav_writer::AudioFormat;
 use yukines_tests::TempDirGuard;
@@ -140,6 +140,46 @@ fn avi_codec_settings_default_to_zmbv_and_preserve_explicit_rgb24() {
         );
         assert_eq!(AviCodec::from_config(&store.values), codec);
     }
+}
+
+#[test]
+fn avi_vfw_setting_round_trips_only_when_the_native_chooser_is_available() {
+    let dir = TempDirGuard::new("avi_vfw_codec");
+    let mut store = ConfigStore::open(dir.path().into());
+    store.values.set("RecordCodec", "vFw");
+    let (index, key, codec) = if vfw::AVAILABLE {
+        (2, "VFW", AviCodec::Vfw(None))
+    } else {
+        (0, "ZMBV", AviCodec::Zmbv)
+    };
+    assert_eq!(AviCodec::from_config(&store.values), codec);
+    let mut settings =
+        SettingsState::new_with_devices(&store.values, false, None, dir.path(), vec![]);
+    assert_eq!(settings.model.index_at(ids::RECORD_CODEC, 99), index);
+    settings.apply_value(ids::RECORD_CODEC, DialogValue::Index(2));
+    settings.apply().unwrap();
+    store.values = settings.config;
+    store.save().unwrap();
+    let saved = ConfigStore::open(dir.path().into());
+    assert_eq!(saved.values.text("RecordCodec", ""), key);
+    assert_eq!(AviCodec::from_config(&saved.values), codec);
+}
+
+#[test]
+fn avi_encoder_failures_preserve_existing_files_and_remove_empty_parts() {
+    let dir = TempDirGuard::new("avi_codec_failure");
+    let path = dir.join("existing.avi");
+    fs::write(&path, b"original").unwrap();
+    assert!(StandardAviWriter::with_codec(&path, 8, 8, 60, AviCodec::Vfw(None)).is_err());
+    assert_eq!(fs::read(path).unwrap(), b"original");
+
+    let path = dir.join("split.avi");
+    let mut rec = SplitAviRecorder::new(&path, 8, 8, 60, u64::MAX).unwrap();
+    rec.write_frame(1, (8, 8), &[0; 256]).unwrap();
+    assert!(rec.write_frame(2, (16, 16), &[0; 256]).is_err());
+    drop(rec);
+    assert_eq!(strict_verify_avi_riff(&path).unwrap().avih_total_frames, 1);
+    assert!(!dir.join("split_part002.avi").exists());
 }
 
 #[test]
