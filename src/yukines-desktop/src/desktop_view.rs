@@ -34,6 +34,8 @@ pub struct PresentSnapshot {
     pub movie_osd: MovieOsdStatus,
     pub active_pads: [u8; 4],
     pub active_turbo: [(bool, bool); 4],
+    pub active_regular: [u8; 4],
+    pub media_epoch: u64,
     pub spectrum: [f32; yukines_desktop::nsf_screen::SPECTRUM_BAR_COUNT],
     pub media: MediaStatus,
 }
@@ -513,6 +515,8 @@ impl DesktopView {
             movie_osd: published.movie_osd,
             active_pads: published.active_pads,
             active_turbo: published.active_turbo,
+            active_regular: published.active_regular,
+            media_epoch: published.media_epoch,
             spectrum: published.spectrum,
             media: published.media.clone(),
         }

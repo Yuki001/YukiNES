@@ -46,9 +46,23 @@ pub struct FloppyStatus {
     pub write_protected: bool,
 }
 
+/// Reliable per-ROM identity for the RTA HUD, captured only on load/reset
+/// from the cartridge header already parsed by the bridge.
+#[derive(Clone, Debug, Default)]
+pub struct RtaMediaInfo {
+    pub rom_name: Option<String>,
+    pub crc32: Option<u32>,
+    pub mapper: Option<u16>,
+    /// Only available for NES 2.0 images; never fabricate a zero submapper.
+    pub submapper: Option<u8>,
+    pub region: Option<String>,
+    pub cheat_count: Option<usize>,
+}
+
 #[derive(Clone, Default)]
 pub struct MediaStatus {
     pub path: Option<PathBuf>,
+    pub rta: Option<RtaMediaInfo>,
     paths: Option<Arc<MediaPaths>>,
     profile: Option<Arc<GameProfile>>,
     pub archived: bool,
@@ -266,6 +280,7 @@ pub struct AppSession {
     raw: Vec<u8>,
     save_dir: Option<PathBuf>,
     tape_destination: Option<(PathBuf, TapeFormat)>,
+    cheat_count: Option<usize>,
 }
 
 impl Default for AppSession {
@@ -283,6 +298,7 @@ impl AppSession {
             raw: Vec::new(),
             save_dir: None,
             tape_destination: None,
+            cheat_count: None,
         }
     }
 
@@ -427,13 +443,19 @@ impl AppSession {
         next.load_bytes_with_save_path(data, &path.to_string_lossy(), Some(paths.battery.clone()))
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let cheat_path = &paths.cheats;
+        let mut cheat_count = None;
         match fs::read_to_string(cheat_path) {
-            Ok(text) => next.set_cheats(CheatFile::parse(&text).cheats),
+            Ok(text) => {
+                let cheats = CheatFile::parse(&text).cheats;
+                cheat_count = Some(cheats.len());
+                next.set_cheats(cheats);
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("{}: {error}", cheat_path.display())),
         }
         self.stop_tape(None)?;
         self.host = next;
+        self.cheat_count = cheat_count;
         self.finder = CheatFinder::default();
         Ok(())
     }
@@ -454,6 +476,23 @@ impl AppSession {
             .machine()
             .map(|machine| format!("{machine:?}"))
             .unwrap_or_default();
+        self.media.rta = self.host.cart_info().and_then(|cart| {
+            (cart.media_kind == MediaKind::Cartridge).then(|| RtaMediaInfo {
+                rom_name: self
+                    .media
+                    .path
+                    .as_deref()
+                    .and_then(Path::file_stem)
+                    .and_then(|stem| stem.to_str())
+                    .filter(|stem| !stem.is_empty())
+                    .map(str::to_owned),
+                crc32: Some(cart.rom_crc32),
+                mapper: Some(cart.mapper_number),
+                submapper: cart.nes2.then_some(cart.submapper),
+                region: (!self.media.region.is_empty()).then(|| self.media.region.clone()),
+                cheat_count: self.cheat_count,
+            })
+        });
         self.media.fds = self.host.fds_status();
         self.media.floppy = self.host.floppy().map(|drive| FloppyStatus {
             unit: drive.unit(),

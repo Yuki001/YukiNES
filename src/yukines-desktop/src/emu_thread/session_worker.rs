@@ -55,6 +55,10 @@ pub struct Published {
     pub movie_osd: MovieOsdStatus,
     pub active_pads: [u8; 4],
     pub active_turbo: [(bool, bool); 4],
+    /// Normal (non-turbo) button sources matching the displayed frame.
+    pub active_regular: [u8; 4],
+    /// Incremented on media load and soft/hard reset to trigger the RTA banner.
+    pub media_epoch: u64,
     pub video_direction: i32,
     pub frame: RgbaFrame,
     pub media: MediaStatus,
@@ -80,6 +84,8 @@ impl Default for Published {
             movie_osd: MovieOsdStatus::None,
             active_pads: [0; 4],
             active_turbo: [(false, false); 4],
+            active_regular: [0; 4],
+            media_epoch: 0,
             video_direction: 1,
             frame: RgbaFrame::default(),
             media: MediaStatus::default(),
@@ -244,6 +250,8 @@ pub struct Engine {
     secondary_aim: (i32, i32),
     last_pads: [u8; 4],
     last_turbo: [(bool, bool); 4],
+    last_regular: [u8; 4],
+    media_epoch: u64,
 }
 
 /// Keep the selected multiplier in the transition key, including uncapped FDS loads.
@@ -295,6 +303,8 @@ impl Engine {
             secondary_aim: (128, 120),
             last_pads: [0; 4],
             last_turbo: [(false, false); 4],
+            last_regular: [0; 4],
+            media_epoch: 0,
         }
     }
 
@@ -634,6 +644,7 @@ impl Engine {
         self.input_epoch = 0;
         self.last_pads = [0; 4];
         self.last_turbo = [(false, false); 4];
+        self.last_regular = [0; 4];
         self.history.clear();
         self.app.host.rewind_clear();
         self.battery_deadline = Instant::now() + Duration::from_secs(30);
@@ -673,6 +684,7 @@ impl Engine {
         }
         self.last_pads = input.pad;
         self.last_turbo = [(false, false); 4];
+        self.last_regular = input.pad;
         self.app.refresh();
         if !held {
             self.clear_audio()?;
@@ -738,6 +750,8 @@ impl Engine {
         self.input_epoch = 0;
         self.last_pads = [0; 4];
         self.last_turbo = [(false, false); 4];
+        self.last_regular = [0; 4];
+        self.media_epoch += 1;
         self.interrupt_timeline()?;
         self.app.host.rewind_clear();
         self.battery_deadline = Instant::now() + Duration::from_secs(30);
@@ -801,6 +815,8 @@ impl Engine {
             frame.movie_osd = movie_osd;
             frame.active_pads = self.last_pads;
             frame.active_turbo = self.last_turbo;
+            frame.active_regular = self.last_regular;
+            frame.media_epoch = self.media_epoch;
             let mut media = self.app.media.clone();
             let session = self.movie.as_ref();
             media.movie_recording = session.is_some_and(|s| s.record);
@@ -854,6 +870,8 @@ impl Engine {
             frame.movie_osd = self.movie_osd_status();
             frame.active_pads = self.last_pads;
             frame.active_turbo = self.last_turbo;
+            frame.active_regular = self.last_regular;
+            frame.media_epoch = self.media_epoch;
             frame.frame = current.clone();
             frame.spectrum = self.audio.spectrum;
             let mut media = self.app.media.clone();
@@ -965,6 +983,23 @@ impl Engine {
                 [(false, false); 4]
             } else {
                 input.pad.map(|buttons| (buttons & 0x100 != 0, buttons & 0x200 != 0))
+            };
+            // Record the normal (non-turbo) source separately so the RTA HUD can
+            // distinguish white normal presses, yellow turbo and orange both.
+            self.last_regular = if playing {
+                frame_input.pad
+            } else {
+                input.pad.map(|buttons| {
+                    let mut normal = (buttons & 0xFF) as u8;
+                    if !input.allow_opposite {
+                        for mask in [0x30, 0xc0] {
+                            if normal & mask == mask {
+                                normal &= !mask;
+                            }
+                        }
+                    }
+                    normal
+                })
             };
         }
         let complete = Instant::now();

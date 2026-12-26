@@ -19,6 +19,8 @@ pub struct TextRun {
     pub bold: bool,
     /// Straight (non-premultiplied) RGB plus an 0..255 alpha multiplier.
     pub color: [u8; 4],
+    /// Optional 1px outline color drawn behind the glyphs (straight RGBA).
+    pub outline: Option<[u8; 4]>,
     pub text: String,
 }
 
@@ -59,10 +61,49 @@ pub fn render_layer(
     for line in lines {
         blend_line(&mut canvas, w, h, *line);
     }
-    if !runs.is_empty() {
-        rasterize_text(&mut canvas, width, height, runs)?;
+    let outlined = expand_outlines(runs);
+    if !outlined.is_empty() {
+        rasterize_text(&mut canvas, width, height, &outlined)?;
     }
     Ok(canvas)
+}
+
+const OUTLINE_OFFSETS: [(i32, i32); 8] = [
+    (-1, -1),
+    (0, -1),
+    (1, -1),
+    (-1, 0),
+    (1, 0),
+    (-1, 1),
+    (0, 1),
+    (1, 1),
+];
+
+/// Expands outlined runs into eight 1px black neighbouring copies plus the
+/// original glyph run. Keeping this in the shared layer gives Win32 and macOS
+/// identical text outlines without changing either platform's glyph backend.
+fn expand_outlines(runs: &[TextRun]) -> Vec<TextRun> {
+    let mut out = Vec::with_capacity(runs.len() * 9);
+    for run in runs {
+        if let Some(outline) = run.outline {
+            let color = [
+                outline[0],
+                outline[1],
+                outline[2],
+                (u32::from(outline[3]) * u32::from(run.color[3]) / 255) as u8,
+            ];
+            for (dx, dy) in OUTLINE_OFFSETS {
+                let mut stroke = run.clone();
+                stroke.x += dx;
+                stroke.y += dy;
+                stroke.color = color;
+                stroke.outline = None;
+                out.push(stroke);
+            }
+        }
+        out.push(run.clone());
+    }
+    out
 }
 
 pub(crate) fn blend_pixel(canvas: &mut [u8], dst: usize, color: [u8; 4]) {

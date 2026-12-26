@@ -332,18 +332,18 @@ fn shader_parameter_checks(
 // ---------------------------------------------------------------------------
 
 fn business_checks(report: &mut Report, work: &Path) {
-    report.section("Settings: 6 tabs, dirty tracking, Apply -> edit -> Cancel, fixed PAR");
+    report.section("Settings: 8 tabs, dirty tracking, Apply -> edit -> Cancel, fixed PAR");
     let state = SettingsState::new(&Config::default(), false, Some("probe".into()), work);
     let spec = state.spec();
     report.check(
         "settings.tabs",
-        spec.tabs.len() == 6,
-        format!("expected 6 tabs, found {}", spec.tabs.len()),
+        spec.tabs.len() == 8,
+        format!("expected 8 tabs, found {}", spec.tabs.len()),
     );
     let titles: Vec<&str> = spec.tabs.iter().map(|tab| tab.title.as_str()).collect();
     report.check(
         "settings.tab_titles",
-        titles == vec!["General", "Video", "Audio", "Input", "Shortcuts", "About"],
+        titles == vec!["General", "Video", "Audio", "Input", "Shortcuts", "RTA", "Timer", "About"],
         format!("{titles:?}"),
     );
     let total: usize = yukines_desktop::native_ui::dialog_layout::measure_spec(&spec, 96)

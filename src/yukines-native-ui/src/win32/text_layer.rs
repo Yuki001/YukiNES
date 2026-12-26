@@ -68,29 +68,45 @@ pub(crate) fn rasterize_text(
         let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, pixel_count * 4);
         SetBkMode(mem_dc, TRANSPARENT as i32);
         SetTextColor(mem_dc, 0x00FF_FFFF);
+        // Outlined runs expand into 9 draws per glyph line; reuse GDI fonts
+        // across the identical (height, weight, face) groups.
+        let mut font_cache: Vec<(i32, i32, Vec<u16>, isize)> = Vec::new();
 
         for run in runs {
             pixels.fill(0);
+            let font_height = run.height.abs().max(1);
+            let weight: i32 = if run.bold { 700 } else { 400 };
             let face = match run.face {
                 TextFace::Mono => to_wide("Consolas"),
                 TextFace::Message => to_wide("Segoe UI"),
             };
-            let font = CreateFontW(
-                -run.height.abs().max(1),
-                0,
-                0,
-                0,
-                if run.bold { 700 } else { 400 },
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET as u32,
-                OUT_TT_PRECIS as u32,
-                CLIP_DEFAULT_PRECIS as u32,
-                ANTIALIASED_QUALITY as u32,
-                FF_DONTCARE as u32,
-                face.as_ptr(),
-            );
+            let font = if let Some((_, _, _, handle)) = font_cache
+                .iter()
+                .find(|(h, w, f, _)| *h == font_height && *w == weight && *f == face)
+            {
+                *handle as _
+            } else {
+                let created = CreateFontW(
+                    -font_height,
+                    0,
+                    0,
+                    0,
+                    weight,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET as u32,
+                    OUT_TT_PRECIS as u32,
+                    CLIP_DEFAULT_PRECIS as u32,
+                    ANTIALIASED_QUALITY as u32,
+                    FF_DONTCARE as u32,
+                    face.as_ptr(),
+                );
+                if !created.is_null() {
+                    font_cache.push((font_height, weight, face, created as isize));
+                }
+                created
+            };
             let previous = if font.is_null() {
                 null_mut()
             } else {
@@ -112,7 +128,6 @@ pub(crate) fn rasterize_text(
             );
             if !font.is_null() {
                 SelectObject(mem_dc, previous);
-                DeleteObject(font);
             }
             // GDI renders white-on-black: the brightest channel is the anti-aliased coverage.
             for (index, src) in pixels.chunks_exact(4).enumerate() {
@@ -129,6 +144,9 @@ pub(crate) fn rasterize_text(
             }
         }
 
+        for (_, _, _, handle) in font_cache {
+            DeleteObject(handle as _);
+        }
         SelectObject(mem_dc, old);
         DeleteObject(dib);
         DeleteDC(mem_dc);

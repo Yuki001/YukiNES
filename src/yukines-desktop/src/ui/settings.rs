@@ -1,4 +1,4 @@
-//! Settings dialog (6 tabs
+//! Settings dialog (7 tabs
 //! and `docs/settings-dialog-design.md`): General / Video / Audio / Input /
 //! Shortcuts / About. `OK` / `Cancel` / `Apply` semantics come from
 //! [`DialogModel`]: `Apply` commits, `Cancel` returns to the last applied state.
@@ -261,8 +261,8 @@ pub mod ids {
     pub const ATTACHED_BASE: u16 = 1311;
 
     pub const SHORTCUT_KEY_BASE: u16 = 1800;
-    pub const SHORTCUT_JOY_BASE: u16 = 1850;
-    pub const SHORTCUT_CLEAR_BASE: u16 = 1900;
+    pub const SHORTCUT_JOY_BASE: u16 = 1920;
+    pub const SHORTCUT_CLEAR_BASE: u16 = 2040;
     pub const SHORTCUT_CLEAR_END: u16 =
         SHORTCUT_CLEAR_BASE + super::SHORTCUT_DEFAULTS.len() as u16 - 1;
     pub const HOTKEY_ENABLE: u16 = 1405;
@@ -275,6 +275,58 @@ pub mod ids {
     pub const OPEN_LOG: u16 = 1504;
     pub const OPEN_FOLDER: u16 = 1505;
     pub const ABOUT_BUILD: u16 = 1506;
+
+    /// Independent RTA / speedrun mode page.
+    pub const RTA_ENABLE: u16 = 1507;
+    pub const RTA_SHOW_LOGO: u16 = 1508;
+    pub const RTA_SHOW_VERSION: u16 = 1509;
+    pub const RTA_SHOW_ROM_CHECKSUM: u16 = 1510;
+    pub const RTA_SHOW_REGION: u16 = 1511;
+    pub const RTA_SHOW_MAPPER: u16 = 1512;
+    pub const RTA_SHOW_INPUT: u16 = 1513;
+    pub const RTA_TURBO_COLOR: u16 = 1514;
+    pub const RTA_SHOW_FRAME: u16 = 1515;
+    pub const RTA_SHOW_LAG: u16 = 1516;
+    pub const RTA_SHOW_SPEED: u16 = 1517;
+    pub const RTA_SHOW_MOVIE: u16 = 1518;
+    pub const RTA_HUD_POSITION: u16 = 1519;
+    pub const RTA_OPACITY: u16 = 1520;
+
+    /// Built-in racing timer page (Phase 3).
+    pub const TIMER_ENABLE: u16 = 2100;
+    pub const TIMER_STYLE: u16 = 2101;
+    pub const TIMER_FORMAT: u16 = 2102;
+    pub const TIMER_METHOD: u16 = 2103;
+    pub const TIMER_POSITION: u16 = 2104;
+    pub const TIMER_OFFSET_X: u16 = 2105;
+    pub const TIMER_OFFSET_Y: u16 = 2106;
+    pub const TIMER_SCALE: u16 = 2107;
+    pub const TIMER_BG_OPACITY: u16 = 2108;
+    pub const TIMER_FIXED_HOURS: u16 = 2109;
+    pub const TIMER_SHOW_MILLIS: u16 = 2110;
+    pub const TIMER_SHOW_MODE_NAME: u16 = 2111;
+    pub const TIMER_SHOW_STATE: u16 = 2112;
+    pub const TIMER_SHOW_BG: u16 = 2113;
+    pub const TIMER_SHOW_BORDER: u16 = 2114;
+    pub const TIMER_SHOW_SHADOW: u16 = 2115;
+    pub const TIMER_SHOW_END_SUMMARY: u16 = 2116;
+    pub const TIMER_AUTO_START: u16 = 2117;
+    pub const TIMER_RESET_PROTECTION: u16 = 2118;
+    pub const TIMER_START_OFFSET_MS: u16 = 2119;
+    pub const TIMER_COLOR_RESET: u16 = 2120;
+    pub const TIMER_COLOR_IDLE: u16 = 2121;
+    pub const TIMER_COLOR_COUNTDOWN: u16 = 2122;
+    pub const TIMER_COLOR_RUNNING: u16 = 2123;
+    pub const TIMER_COLOR_PAUSED: u16 = 2124;
+    pub const TIMER_COLOR_FINISHED: u16 = 2125;
+    pub const TIMER_COLOR_WARNING: u16 = 2126;
+    pub const TIMER_COLOR_PB: u16 = 2127;
+    pub const TIMER_SPLIT_PLAN_JSON: u16 = 2128;
+    pub const TIMER_SPLIT_EXAMPLE: u16 = 2129;
+    pub const TIMER_EXPORT_JSON: u16 = 2130;
+    pub const TIMER_EXPORT_CSV: u16 = 2131;
+    pub const TIMER_CLEAR_HISTORY: u16 = 2132;
+    pub const TIMER_OPEN_MANAGER: u16 = 2133;
 }
 
 pub const TAB_GENERAL: usize = 0;
@@ -282,13 +334,15 @@ pub const TAB_VIDEO: usize = 1;
 pub const TAB_AUDIO: usize = 2;
 pub const TAB_INPUT: usize = 3;
 pub const TAB_SHORTCUTS: usize = 4;
-pub const TAB_ABOUT: usize = 5;
+pub const TAB_RTA: usize = 5;
+pub const TAB_TIMER: usize = 6;
+pub const TAB_ABOUT: usize = 7;
 
 /// Built-in screen-effect presets (mirrors `Shaders/*.display.wgsl`).
 pub use crate::config::{CRT_SHADER, DEFAULT_SHADER};
 
 /// Number of general actions before the per-slot save/load shortcuts.
-pub const GENERAL_SHORTCUT_COUNT: usize = 26;
+pub const GENERAL_SHORTCUT_COUNT: usize = 35;
 /// Save slots share the menu's 0..10 numbering (`StateSlot 0..=9`).
 pub const SLOT_COUNT: usize = 10;
 
@@ -325,6 +379,15 @@ pub const SHORTCUT_DEFAULTS: [(&str, &str); GENERAL_SHORTCUT_COUNT + 2 * SLOT_CO
     ("ResetLagCounter", "None"),
     ("ToggleMovieReadOnly", "Q"),
     ("StopMovie", "F7"),
+    ("TimerStartOrSplit", "D1"),
+    ("TimerTogglePause", "D2"),
+    ("TimerReset", "D3"),
+    ("TimerUndoSplit", "D4"),
+    ("TimerSkipSplit", "D5"),
+    ("TimerFinish", "D6"),
+    ("TimerToggleVisibility", "D7"),
+    ("TimerVisualPause", "D8"),
+    ("TimerCycleMode", "D9"),
     ("SaveStateSlot1", "Shift+D1"),
     ("SaveStateSlot2", "Shift+D2"),
     ("SaveStateSlot3", "Shift+D3"),
@@ -796,6 +859,64 @@ impl SettingsState {
             nearest_index(&[1, 2, 3, 4, 5, 6], int("Scale", 3)),
         );
 
+        // --- RTA / speedrun mode -----------------------------------------
+        model.define_bool(ids::RTA_ENABLE, flag("RtaMode", false));
+        model.define_bool(ids::RTA_SHOW_LOGO, flag("RtaShowLogo", true));
+        model.define_bool(ids::RTA_SHOW_VERSION, flag("RtaShowVersion", true));
+        model.define_bool(ids::RTA_SHOW_ROM_CHECKSUM, flag("RtaShowRomChecksum", true));
+        model.define_bool(ids::RTA_SHOW_REGION, flag("RtaShowRegion", true));
+        model.define_bool(ids::RTA_SHOW_MAPPER, flag("RtaShowMapper", true));
+        model.define_bool(ids::RTA_SHOW_INPUT, flag("RtaShowInput", true));
+        model.define_bool(ids::RTA_TURBO_COLOR, flag("RtaTurboColor", true));
+        model.define_bool(ids::RTA_SHOW_FRAME, flag("RtaShowFrame", true));
+        model.define_bool(ids::RTA_SHOW_LAG, flag("RtaShowLag", true));
+        model.define_bool(ids::RTA_SHOW_SPEED, flag("RtaShowSpeed", true));
+        model.define_bool(ids::RTA_SHOW_MOVIE, flag("RtaShowMovie", true));
+        model.define_index(ids::RTA_HUD_POSITION, int("RtaHudPosition", 0).clamp(0, 3) as usize);
+        model.define_int(ids::RTA_OPACITY, int("RtaOpacity", 100).clamp(20, 100));
+
+        // --- Built-in racing timer ----------------------------------------
+        {
+            let tc = crate::rta::timer_config::TimerConfig::from_config(config);
+            model.define_bool(ids::TIMER_ENABLE, tc.enabled);
+            model.define_index(ids::TIMER_STYLE, tc.style.index() as usize);
+            model.define_index(ids::TIMER_FORMAT, tc.format.index() as usize);
+            model.define_index(
+                ids::TIMER_METHOD,
+                usize::from(tc.timing_method == crate::rta::timer_commands::TimingMethod::EmulationTime),
+            );
+            model.define_index(ids::TIMER_POSITION, tc.position.index() as usize);
+            model.define_int(ids::TIMER_OFFSET_X, i64::from(tc.offset_x));
+            model.define_int(ids::TIMER_OFFSET_Y, i64::from(tc.offset_y));
+            model.define_int(ids::TIMER_SCALE, i64::from(tc.scale_percent));
+            model.define_int(ids::TIMER_BG_OPACITY, i64::from(tc.background_opacity));
+            model.define_bool(ids::TIMER_FIXED_HOURS, tc.fixed_hours);
+            model.define_bool(ids::TIMER_SHOW_MILLIS, tc.show_millis);
+            model.define_bool(ids::TIMER_SHOW_MODE_NAME, tc.show_mode_name);
+            model.define_bool(ids::TIMER_SHOW_STATE, tc.show_state);
+            model.define_bool(ids::TIMER_SHOW_BG, tc.show_background);
+            model.define_bool(ids::TIMER_SHOW_BORDER, tc.show_border);
+            model.define_bool(ids::TIMER_SHOW_SHADOW, tc.show_shadow);
+            model.define_bool(ids::TIMER_SHOW_END_SUMMARY, tc.show_end_summary);
+            model.define_index(ids::TIMER_AUTO_START, tc.auto_start.index() as usize);
+            model.define_index(ids::TIMER_RESET_PROTECTION, tc.reset_protection.index() as usize);
+            model.define_int(ids::TIMER_START_OFFSET_MS, tc.start_offset_ms);
+            model.define_text(
+                ids::TIMER_COLOR_IDLE,
+                crate::rta::timer_config::TimerColors::to_hex(tc.colors.idle),
+            );
+            model.define_text(ids::TIMER_COLOR_COUNTDOWN, crate::rta::timer_config::TimerColors::to_hex(tc.colors.countdown));
+            model.define_text(ids::TIMER_COLOR_RUNNING, crate::rta::timer_config::TimerColors::to_hex(tc.colors.running));
+            model.define_text(ids::TIMER_COLOR_PAUSED, crate::rta::timer_config::TimerColors::to_hex(tc.colors.paused));
+            model.define_text(ids::TIMER_COLOR_FINISHED, crate::rta::timer_config::TimerColors::to_hex(tc.colors.finished));
+            model.define_text(ids::TIMER_COLOR_WARNING, crate::rta::timer_config::TimerColors::to_hex(tc.colors.warning));
+            model.define_text(ids::TIMER_COLOR_PB, crate::rta::timer_config::TimerColors::to_hex(tc.colors.personal_best));
+            model.define_text(
+                ids::TIMER_SPLIT_PLAN_JSON,
+                config.text("RtaTimerSplitPlanJson", ""),
+            );
+        }
+
         // --- Audio -------------------------------------------------------
         model.define_bool(ids::ENABLE_AUDIO, flag("EnableAudio", true));
         model.define_index(
@@ -948,6 +1069,24 @@ impl SettingsState {
         self.model.is_dirty()
     }
 
+    pub fn reset_timer_colors(&mut self) {
+        use crate::rta::timer_config::TimerColors;
+        let d = TimerColors::default();
+        self.model.set_text(ids::TIMER_COLOR_IDLE, TimerColors::to_hex(d.idle));
+        self.model.set_text(ids::TIMER_COLOR_COUNTDOWN, TimerColors::to_hex(d.countdown));
+        self.model.set_text(ids::TIMER_COLOR_RUNNING, TimerColors::to_hex(d.running));
+        self.model.set_text(ids::TIMER_COLOR_PAUSED, TimerColors::to_hex(d.paused));
+        self.model.set_text(ids::TIMER_COLOR_FINISHED, TimerColors::to_hex(d.finished));
+        self.model.set_text(ids::TIMER_COLOR_WARNING, TimerColors::to_hex(d.warning));
+        self.model.set_text(ids::TIMER_COLOR_PB, TimerColors::to_hex(d.personal_best));
+    }
+
+    pub fn load_split_example(&mut self) {
+        let json = crate::rta::splits::SplitPlan::mega_man_example().to_json();
+        self.model
+            .set_text(ids::TIMER_SPLIT_PLAN_JSON, json.replace('\n', " "));
+    }
+
     pub fn enable_all_channels(&mut self) {
         self.set_all_channels(true);
     }
@@ -1018,12 +1157,434 @@ impl SettingsState {
                     layout: self.shortcuts_page(),
                 },
                 DialogTabSpec {
+                    title: t("settings.tab.rta"),
+                    layout: self.rta_page(),
+                },
+                DialogTabSpec {
+                    title: t("settings.tab.timer"),
+                    layout: self.timer_page(),
+                },
+                DialogTabSpec {
                     title: t("settings.tab.about"),
                     layout: self.about_page(),
                 },
             ],
             footer_buttons: footer(),
         }
+    }
+
+    /// Independent RTA / speedrun HUD page. RTA overrides these OSD flags only
+    /// while enabled; turning it off restores every legacy display setting.
+    fn rta_page(&self) -> DialogLayoutSpec {
+        let mut labels = label_builder();
+        let m = &self.model;
+        let positions = [
+            t("settings.rta.position.top_left"),
+            t("settings.rta.position.top_right"),
+            t("settings.rta.position.bottom_left"),
+            t("settings.rta.position.bottom_right"),
+        ];
+        DialogLayoutSpec::vstack(
+            10,
+            vec![
+                DialogLayoutSpec::Control(DialogControlSpec::hint(
+                    GROUP_BASE + 60,
+                    t("settings.rta.group_mode"),
+                )),
+                DialogLayoutSpec::vstack(
+                    6,
+                    vec![
+                        DialogLayoutSpec::Control(DialogControlSpec::check(
+                            ids::RTA_ENABLE,
+                            t("settings.rta.enable"),
+                            m.bool_at(ids::RTA_ENABLE, false),
+                        )),
+                            DialogLayoutSpec::hstack(
+                                10,
+                                vec![
+                                    DialogLayoutSpec::Control(DialogControlSpec::check(
+                                        ids::RTA_SHOW_LOGO,
+                                        t("settings.rta.show_logo"),
+                                        m.bool_at(ids::RTA_SHOW_LOGO, true),
+                                    )),
+                                    DialogLayoutSpec::Control(DialogControlSpec::check(
+                                        ids::RTA_SHOW_VERSION,
+                                        t("settings.rta.show_version"),
+                                        m.bool_at(ids::RTA_SHOW_VERSION, true),
+                                    )),
+                                    DialogLayoutSpec::Control(DialogControlSpec::check(
+                                        ids::RTA_SHOW_ROM_CHECKSUM,
+                                        t("settings.rta.show_rom_checksum"),
+                                        m.bool_at(ids::RTA_SHOW_ROM_CHECKSUM, true),
+                                    )),
+                                ],
+                            ),
+                            DialogLayoutSpec::hstack(
+                                10,
+                                vec![
+                                    DialogLayoutSpec::Control(DialogControlSpec::check(
+                                        ids::RTA_SHOW_REGION,
+                                        t("settings.rta.show_region"),
+                                        m.bool_at(ids::RTA_SHOW_REGION, true),
+                                    )),
+                                    DialogLayoutSpec::Control(DialogControlSpec::check(
+                                        ids::RTA_SHOW_MAPPER,
+                                        t("settings.rta.show_mapper"),
+                                        m.bool_at(ids::RTA_SHOW_MAPPER, true),
+                                    )),
+                                ],
+                            ),
+                    ],
+                ),
+                DialogLayoutSpec::group(
+                    GROUP_BASE + 62,
+                    t("settings.rta.group_hud"),
+                    DialogLayoutSpec::vstack(
+                        6,
+                        vec![
+                            DialogLayoutSpec::hstack(
+                                10,
+                                vec![
+                                    DialogLayoutSpec::Control(DialogControlSpec::check(
+                                        ids::RTA_SHOW_INPUT,
+                                        t("settings.rta.show_input"),
+                                        m.bool_at(ids::RTA_SHOW_INPUT, true),
+                                    )),
+                                    DialogLayoutSpec::Control(DialogControlSpec::check(
+                                        ids::RTA_TURBO_COLOR,
+                                        t("settings.rta.turbo_color"),
+                                        m.bool_at(ids::RTA_TURBO_COLOR, true),
+                                    )),
+                                ],
+                            ),
+                            DialogLayoutSpec::hstack(
+                                10,
+                                vec![
+                                    DialogLayoutSpec::Control(DialogControlSpec::check(
+                                        ids::RTA_SHOW_FRAME,
+                                        t("settings.rta.show_frame"),
+                                        m.bool_at(ids::RTA_SHOW_FRAME, true),
+                                    )),
+                                    DialogLayoutSpec::Control(DialogControlSpec::check(
+                                        ids::RTA_SHOW_LAG,
+                                        t("settings.rta.show_lag"),
+                                        m.bool_at(ids::RTA_SHOW_LAG, true),
+                                    )),
+                                ],
+                            ),
+                            DialogLayoutSpec::hstack(
+                                10,
+                                vec![
+                                    DialogLayoutSpec::Control(DialogControlSpec::check(
+                                        ids::RTA_SHOW_SPEED,
+                                        t("settings.rta.show_speed"),
+                                        m.bool_at(ids::RTA_SHOW_SPEED, true),
+                                    )),
+                                    DialogLayoutSpec::Control(DialogControlSpec::check(
+                                        ids::RTA_SHOW_MOVIE,
+                                        t("settings.rta.show_movie"),
+                                        m.bool_at(ids::RTA_SHOW_MOVIE, true),
+                                    )),
+                                ],
+                            ),
+                            labels.row_w(
+                                180,
+                                &t("settings.rta.position"),
+                                DialogControlSpec::combo(
+                                    ids::RTA_HUD_POSITION,
+                                    positions.to_vec(),
+                                    m.index_at(ids::RTA_HUD_POSITION, 0),
+                                    200,
+                                ),
+                            ),
+                            labels.row_w(
+                                180,
+                                &t("settings.rta.opacity"),
+                                DialogControlSpec::spin(
+                                    ids::RTA_OPACITY,
+                                    m.int_at(ids::RTA_OPACITY, 100),
+                                    20,
+                                    100,
+                                )
+                                .with_width(120),
+                            ),
+                        ],
+                    ),
+                ),
+                DialogLayoutSpec::Control(DialogControlSpec::hint(
+                    labels.alloc(),
+                    t("settings.rta.hint"),
+                )),
+            ],
+        )
+    }
+
+    /// Built-in racing timer settings (Phase 3), independent of `RtaMode`.
+    fn timer_page(&self) -> DialogLayoutSpec {
+        let mut labels = label_builder();
+        let m = &self.model;
+        let combo = |items: Vec<String>| items;
+        let styles = combo([
+            t("settings.timer.style.classic"),
+            t("settings.timer.style.compact"),
+            t("settings.timer.style.frame"),
+            t("settings.timer.style.advanced"),
+        ]
+        .to_vec());
+        let formats = combo([
+            "HH:MM:SS.mmm",
+            "HH:MM:SS.cc",
+            "HH:MM:SS",
+            "MM:SS.mmm",
+            "MM:SS.cc",
+            "Frames",
+        ]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect());
+        let methods = combo([t("settings.timer.method.real"), t("settings.timer.method.emulation")].to_vec());
+        let positions = combo([
+            t("settings.timer.pos.tl"),
+            t("settings.timer.pos.tc"),
+            t("settings.timer.pos.tr"),
+            t("settings.timer.pos.ml"),
+            t("settings.timer.pos.c"),
+            t("settings.timer.pos.mr"),
+            t("settings.timer.pos.bl"),
+            t("settings.timer.pos.bc"),
+            t("settings.timer.pos.br"),
+        ]
+        .to_vec());
+        let auto_starts = combo([
+            t("settings.timer.auto.manual"),
+            t("settings.timer.auto.rom_loaded"),
+            t("settings.timer.auto.power_on"),
+            t("settings.timer.auto.reset"),
+            t("settings.timer.auto.first_input"),
+        ]
+        .to_vec());
+        let reset_modes = combo([
+            t("settings.timer.reset.immediate"),
+            t("settings.timer.reset.long_press"),
+            t("settings.timer.reset.confirm"),
+        ]
+        .to_vec());
+
+        let general = DialogLayoutSpec::group(
+            GROUP_BASE + 70,
+            t("settings.timer.group.general"),
+            DialogLayoutSpec::vstack(
+                6,
+                vec![
+                    DialogLayoutSpec::Control(DialogControlSpec::check(
+                        ids::TIMER_ENABLE,
+                        t("settings.timer.enable"),
+                        m.bool_at(ids::TIMER_ENABLE, false),
+                    )),
+                    labels.row_w(
+                        180,
+                        &t("settings.timer.auto_start"),
+                        DialogControlSpec::combo(ids::TIMER_AUTO_START, auto_starts, m.index_at(ids::TIMER_AUTO_START, 0), 220),
+                    ),
+                    labels.row_w(
+                        180,
+                        &t("settings.timer.reset_protection"),
+                        DialogControlSpec::combo(ids::TIMER_RESET_PROTECTION, reset_modes, m.index_at(ids::TIMER_RESET_PROTECTION, 0), 220),
+                    ),
+                    labels.row_w(
+                        180,
+                        &t("settings.timer.start_offset"),
+                        DialogControlSpec::spin(ids::TIMER_START_OFFSET_MS, m.int_at(ids::TIMER_START_OFFSET_MS, 0), -600_000, 600_000).with_width(130),
+                    ),
+                    DialogLayoutSpec::Control(DialogControlSpec::check(
+                        ids::TIMER_SHOW_END_SUMMARY,
+                        t("settings.timer.show_end_summary"),
+                        m.bool_at(ids::TIMER_SHOW_END_SUMMARY, true),
+                    )),
+                ],
+            ),
+        );
+        let format = DialogLayoutSpec::group(
+            GROUP_BASE + 71,
+            t("settings.timer.group.format"),
+            DialogLayoutSpec::vstack(
+                6,
+                vec![
+                    labels.row_w(
+                        180,
+                        &t("settings.timer.method"),
+                        DialogControlSpec::combo(ids::TIMER_METHOD, methods, m.index_at(ids::TIMER_METHOD, 0), 220),
+                    ),
+                    labels.row_w(
+                        180,
+                        &t("settings.timer.style"),
+                        DialogControlSpec::combo(ids::TIMER_STYLE, styles, m.index_at(ids::TIMER_STYLE, 0), 220),
+                    ),
+                    labels.row_w(
+                        180,
+                        &t("settings.timer.format"),
+                        DialogControlSpec::combo(ids::TIMER_FORMAT, formats, m.index_at(ids::TIMER_FORMAT, 0), 220),
+                    ),
+                    DialogLayoutSpec::hstack(
+                        10,
+                        vec![
+                            DialogLayoutSpec::Control(DialogControlSpec::check(
+                                ids::TIMER_FIXED_HOURS,
+                                t("settings.timer.fixed_hours"),
+                                m.bool_at(ids::TIMER_FIXED_HOURS, false),
+                            )),
+                            DialogLayoutSpec::Control(DialogControlSpec::check(
+                                ids::TIMER_SHOW_MILLIS,
+                                t("settings.timer.show_millis"),
+                                m.bool_at(ids::TIMER_SHOW_MILLIS, true),
+                            )),
+                        ],
+                    ),
+                    DialogLayoutSpec::hstack(
+                        10,
+                        vec![
+                            DialogLayoutSpec::Control(DialogControlSpec::check(
+                                ids::TIMER_SHOW_MODE_NAME,
+                                t("settings.timer.show_mode_name"),
+                                m.bool_at(ids::TIMER_SHOW_MODE_NAME, false),
+                            )),
+                            DialogLayoutSpec::Control(DialogControlSpec::check(
+                                ids::TIMER_SHOW_STATE,
+                                t("settings.timer.show_state"),
+                                m.bool_at(ids::TIMER_SHOW_STATE, false),
+                            )),
+                        ],
+                    ),
+                ],
+            ),
+        );
+        let appearance = DialogLayoutSpec::group(
+            GROUP_BASE + 72,
+            t("settings.timer.group.appearance"),
+            DialogLayoutSpec::vstack(
+                6,
+                vec![
+                    labels.row_w(
+                        180,
+                        &t("settings.timer.position"),
+                        DialogControlSpec::combo(ids::TIMER_POSITION, positions, m.index_at(ids::TIMER_POSITION, 2), 220),
+                    ),
+                    DialogLayoutSpec::hstack(
+                        8,
+                        vec![
+                            labels.row_w(
+                                120,
+                                &t("settings.timer.offset_x"),
+                                DialogControlSpec::spin(ids::TIMER_OFFSET_X, m.int_at(ids::TIMER_OFFSET_X, 0), -2000, 2000).with_width(100),
+                            ),
+                            labels.row_w(
+                                120,
+                                &t("settings.timer.offset_y"),
+                                DialogControlSpec::spin(ids::TIMER_OFFSET_Y, m.int_at(ids::TIMER_OFFSET_Y, 0), -2000, 2000).with_width(100),
+                            ),
+                        ],
+                    ),
+                    DialogLayoutSpec::hstack(
+                        8,
+                        vec![
+                            labels.row_w(
+                                120,
+                                &t("settings.timer.scale"),
+                                DialogControlSpec::spin(ids::TIMER_SCALE, m.int_at(ids::TIMER_SCALE, 100), 50, 300).with_width(100),
+                            ),
+                            labels.row_w(
+                                150,
+                                &t("settings.timer.bg_opacity"),
+                                DialogControlSpec::spin(ids::TIMER_BG_OPACITY, m.int_at(ids::TIMER_BG_OPACITY, 55), 0, 100).with_width(100),
+                            ),
+                        ],
+                    ),
+                    DialogLayoutSpec::hstack(
+                        10,
+                        vec![
+                            DialogLayoutSpec::Control(DialogControlSpec::check(
+                                ids::TIMER_SHOW_BG,
+                                t("settings.timer.show_bg"),
+                                m.bool_at(ids::TIMER_SHOW_BG, true),
+                            )),
+                            DialogLayoutSpec::Control(DialogControlSpec::check(
+                                ids::TIMER_SHOW_BORDER,
+                                t("settings.timer.show_border"),
+                                m.bool_at(ids::TIMER_SHOW_BORDER, false),
+                            )),
+                            DialogLayoutSpec::Control(DialogControlSpec::check(
+                                ids::TIMER_SHOW_SHADOW,
+                                t("settings.timer.show_shadow"),
+                                m.bool_at(ids::TIMER_SHOW_SHADOW, true),
+                            )),
+                        ],
+                    ),
+                ],
+            ),
+        );
+        let colors = DialogLayoutSpec::group(
+            GROUP_BASE + 73,
+            t("settings.timer.group.colors"),
+            DialogLayoutSpec::vstack(
+                4,
+                vec![
+                    DialogLayoutSpec::hstack(
+                        8,
+                        vec![
+                            labels.row_w(95, &t("settings.timer.color.idle"), DialogControlSpec::edit(ids::TIMER_COLOR_IDLE, m.text_at(ids::TIMER_COLOR_IDLE))),
+                            labels.row_w(95, &t("settings.timer.color.countdown"), DialogControlSpec::edit(ids::TIMER_COLOR_COUNTDOWN, m.text_at(ids::TIMER_COLOR_COUNTDOWN))),
+                            labels.row_w(95, &t("settings.timer.color.running"), DialogControlSpec::edit(ids::TIMER_COLOR_RUNNING, m.text_at(ids::TIMER_COLOR_RUNNING))),
+                        ],
+                    ),
+                    DialogLayoutSpec::hstack(
+                        8,
+                        vec![
+                            labels.row_w(95, &t("settings.timer.color.paused"), DialogControlSpec::edit(ids::TIMER_COLOR_PAUSED, m.text_at(ids::TIMER_COLOR_PAUSED))),
+                            labels.row_w(95, &t("settings.timer.color.finished"), DialogControlSpec::edit(ids::TIMER_COLOR_FINISHED, m.text_at(ids::TIMER_COLOR_FINISHED))),
+                            labels.row_w(95, &t("settings.timer.color.warning"), DialogControlSpec::edit(ids::TIMER_COLOR_WARNING, m.text_at(ids::TIMER_COLOR_WARNING))),
+                            labels.row_w(95, &t("settings.timer.color.pb"), DialogControlSpec::edit(ids::TIMER_COLOR_PB, m.text_at(ids::TIMER_COLOR_PB))),
+                        ],
+                    ),
+                    DialogLayoutSpec::Control(DialogControlSpec::button(
+                        ids::TIMER_COLOR_RESET,
+                        t("settings.timer.color_reset"),
+                        false,
+                    )),
+                ],
+            ),
+        );
+        let splits = DialogLayoutSpec::group(
+            GROUP_BASE + 74,
+            t("settings.timer.group.splits"),
+            DialogLayoutSpec::vstack(
+                6,
+                vec![
+                    labels.browse_row(
+                        180,
+                        &t("settings.timer.split_plan"),
+                        DialogControlSpec::edit(ids::TIMER_SPLIT_PLAN_JSON, m.text_at(ids::TIMER_SPLIT_PLAN_JSON)),
+                        DialogControlSpec::button(ids::TIMER_SPLIT_EXAMPLE, t("settings.timer.split_example"), false),
+                    ),
+                    DialogLayoutSpec::hstack(
+                        8,
+                        vec![
+                            DialogLayoutSpec::Control(DialogControlSpec::button(ids::TIMER_OPEN_MANAGER, t("settings.timer.open_manager"), false)),
+                            DialogLayoutSpec::Control(DialogControlSpec::button(ids::TIMER_EXPORT_JSON, t("settings.timer.export_json"), false)),
+                            DialogLayoutSpec::Control(DialogControlSpec::button(ids::TIMER_EXPORT_CSV, t("settings.timer.export_csv"), false)),
+                            DialogLayoutSpec::Control(DialogControlSpec::button(ids::TIMER_CLEAR_HISTORY, t("settings.timer.clear_history"), false)),
+                        ],
+                    ),
+                ],
+            ),
+        );
+        DialogLayoutSpec::vstack(
+            8,
+            vec![
+                DialogLayoutSpec::hstack(10, vec![general, format]),
+                DialogLayoutSpec::hstack(10, vec![appearance, colors]),
+                splits,
+            ],
+        )
     }
 
     fn general_page(&self) -> DialogLayoutSpec {
@@ -2788,6 +3349,61 @@ impl SettingsState {
             "InputHudPlayers",
             m.index_at(ids::INPUT_HUD_PLAYERS, 0).min(3) as i32 + 1,
         );
+        config.set("RtaMode", m.bool_at(ids::RTA_ENABLE, false));
+        config.set("RtaShowLogo", m.bool_at(ids::RTA_SHOW_LOGO, true));
+        config.set("RtaShowVersion", m.bool_at(ids::RTA_SHOW_VERSION, true));
+        config.set("RtaShowRomChecksum", m.bool_at(ids::RTA_SHOW_ROM_CHECKSUM, true));
+        config.set("RtaShowRegion", m.bool_at(ids::RTA_SHOW_REGION, true));
+        config.set("RtaShowMapper", m.bool_at(ids::RTA_SHOW_MAPPER, true));
+        config.set("RtaShowInput", m.bool_at(ids::RTA_SHOW_INPUT, true));
+        config.set("RtaTurboColor", m.bool_at(ids::RTA_TURBO_COLOR, true));
+        config.set("RtaShowFrame", m.bool_at(ids::RTA_SHOW_FRAME, true));
+        config.set("RtaShowLag", m.bool_at(ids::RTA_SHOW_LAG, true));
+        config.set("RtaShowSpeed", m.bool_at(ids::RTA_SHOW_SPEED, true));
+        config.set("RtaShowMovie", m.bool_at(ids::RTA_SHOW_MOVIE, true));
+        config.set("RtaHudPosition", m.index_at(ids::RTA_HUD_POSITION, 0).min(3) as i32);
+        config.set("RtaOpacity", m.int_at(ids::RTA_OPACITY, 100).clamp(20, 100) as i32);
+        {
+            use crate::rta::timer_config::{TimerColors, TimerConfig};
+            use crate::rta::timer_commands::TimingMethod;
+            let mut tc = TimerConfig::from_config(&config);
+            tc.enabled = m.bool_at(ids::TIMER_ENABLE, false);
+            tc.style = crate::rta::timer_config::TimerStyle::from_index(m.index_at(ids::TIMER_STYLE, 0) as i32);
+            tc.format = crate::rta::timer_config::TimerFormat::from_index(m.index_at(ids::TIMER_FORMAT, 0) as i32);
+            tc.timing_method = if m.index_at(ids::TIMER_METHOD, 0) == 1 {
+                TimingMethod::EmulationTime
+            } else {
+                TimingMethod::RealTime
+            };
+            tc.position = crate::rta::timer_config::TimerPosition::from_index(m.index_at(ids::TIMER_POSITION, 2) as i32);
+            tc.offset_x = m.int_at(ids::TIMER_OFFSET_X, 0).clamp(-2000, 2000) as i32;
+            tc.offset_y = m.int_at(ids::TIMER_OFFSET_Y, 0).clamp(-2000, 2000) as i32;
+            tc.scale_percent = m.int_at(ids::TIMER_SCALE, 100).clamp(50, 300) as u32;
+            tc.background_opacity = m.int_at(ids::TIMER_BG_OPACITY, 55).clamp(0, 100) as u32;
+            tc.fixed_hours = m.bool_at(ids::TIMER_FIXED_HOURS, false);
+            tc.show_millis = m.bool_at(ids::TIMER_SHOW_MILLIS, true);
+            tc.show_mode_name = m.bool_at(ids::TIMER_SHOW_MODE_NAME, false);
+            tc.show_state = m.bool_at(ids::TIMER_SHOW_STATE, false);
+            tc.show_background = m.bool_at(ids::TIMER_SHOW_BG, false);
+            tc.show_border = m.bool_at(ids::TIMER_SHOW_BORDER, false);
+            tc.show_shadow = m.bool_at(ids::TIMER_SHOW_SHADOW, true);
+            tc.show_end_summary = m.bool_at(ids::TIMER_SHOW_END_SUMMARY, true);
+            tc.auto_start = crate::rta::timer_config::AutoStartMode::from_index(m.index_at(ids::TIMER_AUTO_START, 0) as i32);
+            tc.reset_protection = crate::rta::timer_config::ResetProtection::from_index(m.index_at(ids::TIMER_RESET_PROTECTION, 0) as i32);
+            tc.start_offset_ms = m.int_at(ids::TIMER_START_OFFSET_MS, 0).clamp(-600_000, 600_000);
+            let color = |id: u16, fallback: [u8; 4]| {
+                TimerColors::parse_hex(m.text_at(id)).unwrap_or(fallback)
+            };
+            tc.colors.idle = color(ids::TIMER_COLOR_IDLE, tc.colors.idle);
+            tc.colors.countdown = color(ids::TIMER_COLOR_COUNTDOWN, tc.colors.countdown);
+            tc.colors.running = color(ids::TIMER_COLOR_RUNNING, tc.colors.running);
+            tc.colors.paused = color(ids::TIMER_COLOR_PAUSED, tc.colors.paused);
+            tc.colors.finished = color(ids::TIMER_COLOR_FINISHED, tc.colors.finished);
+            tc.colors.warning = color(ids::TIMER_COLOR_WARNING, tc.colors.warning);
+            tc.colors.personal_best = color(ids::TIMER_COLOR_PB, tc.colors.personal_best);
+            tc.write_to_config(&mut config);
+            config.set("RtaTimerSplitPlanJson", m.text_at(ids::TIMER_SPLIT_PLAN_JSON));
+        }
         config.set("LightGunCrosshair", m.index_at(ids::CROSSHAIR, 0).min(2));
         config.set_sprite_limit(m.index_at(ids::UNLIMITED_SPRITES, 0));
         config.set(

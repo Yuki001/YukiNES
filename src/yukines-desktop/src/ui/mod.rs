@@ -10,6 +10,7 @@ pub mod input_dialog;
 pub mod layout_check;
 pub mod log_dialog;
 pub mod movie_dialog;
+pub mod timer_manager;
 pub mod menus;
 pub mod palette_dialog;
 pub mod peripheral_guide;

@@ -31,3 +31,4 @@ pub mod video_layout;
 pub mod nsf_screen;
 #[path = "video/osd.rs"]
 pub mod osd;
+pub mod rta;
