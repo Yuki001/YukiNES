@@ -157,6 +157,7 @@ impl Probe<'_> {
         let id = self.app.window_of_kind("Settings").ok_or("Missing Settings")?;
         let path = self.dir.join("Open 文档 テスト.nes");
         write(&path, fixtures::vt_rom())?;
+        self.drop_files(&[&path], None)?;
         open_document(self.app.owner(), &path)?;
         self.tick()?;
         require(self.app.media().path.is_none(), "Document opened behind modal settings")?;
@@ -169,24 +170,49 @@ impl Probe<'_> {
         self.app.command(ids::TURN_OFF)?;
         cases.pass("native.document", "Unicode media path opened");
         report.push("Native document open respected modal settings and opened a Unicode path.".into());
+
+        let missing = self.dir.join("missing.nes");
+        let other = self.dir.join("Drop 🎮 #100%.nes");
+        write(&other, fixtures::vt_rom())?;
+        self.drop_files(&[self.dir, &missing], None)?;
+        self.drop_files(&[&missing, self.dir, &other, &path], Some(&other))?;
+        self.app.show_skin(&manager::skins_dir().join("famicom-girl/skin.json"))?;
+        self.drop_files(&[&path], Some(&path))?;
+        self.app.command(ids::FULLSCREEN)?;
+        self.drop_files(&[&other], Some(&other))?;
+        self.app.command(ids::FULLSCREEN)?;
+        self.app.command(ids::SKIN_NONE)?;
+        self.app.command(ids::TURN_OFF)?;
+        cases.pass("native.file_drop", "Normal, skin and fullscreen file drops");
+        report.push("File drops respected modal settings and opened only the first regular file in normal, skin and fullscreen windows.".into());
         Ok(())
     }
 
-    fn tick(&mut self) -> Result<(), String> {
-        self.tick_with_redraw(true)
+    fn drop_files(&mut self, paths: &[&Path], expected: Option<&Path>) -> Result<(), String> {
+        let target = self.app.view.render_target().ok_or("Missing file drop viewport")?;
+        yukines_native_ui::probe::drop_on_viewport(target, paths)?;
+        let count = self.tick_with_redraw(true)?;
+        require(count == usize::from(expected.is_some()), "Unexpected number of file drop events")?;
+        require(self.app.media().path.as_deref() == expected, "Wrong media after file drop")
     }
 
-    fn tick_with_redraw(&mut self, repeat: bool) -> Result<(), String> {
+    fn tick(&mut self) -> Result<(), String> {
+        self.tick_with_redraw(true).map(|_| ())
+    }
+
+    fn tick_with_redraw(&mut self, repeat: bool) -> Result<usize, String> {
         let mut events = Vec::new();
         let dialog = self.app.dialogs.last().and_then(|window| self.app.dialog_window(window.id));
         pump_once(self.sdl, dialog, &mut events);
         events.extend(self.events.try_iter());
+        let mut opened = 0;
         for event in events {
             // Expose requests force a redraw even with unchanged video. Keep
             // those OS repaints out of the fast-forward render count.
             if !repeat && matches!(event, UiEvent::WindowExposed) {
                 continue;
             }
+            opened += usize::from(matches!(event, UiEvent::OpenFile(_)));
             if !self.app.event(event)? {
                 return Err("Desktop window closed during the probe".into());
             }
@@ -197,7 +223,7 @@ impl Probe<'_> {
         self.app.update_and_present(repeat)?;
         self.app.update_status();
         self.sdl.delay_precise(2_000_000);
-        Ok(())
+        Ok(opened)
     }
 
     fn wait(&mut self, what: &str, done: impl Fn(&Self) -> bool) -> Result<(), String> {

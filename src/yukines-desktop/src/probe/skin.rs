@@ -1438,13 +1438,25 @@ fn drag_regions(
         false,
         || Ok(()),
     )?;
-    drag_skin(
-        game,
-        (scale(vp.x + vp.width / 2), scale(vp.y + vp.height / 2)),
-        delta,
-        false,
-        || Ok(()),
-    )?;
+    let center = (scale(vp.x + vp.width / 2), scale(vp.y + vp.height / 2));
+    drag_skin(game, center, delta, false, || Ok(()))?;
+    if !art.is_visible() {
+        // Hidden hosts receive native mouse events without relying on the
+        // global cursor. Check that the drop target forwards clicks to SDL.
+        let mut events = Vec::new();
+        pump_once(sdl, None, &mut events);
+        require(
+            events.iter().any(|event| matches!(event, UiEvent::GameMouseDown { .. })),
+            format!("Viewport did not forward left mouse down: {events:?}"),
+        )?;
+        events.clear();
+        right_click_skin(game, center)?;
+        pump_once(sdl, None, &mut events);
+        require(
+            events.iter().filter(|event| matches!(event, UiEvent::SkinMenuRequested { .. })).count() == 1,
+            format!("Viewport did not forward one context menu click: {events:?}"),
+        )?;
+    }
     require(
         art.artwork_position() == start,
         "Skin moved outside drag regions",

@@ -117,8 +117,12 @@ impl SdlApp {
                     | SDL_EventType::MOUSE_BUTTON_UP => {
                         crate::macos::pump::mouse_event(et, &ev, out);
                     }
+                    // Finder's Open With uses the SDL application delegate (no window).
+                    // Window drops are handled once by the AppKit file URL destination.
                     #[cfg(target_os = "macos")]
-                    SDL_EventType::DROP_FILE if !ev.drop.data.is_null() => {
+                    SDL_EventType::DROP_FILE
+                        if ev.drop.windowID.0 == 0 && !ev.drop.data.is_null() =>
+                    {
                         use std::os::unix::ffi::OsStrExt;
                         let bytes = std::ffi::CStr::from_ptr(ev.drop.data).to_bytes();
                         out.push(UiEvent::OpenFile(std::ffi::OsStr::from_bytes(bytes).into()));

@@ -90,6 +90,90 @@ pub fn open_document(path: &std::path::Path) -> Result<(), String> {
     }
 }
 
+/// Check the actual hit target, then feed its drop handler a private AppKit
+/// pasteboard containing file URLs. Never replace the user's clipboard.
+pub fn drop_files(game: isize, paths: &[&std::path::Path]) -> Result<(), String> {
+    use super::file_drop::FileDropView;
+    use objc2::{define_class, msg_send, rc::Retained, runtime::ProtocolObject, DefinedClass, MainThreadOnly};
+    use objc2_app_kit::{NSDragOperation, NSPasteboard, NSPasteboardTypeFileURL};
+    use objc2_foundation::{NSArray, NSObject, NSURL};
+
+    // Only the two messages used by our own destination are implemented.
+    // Never hand this local sender to the system drag manager.
+    define_class!(
+        #[unsafe(super = NSObject)]
+        #[name = "YukiNESProbeFileDrag"]
+        #[thread_kind = MainThreadOnly]
+        #[ivars = Retained<NSPasteboard>]
+        struct FileDrag;
+        impl FileDrag {
+            #[unsafe(method(draggingSourceOperationMask))]
+            fn mask(&self) -> NSDragOperation {
+                NSDragOperation::Copy
+            }
+            #[unsafe(method_id(draggingPasteboard))]
+            fn pasteboard(&self) -> Retained<NSPasteboard> {
+                self.ivars().clone()
+            }
+        }
+    );
+
+    let game = GameView::lookup(game).ok_or("Missing game view")?;
+    let center = game.view.frame().mid();
+    let hit = game
+        .window
+        .contentView()
+        .and_then(|view| view.hitTest(center))
+        .ok_or("Missing file drop target")?;
+    let target = hit
+        .downcast_ref::<FileDropView>()
+        .ok_or("Viewport intercepted file drop")?;
+    if !target
+        .registeredDraggedTypes()
+        .containsObject(unsafe { NSPasteboardTypeFileURL })
+    {
+        return Err("Game view does not accept file URLs".into());
+    }
+    let urls = paths
+        .iter()
+        .map(|path| {
+            NSURL::from_file_path(path)
+                .map(ProtocolObject::from_retained)
+                .ok_or("Invalid probe file URL")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let board = NSPasteboard::pasteboardWithUniqueName();
+    board.clearContents();
+    let result = if board.writeObjects(&NSArray::from_retained_slice(&urls)) {
+        let this = FileDrag::alloc(super::mtm()).set_ivars(board.clone());
+        // The target was checked above. Its three selectors only query the
+        // mask and pasteboard on this sender, synchronously on the UI thread.
+        let (entered, updated, accepted) = unsafe {
+            let sender: Retained<FileDrag> = msg_send![super(this), init];
+            let entered: NSDragOperation = msg_send![target, draggingEntered: &*sender];
+            let updated: NSDragOperation = msg_send![target, draggingUpdated: &*sender];
+            let accepted: bool = msg_send![target, performDragOperation: &*sender];
+            (entered, updated, accepted)
+        };
+        let expected = if super::dialog::modal_active() {
+            NSDragOperation::None
+        } else {
+            NSDragOperation::Copy
+        };
+        let valid = !expected.is_empty() && paths.iter().any(|path| path.is_file());
+        if entered != expected || updated != expected || accepted != valid {
+            Err(format!("Unexpected file drop response: {entered:?}, {updated:?}, {accepted}"))
+        } else {
+            Ok(())
+        }
+    } else {
+        Err("Cannot populate file drop pasteboard".into())
+    };
+    // The unique pasteboard belongs to this invocation alone.
+    let _: () = unsafe { msg_send![&*board, releaseGlobally] };
+    result
+}
+
 /// Capture the composited layers of one of our own windows, including Metal.
 /// No displays or other applications' windows are enumerated. This synchronous
 /// path also works on macOS 11, before ScreenCaptureKit was available.
@@ -185,6 +269,18 @@ fn mouse_sequence(
             window.windowNumber(), None, 1, 1, 1.,
         ).ok_or("Could not create local mouse event")?;
         if let Some(view) = &target {
+            // The NSEvent constructor may leave buttonNumber at zero even for
+            // right clicks. SDL reads that field, not the AppKit selector.
+            let event = if matches!(kind, NSEventType::RightMouseDown | NSEventType::RightMouseUp)
+                && event.buttonNumber() != 1
+            {
+                use objc2_core_graphics::{CGEvent, CGEventField};
+                let cg = event.CGEvent().ok_or("Missing local mouse event")?;
+                CGEvent::set_integer_value_field(Some(&cg), CGEventField::MouseEventButtonNumber, 1);
+                NSEvent::eventWithCGEvent(&cg).ok_or("Cannot set right mouse button")?
+            } else {
+                event
+            };
             match kind {
                 NSEventType::LeftMouseDown => view.mouseDown(&event),
                 NSEventType::LeftMouseDragged => view.mouseDragged(&event),
@@ -278,7 +374,7 @@ pub fn click(game: isize, window_id: u32, button: u8, menu_button: bool) -> Resu
             frame.origin.y + (frame.size.height / 2.).floor(),
         )
     };
-    if !content.hitTest(point).is_some_and(|hit| hit == content) {
+    if !content.hitTest(point).is_some_and(|hit| hit == game.container) {
         return Err("A subview intercepted SDL mouse input".into());
     }
     let window_id = SDL_WindowID(window_id);

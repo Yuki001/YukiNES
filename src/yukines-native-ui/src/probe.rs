@@ -105,8 +105,10 @@ pub fn open_document(_owner: WindowId, path: &Path) -> Result<(), String> {
     backend::probe::window::drop_files(_owner.raw(), &[path])
 }
 
-#[cfg(windows)]
 pub fn drop_on_viewport(target: crate::graphics::RenderTarget, paths: &[&Path]) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    return backend::probe::drop_files(target.raw(), paths);
+    #[cfg(windows)]
     backend::probe::window::drop_files(target.raw(), paths)
 }
 

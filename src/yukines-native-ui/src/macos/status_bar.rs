@@ -58,16 +58,14 @@ impl NormalHost {
     pub(crate) fn create(
         handle: isize,
         _menu: &MenuBarHost,
-        _tx: Sender<UiEvent>,
+        tx: Sender<UiEvent>,
     ) -> Result<Self, String> {
         let owner = window(handle).ok_or("Missing SDL window")?;
-        let content = owner.contentView().ok_or("Missing SDL view")?;
-        content.setWantsLayer(true);
-        let game = GameView::new(&owner)?;
+        let game = GameView::new(&owner, tx)?;
         let status: Retained<StatusBar> = unsafe { msg_send![StatusBar::alloc(mtm()), init] };
         let status = status.into_super();
         status.setWantsLayer(true);
-        content.addSubview(&status);
+        game.container.addSubview(&status);
         let fields = (0..6)
             .map(|i| {
                 let field = NSTextField::labelWithString(&ns(""), mtm());

@@ -42,7 +42,14 @@ windows-sys = { version = "0.59", features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGContext", "CGGeometry", "CGImage", "CGWindow"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFDictionary", "CFNumber"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime"] }
+objc2-core-video = { version = "0.3", default-features = false, features = ["CVBase", "CVPixelBuffer", "CVPixelBufferPool", "CVReturn"] }
+objc2-video-toolbox = { version = "0.3", default-features = false, features = [
+    "VTCompressionProperties", "VTCompressionSession", "VTErrors", "VTSession",
+    "block2", "objc2", "objc2-core-media", "objc2-core-video",
+] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGContext", "CGEvent", "CGEventTypes", "CGGeometry", "CGImage", "CGWindow"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "CAMetalLayer", "CATransaction", "objc2-core-foundation", "objc2-core-graphics"] }
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std", "NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSGeometry",
@@ -52,7 +59,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std", "block2", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "NSFontDescriptor", "NSTableHeaderView",
     "NSUserInterfaceItemIdentification", "NSAlert", "NSApplication", "NSAttributedString", "NSBezierPath", "NSBitmapImageRep",
     "NSBox", "NSButton", "NSButtonCell", "NSCell", "NSClipView", "NSColor", "NSControl",
-    "NSCursor", "NSEvent", "NSFont", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep",
+    "NSCursor", "NSDragging", "NSEvent", "NSFont", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep",
     "NSImageView", "NSLayoutConstraint", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel",
     "NSParagraphStyle", "NSPasteboard", "NSPopUpButton", "NSResponder", "NSRunningApplication",
     "NSSavePanel", "NSScreen", "NSScrollView", "NSScroller", "NSSegmentedControl", "NSSlider", "NSStepper",

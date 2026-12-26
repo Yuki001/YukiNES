@@ -2,6 +2,7 @@
 //! menu, controls and views hosted inside the SDL Cocoa windows.
 pub mod controls;
 pub mod dialog;
+mod file_drop;
 pub mod frame_deadline;
 pub mod menu;
 pub mod platform;
@@ -74,8 +75,8 @@ thread_local! {
     static VIEWS: RefCell<HashMap<isize, Weak<GameView>>> = RefCell::default();
 }
 
-// Keep SDL's Cocoa content view in the responder chain. In particular, a
-// plain NSView swallows rightMouseDown and breaks SDL's background dragging.
+// Keep the Metal layer transparent to input. The parent handles file drops
+// and passes mouse events on to SDL's Cocoa content view.
 define_class!(
     #[unsafe(super = NSView)]
     #[name = "YukiNESGameView"]
@@ -98,22 +99,25 @@ define_class!(
 
 struct GameView {
     view: Retained<NSView>,
+    container: Retained<NSView>,
     window: Retained<NSWindow>,
     skin: RefCell<Option<Rc<skin_host::SkinInput>>>,
 }
 
 impl GameView {
-    fn new(window: &NSWindow) -> Result<Rc<Self>, String> {
-        let content = window
-            .contentView()
-            .ok_or("SDL window has no content view")?;
+    fn new(
+        window: &NSWindow,
+        tx: std::sync::mpsc::Sender<crate::UiEvent>,
+    ) -> Result<Rc<Self>, String> {
+        let container = file_drop::attach(window, tx)?;
         let canvas: Retained<Canvas> =
-            unsafe { msg_send![Canvas::alloc(mtm()), initWithFrame: content.bounds()] };
+            unsafe { msg_send![Canvas::alloc(mtm()), initWithFrame: container.bounds()] };
         let view = canvas.into_super();
         view.setWantsLayer(true);
-        content.addSubview(&view);
+        container.addSubview(&view);
         let target = Rc::new(Self {
             view,
+            container,
             skin: RefCell::default(),
             window: objc2::Message::retain(window),
         });
@@ -156,7 +160,7 @@ impl GameView {
 impl Drop for GameView {
     fn drop(&mut self) {
         VIEWS.with_borrow_mut(|views| views.remove(&self.handle()));
-        self.view.removeFromSuperview();
+        self.container.removeFromSuperview();
     }
 }
 

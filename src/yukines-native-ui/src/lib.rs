@@ -1,5 +1,6 @@
 pub mod installation;
 pub mod system;
+pub mod h264;
 pub mod vfw;
 pub mod host;
 pub mod graphics;

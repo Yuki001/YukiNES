@@ -218,10 +218,10 @@ impl SkinHostWindow {
             menu_pressed: Cell::default(),
             right_pressed: Cell::default(),
         });
-        let content = w.contentView().ok_or("Missing skin view")?;
+        let game = GameView::new(&w, input.tx.clone())?;
         let this = Artwork::alloc(mtm()).set_ivars(input.clone());
         let artwork_view: Retained<Artwork> =
-            unsafe { msg_send![super(this), initWithFrame:content.bounds()] };
+            unsafe { msg_send![super(this), initWithFrame:game.container.bounds()] };
         let art = artwork_view.into_super();
         // Keep the PNG as one immutable image. Moving the window must never
         // redraw tiles or change the relative position of the two surfaces.
@@ -237,9 +237,9 @@ impl SkinHostWindow {
         layer.addSublayer(&pixels);
         art.setLayer(Some(&layer));
         art.setWantsLayer(true);
-        content.setWantsLayer(true);
-        content.addSubview(&art);
-        let game = GameView::new(&w)?;
+        game.container.addSubview_positioned_relativeTo(
+            &art, NSWindowOrderingMode::Below, Some(&game.view),
+        );
         game.skin.replace(Some(input.clone()));
         let mut host = Self {
             game,

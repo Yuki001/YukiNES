@@ -743,6 +743,7 @@
   "settings.video.avi_resolution": "AVI resolution",
   "settings.video.avi_rgb24": "RGB24 (raw)",
   "settings.video.avi_vfw": "VFW (choose at start)",
+  "settings.video.avi_videotoolbox": "VideoToolbox (H.264)",
   "settings.video.avi_zmbv": "ZMBV (lossless)",
   "settings.video.composite_merge": "Merge composite fields (reduce dot-crawl flicker)",
   "settings.video.composite_video": "Composite video",

@@ -12,7 +12,7 @@ use std::process::Command;
 use yukines_desktop::video_frame::NES_SIZE;
 use yukines_desktop::video_layout::FrameCrop;
 use yukines_desktop::wav_writer::AudioFormat;
-use yukines_native_ui::{vfw, PauseWakeHandle};
+use yukines_native_ui::{h264, vfw, PauseWakeHandle};
 
 const AUDIO: AudioFormat = AudioFormat { rate: 48_000, channels: 2 };
 const SAMPLES_PER_FRAME: u32 = AUDIO.rate / 60;
@@ -85,6 +85,7 @@ fn verify_with_ffprobe_and_ffmpeg(
     if !meta.contains(&format!("width={expected_w}"))
         || !meta.contains(&format!("height={expected_h}"))
         || !meta.contains(&format!("nb_read_frames={expected_frames}"))
+        || (audit.codec == AviCodec::H264 && !meta.lines().any(|line| line == "codec_name=h264"))
     {
         return Err(format!(
             "ffprobe mismatch on {path:?} (expected {expected_w}x{expected_h} x{expected_frames}):\n{meta}"
@@ -127,6 +128,33 @@ fn verify_with_ffprobe_and_ffmpeg(
     Ok((meta.replace('\r', "").replace('\n', ", "), ffmpeg_out.stdout))
 }
 
+// The normal sequence marker is two pixels wide and cannot survive chroma
+// subsampling. Use a changing block near the top to expose flips and channel swaps.
+const MARKER_X: usize = 160;
+const MARKER_Y: usize = 32;
+
+fn h264_marker(seq: u64) -> [u8; 3] {
+    match seq % 3 {
+        0 => [210, 35, 35],
+        1 => [35, 210, 35],
+        _ => [35, 35, 210],
+    }
+}
+
+fn verify_h264_markers(rgb: &[u8], factor: u32, first_seq: u64) -> Result<(), String> {
+    let width = (NES_SIZE.0 * factor) as usize;
+    let frame_bytes = width * (NES_SIZE.1 * factor) as usize * 3;
+    let center = (MARKER_Y * width + MARKER_X) * factor as usize * 3;
+    for (seq, frame) in (first_seq..).zip(rgb.chunks_exact(frame_bytes)) {
+        let actual = &frame[center..center + 3];
+        let expected = h264_marker(seq);
+        if actual.iter().zip(expected).any(|(&a, b)| a.abs_diff(b) > 40) {
+            return Err(format!("H.264 {factor}x frame {seq} marker: expected {expected:?}, got {actual:?}"));
+        }
+    }
+    Ok(())
+}
+
 fn record_n_frames(
     base_path: &Path,
     factor: u32,
@@ -134,6 +162,7 @@ fn record_n_frames(
     max_volume_bytes: u64,
     codec: AviCodec,
 ) -> Result<crate::video::readback::WrittenSummary, String> {
+    let mark_frames = codec == AviCodec::H264;
     let pw = PauseWakeHandle::new();
     let cfg = AviStreamConfig {
         codec,
@@ -148,7 +177,15 @@ fn record_n_frames(
     };
     let mut rec = OffscreenRecorder::new_avi(cfg, None)?;
     for seq in 1..=frame_count {
-        let frame = generate_deterministic_frame(seq);
+        let mut frame = generate_deterministic_frame(seq);
+        if mark_frames {
+            let color = h264_marker(seq);
+            for row in frame.chunks_exact_mut(NES_SIZE.0 as usize * 4).skip(MARKER_Y - 16).take(32) {
+                for pixel in row.chunks_exact_mut(4).skip(MARKER_X - 16).take(32) {
+                    pixel[..3].copy_from_slice(&color);
+                }
+            }
+        }
         loop {
             rec.poll_completions(false)?;
             if pw.is_record_wait_canceled() || rec.check_failure().is_some() {
@@ -164,6 +201,69 @@ fn record_n_frames(
         }
     }
     rec.drain_and_close(frame_count)
+}
+
+fn probe_system_encoder(
+    dir: &Path,
+    report: &mut String,
+    codec: &AviCodec,
+    label: &str,
+    continuous: bool,
+    expected_name: Option<&str>,
+) -> Result<(), String> {
+    let (prefix, expected) = match codec {
+        AviCodec::H264 => ("h264", AviCodec::H264),
+        AviCodec::Vfw(_) => ("vfw", AviCodec::Vfw(None)),
+        _ => return Err(format!("Unexpected system encoder: {codec:?}")),
+    };
+    if continuous {
+        const FRAMES: u64 = 120;
+        for factor in [1, 2] {
+            let path = dir.join(format!("{prefix}_continuous_{factor}x.avi"));
+            let summary = record_n_frames(&path, factor, FRAMES, DEFAULT_MAX_VOLUME_BYTES, codec.clone())?;
+            if summary.total_frames != FRAMES || summary.volumes.len() != 1
+                || summary.failure_reason.is_some() || !summary.bad_seq_errors.is_empty()
+                || !summary.bad_pixel_errors.is_empty()
+            {
+                return Err(format!("Incomplete {label} recording: {summary:?}"));
+            }
+            let audit = strict_verify_avi_riff(&path)?;
+            let (meta, rgb) = verify_with_ffprobe_and_ffmpeg(&path, &audit, 1)?;
+            if audit.decoded_chunk_count != FRAMES as u32 || audit.codec != expected
+                || (audit.width, audit.height) != (NES_SIZE.0 * factor, NES_SIZE.1 * factor)
+                || expected_name.is_some_and(|name| !meta.contains(&format!("codec_name={name},")))
+            {
+                return Err(format!("Unexpected {label} stream: {meta}"));
+            }
+            if expected == AviCodec::H264 {
+                verify_h264_markers(&rgb, factor, 1)?;
+            }
+            report.push_str(&format!(
+                "[PASS] {label} {factor}x: {FRAMES} decoded frames, byte-exact PCM, {} bytes, {meta}\n",
+                summary.volumes[0].file_bytes,
+            ));
+        }
+    }
+    // Force re-encoding of a rejected packet as the next volume's first frame.
+    let split = record_n_frames(&dir.join(format!("{prefix}_split.avi")), 1, 3, 1, codec.clone())?;
+    if split.volumes.len() != 3 || split.total_frames != 3 {
+        return Err(format!("{label} split failed: {split:?}"));
+    }
+    for (seq, volume) in (1..).zip(split.volumes) {
+        let audit = strict_verify_avi_riff(&volume.path)?;
+        if audit.codec != expected || audit.decoded_chunk_count != 1
+            || (audit.width, audit.height) != NES_SIZE
+            || (volume.first_seq, volume.last_seq) != (seq, seq)
+        {
+            return Err(format!("Unexpected {label} stream: {audit:?}"));
+        }
+        let (_, rgb) = verify_with_ffprobe_and_ffmpeg(&volume.path, &audit, seq)?;
+        if expected == AviCodec::H264 {
+            verify_h264_markers(&rgb, 1, seq)?;
+        }
+    }
+    report.push_str(&format!("[PASS] {label}: three independently decoded keyframes with PCM\n"));
+    Ok(())
 }
 
 fn probe_native_resolution(
@@ -207,56 +307,27 @@ fn probe_native_resolution(
         let handler = requested.as_deref().unwrap_or("MSVC");
         let fourcc = handler.as_bytes().try_into().map_err(|_| "Expected a four-byte VFW handler")?;
         let codec = AviCodec::Vfw(Some(vfw::Config::from_fourcc(fourcc)));
-        if requested.is_some() {
-            // Check both ends of an uninterrupted recording, not just keyframes.
-            const FRAMES: u64 = 120;
-            for factor in [1, 2] {
-                let path = dir.join(format!("vfw_continuous_{factor}x.avi"));
-                let summary = record_n_frames(&path, factor, FRAMES, DEFAULT_MAX_VOLUME_BYTES, codec.clone())?;
-                if summary.total_frames != FRAMES || summary.volumes.len() != 1 || summary.failure_reason.is_some() {
-                    return Err(format!("Incomplete VFW recording: {summary:?}"));
-                }
-                let audit = strict_verify_avi_riff(&path)?;
-                let (meta, _) = verify_with_ffprobe_and_ffmpeg(&path, &audit, 1)?;
-                let expected = match &fourcc.to_ascii_uppercase()[..] {
-                    b"X264" => Some("h264"),
-                    b"IYUV" | b"I420" => Some("rawvideo"),
-                    b"XVID" => Some("mpeg4"),
-                    b"MSVC" => Some("msvideo1"),
-                    b"LAGS" => Some("lagarith"),
-                    _ => None,
-                };
-                if audit.decoded_chunk_count != FRAMES as u32 || audit.codec != AviCodec::Vfw(None)
-                    || expected.is_some_and(|name| !meta.contains(&format!("codec_name={name},")))
-                {
-                    return Err(format!("Unexpected {handler} stream: {meta}"));
-                }
-                report.push_str(&format!(
-                    "[PASS] VFW {handler} {factor}x: {FRAMES} decoded frames, byte-exact PCM, {} bytes, {meta}\n",
-                    summary.volumes[0].file_bytes,
-                ));
-            }
-        }
-        // Force re-encoding of a rejected packet as the next volume's first frame.
-        let split = record_n_frames(&dir.join("vfw_split.avi"), 1, 3, 1, codec.clone())?;
-        if split.volumes.len() != 3 || split.total_frames != 3 {
-            return Err(format!("VFW split failed: {split:?}"));
-        }
-        for volume in split.volumes {
-            let audit = strict_verify_avi_riff(&volume.path)?;
-            if audit.codec != AviCodec::Vfw(None) || audit.decoded_chunk_count != 1 {
-                return Err(format!("Unexpected VFW stream: {audit:?}"));
-            }
-            verify_with_ffprobe_and_ffmpeg(&volume.path, &audit, volume.first_seq)?;
-        }
-        report.push_str(&format!("[PASS] VFW {handler}: three independently decoded keyframes with PCM\n"));
+        let expected_name = match &fourcc.to_ascii_uppercase()[..] {
+            b"X264" => Some("h264"),
+            b"IYUV" | b"I420" => Some("rawvideo"),
+            b"XVID" => Some("mpeg4"),
+            b"MSVC" => Some("msvideo1"),
+            b"LAGS" => Some("lagarith"),
+            _ => None,
+        };
+        probe_system_encoder(dir, report, &codec, &format!("VFW {handler}"), requested.is_some(), expected_name)?;
         formats.push((1, codec));
+    }
+    if h264::AVAILABLE {
+        probe_system_encoder(dir, report, &AviCodec::H264, "VideoToolbox H.264", true, None)?;
+        formats.extend([(1, AviCodec::H264), (2, AviCodec::H264)]);
     }
     for (factor, codec) in formats {
         let (prefix, expected) = match &codec {
             AviCodec::Zmbv => ("zmbv_", AviCodec::Zmbv),
             AviCodec::Rgb24 => ("", AviCodec::Rgb24),
             AviCodec::Vfw(_) => ("vfw_", AviCodec::Vfw(None)),
+            AviCodec::H264 => ("h264_", AviCodec::H264),
         };
         let mut recorder = OffscreenRecorder::new_session_avi(
             AviStreamConfig {

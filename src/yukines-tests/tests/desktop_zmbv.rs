@@ -5,7 +5,7 @@ use yukines_desktop::avi_recorder::{
     strict_verify_avi_riff, AviCodec, SplitAviRecorder, StandardAviWriter,
 };
 use yukines_desktop::config::ConfigStore;
-use yukines_desktop::native_ui::{vfw, DialogValue};
+use yukines_desktop::native_ui::{h264, vfw, DialogValue};
 use yukines_desktop::ui::settings::{ids, SettingsState};
 use yukines_desktop::wav_writer::AudioFormat;
 use yukines_tests::TempDirGuard;
@@ -122,11 +122,17 @@ fn compressed_split_uses_actual_padded_lengths_and_restarts_the_stream() {
 fn avi_codec_settings_default_to_the_first_platform_choice_and_preserve_saved_codecs() {
     let dir = TempDirGuard::new("avi_codec");
     let mut store = ConfigStore::open(dir.path().into());
-    let default = if cfg!(windows) { AviCodec::Vfw(None) } else { AviCodec::Zmbv };
+    let default = if cfg!(windows) {
+        AviCodec::Vfw(None)
+    } else if cfg!(target_os = "macos") {
+        AviCodec::H264
+    } else {
+        AviCodec::Zmbv
+    };
     assert_eq!(AviCodec::from_config(&store.values), default);
     store.values.set("RecordCodec", "unknown");
     assert_eq!(AviCodec::from_config(&store.values), default);
-    let zmbv = usize::from(cfg!(windows));
+    let zmbv = usize::from(default != AviCodec::Zmbv);
     let mut selected = 0;
     for (index, key, codec) in [
         (zmbv + 1, "RGB24", AviCodec::Rgb24),
@@ -155,6 +161,8 @@ fn avi_vfw_setting_round_trips_only_when_the_native_chooser_is_available() {
     store.values.set("RecordCodec", "vFw");
     let (key, codec) = if vfw::AVAILABLE {
         ("VFW", AviCodec::Vfw(None))
+    } else if h264::AVAILABLE {
+        ("VideoToolbox", AviCodec::H264)
     } else {
         ("ZMBV", AviCodec::Zmbv)
     };
@@ -173,11 +181,70 @@ fn avi_vfw_setting_round_trips_only_when_the_native_chooser_is_available() {
 }
 
 #[test]
+fn avi_videotoolbox_setting_is_native_only_and_round_trips() {
+    assert_eq!(h264::AVAILABLE, cfg!(target_os = "macos"));
+    let dir = TempDirGuard::new("avi_videotoolbox");
+    let mut store = ConfigStore::open(dir.path().into());
+    store.values.set("RecordCodec", "vIdEoToolBox");
+    if !h264::AVAILABLE {
+        assert_ne!(AviCodec::from_config(&store.values), AviCodec::H264);
+        return;
+    }
+    assert_eq!(AviCodec::from_config(&store.values), AviCodec::H264);
+    store.values.set("RecordCodec", "RGB24");
+    let mut settings =
+        SettingsState::new_with_devices(&store.values, false, None, dir.path(), vec![]);
+    assert_eq!(settings.model.index_at(ids::RECORD_CODEC, 99), 2);
+    settings.apply_value(ids::RECORD_CODEC, DialogValue::Index(0));
+    settings.apply().unwrap();
+    store.values = settings.config;
+    store.save().unwrap();
+    let saved = ConfigStore::open(dir.path().into());
+    assert_eq!(saved.values.text("RecordCodec", ""), "VideoToolbox");
+    assert_eq!(AviCodec::from_config(&saved.values), AviCodec::H264);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn avi_h264_starts_each_volume_with_parameter_sets_and_an_idr() {
+    let dir = TempDirGuard::new("avi_h264");
+    let path = dir.join("video.avi");
+    let fps = 60.0988;
+    let audio = AudioFormat { rate: 48_000, channels: 1 };
+    let mut rec = SplitAviRecorder::with_codec(&path, 256, 240, fps, 1, Some(audio), AviCodec::H264)
+        .unwrap();
+    for seq in 1..=3 {
+        let rgba = vec![seq as u8 * 70; 256 * 240 * 4];
+        rec.write_frame_with_audio(seq, (256, 240), &rgba, &[seq as i16; 799], fps)
+            .unwrap();
+    }
+    let volumes = rec.finish().unwrap();
+    assert_eq!(volumes.len(), 3);
+    for volume in volumes {
+        let audit = strict_verify_avi_riff(&volume.path).unwrap();
+        assert_eq!(audit.codec, AviCodec::H264);
+        assert_eq!(audit.avih_total_frames, 1);
+        assert_eq!(audit.audio_frames, 799);
+        let mut data = fs::read(&volume.path).unwrap();
+        assert_eq!(&data[128..132], &1_000_000u32.to_le_bytes());
+        assert_eq!(&data[132..136], &60_098_800u32.to_le_bytes());
+        let pos = audit.movi_start as usize;
+        assert_eq!(&data[pos + 8..pos + 12], &[0, 0, 0, 1]);
+        assert_eq!(data[pos + 12] & 31, 7);
+        // Removing just the SPS must invalidate the indexed keyframe.
+        data[pos + 12] = 6;
+        fs::write(&volume.path, data).unwrap();
+        assert!(strict_verify_avi_riff(&volume.path).is_err());
+    }
+}
+
+#[test]
 fn avi_encoder_failures_preserve_existing_files_and_remove_empty_parts() {
     let dir = TempDirGuard::new("avi_codec_failure");
     let path = dir.join("existing.avi");
     fs::write(&path, b"original").unwrap();
     assert!(StandardAviWriter::with_codec(&path, 8, 8, 60, AviCodec::Vfw(None)).is_err());
+    assert!(StandardAviWriter::with_codec(&path, 255, 240, 60, AviCodec::H264).is_err());
     assert_eq!(fs::read(path).unwrap(), b"original");
 
     let path = dir.join("split.avi");

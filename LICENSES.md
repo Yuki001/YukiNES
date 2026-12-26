@@ -11,6 +11,7 @@ This repository also uses third-party components and incorporates or references 
 - **hq2x (Boost Software License 1.0)** — Pixel scaling shader (`src/yukines-desktop/Shaders/hq2x.wgsl`), based on Maxim Stepin's classic hq2x algorithm.
 - **xBRZ (GPL-3.0)** — Pixel scaling filter (`src/yukines-desktop/src/video/xbrz_cpu.rs`, `src/yukines-desktop/Shaders/xbrz.wgsl`), based on Zenju's xBRZ algorithm (<https://sourceforge.net/projects/xbrz/>). See `src/yukines-desktop/Shaders/xbrz-LICENSE.md`.
 - **PIC16C54 MCU (BSD-3-Clause)** — Minimal PIC16C54 microcontroller core (`src/yukines-core/src/mappers/common/pic16c54.rs`), originally by Tony La Porta.
+- **objc2 macOS framework bindings 0.3.2** (`Zlib OR Apache-2.0 OR MIT`) — The macOS AVI recorder uses `objc2-video-toolbox`, `objc2-core-media`, `objc2-core-video` and `objc2-core-foundation`, with `objc2-core-audio` and `objc2-core-audio-types` as transitive dependencies (<https://github.com/madsmtm/objc2>).
 
 ## Rust Desktop Shader Dependencies
 

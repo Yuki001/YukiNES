@@ -2,4 +2,7 @@
 rustflags = ["-C", "target-feature=+crt-static"]
 
 [env]
+# Match the universal app's minimum OS. Older x86_64 targets can link
+# CoreMedia through a Swift compatibility library absent from standalone builds.
+MACOSX_DEPLOYMENT_TARGET = "11.0"
 CMAKE_TOOLCHAIN_FILE_x86_64_pc_windows_msvc = { value = ".cargo/msvc-static-crt.cmake", relative = true }

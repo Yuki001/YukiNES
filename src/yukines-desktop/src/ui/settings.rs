@@ -1446,6 +1446,7 @@ impl SettingsState {
             .iter()
             .map(|(_, codec)| match codec {
                 AviCodec::Vfw(_) => t("settings.video.avi_vfw"),
+                AviCodec::H264 => t("settings.video.avi_videotoolbox"),
                 AviCodec::Zmbv => t("settings.video.avi_zmbv"),
                 AviCodec::Rgb24 => t("settings.video.avi_rgb24"),
             })

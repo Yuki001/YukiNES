@@ -1,4 +1,4 @@
-use crate::native_ui::vfw;
+use crate::native_ui::{h264, vfw};
 use crate::wav_writer::AudioFormat;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -12,20 +12,24 @@ pub enum AviCodec {
     #[default]
     Zmbv,
     Rgb24,
+    H264,
     /// Only a live recording holds the chosen compressor settings.
     Vfw(Option<vfw::Config>),
 }
 
 impl AviCodec {
-    /// The first available choice is the desktop default. Headless writers
-    /// use ZMBV because they cannot open the compressor chooser.
+    /// The desktop prefers the native encoder. Headless writers keep ZMBV.
     pub(crate) fn choices() -> &'static [(&'static str, Self)] {
         static CODECS: [(&str, AviCodec); 3] = [
-            ("VFW", AviCodec::Vfw(None)),
+            if h264::AVAILABLE {
+                ("VideoToolbox", AviCodec::H264)
+            } else {
+                ("VFW", AviCodec::Vfw(None))
+            },
             ("ZMBV", AviCodec::Zmbv),
             ("RGB24", AviCodec::Rgb24),
         ];
-        &CODECS[usize::from(!vfw::AVAILABLE)..]
+        &CODECS[usize::from(!vfw::AVAILABLE && !h264::AVAILABLE)..]
     }
 
     pub(crate) fn config_index(config: &crate::config::Config) -> usize {
@@ -129,6 +133,13 @@ struct IndexEntry {
     key: bool,
 }
 
+enum VideoEncoder {
+    Rgb24,
+    Zmbv(Box<zmbv::Encoder>),
+    H264(h264::Encoder),
+    Vfw(vfw::Encoder),
+}
+
 /// One RIFF volume. Compression state and the seek index restart together.
 pub struct StandardAviWriter {
     file: File,
@@ -142,8 +153,7 @@ pub struct StandardAviWriter {
     pcm: Vec<u8>,
     header_size: u64,
     frame_bytes: u32,
-    zmbv: Option<zmbv::Encoder>,
-    vfw: Option<vfw::Encoder>,
+    encoder: VideoEncoder,
     index: Vec<IndexEntry>,
     movi_bytes: u64,
     bgr: Vec<u8>,
@@ -189,17 +199,21 @@ impl StandardAviWriter {
             .and_then(|n| n.checked_mul(4))
             .ok_or("AVI frame size overflow")?;
         let frame_bytes = match codec {
-            AviCodec::Rgb24 | AviCodec::Vfw(_) => (width * 3).next_multiple_of(4) * height,
+            AviCodec::Rgb24 | AviCodec::Vfw(_) | AviCodec::H264 => {
+                (width * 3).next_multiple_of(4) * height
+            }
             AviCodec::Zmbv => rgba_bytes,
         };
         // Negotiate the output format before opening the destination for writing.
-        let vfw = match codec {
+        let (rate, scale) = video_timebase(fps);
+        let encoder = match codec {
+            AviCodec::H264 => VideoEncoder::H264(h264::Encoder::new(width, height, rate, scale)?),
             AviCodec::Vfw(Some(config)) => {
-                let (rate, scale) = video_timebase(fps);
-                Some(vfw::Encoder::new(config, width, height, rate, scale)?)
+                VideoEncoder::Vfw(vfw::Encoder::new(config, width, height, rate, scale)?)
             }
             AviCodec::Vfw(None) => return Err("No VFW compressor selected".into()),
-            _ => None,
+            AviCodec::Rgb24 => VideoEncoder::Rgb24,
+            AviCodec::Zmbv => VideoEncoder::Zmbv(Box::new(zmbv::Encoder::new())),
         };
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -221,8 +235,7 @@ impl StandardAviWriter {
             pcm: Vec::new(),
             header_size: 0,
             frame_bytes,
-            vfw,
-            zmbv: (*codec == AviCodec::Zmbv).then(zmbv::Encoder::new),
+            encoder,
             index: Vec::new(),
             movi_bytes: 0,
             bgr: Vec::new(),
@@ -233,14 +246,12 @@ impl StandardAviWriter {
     }
 
     fn write_header(&mut self) -> Result<(), String> {
-        let compressed = self.zmbv.is_some() || self.vfw.is_some();
-        let (handler, buffer_size) = if let Some(encoder) = &self.vfw {
-            (encoder.handler(), encoder.max_frame_bytes())
-        } else {
-            (
-                if compressed { *b"ZMBV" } else { *b"DIB " },
-                self.frame_bytes,
-            )
+        let compressed = !matches!(self.encoder, VideoEncoder::Rgb24);
+        let (handler, buffer_size) = match &self.encoder {
+            VideoEncoder::Vfw(encoder) => (encoder.handler(), encoder.max_frame_bytes()),
+            VideoEncoder::H264(_) => (*b"H264", self.frame_bytes),
+            VideoEncoder::Zmbv(_) => (*b"ZMBV", self.frame_bytes),
+            VideoEncoder::Rgb24 => (*b"DIB ", self.frame_bytes),
         };
         let sample_size = if compressed { 0 } else { self.frame_bytes };
         let (rate, scale) = video_timebase(self.fps);
@@ -297,7 +308,7 @@ impl StandardAviWriter {
         h.extend_from_slice(&(self.height as i16).to_le_bytes()); // 162: rcFrame.bottom
 
         h.extend_from_slice(b"strf");
-        if let Some(encoder) = &self.vfw {
+        if let VideoEncoder::Vfw(encoder) = &self.encoder {
             let format = encoder.format();
             h.extend_from_slice(&(format.len() as u32).to_le_bytes());
             h.extend_from_slice(format);
@@ -310,13 +321,13 @@ impl StandardAviWriter {
             h.extend_from_slice(&(self.width as i32).to_le_bytes()); // 176: biWidth
             h.extend_from_slice(&(self.height as i32).to_le_bytes()); // 180: biHeight
             h.extend_from_slice(&1u16.to_le_bytes()); // 184: biPlanes
-            if compressed {
-                h.extend_from_slice(&32u16.to_le_bytes());
-                h.extend_from_slice(b"ZMBV");
+            let bits = if matches!(self.encoder, VideoEncoder::Zmbv(_)) {
+                32u16
             } else {
-                h.extend_from_slice(&24u16.to_le_bytes());
-                h.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
-            }
+                24
+            };
+            h.extend_from_slice(&bits.to_le_bytes());
+            h.extend_from_slice(if compressed { &handler } else { &[0; 4] }); // BI_RGB
             h.extend_from_slice(&self.frame_bytes.to_le_bytes()); // 192: biSizeImage
             h.extend_from_slice(&[0u8; 16]); // 196..212: XPels, YPels, ClrUsed, ClrImportant
 
@@ -386,11 +397,14 @@ impl StandardAviWriter {
         let pcm_bytes = u32::try_from(std::mem::size_of_val(samples))
             .map_err(|_| "AVI PCM packet too large")?;
         let base_bytes = self.size_before_next_payload(u64::from(pcm_bytes));
-        let mut key = self.zmbv.is_none() || frames % (self.fps * 2.0).round() as u32 == 0;
-        let payload = if let Some(encoder) = &mut self.zmbv {
-            encoder
+        let (payload, key) = if let VideoEncoder::H264(encoder) = &mut self.encoder {
+            encoder.encode(rgba)?
+        } else if let VideoEncoder::Zmbv(encoder) = &mut self.encoder {
+            let key = frames % (self.fps * 2.0).round() as u32 == 0;
+            let packet = encoder
                 .encode(rgba, w, key)
-                .map_err(|e| format!("encode ZMBV: {e}"))?
+                .map_err(|e| format!("encode ZMBV: {e}"))?;
+            (packet, key)
         } else {
             let stride = (w * 3).next_multiple_of(4);
             self.bgr.resize(self.frame_bytes as usize, 0);
@@ -403,12 +417,10 @@ impl StandardAviWriter {
                     bgr.copy_from_slice(&[pixel[2], pixel[1], pixel[0]]);
                 }
             }
-            if let Some(encoder) = &mut self.vfw {
-                let (packet, is_key) = encoder.encode(&self.bgr)?;
-                key = is_key;
-                packet
+            if let VideoEncoder::Vfw(encoder) = &mut self.encoder {
+                encoder.encode(&self.bgr)?
             } else {
-                &self.bgr
+                (self.bgr.as_slice(), true)
             }
         };
         let size = u32::try_from(payload.len()).map_err(|_| "AVI packet too large")?;
@@ -724,6 +736,28 @@ impl Drop for SplitAviRecorder {
     }
 }
 
+// Walk Annex B NAL headers up to the first slice, without allocating a buffer
+// based on an untrusted chunk size. A seekable IDR needs both parameter sets.
+fn h264_keyframe(file: &mut File, size: u32) -> Result<bool, String> {
+    let mut prefix = u32::MAX;
+    let (mut sps, mut pps) = (false, false);
+    for byte in std::io::BufReader::new(file.take(u64::from(size))).bytes() {
+        let byte = byte.map_err(|e| e.to_string())?;
+        if prefix == 1 {
+            match byte & 0x1f {
+                7 => sps = true,
+                8 => pps = true,
+                5 if sps && pps => return Ok(true),
+                1 => return Ok(false),
+                5 => break,
+                _ => {}
+            }
+        }
+        prefix = (prefix << 8) | u32::from(byte);
+    }
+    Err("Missing H.264 slice or decoder parameters".into())
+}
+
 /// Check stream metadata, interleaving and every index record against its packet.
 pub fn strict_verify_avi_riff(path: &Path) -> Result<RiffAudit, String> {
     let mut file =
@@ -803,6 +837,8 @@ pub fn strict_verify_avi_riff(path: &Path) -> Result<RiffAudit, String> {
     let codec = match (&hdr[112..116], u16_at(&hdr, 186), &hdr[188..192]) {
         (b"DIB ", 24, [0, 0, 0, 0]) => AviCodec::Rgb24,
         (b"ZMBV", 32, b"ZMBV") if u32_at(&hdr, 152) == 0 => AviCodec::Zmbv,
+        // A VFW driver can use the same FourCC with its own packet format.
+        (b"H264", 24, b"H264") if h264::AVAILABLE && u32_at(&hdr, 152) == 0 => AviCodec::H264,
         (handler, _, _)
             if handler != b"DIB "
                 && handler != b"ZMBV"
@@ -907,6 +943,12 @@ pub fn strict_verify_avi_riff(path: &Path) -> Result<RiffAudit, String> {
             let key = u32_at(&entry, 4) == 0x10;
             if i == 0 && (!key || sz == 0) {
                 return Err("VFW volume must begin with a keyframe".into());
+            }
+            key
+        } else if codec == AviCodec::H264 {
+            let key = h264_keyframe(&mut file, sz)?;
+            if i == 0 && !key {
+                return Err("H.264 volume must begin with an IDR frame".into());
             }
             key
         } else if codec == AviCodec::Zmbv {
