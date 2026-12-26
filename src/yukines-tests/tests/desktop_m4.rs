@@ -73,14 +73,14 @@ fn dialog_model_key_capture_state() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn settings_has_six_tabs_and_all_items() {
+fn settings_has_eight_tabs_and_all_items() {
     let dir = TempDirGuard::new("m4-settings-spec");
     let state = SettingsState::new(&Config::default(), false, None, dir.path());
     let spec = state.spec();
-    assert_eq!(spec.tabs.len(), 6);
+    assert_eq!(spec.tabs.len(), 8);
     assert_eq!(
         spec.tabs.iter().map(|tab| tab.title.as_str()).collect::<Vec<_>>(),
-        vec!["General", "Video", "Audio", "Input", "Shortcuts", "About"]
+        vec!["General", "Video", "Audio", "Input", "Shortcuts", "RTA", "Timer", "About"]
     );
     for dpi in DPIS {
         for tab in validate_spec(&spec, dpi) {
@@ -1293,13 +1293,13 @@ fn settings_shortcuts_show_default_keys_until_cleared() {
 }
 
 #[test]
-fn settings_all_six_tabs_fit_without_scrolling_and_use_gpl2() {
+fn settings_all_eight_tabs_fit_without_scrolling_and_use_gpl2() {
     let dir = TempDirGuard::new("m4-settings-redesign-check");
     let state = settings_state(dir.path());
     let spec = state.spec();
     for dpi in DPIS {
         let tabs = yukines_desktop::native_ui::dialog_layout::measure_spec(&spec, dpi);
-        assert_eq!(tabs.len(), 6);
+        assert_eq!(tabs.len(), 8);
         for tab in &tabs {
             assert!(
                 tab.content_h <= tab.page_h,

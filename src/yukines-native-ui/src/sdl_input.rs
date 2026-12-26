@@ -74,6 +74,11 @@ pub fn winforms_key(name: &str) -> Option<u32> {
             if let [b'd', c] = other.as_bytes() {
                 return c.is_ascii_digit().then_some(u32::from(*c));
             }
+            // Accept "Num1".."Num9" as aliases for the top-row digit keys so
+            // profiles written by earlier RTA builds remain functional.
+            if let [b'n', b'u', b'm', c @ b'1'..=b'9'] = other.as_bytes() {
+                return Some(u32::from(*c));
+            }
             if let Some(digit) = other
                 .strip_prefix("numpad")
                 .and_then(|s| s.parse::<usize>().ok())
@@ -262,6 +267,7 @@ fn key_label(name: &str) -> &str {
         "OemYen" => "¥",
         "OemRo" => "ろ",
         digit if matches!(digit.as_bytes(), [b'D', b'0'..=b'9']) => &digit[1..],
+        digit if matches!(digit.as_bytes(), [b'N', b'u', b'm', b'1'..=b'9']) => &digit[3..],
         "OemPeriod" => ".",
         "Oemtilde" | "OemTilde" | "Oem3" => "`",
         "OemMinus" => "-",

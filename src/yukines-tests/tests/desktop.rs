@@ -6,6 +6,8 @@ mod desktop_host;
 mod desktop_hotkeys;
 mod desktop_m3;
 mod desktop_m4;
+mod desktop_rta;
+mod desktop_rta_timer;
 mod desktop_session;
 mod desktop_shader_parameters;
 mod desktop_slang_config;

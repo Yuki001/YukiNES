@@ -275,6 +275,7 @@ fn text(run: &str, x: i32, y: i32, height: i32, bold: bool, rgba: [u8; 4]) -> Te
         bold,
         mono: true,
         rgba,
+        outline: false,
         text: run.to_string(),
     }
 }

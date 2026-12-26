@@ -207,6 +207,12 @@ impl Audio {
         if nsf {
             self.analyze(samples);
         }
+        // Uncapped fast-forward is silent by design. Querying and feeding the
+        // audio device every simulated frame adds per-frame IPC that caps the
+        // achievable frame rate; keep PCM processing for WAV/AVI recorders.
+        if matches!(playback, Playback::Fast(0)) && self.wav.is_none() && !nsf {
+            return Ok(());
+        }
         let Some((gain, speed, bytes_per_ms)) =
             self.playback_params(playback, background, samples.len())
         else {

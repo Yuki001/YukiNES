@@ -19,6 +19,12 @@ use yukines_desktop::config::{Config, ConfigStore, DataDirectory, ShaderSource};
 use yukines_desktop::i18n::{self, t, tf};
 use yukines_desktop::input::{claim_gamepads, slot_shortcut_target, InputRouter};
 use yukines_desktop::osd::{self, OsdState};
+use yukines_desktop::rta::history::RunHistory;
+use yukines_desktop::rta::session::{RaceEvent, RaceEventKind, RaceSession};
+use yukines_desktop::rta::timer::{RtaTimer, SystemTimeSource};
+use yukines_desktop::rta::timer_commands::{command_from_action, TimerCommand, TimerEvent, TimerState, TimerTriggerSource};
+use yukines_desktop::rta::timer_config::{ResetProtection, TimerConfig};
+use yukines_desktop::rta::timer_display::{finish_summary_rows, timer_rows};
 use yukines_desktop::skin::definition::LoadedSkin;
 use yukines_desktop::skin::manager;
 use yukines_desktop::ui::barcode_dialog::{self, BarcodeState};
@@ -113,6 +119,18 @@ struct Desktop {
     fps_last: Instant,
     last_revision: u64,
     overlay_key: Option<u64>,
+    rta_banner_until: Option<Instant>,
+    last_media_epoch: u64,
+    last_timer_media_epoch: u64,
+    rta_timer: RtaTimer<SystemTimeSource>,
+    race_session: RaceSession,
+    run_history: RunHistory,
+    pending_race_events: Vec<RaceEvent>,
+    timer_reset_armed_at: Option<Instant>,
+    last_rom_crc32: Option<u32>,
+    last_rewind: bool,
+    last_game_input_active: bool,
+    gameplay_focus: bool,
     log: Vec<String>,
     next_dialog_id: u32,
     log_window: Option<u32>,
@@ -147,6 +165,7 @@ enum BusinessWindow {
     DipSwitches(DipState),
     History(yukines_desktop::ui::history_dialog::Viewer),
     Movie(yukines_desktop::ui::movie_dialog::MovieWindow),
+    TimerManager(yukines_desktop::ui::timer_manager::TimerManagerState),
     PeripheralGuide(PeripheralGuideState),
     Log(LogState),
     Nsf(NsfState),
@@ -168,6 +187,7 @@ impl BusinessWindow {
             Self::Barcode(state) => state.spec(),
             Self::History(state) => state.spec(),
             Self::Movie(state) => state.spec(),
+            Self::TimerManager(state) => state.spec(),
             Self::DipSwitches(state) => state.spec(),
             Self::PeripheralGuide(state) => state.spec(),
             Self::Log(state) => state.spec(),
@@ -190,6 +210,7 @@ impl BusinessWindow {
             Self::Barcode(state) => &state.model,
             Self::History(state) => &state.model,
             Self::Movie(state) => &state.model,
+            Self::TimerManager(state) => &state.model,
             Self::DipSwitches(state) => &state.model,
             Self::PeripheralGuide(state) => &state.model,
             Self::Log(state) => &state.model,
@@ -235,6 +256,7 @@ impl BusinessWindow {
                 }
                 Vec::new()
             }
+            Self::TimerManager(state) => state.apply_value(id, value),
             Self::DipSwitches(state) => {
                 state.model.set(id, value);
                 Vec::new()
@@ -264,7 +286,7 @@ impl BusinessWindow {
             | Self::History(_)
             | Self::PeripheralGuide(_) => Ok(Vec::new()),
             Self::Nsf(state) => state.select(),
-            Self::ShaderParameters(_) => Ok(Vec::new()),
+            Self::ShaderParameters(_) | Self::TimerManager(_) => Ok(Vec::new()),
         }
     }
 
@@ -286,7 +308,7 @@ impl BusinessWindow {
             | Self::History(_)
             | Self::PeripheralGuide(_) => Vec::new(),
             Self::Nsf(state) => state.cancel(),
-            Self::ShaderParameters(_) => Vec::new(),
+            Self::ShaderParameters(_) | Self::TimerManager(_) => Vec::new(),
         }
     }
 
@@ -318,6 +340,7 @@ impl BusinessWindow {
             Self::Barcode(_) => "BarcodeReader",
             Self::History(_) => "History",
             Self::Movie(state) => state.name(),
+            Self::TimerManager(_) => "TimerManager",
             Self::DipSwitches(_) => "DipSwitches",
             Self::PeripheralGuide(_) => "PeripheralGuide",
             Self::Log(_) => "Log",
@@ -434,6 +457,7 @@ pub fn run(start: Startup) -> Result<(), String> {
             && app.worker.pause.load()
                 & (pause_bits::MENU | pause_bits::MODAL | pause_bits::SIZEMOVE)
                 == 0;
+        app.gameplay_focus = gameplay_focus;
         let crosshair = aim.filter(|_| gameplay_focus);
         let aim_changed = app.view.crosshair != crosshair;
         app.view.crosshair = crosshair;
@@ -447,6 +471,10 @@ pub fn run(start: Startup) -> Result<(), String> {
             gameplay_focus,
         );
         input.background = !focused;
+        if input.rewind && !app.last_rewind {
+            app.record_race_event(RaceEventKind::Rewind, TimerTriggerSource::Keyboard, None);
+        }
+        app.last_rewind = input.rewind;
         app.worker.set_input(input, gameplay_focus && media.has_mouse);
         let toggles_now = (app.router.fast_toggle, app.router.slow_toggle);
         if toggles_now != toggles {
@@ -487,7 +515,10 @@ pub fn run(start: Startup) -> Result<(), String> {
             app.status = error;
         }
         app.update_status();
-        sdl.delay_precise(2_000_000);
+        // Uncapped fast-forward must not be throttled by the UI event pump.
+        if !(input.fast && app.store.values.int("FastForwardSpeed", 0) == 0) {
+            sdl.delay_precise(2_000_000);
+        }
         true
     });
     set_keyboard_passthrough(false);
@@ -577,6 +608,8 @@ fn create_desktop(
     )?;
     let normal = GameWindow::attach(main_window, &menu, tx.clone())?;
     let worker = SessionWorker::start(pause, false, &dir)?;
+    let history_path = RunHistory::path_in(&dir);
+    let initial_timer_cfg = TimerConfig::from_config(&store.values);
     let mut app = Desktop {
         view: DesktopView::new()?,
         normal,
@@ -603,6 +636,18 @@ fn create_desktop(
         fps_last: Instant::now(),
         last_revision: 0,
         overlay_key: None,
+        rta_banner_until: None,
+        last_media_epoch: 0,
+        last_timer_media_epoch: 0,
+        rta_timer: RtaTimer::new(initial_timer_cfg, SystemTimeSource),
+        race_session: RaceSession::default(),
+        run_history: RunHistory::load(&history_path),
+        pending_race_events: Vec::new(),
+        timer_reset_armed_at: None,
+        last_rom_crc32: None,
+        last_rewind: false,
+        last_game_input_active: false,
+        gameplay_focus: false,
         log: Vec::new(),
         dialogs: Vec::new(),
         next_dialog_id: 1,
@@ -678,8 +723,190 @@ fn shader_dir_or_default() -> PathBuf {
 }
 
 impl Desktop {
+    fn published_frame_count(&self) -> u64 {
+        self.worker
+            .published
+            .lock()
+            .expect("published frame poisoned")
+            .frame_count
+    }
+
+    fn record_race_event(
+        &mut self,
+        kind: RaceEventKind,
+        source: TimerTriggerSource,
+        detail: Option<String>,
+    ) {
+        let frame = self.published_frame_count();
+        let event = self.race_session.record(kind, source, frame, detail);
+        self.pending_race_events.push(event);
+    }
+
+    /// All timer shortcuts and menu actions funnel through this single command
+    /// entry so keyboard, gamepad and future automatic rules share one path.
+    fn timer_command(
+        &mut self,
+        command: TimerCommand,
+        source: TimerTriggerSource,
+    ) -> Result<(), String> {
+        if command == TimerCommand::Reset {
+            let protection = self.rta_timer.config().reset_protection;
+            if protection != ResetProtection::Immediate {
+                let now = Instant::now();
+                let armed = self
+                    .timer_reset_armed_at
+                    .is_some_and(|at| now.duration_since(at) <= Duration::from_secs(3));
+                if !armed {
+                    self.timer_reset_armed_at = Some(now);
+                    self.tips.show(t("tip.rta.timer_reset_confirm"));
+                    return Ok(());
+                }
+                self.timer_reset_armed_at = None;
+            }
+        }
+        let event = self.rta_timer.execute(command, source);
+        if let Some(TimerEvent::StateChanged {
+            from,
+            to: yukines_desktop::rta::timer_commands::TimerState::Finished,
+            ..
+        }) = event
+        {
+            if from != yukines_desktop::rta::timer_commands::TimerState::Finished {
+                self.finish_timer_run(false)?;
+            }
+        }
+        self.update_status();
+        Ok(())
+    }
+
+    fn finish_timer_run(&mut self, silent: bool) -> Result<(), String> {
+        if !self.rta_timer.config().enabled {
+            return Ok(());
+        }
+        let media = self.media();
+        let anomalies: Vec<String> = self
+            .race_session
+            .summary_counts()
+            .into_iter()
+            .map(|(kind, count)| format!("{kind}x{count}"))
+            .collect();
+        let record = self.rta_timer.run_record(
+            media.rta.as_ref().and_then(|info| info.rom_name.clone()),
+            media.rta.as_ref().and_then(|info| info.region.clone()),
+            media.rta.as_ref().and_then(|info| info.mapper),
+            media.rta.as_ref().and_then(|info| info.submapper),
+            anomalies.clone(),
+        );
+        let snapshot = self.rta_timer.snapshot();
+        let category = record.category();
+        let method = record.timing_method;
+        let is_pb = self.run_history.add(record);
+        self.rta_timer.set_personal_best(
+            self.run_history
+                .personal_best(&category)
+                .map(|best| best.time_for(method)),
+        );
+        if let Err(error) = self.run_history.save(&RunHistory::path_in(&self.dir)) {
+            self.tips.error(error.clone());
+            return Err(error);
+        }
+        self.race_session.finish();
+        if !silent && self.rta_timer.config().show_end_summary {
+            let mut lines = finish_summary_rows(&snapshot, &anomalies.join(", "));
+            if is_pb {
+                lines.insert(1, t("tip.rta.timer_new_pb"));
+            }
+            self.tips.show(lines.join(" | "));
+        }
+        Ok(())
+    }
+
+    fn sync_rta_timer(&mut self, snapshot: &crate::desktop_view::PresentSnapshot) -> Result<(), String> {
+        let rta_mode = self.store.values.flag("RtaMode", false);
+        let crc32 = snapshot.media.rta.as_ref().and_then(|info| info.crc32);
+        let pal_or_dendy = snapshot
+            .media
+            .rta
+            .as_ref()
+            .and_then(|info| info.region.as_deref())
+            .is_some_and(|region| matches!(region, "Pal" | "Dendy"));
+        self.rta_timer.set_media_context(rta_mode, crc32, pal_or_dendy);
+        let runtime_reset = snapshot.media_epoch != self.last_timer_media_epoch;
+        if runtime_reset {
+            self.last_timer_media_epoch = snapshot.media_epoch;
+        }
+        if crc32 != self.last_rom_crc32 || runtime_reset {
+            // Switching, reloading or resetting a ROM ends the current attempt
+            // and resets the timer state so automatic start rules can fire
+            // again even after a previous run was Finished or still Running.
+            if self.last_rom_crc32.is_some()
+                && matches!(
+                    self.rta_timer.state(),
+                    TimerState::Running | TimerState::Countdown | TimerState::Paused
+                )
+            {
+                self.finish_timer_run(true)?;
+            }
+            self.rta_timer
+                .execute(TimerCommand::Reset, TimerTriggerSource::System);
+            if crc32 != self.last_rom_crc32 {
+                if crc32.is_some() {
+                    self.race_session.start(
+                        crc32.map(|value| format!("{value:08X}")),
+                        snapshot.frame_count,
+                    );
+                    self.record_race_event(RaceEventKind::RomLoaded, TimerTriggerSource::System, None);
+                } else if self.last_rom_crc32.is_some() {
+                    self.record_race_event(RaceEventKind::RomClosed, TimerTriggerSource::System, None);
+                }
+                self.last_rom_crc32 = crc32;
+            } else if crc32.is_some() {
+                self.record_race_event(RaceEventKind::PowerCycle, TimerTriggerSource::System, None);
+            }
+        }
+        let input_active = self.gameplay_focus && snapshot.active_pads.iter().any(|pad| *pad != 0);
+        if input_active && !self.last_game_input_active {
+            self.record_race_event(RaceEventKind::FirstInput, TimerTriggerSource::System, None);
+        }
+        self.last_game_input_active = input_active;
+        let events = std::mem::take(&mut self.pending_race_events);
+        if !events.is_empty() {
+            self.rta_timer.tick(&events);
+        }
+        self.rta_timer
+            .on_emulator_frame(snapshot.frame_count, snapshot.lag_count);
+        self.rta_timer.tick(&[]);
+        self.rta_timer.set_anomaly_count(self.race_session.anomaly_count());
+        let method = self.rta_timer.snapshot().timing_method;
+        let category = yukines_desktop::rta::splits::RunCategory {
+            rom_crc32: crc32,
+            rta_mode,
+            timing_method: method,
+            practice: !rta_mode,
+        };
+        let pb = self
+            .run_history
+            .personal_best(&category)
+            .map(|best| best.time_for(method));
+        self.rta_timer.set_personal_best(pb);
+        for event in self.rta_timer.drain_events() {
+            if let TimerEvent::StateChanged {
+                from,
+                to: yukines_desktop::rta::timer_commands::TimerState::Finished,
+                ..
+            } = event
+            {
+                if from != yukines_desktop::rta::timer_commands::TimerState::Finished {
+                    self.finish_timer_run(false)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn update_and_present(&mut self, repeat: bool) -> Result<(), String> {
         let snapshot = self.view.snapshot_published(&self.worker);
+        self.sync_rta_timer(&snapshot)?;
         let overlay = self.update_overlay_from(&snapshot);
         if overlay.is_err() {
             self.overlay_key = None;
@@ -986,6 +1213,24 @@ impl Desktop {
             native.select_tab(tab.min(native.tab_count().saturating_sub(1)));
             native.set_control_enabled(settings::ids::ASPECT, !locked);
         }
+        Ok(())
+    }
+
+    fn open_timer_manager(&mut self, parent: Option<u32>) -> Result<(), String> {
+        if let Some(existing) = self.window_of_kind("TimerManager") {
+            let _ = existing;
+            return Ok(());
+        }
+        let split_json = self
+            .store
+            .values
+            .text("RtaTimerSplitPlanJson", "")
+            .to_string();
+        let state = yukines_desktop::ui::timer_manager::TimerManagerState::new(
+            self.run_history.records.clone(),
+            split_json,
+        );
+        self.open_window(BusinessWindow::TimerManager(state), parent, false)?;
         Ok(())
     }
 
@@ -1442,6 +1687,127 @@ impl Desktop {
                     }
                 }
                 self.sync_native(dialog_id)?;
+            }
+            ("Settings", settings::ids::TIMER_COLOR_RESET) => {
+                if let Some(BusinessWindow::Settings(state)) =
+                    self.window_mut(dialog_id).map(|window| &mut window.window)
+                {
+                    state.reset_timer_colors();
+                }
+                self.sync_native(dialog_id)?;
+            }
+            ("Settings", settings::ids::TIMER_SPLIT_EXAMPLE) => {
+                if let Some(BusinessWindow::Settings(state)) =
+                    self.window_mut(dialog_id).map(|window| &mut window.window)
+                {
+                    state.load_split_example();
+                }
+                self.sync_native(dialog_id)?;
+            }
+            ("Settings", settings::ids::TIMER_EXPORT_JSON)
+            | ("Settings", settings::ids::TIMER_EXPORT_CSV) => {
+                let csv = control == settings::ids::TIMER_EXPORT_CSV;
+                if let Some(mut path) = self.pick(
+                    &t("dialog.file.export_title"),
+                    &t("dialog.file.export_label"),
+                    "*.json;*.csv",
+                    true,
+                )? {
+                    if path.extension().is_none() {
+                        path.set_extension(if csv { "csv" } else { "json" });
+                    }
+                    let result = if csv {
+                        self.run_history.export_csv(&path)
+                    } else {
+                        self.run_history.export_json(&path)
+                    };
+                    match result {
+                        Ok(()) => self.tips.show(t("tip.rta.history_exported")),
+                        Err(error) => self.tips.error(error),
+                    }
+                }
+            }
+            ("Settings", settings::ids::TIMER_CLEAR_HISTORY) => {
+                if confirm(
+                    self.owner(),
+                    &t("dialog.rta.clear_history_title"),
+                    &t("dialog.rta.clear_history_text"),
+                ) {
+                    self.run_history.clear();
+                    if let Err(error) = self.run_history.save(&RunHistory::path_in(&self.dir)) {
+                        self.tips.error(error);
+                    } else {
+                        self.tips.show(t("tip.rta.history_cleared"));
+                    }
+                }
+            }
+            ("Settings", settings::ids::TIMER_OPEN_MANAGER) => {
+                self.open_timer_manager(Some(dialog_id))?;
+            }
+            ("TimerManager", yukines_desktop::ui::timer_manager::ids::DELETE) => {
+                let index = match self.window_mut(dialog_id).map(|w| &w.window) {
+                    Some(BusinessWindow::TimerManager(state)) => Some(state.selected()),
+                    _ => None,
+                };
+                if let Some(index) = index {
+                    if self.run_history.delete(index).is_some() {
+                        let _ = self.run_history.save(&RunHistory::path_in(&self.dir));
+                        self.close_dialog(dialog_id, false)?;
+                        self.open_timer_manager(None)?;
+                    }
+                }
+            }
+            ("TimerManager", yukines_desktop::ui::timer_manager::ids::CLEAR) => {
+                if confirm(
+                    self.owner(),
+                    &t("dialog.rta.clear_history_title"),
+                    &t("dialog.rta.clear_history_text"),
+                ) {
+                    self.run_history.clear();
+                    let _ = self.run_history.save(&RunHistory::path_in(&self.dir));
+                    self.close_dialog(dialog_id, false)?;
+                    self.open_timer_manager(None)?;
+                }
+            }
+            ("TimerManager", yukines_desktop::ui::timer_manager::ids::EXPORT_JSON)
+            | ("TimerManager", yukines_desktop::ui::timer_manager::ids::EXPORT_CSV) => {
+                let csv = control == yukines_desktop::ui::timer_manager::ids::EXPORT_CSV;
+                if let Some(mut path) = self.pick(
+                    &t("dialog.file.export_title"),
+                    &t("dialog.file.export_label"),
+                    "*.json;*.csv",
+                    true,
+                )? {
+                    if path.extension().is_none() {
+                        path.set_extension(if csv { "csv" } else { "json" });
+                    }
+                    let result = if csv {
+                        self.run_history.export_csv(&path)
+                    } else {
+                        self.run_history.export_json(&path)
+                    };
+                    match result {
+                        Ok(()) => self.tips.show(t("tip.rta.history_exported")),
+                        Err(error) => self.tips.error(error),
+                    }
+                }
+            }
+            ("TimerManager", yukines_desktop::ui::timer_manager::ids::SPLIT_APPLY) => {
+                let json = match self.window_mut(dialog_id).map(|w| &w.window) {
+                    Some(BusinessWindow::TimerManager(state)) => Some(state.split_plan_json()),
+                    _ => None,
+                };
+                if let Some(json) = json {
+                    match yukines_desktop::rta::splits::SplitPlan::from_json(&json) {
+                        Ok(plan) => {
+                            self.store.values.set("RtaTimerSplitPlanJson", json);
+                            self.rta_timer.set_split_plan(plan);
+                            self.save_preferences();
+                            self.tips.show(t("tip.rta.split_plan_saved"));
+                        }
+                        Err(error) => self.tips.error(error),
+                    }
+                }
             }
             ("Settings", settings::ids::SHORTCUT_CLEAR_BASE..=settings::ids::SHORTCUT_CLEAR_END)
             | ("Settings", settings::ids::SHORTCUT_RESET) => {
@@ -1973,6 +2339,18 @@ impl Desktop {
             self.dialogs[index].window.cancel()
         };
         let window = self.dialogs.remove(index);
+        if accepted && matches!(window.window, BusinessWindow::Settings(_)) {
+            self.rta_timer
+                .set_config(TimerConfig::from_config(&self.store.values));
+            let json = self
+                .store
+                .values
+                .text("RtaTimerSplitPlanJson", "")
+                .to_string();
+            if let Ok(plan) = yukines_desktop::rta::splits::SplitPlan::from_json(&json) {
+                self.rta_timer.set_split_plan(plan);
+            }
+        }
         let was_modeless = window.window.is_modeless();
         let is_cheat_edit = matches!(window.window, BusinessWindow::CheatEdit(_));
         let cheat = if accepted && is_cheat_edit {
@@ -2227,6 +2605,16 @@ impl Desktop {
             && !menus::floppy_command_enabled(id, self.media().floppy)
         {
             return Ok(());
+        }
+        let race_kind = match id {
+            ids::SOFT_RESET => Some(RaceEventKind::SoftReset),
+            ids::HARD_RESET => Some(RaceEventKind::HardReset),
+            ids::SAVE_STATE | ids::SAVE_STATE_AS => Some(RaceEventKind::SaveState),
+            ids::LOAD_STATE | ids::LOAD_STATE_FROM => Some(RaceEventKind::LoadState),
+            _ => None,
+        };
+        if let Some(kind) = race_kind {
+            self.record_race_event(kind, TimerTriggerSource::Menu, None);
         }
         match id {
             ids::OPEN => {
@@ -2885,6 +3273,9 @@ impl Desktop {
         if let Some((slot, save)) = slot_shortcut_target(action) {
             return self.state_in_slot(None, slot, save);
         }
+        if let Some(command) = command_from_action(action) {
+            return self.timer_command(command, TimerTriggerSource::Keyboard);
+        }
         let id = match action {
             "Open" => ids::OPEN,
             "Settings" => ids::SETTINGS_GENERAL,
@@ -3204,6 +3595,11 @@ impl Desktop {
             self.tips.error(message(failure));
             return Err(error);
         }
+        self.record_race_event(
+            if save { RaceEventKind::SaveState } else { RaceEventKind::LoadState },
+            TimerTriggerSource::Menu,
+            Some(format!("slot {}", slot + 1)),
+        );
         if quick && self.slot() != slot {
             self.store.values.set("StateSlot", i32::from(slot));
             self.save_preferences();
@@ -3788,6 +4184,12 @@ impl Desktop {
         let movie_status = snapshot.movie_osd;
         let active_pads = snapshot.active_pads;
         let active_turbo = snapshot.active_turbo;
+        let active_regular = snapshot.active_regular;
+        let now = Instant::now();
+        if snapshot.media_epoch != self.last_media_epoch {
+            self.last_media_epoch = snapshot.media_epoch;
+            self.rta_banner_until = Some(now + Duration::from_secs(4));
+        }
         let cfg = self.effective(media);
         self.last_revision = revision;
         if media.song.is_some() {
@@ -3849,18 +4251,77 @@ impl Desktop {
             return Ok(());
         }
 
-        let show_fps = cfg.flag("ShowFpsOsd", false);
-        let show_input = cfg.flag("ShowInputOsd", false);
-        let show_frame_counter = cfg.flag("ShowFrameCounterOsd", false);
-        let show_lag_counter = cfg.flag("ShowLagCounterOsd", false);
-        let show_movie_status = cfg.flag("ShowMovieStatusOsd", false);
-        let tip = self.tips.current(Instant::now());
+        let input_players = self
+            .store
+            .values
+            .int("InputHudPlayers", 1)
+            .clamp(1, 4) as u8;
+        let rta = cfg.flag("RtaMode", false);
+        let (show_fps, show_input, show_frame_counter, show_lag_counter, show_movie_status) = if rta {
+            (
+                cfg.flag("RtaShowSpeed", true),
+                cfg.flag("RtaShowInput", true),
+                cfg.flag("RtaShowFrame", true),
+                cfg.flag("RtaShowLag", true),
+                cfg.flag("RtaShowMovie", true),
+            )
+        } else {
+            (
+                cfg.flag("ShowFpsOsd", false),
+                cfg.flag("ShowInputOsd", false),
+                cfg.flag("ShowFrameCounterOsd", false),
+                cfg.flag("ShowLagCounterOsd", false),
+                cfg.flag("ShowMovieStatusOsd", false),
+            )
+        };
+        let rta_info = if rta {
+            yukines_desktop::rta::build_info(&cfg, media.rta.as_ref())
+        } else {
+            osd::RtaInfo::default()
+        };
+        let rta_banner = if rta && self.rta_banner_until.is_some_and(|until| now < until) {
+            media
+                .rta
+                .as_ref()
+                .map(|info| osd::RtaBanner {
+                    lines: yukines_desktop::rta::build_banner(info).lines,
+                })
+                .filter(|banner| !banner.lines.is_empty())
+        } else {
+            self.rta_banner_until = None;
+            None
+        };
+        let has_banner = rta_banner
+            .as_ref()
+            .is_some_and(|banner| !banner.lines.is_empty());
+        let timer_cfg = TimerConfig::from_config(&cfg);
+        let timer_hud = if timer_cfg.enabled && media.path.is_some() && media.song.is_none() {
+            let rows = timer_rows(&self.rta_timer.snapshot(), &timer_cfg);
+            (!rows.is_empty()).then_some(osd::TimerHud {
+                rows,
+                position: timer_cfg.position.index() as u8,
+                offset_x: timer_cfg.offset_x,
+                offset_y: timer_cfg.offset_y,
+                scale_percent: timer_cfg.scale_percent,
+                background_opacity: timer_cfg.background_opacity,
+                show_background: timer_cfg.show_background,
+                show_border: timer_cfg.show_border,
+                show_shadow: timer_cfg.show_shadow,
+            })
+        } else {
+            None
+        };
+        let tip = self.tips.current(now);
         if tip.is_none()
             && !show_fps
             && !show_input
             && !show_frame_counter
             && !show_lag_counter
             && !show_movie_status
+            && !has_banner
+            && rta_info.tag.is_none()
+            && rta_info.lines.is_empty()
+            && timer_hud.is_none()
         {
             if self.overlay_key.is_some() || self.view.display().overlay_present() {
                 self.view.set_overlay(None)?;
@@ -3882,14 +4343,18 @@ impl Desktop {
             movie_status,
             movie_read_only: media.movie_read_only,
             show_input,
-            input_players: self
-                .store
-                .values
-                .int("InputHudPlayers", 1)
-                .clamp(1, 4) as u8,
+            input_players,
             pads,
             turbo,
+            regular: active_regular,
             enabled: media.path.is_some(),
+            rta,
+            rta_position: cfg.int("RtaHudPosition", 0).clamp(0, 3) as u8,
+            rta_opacity: cfg.int("RtaOpacity", 100).clamp(20, 100) as u8,
+            rta_turbo_color: cfg.flag("RtaTurboColor", true),
+            rta_info,
+            rta_banner,
+            timer: timer_hud,
         };
         // Compose in viewport coordinates after filters, rotation and flipping.
         let (layer_w, layer_h) = osd::raster_size(self.view.target_size());
@@ -4229,6 +4694,7 @@ fn render_layout_sized(
             },
             bold: run.bold,
             color: run.rgba,
+            outline: run.outline.then_some([0, 0, 0, 220]),
             text: run.text.clone(),
         })
         .collect();

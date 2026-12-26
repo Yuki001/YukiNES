@@ -189,6 +189,7 @@ fn overlay_from_osd(
                 face: TextFace::Mono,
                 bold: run.bold,
                 color: run.rgba,
+                outline: None,
                 text: run.text.clone(),
             })
             .collect::<Vec<_>>(),
@@ -247,6 +248,7 @@ fn overlay_from_nsf() -> Result<Overlay, String> {
                 face: TextFace::Mono,
                 bold: run.bold,
                 color: run.rgba,
+                outline: None,
                 text: run.text.clone(),
             })
             .collect::<Vec<_>>(),

@@ -97,7 +97,7 @@ impl KeyboardShortcuts {
             source: cfg.value("ShortcutKeys").clone(),
             bindings: SHORTCUT_DEFAULTS.map(|(action, default)| {
                 let value = shortcut_binding(cfg, action, default);
-                let (key, modifiers) = shortcut(value).unwrap_or_default();
+                let (key, modifiers) = parse_shortcut(value).unwrap_or_default();
                 (action, key, modifiers)
             }),
         }
@@ -621,11 +621,11 @@ pub(crate) fn shortcut_binding<'a>(cfg: &'a Config, action: &str, default: &'a s
     // parsed chords so legacy names such as "Control, R" also take priority.
     if matches!(action, "ToggleAviRecording" | "ToggleMovieRecording")
         && keys.as_object().is_some_and(|map| !map.is_empty())
-        && shortcut(default).is_some_and(|chord| {
+        && parse_shortcut(default).is_some_and(|chord| {
             chord.0.is_some()
                 && SHORTCUT_DEFAULTS
                     .iter()
-                    .any(|&(name, _)| keys[name].as_str().and_then(shortcut) == Some(chord))
+                    .any(|&(name, _)| keys[name].as_str().and_then(parse_shortcut) == Some(chord))
         })
     {
         return "None";
@@ -635,14 +635,16 @@ pub(crate) fn shortcut_binding<'a>(cfg: &'a Config, action: &str, default: &'a s
 
 pub(crate) fn shortcut_label(cfg: &Config, (action, default): (&str, &str)) -> String {
     let value = shortcut_binding(cfg, action, default);
-    if matches!(shortcut(value), Some((Some(_), _))) {
+    if matches!(parse_shortcut(value), Some((Some(_), _))) {
         yukines_native_ui::sdl_input::shortcut_key_label(value)
     } else {
         String::new()
     }
 }
 
-fn shortcut(value: &str) -> Option<(Option<u32>, u8)> {
+/// Parses a configured shortcut chord into `(key, modifier group mask)`.
+/// Returns `None` when the key name is not recognized by the backend.
+pub fn parse_shortcut(value: &str) -> Option<(Option<u32>, u8)> {
     let mut key = None;
     let mut modifiers = 0;
     for part in value.split([',', '+']).map(str::trim) {

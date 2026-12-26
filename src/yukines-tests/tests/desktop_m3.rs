@@ -40,6 +40,61 @@ fn osd_clips_fills_before_blending_premultiplied_pixels() {
     assert_eq!(image[4..], [0; 12]);
 }
 
+#[test]
+fn osd_text_outline_draws_black_halo_without_a_background_rect() {
+    use yukines_desktop::native_ui::text_layer::{render_layer, TextFace, TextRun};
+    let run = TextRun {
+        x: 4,
+        y: 4,
+        height: 12,
+        face: TextFace::Mono,
+        bold: false,
+        color: [255, 255, 255, 255],
+        outline: Some([0, 0, 0, 220]),
+        text: "8".into(),
+    };
+    let outlined = render_layer(32, 24, &[], &[], &[run.clone()]).unwrap();
+    let plain = render_layer(
+        32,
+        24,
+        &[],
+        &[],
+        &[TextRun {
+            outline: None,
+            ..run.clone()
+        }],
+    )
+    .unwrap();
+    let (mut halo, mut core) = (0, 0);
+    for (o, p) in outlined.chunks_exact(4).zip(plain.chunks_exact(4)) {
+        if o[3] > 0 && o[0] == 0 && o[1] == 0 && o[2] == 0 && p[3] == 0 {
+            halo += 1;
+        }
+        if p[0] > 200 && o[0] > 200 {
+            core += 1;
+        }
+    }
+    assert!(core > 0, "glyph core missing");
+    assert!(halo > 0, "black outline halo missing");
+
+    // Multiple OSD rows must render against the full canvas height, not just
+    // the first glyph cell (regression for a clipped DrawTextW rect).
+    let lower = TextRun {
+        x: 4,
+        y: 40,
+        height: 12,
+        outline: Some([0, 0, 0, 220]),
+        text: "Frame: 12345".into(),
+        ..run
+    };
+    let multi = render_layer(160, 120, &[], &[], &[run, lower]).unwrap();
+    let lower_pixels = multi[40 * 160 * 4..]
+        .chunks_exact(4)
+        .filter(|p| p[3] > 0)
+        .count();
+    assert!(lower_pixels > 0, "lower OSD text row was clipped");
+}
+
 fn find_submenu(spec: &MenuSpecRef, id: u16) -> Option<&Vec<MenuItemSpec>> {
     for item in spec {
         if let MenuItemSpec::Submenu {
@@ -714,6 +769,7 @@ fn osd_layout_stacks_rows_and_respects_toggles() {
         input_players: 4,
         pads: [0x01, 0x02, 0x10, 0x80],
         turbo: [(false, false); 4],
+        ..Default::default()
     };
     let tas_layout = osd::layout(&four_p);
     assert_eq!(tas_layout.text.len(), 4);
@@ -726,7 +782,7 @@ fn osd_layout_stacks_rows_and_respects_toggles() {
         movie_status: osd::MovieOsdStatus::Recording { frame: 45 },
         movie_read_only: false,
         last_frame_lagged: false,
-        ..four_p
+        ..four_p.clone()
     });
     assert_eq!(rec.text[1].text, "Frame: 45");
     assert_eq!(rec.text[2].text, "Lag: 14");
@@ -739,7 +795,7 @@ fn osd_layout_stacks_rows_and_respects_toggles() {
             total: 120,
         },
         movie_read_only: true,
-        ..four_p
+        ..four_p.clone()
     });
     assert_eq!(play.text[1].text, "Frame: 45/120");
     assert_eq!(play.text[3].text, "PLAY 45/120 R-O");
@@ -751,7 +807,7 @@ fn osd_layout_stacks_rows_and_respects_toggles() {
             show_movie_status: false,
             show_lag_counter: false,
             show_frame_counter: false,
-            ..four_p
+            ..four_p.clone()
         };
         let fitted = osd::layout(&hud);
         assert!(!fitted.fills.is_empty(), "players={players}");
@@ -928,14 +984,14 @@ fn osd_tip_fits_between_counters_and_pads_and_shortens_long_messages() {
         let bg = layout.fills[index];
         assert!(bg.x >= 0 && bg.x + bg.w <= w && bg.y >= 0 && bg.y + bg.h <= h);
         assert_eq!(bg.x, 4);
-        assert!(layout.fills[..index].iter().all(|r| r.y + r.h < bg.y));
+        // The tip floats just above the pads without displacing the counters.
         let pads = &layout.fills[index + 1..];
         if w >= 128 {
             assert!(!pads.is_empty(), "missing controller HUD at {w}x{h}");
             assert_eq!(Some(bg.x), pads.iter().map(|r| r.x).min());
             assert_eq!(Some(bg.y + bg.h + 4), pads.iter().map(|r| r.y).min());
         }
-        assert!(pads.iter().all(|r| r.y > bg.y + bg.h));
+        assert!(pads.iter().all(|r| r.y >= bg.y + bg.h));
     }
 }
 
