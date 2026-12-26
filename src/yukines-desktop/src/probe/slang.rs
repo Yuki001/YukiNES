@@ -69,6 +69,8 @@ fn run_cases(dir: &Path, report: &mut Vec<String>, cases: &mut Cases) -> Result<
 
     cases.pass("slang.fallback", "Saved preset survives startup failure");
     probe.state_tips(report)?;
+    probe.crt_fast_forward(report)?;
+    cases.pass("slang.crt_fast_forward", report.last().cloned().unwrap_or_default());
     probe.outputs(report)?;
     cases.pass("slang.outputs", report.last().cloned().unwrap_or_default());
     probe.parameters(report)?;
@@ -171,11 +173,20 @@ impl Probe<'_> {
     }
 
     fn tick(&mut self) -> Result<(), String> {
+        self.tick_with_redraw(true)
+    }
+
+    fn tick_with_redraw(&mut self, repeat: bool) -> Result<(), String> {
         let mut events = Vec::new();
         let dialog = self.app.dialogs.last().and_then(|window| self.app.dialog_window(window.id));
         pump_once(self.sdl, dialog, &mut events);
         events.extend(self.events.try_iter());
         for event in events {
+            // Expose requests force a redraw even with unchanged video. Keep
+            // those OS repaints out of the fast-forward render count.
+            if !repeat && matches!(event, UiEvent::WindowExposed) {
+                continue;
+            }
             if !self.app.event(event)? {
                 return Err("Desktop window closed during the probe".into());
             }
@@ -183,7 +194,7 @@ impl Probe<'_> {
         if let Some(recorder) = &mut self.app.recorder {
             recording::pump(&self.app.worker, recorder)?;
         }
-        self.app.update_and_present(true)?;
+        self.app.update_and_present(repeat)?;
         self.app.update_status();
         self.sdl.delay_precise(2_000_000);
         Ok(())
@@ -309,6 +320,51 @@ impl Probe<'_> {
     fn expire_tips(&mut self) -> Result<(), String> {
         self.app.tips.current(Instant::now() + Duration::from_secs(4));
         self.app.update_and_present(false)
+    }
+
+    fn crt_fast_forward(&mut self, report: &mut Vec<String>) -> Result<(), String> {
+        use yukines_desktop::config::CRT_DIFFUSION_SHADER;
+        use yukines_desktop::input::InputState;
+
+        const FRAMES: u64 = 600;
+        let crt = ShaderSource::built_in(CRT_DIFFUSION_SHADER);
+        self.app.select_shader(crt.clone());
+        self.wait("CRT diffusion", |p| p.app.view.display().active_shader() == crt)?;
+        self.expire_tips()?;
+        self.app.worker.take_stats()?;
+        self.app.worker.call(|engine| {
+            engine.advance_limit = Some(FRAMES);
+            Ok(())
+        })?;
+        let initial = self.video().0;
+        self.app.worker.set_input(InputState { fast: true, ..Default::default() }, false);
+        self.app.view.counters = Default::default();
+        let start = Instant::now();
+        self.app.worker.pause.clear_bits(pause_bits::USER);
+        while !self.app.worker.pause.is_paused()
+            || self.app.view.presented_video_sequence() < initial + FRAMES
+        {
+            require(start.elapsed() < Duration::from_secs(30), "CRT fast-forward timed out")?;
+            // Match the desktop loop: don't force another pass on unchanged input.
+            self.tick_with_redraw(false)?;
+            let advanced = self.app.view.presented_video_sequence() - initial;
+            require(advanced % 20 == 0, "CRT rendered an intermediate fast-forward frame")?;
+        }
+        let elapsed = start.elapsed().as_secs_f64();
+        self.app.worker.set_input(InputState::default(), false);
+        let (stats, _) = self.app.worker.take_stats()?;
+        let counts = &self.app.view.counters;
+        let draws = counts.submissions + counts.offscreen;
+        require(stats.completed == FRAMES && stats.published == FRAMES / 20
+            && (1..=stats.published).contains(&draws) && stats.core_discontinuities == 0
+            && self.video().0 == initial + FRAMES && self.app.view.display().active_shader() == crt,
+            "CRT fast-forward lost a frame or fell back to a different shader")?;
+        self.app.save_screenshot(&self.dir.join("crt-fast-forward.png"), false)?;
+        report.push(format!(
+            "CRT diffusion: {FRAMES} steps, {} previews, {draws} renders in {elapsed:.3}s ({:.1} emulated fps)",
+            stats.published, FRAMES as f64 / elapsed
+        ));
+        Ok(())
     }
 
     fn outputs(&mut self, report: &mut Vec<String>) -> Result<(), String> {
@@ -679,6 +735,8 @@ impl Probe<'_> {
 
     fn timeline(&mut self, report: &mut Vec<String>) -> Result<(), String> {
         self.activate(fixtures::TEMPORAL)?;
+        // Compare the shader output without transient reload or state tips.
+        self.expire_tips()?;
         let paused = self.app.view.capture()?;
         for _ in 0..3 {
             self.tick()?;

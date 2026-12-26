@@ -378,11 +378,14 @@ impl Harness<'_> {
                 self.pump(recorder.as_mut())?;
                 let now = Instant::now();
                 if now >= next_display {
-                    self.view.present(&self.worker, true)?;
+                    self.view.present(&self.worker, case.mode != Mode::Unlimited)?;
                     next_display = (next_display + period).max(now);
                 }
                 elapsed = started.elapsed();
                 if frames > 0 && self.worker.pause.is_paused() {
+                    if case.mode == Mode::Unlimited {
+                        self.view.present(&self.worker, false)?;
+                    }
                     break;
                 }
                 if elapsed >= case.timeout() {
@@ -481,7 +484,7 @@ impl Harness<'_> {
         }
         if case.mode == Mode::Unlimited {
             if stats.wait_backend.is_some()
-                || !(1..=frames).contains(&stats.published)
+                || stats.published != frames.div_ceil(20)
                 || stopped != (sequence + frames, count + frames as usize, revision + frames)
             {
                 return Err("Unlimited fast-forward waited or lost the last frame".into());

@@ -727,7 +727,7 @@ fn finished_movie_survives_paused_commands_until_the_next_live_frame() {
 fn run_worker_steps(
     worker: &yukines_desktop::emu_thread::session_worker::SessionWorker,
     steps: u64,
-) -> std::time::Duration {
+) {
     use std::time::{Duration, Instant};
     use yukines_desktop::native_ui::pause_bits;
 
@@ -744,7 +744,6 @@ fn run_worker_steps(
         assert!(start.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(1));
     }
-    start.elapsed()
 }
 
 #[test]
@@ -816,7 +815,7 @@ fn unlimited_tab_preserves_simulation_stop_frame_and_every_avi_frame() {
         reference.host.read_audio_i16(&mut audio).unwrap();
         RgbaFrame::from(reference.host.frame_view().unwrap())
     };
-    let elapsed = run_worker_steps(&worker, 23);
+    run_worker_steps(&worker, 23);
     for step in 0..21 {
         reference_frame(step);
     }
@@ -834,9 +833,8 @@ fn unlimited_tab_preserves_simulation_stop_frame_and_every_avi_frame() {
     let (stats, _) = worker.take_stats().unwrap();
     assert_eq!((stats.completed, stats.core_discontinuities), (23, 0));
     assert!(stats.wait_backend.is_none());
-    // Allow an immediate first preview plus one forced stop frame.
-    let rate = worker.published.lock().unwrap().media.target_fps;
-    assert!(stats.published <= 2 + (elapsed.as_secs_f64() * rate) as u64);
+    // One scheduled preview at frame 20, then a partial batch ending at 23.
+    assert_eq!(stats.published, 2);
     assert_eq!(worker.call(|e| Ok(e.history.len())).unwrap(), 23);
 
     worker

@@ -19,6 +19,9 @@ use yukines_desktop::{video_frame::RgbaFrame, wav_writer::AudioFormat};
 use yukines_native_ui::system::{prevent_sleep, FrameDeadlineWaiter, WaitBackend};
 use yukines_native_ui::{pause_bits, PauseWakeHandle};
 
+/// Number of simulated frames per preview during uncapped fast-forward.
+const FAST_FORWARD_PREVIEW_INTERVAL: u64 = 20;
+
 #[derive(Default)]
 pub struct LoopStats {
     pub completed: u64,
@@ -235,7 +238,6 @@ pub struct Engine {
     stats: LoopStats,
     measure: bool,
     deadline: Instant,
-    next_fast_video: Instant,
     pending_fast_frames: u64,
     battery_deadline: Instant,
     input_epoch: u64,
@@ -287,7 +289,6 @@ impl Engine {
             stats: LoopStats::default(),
             measure,
             deadline: Instant::now(),
-            next_fast_video: Instant::now(),
             pending_fast_frames: 0,
             battery_deadline: Instant::now() + Duration::from_secs(30),
             input_epoch: 0,
@@ -1075,15 +1076,14 @@ impl Engine {
             self.pause.set_bits(pause_bits::USER);
         }
         if defer_video {
-            // Only the preview follows the native frame cadence. Never wait
-            // for the display, and always show the exact frame we stop on.
+            // Save composite decoding, texture uploads and multi-pass shader
+            // work between previews. Always show the exact frame we stop on.
             self.pending_fast_frames += 1;
-            if start >= self.next_fast_video || self.pause.is_paused() || self.at_advance_limit() {
+            if self.pending_fast_frames >= FAST_FORWARD_PREVIEW_INTERVAL
+                || self.pause.is_paused()
+                || self.at_advance_limit()
+            {
                 self.flush_fast_video();
-                // Keep fractional frame time across previews. Restarting the
-                // interval on each step would halve the refresh rate at 1.1x.
-                let interval = Duration::from_secs_f64(1.0 / self.app.host.target_fps());
-                self.next_fast_video = (self.next_fast_video + interval).max(start);
             }
         } else {
             let current = self.publish_current(VideoUpdate::Advance {
@@ -1171,7 +1171,6 @@ impl Engine {
                     self.publish_current(VideoUpdate::Discontinuity);
                 }
                 self.deadline = Instant::now();
-                self.next_fast_video = self.deadline;
                 if let Err(error) = self.audio.clear_playback() {
                     self.report_error(error);
                 }
