@@ -1,4 +1,4 @@
-//! NES 2.0 mapper 498: K-3011 MMC1A multicart.
+//! K-3011 MMC1 multicarts (498 and 737).
 
 use crate::error::EmuResult;
 use crate::mappers::common::nes2_mmc1::Nes2Mmc1Core;
@@ -14,28 +14,36 @@ pub struct Mapper498 {
 impl Mapper498 {
     pub fn new(cart: &mut CartData) -> Mapper498 {
         let mut board = Mapper498 {
-            core: Nes2Mmc1Core::new(true, true),
+            core: Nes2Mmc1Core::new(true, cart.mapper_number != 737),
             reg_addr: 0,
         };
-        board.sync(cart);
+        board.power_on(cart);
         board
     }
 
     fn sync(&mut self, cart: &mut CartData) {
         self.core.chr_writable = true;
         self.core.sync_mirror(cart);
+        // The 737 wiring uses A2 alone for NROM width. A6 does not feed
+        // either chip's outer MMC bank lines.
+        let legacy = cart.mapper_number == 737;
+        let extra = if legacy {
+            0
+        } else {
+            i32::from(self.reg_addr & 0x40)
+        };
+        let width_mask = if legacy { 0x04 } else { 0x05 };
         if self.reg_addr & 0x20 != 0 {
-            let prg_or = i32::from((self.reg_addr >> 1) & 0x20) | i32::from(self.reg_addr & 0x18);
+            let prg_or = (extra >> 1) | i32::from(self.reg_addr & 0x18);
             self.core.sync_prg(cart, 0x07, prg_or);
-        } else if self.reg_addr & 0x05 != 0 {
+        } else if self.reg_addr & width_mask != 0 {
             self.core.set_prg32(cart, i32::from(self.reg_addr >> 1));
         } else {
             let bank = i32::from(self.reg_addr);
             self.core.set_prg16(cart, false, bank);
             self.core.set_prg16(cart, true, bank);
         }
-        let chr_or =
-            (i32::from(self.reg_addr) << 1 & 0x80) | (i32::from(self.reg_addr) << 2 & 0x60);
+        let chr_or = (extra << 1) | (i32::from(self.reg_addr) << 2 & 0x60);
         self.core.sync_chr(cart, 0x1F, chr_or);
     }
 
@@ -57,14 +65,15 @@ impl Mapper for Mapper498 {
 
     fn power_on(&mut self, cart: &mut CartData) {
         self.core.clear();
+        if cart.mapper_number == 737 {
+            self.core.reg[0] = 0x1F;
+        }
         self.reg_addr = 0;
         self.sync(cart);
     }
 
     fn reset(&mut self, cart: &mut CartData) {
-        self.core.clear();
-        self.reg_addr = 0;
-        self.sync(cart);
+        self.power_on(cart);
     }
 
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
@@ -85,12 +94,16 @@ impl Mapper for Mapper498 {
         self.core.cpu_tick();
     }
 
-    fn peek_cpu_wram(&self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        0
+    fn peek_cpu_wram(&self, cart: &CartData, _addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if cart.mapper_number == 737 {
+            ctx.open_bus
+        } else {
+            0
+        }
     }
 
     fn cpu_write_wram(&mut self, cart: &mut CartData, addr: u16, _value: u8, _ctx: &CpuBusCtx) {
-        if self.core.wram_enabled() {
+        if cart.mapper_number == 737 || self.core.wram_enabled() {
             self.reg_addr = (addr & 0xFF) as u8;
             self.sync(cart);
         }

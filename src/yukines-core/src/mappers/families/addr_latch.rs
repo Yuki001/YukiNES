@@ -1,5 +1,5 @@
 //! Address-latch discrete-logic mappers — iNES 58/59/61/63/92/200/201/202/
-//! 204/212/214/217/227/229/231.
+//! 204/212/214/217/227/229/231 and HC004 LV103 (739).
 //!
 //! Cartridge mapper family implementation.
 //! Address-latch multicart boards implemented via shared latch state
@@ -30,6 +30,7 @@ pub enum AddrLatchKind {
     M227,
     M229,
     M231,
+    Hc004,
 }
 
 impl AddrLatchKind {
@@ -125,6 +126,27 @@ impl MapperAddrLatch {
         let cart_len = cart.prg.len();
         let core = &mut self.core;
         match self.kind {
+            AddrLatchKind::Hc004 => {
+                // A8 selects NROM instead of pinning the upper PRG window to
+                // page 7. A0 then selects 16 KiB mirroring or a 32 KiB pair.
+                let a = i32::from(latche);
+                let prg = (a >> 2) & 7;
+                if a & 0x100 != 0 {
+                    let pair = i32::from(a & 1 == 0);
+                    core.set_prg16(0x8000, prg & !pair);
+                    core.set_prg16(0xC000, prg | pair);
+                    core.chr8 = ((a >> 1) & 12) | ((a >> 5) & 3);
+                } else {
+                    core.set_prg16(0x8000, prg);
+                    core.set_prg16(0xC000, 7);
+                    core.chr8 = ((a >> 1) & 8) | ((a >> 5) & 7);
+                }
+                cart.mirroring = if a & 2 == 0 {
+                    Mirroring::Vertical
+                } else {
+                    Mirroring::Horizontal
+                };
+            }
             AddrLatchKind::M54 => {
                 core.set_prg32(i32::from(latche & 3));
                 core.chr8 = i32::from(latche & 7);
@@ -428,7 +450,9 @@ impl Mapper for MapperAddrLatch {
     }
 
     fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
-        if self.kind == AddrLatchKind::M212 {
+        if self.kind == AddrLatchKind::Hc004 {
+            ctx.open_bus
+        } else if self.kind == AddrLatchKind::M212 {
             // A4 low pulls D7 high. All other lines float.
             ctx.open_bus | if addr & 0x10 == 0 { 0x80 } else { 0 }
         } else {

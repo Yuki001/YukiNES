@@ -16,14 +16,14 @@ YukiNES 是一款用纯 Rust 编写的高精度 FC / NES 模拟器，提供 **Wi
 ## 主要特性
 
 - **超高准确性** — AccuracyCoin **147/147 满分**（零跳过），通过全套 blargg CPU、PPU、APU 精度测试
-- **卡带兼容性** — 覆盖 656 个 iNES / NES 2.0 Mapper 编号和 245 个 UNIF 板名
+- **卡带兼容性** — 覆盖 665 个 iNES / NES 2.0 Mapper 编号和 245 个 UNIF 板名
 - **原生桌面端** — Windows x64 可选 DX12 或 OpenGL，macOS 提供 Metal 通用版（Apple 芯片和 Intel）
 - **RetroArch 着色器** — 桌面端可直接加载多遍渲染的 Slang 预设（`.slangp`），实时调节参数
 - **自定义桌面皮肤** — 可用各种透明图片制作窗口皮肤，自由拖动窗口，随时更换皮肤
 - **VT 支持** — 桌面端和 Libretro 核心均支持 VT01–VT369（OneBus）的多款 Plug and Play 大容量游戏合集，以及 VT369 原生 **512×480** 画面
 - **完善的 NSF 播放器** — 支持 NSF、NSFe 和 NSF2，提供实时频谱、曲目列表和快捷键切歌
 
-![YukiNES Mapper 编号覆盖图](docs/images/mapper-coverage.png)
+![YukiNES Mapper 编号覆盖图，含旧编号 731–753 和 755–767](docs/images/mapper-coverage.png)
 
 ## 兼容性
 

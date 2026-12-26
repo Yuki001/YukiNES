@@ -5,6 +5,7 @@ mod coolgirl;
 mod flash_states;
 mod mapper682_rainbow;
 mod mapper_666;
+mod mapper_731_739;
 mod mapper_board_regressions;
 mod mapper_compatibility;
 mod mapper_power_cycle;

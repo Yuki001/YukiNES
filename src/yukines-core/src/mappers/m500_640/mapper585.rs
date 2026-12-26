@@ -1,8 +1,7 @@
-//! Mapper 585 — FE-01-1 discrete latch multicart.
+//! Mapper 585 / 734 — FE-01-1 discrete latch multicart.
 //!
-//! Bit 0
-//! selects 32 KiB vs. mirrored 16 KiB PRG, bit 4 drives the mirroring and the
-//! DIP switches overlap A5/A6, so those reads return open bus.
+//! A0 selects 32 KiB vs. mirrored 16 KiB PRG and A4 drives mirroring.
+//! Only 585 connects the DIP switches to A5/A6.
 
 use crate::error::EmuResult;
 use crate::mappers::common::nes2_latch::{chr8_read, chr8_write, vertical_when, PrgMap};
@@ -27,7 +26,11 @@ impl Mapper585 {
     pub fn new(cart: &mut CartData) -> Mapper585 {
         let mut board = Mapper585 {
             addr: 0,
-            pad: cart.dip_switch,
+            pad: if cart.mapper_number == 734 {
+                0
+            } else {
+                cart.dip_switch
+            },
             prg: PrgMap::EMPTY,
             chr8: 0,
         };
@@ -61,6 +64,9 @@ impl Mapper for Mapper585 {
     }
 
     fn set_dip_switch(&mut self, cart: &mut CartData, value: u8) -> bool {
+        if cart.mapper_number == 734 {
+            return false;
+        }
         self.pad = value;
         self.sync(cart);
         true
@@ -73,7 +79,9 @@ impl Mapper for Mapper585 {
     }
 
     fn reset(&mut self, cart: &mut CartData) {
-        self.pad = self.pad.wrapping_add(0x20);
+        if cart.mapper_number != 734 {
+            self.pad = self.pad.wrapping_add(0x20);
+        }
         self.addr = 0;
         self.sync(cart);
     }
@@ -100,8 +108,12 @@ impl Mapper for Mapper585 {
         self.sync(cart);
     }
 
-    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        self.prg.read(cart, addr).unwrap_or(0)
+    fn peek_cpu_wram(&self, cart: &CartData, _addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if cart.mapper_number == 734 {
+            ctx.open_bus
+        } else {
+            0
+        }
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {

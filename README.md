@@ -16,14 +16,14 @@ It is the **first NES Libretro core to support V.R. Technology VT (OneBus) ROMs*
 ## Features
 
 - **Exceptional accuracy** — Scores **147/147** on AccuracyCoin with no skips and passes the full blargg CPU, PPU and APU test suites
-- **Cartridge support** — 656 iNES / NES 2.0 mapper IDs and 245 UNIF board names
+- **Cartridge support** — 665 iNES / NES 2.0 mapper IDs and 245 UNIF board names
 - **Native desktop apps** — DirectX 12 or OpenGL on Windows x64, Metal on both Apple silicon and Intel Macs
 - **RetroArch shaders** — Load multi-pass Slang presets (`.slangp`) directly in the desktop app and adjust parameters live
 - **Custom desktop skins** — Create window skins from transparent images, drag the window anywhere and switch skins anytime
 - **VT support** — Both desktop and Libretro support large game collections from VT01–VT369 (OneBus) Plug and Play consoles and the VT369’s native **512×480** video mode
 - **Full-featured NSF player** — Play NSF, NSFe and NSF2 music with a live spectrum display, a track list and keyboard shortcuts for switching tracks
 
-![YukiNES mapper coverage](docs/images/mapper-coverage.png)
+![YukiNES mapper coverage, including legacy IDs 731–753 and 755–767](docs/images/mapper-coverage.png)
 
 ## Compatibility
 

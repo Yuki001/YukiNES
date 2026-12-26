@@ -1,4 +1,4 @@
-//! Mapper 580 — ET-156 discrete latch multicart.
+//! Mapper 580 / 731 — ET-156 discrete latch multicart.
 //!
 //! The write
 //! address is the register. Bit 0 selects 32 KiB (`A>>5`) or mirrored 16 KiB
@@ -80,8 +80,12 @@ impl Mapper for Mapper580 {
         self.sync(cart);
     }
 
-    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        self.prg.read(cart, addr).unwrap_or(0)
+    fn peek_cpu_wram(&self, cart: &CartData, _addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if cart.mapper_number == 731 {
+            ctx.open_bus
+        } else {
+            0
+        }
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {

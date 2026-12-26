@@ -710,6 +710,15 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         640 => Box::new(m500_640::mapper640::Mapper640::new(cart)),
         666 => Box::new(m500_640::mapper666::Mapper666::new(cart)),
         682 => Box::new(m500_640::mapper682::Mapper682::new(cart)),
+        731 => Box::new(m500_640::mapper580::Mapper580::new(cart)),
+        732 => Box::new(m500_640::mapper575::Mapper575::new(cart)),
+        733 => Box::new(m500_640::mapper504::Mapper504::new(cart)),
+        734 => Box::new(m500_640::mapper585::Mapper585::new(cart)),
+        735 => Box::new(m500_640::mapper505::Mapper505::new(cart)),
+        736 => Box::new(m500_640::mapper506::Mapper506::new(cart)),
+        737 => Box::new(m400_499::mapper498::Mapper498::new(cart)),
+        738 => Box::new(m256_399::mapper339::Mapper339::new(cart)),
+        739 => Box::new(families::addr_latch::MapperAddrLatch::new(families::addr_latch::AddrLatchKind::Hc004, cart)),
         740 => Box::new(m400_499::mapper489::Mapper489::new(cart)),
         741 => Box::new(m500_640::mapper570::Mapper570::new(cart)),
         742 => Box::new(m700_799::discrete::Discrete::new(m700_799::discrete::Board::Fc40, cart)),
@@ -752,5 +761,5 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
 /// Registered numeric mapper IDs, including the FDS driver (20).
 /// The power-cycle suite loads every cartridge ID and verifies this count.
 pub const fn registered_count() -> usize {
-    657
+    666
 }

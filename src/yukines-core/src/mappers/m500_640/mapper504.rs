@@ -1,8 +1,7 @@
-//! Mapper 504 — K-3054 (`504.c`).
+//! Mapper 504 / 733 — K-3054.
 //!
-//! Split out of `mappers/nes2_w5c.rs`; the `$6000-$7FFF` address latch, the
-//! NROM-128 override of the inner PRG bank and the save-state round-trip are
-//! unchanged.
+//! The `$6000-$7FFF` address latch selects an MMC3 group or mirrored
+//! 16 KiB mode. On 733 the latch is independent of WRAM protection.
 
 use crate::error::EmuResult;
 use crate::mappers::common::nes2_mmc3::{Nes2Mmc3Core, MMC3_TYPE_AX5202P};
@@ -56,10 +55,16 @@ impl Mapper504 {
         self.core.sync_mirror(cart);
     }
 
-    /// `getPRGBank`: `$6000` D0/D1 = 3 with D3 clear pins the inner bank to odd.
-    fn prg_bank(&self, slot: u8) -> i32 {
+    /// In 16 KiB mode both halves use R6/R7. Only 504 forces bank
+    /// parity from the CPU slot. On 733 the register's low bit survives.
+    fn prg_bank(&self, slot: u8, mapper: u16) -> i32 {
         if (self.reg & 0x03) == 0x03 && (self.reg & 0x08) == 0 {
-            (self.core.prg_bank(slot & 1) & !1) | i32::from(slot & 1)
+            let bank = self.core.prg_bank(slot & 1);
+            if mapper == 733 {
+                bank
+            } else {
+                (bank & !1) | i32::from(slot & 1)
+            }
         } else {
             self.core.prg_bank(slot)
         }
@@ -68,7 +73,7 @@ impl Mapper504 {
     /// `MMC3_syncPRG` plus the Kick Master detection.
     fn sync_prg(&mut self, cart: &mut CartData, and: i32, or: i32) {
         for slot in 0..4u8 {
-            let bank = (self.prg_bank(slot) & and) | or;
+            let bank = (self.prg_bank(slot, cart.mapper_number) & and) | or;
             self.core.prg8[usize::from(slot)] = bank;
         }
         self.kick_master = kick_master_signature(&self.core, cart);
@@ -76,10 +81,7 @@ impl Mapper504 {
 
     /// `MMC3_writeWRAM` with this board's `writeReg`.
     fn write_low(&mut self, cart: &mut CartData, addr: u16, _value: u8) {
-        let gate = ((self.core.a001b & 0x80) != 0
-            || self.core.mmc3_type == MMC3_TYPE_AX5202P)
-            && (self.core.a001b & 0x40) == 0;
-        if !gate {
+        if cart.mapper_number != 733 && !self.core.asic_wram_writable() {
             return;
         }
         self.reg = (addr & 0xFF) as u8;

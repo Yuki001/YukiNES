@@ -1,8 +1,7 @@
-//! Mapper 505 — 5426757A-Y2-230630 (`505.c`).
+//! Mapper 505 / 735 — 5426757A-Y2-230630.
 //!
-//! Split out of `mappers/nes2_w5c.rs`; the `A ^ $1C` address latch (kept as a
-//! 16-bit value because A8-A15 are part of the outer bank), the DIP readback,
-//! the `$A001` gate and the save-state round-trip are unchanged.
+//! A8 and A9 control CHR group width and base. Only 505 has DIP readback
+//! and gates the address latch through `$A001`.
 
 use crate::error::EmuResult;
 use crate::mappers::common::nes2_mmc3::{Nes2Mmc3Core, MMC3_TYPE_AX5202P};
@@ -45,7 +44,9 @@ impl Mapper505 {
     /// `Reset`.
     fn reset_board(&mut self, cart: &mut CartData) {
         self.reg = 0xFE;
-        self.pad = self.pad.wrapping_add(1);
+        if cart.mapper_number != 735 {
+            self.pad = self.pad.wrapping_add(1);
+        }
         self.core.reset_regs();
         self.sync(cart);
     }
@@ -57,6 +58,7 @@ impl Mapper505 {
             self.sync_prg(cart, 0x1F, reg & 0x60);
         } else {
             self.core.set_prg32(reg >> 2);
+            self.kick_master = false;
         }
         let chr_and = if (reg & 0x100) != 0 { 0x7F } else { 0xFF };
         let chr_or = (reg >> 1 & 0x100) | (reg & 0x080);
@@ -72,10 +74,7 @@ impl Mapper505 {
 
     /// `MMC3_writeWRAM` with this board's `writeReg` (`reg = A ^ $1C`).
     fn write_low(&mut self, cart: &mut CartData, addr: u16, _value: u8) {
-        let gate = ((self.core.a001b & 0x80) != 0
-            || self.core.mmc3_type == MMC3_TYPE_AX5202P)
-            && (self.core.a001b & 0x40) == 0;
-        if !gate {
+        if cart.mapper_number != 735 && !self.core.asic_wram_writable() {
             return;
         }
         self.reg = addr ^ 0x1C;
@@ -141,6 +140,9 @@ impl Mapper for Mapper505 {
     }
 
     fn set_dip_switch(&mut self, cart: &mut CartData, value: u8) -> bool {
+        if cart.mapper_number == 735 {
+            return false;
+        }
         self.pad = value;
         self.sync(cart);
         true

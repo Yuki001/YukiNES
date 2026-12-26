@@ -1,4 +1,4 @@
-//! Mapper 339 — BMC K-3006 (`bmck3006.c`), split out of `nes2_w5a.rs`.
+//! Mapper 339 — K-3006 family, including the K-3091/GN-16 (738).
 
 use crate::error::EmuResult;
 use crate::mappers::common::nes2_mmc3::{mirror_from_a000, Nes2Mmc3Core, MMC3_TYPE_SHARP};
@@ -19,7 +19,11 @@ impl Mapper339 {
     pub fn new(cart: &mut CartData) -> Mapper339 {
         let mut board = Mapper339 {
             mmc3: Nes2Mmc3Core::new(MMC3_TYPE_SHARP, cart.mirroring),
-            submapper: cart.submapper,
+            submapper: if cart.mapper_number == 738 {
+                3
+            } else {
+                cart.submapper
+            },
             outer: 0,
             pad: 0,
             pad_read: false,
@@ -42,15 +46,21 @@ impl Mapper339 {
                 3 => (outer & 0x18) != 0,
                 _ => (outer & 0x14) != 0,
             };
-            if nrom256 {
-                self.mmc3.set_prg32(i32::from((outer >> 1) & 0x0F));
+            let page = if cart.mapper_number == 738 {
+                outer
             } else {
-                let bank = i32::from(outer & 0x1F);
+                outer & 0x1F
+            };
+            if nrom256 {
+                self.mmc3.set_prg32(i32::from(page >> 1));
+            } else {
+                let bank = i32::from(page);
                 self.mmc3.set_prg16(0x8000, bank);
                 self.mmc3.set_prg16(0xC000, bank);
             }
         }
-        self.mmc3.set_mirror(cart, mirror_from_a000(self.mmc3.a000b));
+        self.mmc3
+            .set_mirror(cart, mirror_from_a000(self.mmc3.a000b));
     }
 
     fn read_prg(&self, cart: &CartData, addr: u16) -> u8 {
@@ -96,12 +106,17 @@ impl Mapper for Mapper339 {
 
     fn reset(&mut self, cart: &mut CartData) {
         self.outer = 0;
-        self.pad = self.pad.wrapping_add(1);
+        if cart.mapper_number != 738 {
+            self.pad = self.pad.wrapping_add(1);
+        }
         self.mmc3.reset_regs();
         self.sync(cart);
     }
 
     fn set_dip_switch(&mut self, cart: &mut CartData, value: u8) -> bool {
+        if cart.mapper_number == 738 {
+            return false;
+        }
         self.pad = value & 3;
         self.sync(cart);
         true
@@ -135,7 +150,7 @@ impl Mapper for Mapper339 {
 
     fn cpu_write_wram(&mut self, cart: &mut CartData, addr: u16, _value: u8, _ctx: &CpuBusCtx) {
         self.outer = (addr & 0xFF) as u8;
-        if self.submapper == 2 || self.submapper == 3 {
+        if cart.mapper_number != 738 && matches!(self.submapper, 2 | 3) {
             self.pad_read = (self.outer & 0x80) != 0;
         }
         self.sync(cart);

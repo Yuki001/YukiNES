@@ -1,8 +1,7 @@
-//! Mapper 506 — GA-009 (`506.c`).
+//! Mapper 506 / 736 — GA-009.
 //!
-//! Split out of `mappers/nes2_w5c.rs`; the `$6000-$7FFF` address latch, the
-//! split PRG/CHR outer bits (the CHR high bit is inverted), the `$A001` gate
-//! and the save-state round-trip are unchanged.
+//! A0 and A1 drive different PRG and CHR group lines. Only 506
+//! gates the address latch through WRAM protection.
 
 use crate::error::EmuResult;
 use crate::mappers::common::nes2_mmc3::{Nes2Mmc3Core, MMC3_TYPE_AX5202P};
@@ -64,13 +63,10 @@ impl Mapper506 {
 
     /// `MMC3_writeWRAM` with this board's `writeReg`.
     fn write_low(&mut self, cart: &mut CartData, addr: u16, _value: u8) {
-        let gate = ((self.core.a001b & 0x80) != 0
-            || self.core.mmc3_type == MMC3_TYPE_AX5202P)
-            && (self.core.a001b & 0x40) == 0;
-        if !gate {
+        if cart.mapper_number != 736 && !self.core.asic_wram_writable() {
             return;
         }
-        self.reg = (addr & 0xFF) as u8;
+        self.reg = addr as u8 & if cart.mapper_number == 736 { 3 } else { 0xFF };
         self.sync(cart);
     }
 

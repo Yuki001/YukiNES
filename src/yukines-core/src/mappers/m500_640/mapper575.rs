@@ -1,4 +1,4 @@
-//! Mapper 575 — W-03 multicart (`asic_latch.c`).
+//! Mapper 575 / 732 — W-03 multicart.
 //!
 //! Split out of `mappers/nes2_latch_w1ba.rs`; both PRG and CHR banks are
 //! decoded from the write address and the save-state round-trip is unchanged.
@@ -77,8 +77,12 @@ impl Mapper for Mapper575 {
         self.sync(cart);
     }
 
-    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        self.mapped_read(cart, addr)
+    fn peek_cpu_wram(&self, cart: &CartData, _addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if cart.mapper_number == 732 {
+            ctx.open_bus
+        } else {
+            0
+        }
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
