@@ -1,4 +1,4 @@
-//! NES 2.0 mapper 374: 1995/1996 Super HiK 4-in-1.
+//! Mapper 374: reset-selected MMC1 multicarts with 4, 8 or 16 games.
 
 use crate::error::EmuResult;
 use crate::mappers::common::nes2_mmc1::Nes2Mmc1Core;
@@ -9,14 +9,23 @@ use crate::savestate::{StateReader, StateWriter};
 pub struct Mapper374 {
     core: Nes2Mmc1Core,
     submapper: u8,
+    game_mask: u8,
     game: u8,
 }
 
 impl Mapper374 {
     pub fn new(cart: &mut CartData) -> Mapper374 {
+        // Each populated position needs 128 KiB on both ROMs. The original
+        // four-position counter is also used for undersized dumps.
+        let game_mask = match cart.prg.len().min(cart.chr_rom_size) / (128 * 1024) {
+            16.. => 15,
+            8.. => 7,
+            _ => 3,
+        };
         let mut board = Mapper374 {
             core: Nes2Mmc1Core::new(false, false),
             submapper: cart.submapper,
+            game_mask,
             game: 0,
         };
         board.sync(cart);
@@ -28,34 +37,8 @@ impl Mapper374 {
         if self.submapper != 7 {
             self.core.sync_mirror(cart);
         }
-        let prg_base = i32::from(self.game) << 3;
-        let bank = i32::from(self.core.reg[3]);
-        match self.core.reg[0] & 0x0C {
-            0x0C => {
-                self.core.set_prg16(cart, false, (bank & 0x07) | prg_base);
-                self.core.set_prg16(cart, true, (0x0F & 0x07) | prg_base);
-            }
-            0x08 => {
-                self.core.set_prg16(cart, true, (bank & 0x07) | prg_base);
-                self.core.set_prg16(cart, false, prg_base);
-            }
-            _ => {
-                let base2 = bank & 0x06;
-                self.core.set_prg16(cart, false, base2 | prg_base);
-                self.core.set_prg16(cart, true, (base2 + 1) | prg_base);
-            }
-        }
-
-        let chr_base = i32::from(self.game) << 5;
-        if self.core.reg[0] & 0x10 != 0 {
-            self.core
-                .set_chr4(cart, false, (i32::from(self.core.reg[1]) & 0x1F) | chr_base);
-            self.core
-                .set_chr4(cart, true, (i32::from(self.core.reg[2]) & 0x1F) | chr_base);
-        } else {
-            let bank = (i32::from(self.core.reg[1]) >> 1) & 0x1F;
-            self.core.set_chr8(cart, bank | (chr_base >> 1));
-        }
+        self.core.sync_prg(cart, 0x07, i32::from(self.game) << 3);
+        self.core.sync_chr(cart, 0x1F, i32::from(self.game) << 5);
     }
 
     fn write_mmc1(&mut self, cart: &mut CartData, cycle: i64, addr: u16, value: u8) {
@@ -78,7 +61,7 @@ impl Mapper for Mapper374 {
 
     fn reset(&mut self, cart: &mut CartData) {
         self.core.clear();
-        self.game = (self.game + 1) & 3;
+        self.game = (self.game + 1) & self.game_mask;
         self.sync(cart);
     }
 
@@ -116,7 +99,7 @@ impl Mapper for Mapper374 {
         _version: i32,
     ) -> EmuResult<()> {
         self.core.load(r)?;
-        self.game = r.read_u8()?;
+        self.game = r.read_u8()? & self.game_mask;
         self.sync(cart);
         Ok(())
     }

@@ -28,6 +28,7 @@ YukiNES 是一款用纯 Rust 编写的高精度 FC / NES 模拟器，提供 **Wi
 ## 兼容性
 
 - **现代大容量卡带** — CoolBoy、CoolGirl、BlazePro、Pixel Games 等多合一卡带
+- **复位合卡** — Mapper 374 支持按复位键轮换 4、8 或 16 款游戏
 - **新型 Mapper** — Rainbow、MXM-1 等现代卡带芯片
 - **学习机** — 裕兴 D / 98 / F 型、PC-95、Bung MFC、小霸王 SB-2000
 - **街机** — VS. System、PlayChoice-10（单屏模式）
@@ -99,7 +100,7 @@ cargo build --release -p yukines-libretro --locked
 ## 致谢与许可
 
 - 硬件 — NESdev、[puNES](https://github.com/punesemu/puNES)、[Mesen](https://github.com/SourMesen/Mesen)、[MesenCE](https://github.com/nesdev-org/MesenCE)、[AprNes](https://github.com/erspicu/AprNes)
-- Mapper 和 VT — [libretro-fceumm](https://github.com/libretro/libretro-fceumm)、[libretro-fceumm_next](https://github.com/negativeExponent/libretro-fceumm_next)、[NintendulatorNRS](https://www.qmtpro.com/~nes/nintendulator/)、[Furbtendulator](https://github.com/FurblandChannel/Furbtendulator)
+- Mapper 和 VT — [libretro-fceumm](https://github.com/libretro/libretro-fceumm)、[libretro-fceumm_next](https://github.com/negativeExponent/libretro-fceumm_next)、[NintendulatorNRS](https://www.qmtpro.com/~nes/nintendulator/)、[Furbtendulator](https://github.com/FurblandChannel/Furbtendulator)、[FCEUX-2.8.1-Yhc](https://github.com/Yhc-Studio/FCEUX-2.8.1-Yhc)
 - 音频 — [ymfm](https://github.com/aaronsgiles/ymfm) (Aaron Giles)、[emu2413](https://github.com/digital-sound-antiques/emu2413) (Mitsutaka Okazaki)
 - 缩放 — [xBRZ](https://sourceforge.net/projects/xbrz/) (Zenju)、hq2x (Maxim Stepin)
 - Scanline 和 CRT 预设改编自 Roc-Y / 脑浆油条的《荧光点 v3.2》

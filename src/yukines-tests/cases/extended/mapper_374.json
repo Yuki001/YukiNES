@@ -1,0 +1,55 @@
+{
+  "batch": "Reset-selected SLROM",
+  "cases": [
+    {
+      "name": "m374_eight",
+      "mapper": 374,
+      "description": "Both ROMs have 8 groups. Check the upper half and the last pair of banks.",
+      "rom": {"mapper":374,"prg_16k":64,"chr_8k":128},
+      "steps": [
+        {"op":"soft_reset"},
+        {"op":"soft_reset"},
+        {"op":"soft_reset"},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":512},
+        {"op":"cpu_read16","addr":"0xC000","expect":624},
+        {"op":"chr_read16","addr":"0x1000","expect":516},
+        {"op":"soft_reset"},
+        {"op":"soft_reset"},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":896},
+        {"op":"cpu_read16","addr":"0xC000","expect":1008},
+        {"op":"chr_read16","addr":"0x1000","expect":900}
+      ]
+    },
+    {
+      "name": "m374_sixteen",
+      "mapper": 374,
+      "description": "Both ROMs have 16 groups. Check the upper half and the last pair of banks.",
+      "rom": {"mapper":374,"prg_16k":128,"chr_8k":256},
+      "steps": [
+        {"op":"soft_reset"},
+        {"op":"soft_reset"},
+        {"op":"soft_reset"},
+        {"op":"soft_reset"},
+        {"op":"soft_reset"},
+        {"op":"soft_reset"},
+        {"op":"soft_reset"},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":1024},
+        {"op":"cpu_read16","addr":"0xC000","expect":1136},
+        {"op":"chr_read16","addr":"0x1000","expect":1028},
+        {"op":"soft_reset"},
+        {"op":"soft_reset"},
+        {"op":"soft_reset"},
+        {"op":"soft_reset"},
+        {"op":"soft_reset"},
+        {"op":"soft_reset"},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":1920},
+        {"op":"cpu_read16","addr":"0xC000","expect":2032},
+        {"op":"chr_read16","addr":"0x1000","expect":1924}
+      ]
+    }
+  ]
+}

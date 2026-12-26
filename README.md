@@ -28,6 +28,7 @@ It is the **first NES Libretro core to support V.R. Technology VT (OneBus) ROMs*
 ## Compatibility
 
 - **Modern high-capacity multicarts** — CoolBoy, CoolGirl, BlazePro and Pixel Games
+- **Reset-select multicarts** — Press Reset to cycle through 4, 8 or 16 games on mapper 374
 - **Modern mappers** — Rainbow and MXM-1
 - **Educational computers** — Yuxing D, 98 and F models, PC-95, Bung MFC and Subor SB-2000
 - **Arcade systems** — VS. System and single-screen PlayChoice-10
@@ -99,7 +100,7 @@ When running a desktop build directly, keep `Shaders/`, `Skins/` and `Locales/` 
 ## Credits and license
 
 - Hardware — NESdev, [puNES](https://github.com/punesemu/puNES), [Mesen](https://github.com/SourMesen/Mesen), [MesenCE](https://github.com/nesdev-org/MesenCE), [AprNes](https://github.com/erspicu/AprNes)
-- Mappers and VT — [libretro-fceumm](https://github.com/libretro/libretro-fceumm), [libretro-fceumm_next](https://github.com/negativeExponent/libretro-fceumm_next), [NintendulatorNRS](https://www.qmtpro.com/~nes/nintendulator/), [Furbtendulator](https://github.com/FurblandChannel/Furbtendulator)
+- Mappers and VT — [libretro-fceumm](https://github.com/libretro/libretro-fceumm), [libretro-fceumm_next](https://github.com/negativeExponent/libretro-fceumm_next), [NintendulatorNRS](https://www.qmtpro.com/~nes/nintendulator/), [Furbtendulator](https://github.com/FurblandChannel/Furbtendulator), [FCEUX-2.8.1-Yhc](https://github.com/Yhc-Studio/FCEUX-2.8.1-Yhc)
 - Audio — [ymfm](https://github.com/aaronsgiles/ymfm) (Aaron Giles), [emu2413](https://github.com/digital-sound-antiques/emu2413) (Mitsutaka Okazaki)
 - Scaling — [xBRZ](https://sourceforge.net/projects/xbrz/) (Zenju), hq2x (Maxim Stepin)
 - Scanline and CRT presets adapted from Phosphor Dot v3.2 by Roc-Y / 脑浆油条
