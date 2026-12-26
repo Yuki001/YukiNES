@@ -106,3 +106,7 @@ cargo build --release -p yukines-libretro --locked
 - Scanline 和 CRT 预设改编自 Roc-Y / 脑浆油条的《荧光点 v3.2》
 
 [GPL-2.0-or-later](LICENSE) · [第三方许可与致谢](LICENSES.md) · [贡献指南](CONTRIBUTING_CN.md)
+
+## 贡献者与特别感谢
+
+特别感谢 [@Yhc-Studio](https://github.com/Yhc-Studio) 的持续贡献和宝贵反馈。
