@@ -847,6 +847,61 @@ fn wav_writer_failure_survives_stop_until_recording_restarts() {
 }
 
 #[test]
+fn failed_movie_stop_keeps_recorded_input_for_retry() {
+    use yukines_desktop::emu_thread::session_worker::{Engine, SessionWorker};
+    use yukines_desktop::movie::{Movie, Sample};
+    use yukines_desktop::native_ui::{pause_bits, PauseWakeHandle};
+
+    let dir = TempDir::new();
+    let rom = dir.0.join("retry.nes");
+    let path = dir.0.join("retry.ymv");
+    fs::write(&rom, nes_image()).unwrap();
+    let pause = PauseWakeHandle::new();
+    pause.set_bits(pause_bits::USER);
+    let worker = SessionWorker::start(pause, false, &dir.0).unwrap();
+    let movie_path = path.clone();
+    worker
+        .call(move |engine| {
+            open_game(&mut engine.app, &rom);
+            engine.after_media_change()?;
+            let mut movie = Movie::new(&engine.app.host, false)?;
+            let mut first = Sample::default();
+            first.input.pad[0] = 0x42;
+            movie.frames.push(first);
+            movie.frames.push(Sample::default());
+            movie.save(&movie_path)?;
+
+            // Branch after the first frame without unpausing the worker.
+            engine.start_movie_mode(movie_path, false, false, false)?;
+            engine.app.host.step_frame().map_err(|e| e.to_string())?;
+            engine.state(None, 0, true)?;
+            engine.state(None, 0, false)
+        })
+        .unwrap();
+
+    // A directory blocks atomic replacement even when running as administrator.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(worker.call(Engine::stop_movie).is_err());
+    let info = worker
+        .call(|engine| Ok(engine.movie_info()))
+        .unwrap()
+        .expect("failed save must keep the recording active");
+    assert!(info.record);
+    assert_eq!(info.frames, 1);
+    assert!(worker.published.lock().unwrap().media.movie_recording);
+
+    fs::remove_dir(&path).unwrap();
+    worker.call(Engine::stop_movie).unwrap();
+    assert!(!worker.published.lock().unwrap().media.movie_recording);
+    let saved = worker
+        .call(move |engine| Movie::read(&engine.app.host, &path))
+        .unwrap();
+    assert_eq!(saved.frames.len(), 1);
+    assert_eq!(saved.frames.at(0).unwrap().input.pad[0], 0x42);
+}
+
+#[test]
 fn movie_read_only_jumps_state_and_read_write_branches_into_recording() {
     use yukines_desktop::emu_thread::session_worker::SessionWorker;
     use yukines_desktop::movie::{Movie, Sample};

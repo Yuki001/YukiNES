@@ -235,6 +235,73 @@ fn fm2_zip_round_trip_preserves_plain_movie_and_rom_identity() {
 }
 
 #[test]
+fn fm2_zip_edits_preserve_other_entries_and_the_movie_path() {
+    use std::io::{Read, Write};
+    use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
+
+    let dir = yukines_tests::TempDirGuard::new("fm2_zip_edit");
+    let host = machine("games/ny2011.nes");
+    let path = dir.join("session.zip");
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let mut archive = ZipWriter::new(std::fs::File::create(&path).unwrap());
+    archive.set_comment("session notes").unwrap();
+    archive.start_file("README.txt", options).unwrap();
+    archive.write_all(b"keep this file").unwrap();
+    archive.start_file("tas/run.FM2", options).unwrap();
+    archive
+        .write_all(b"version 3\n|0|R..U...A|.LD.TSB.||\n")
+        .unwrap();
+    archive.start_file("tas/data.bin", options).unwrap();
+    archive.write_all(&[0, 255, 2]).unwrap();
+    archive.finish().unwrap();
+
+    let mut movie = Movie::read(&host, &path).unwrap();
+    movie.frames.push(Sample::default());
+    movie.save(&path).unwrap();
+    let mut updated = ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    assert_eq!(updated.len(), 3);
+    assert_eq!(updated.comment(), b"session notes");
+    for (name, expected) in [
+        ("README.txt", &b"keep this file"[..]),
+        ("tas/data.bin", &[0, 255, 2]),
+    ] {
+        let mut entry = updated.by_name(name).unwrap();
+        assert_eq!(entry.compression(), CompressionMethod::Stored);
+        let mut contents = Vec::new();
+        entry.read_to_end(&mut contents).unwrap();
+        assert_eq!(contents, expected);
+    }
+    assert!(updated.by_name("tas/run.FM2").is_ok());
+    assert_eq!(Movie::read(&host, &path).unwrap().frames.len(), 2);
+}
+
+#[test]
+fn fm2_zip_save_refuses_ambiguous_archive_without_replacing_it() {
+    use std::io::{Cursor, Write};
+
+    let dir = yukines_tests::TempDirGuard::new("fm2_zip_ambiguous");
+    let host = machine("games/ny2011.nes");
+    let path = dir.join("session.fm2");
+    let mut movie = Movie::new(&host, true).unwrap();
+    movie.frames.push(Sample::default());
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for name in ["first.fm2", "second.FM2"] {
+        archive
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(&movie.encode().unwrap()).unwrap();
+    }
+    let original = archive.finish().unwrap().into_inner();
+    std::fs::write(&path, &original).unwrap();
+    movie.frames.push(Sample::default());
+    assert_eq!(
+        movie.save(&path),
+        Err(yukines_desktop::i18n::t("movie.zip_count"))
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+}
+
+#[test]
 fn fm2_zip_checks_entry_count_integrity_and_size_before_playback() {
     use std::io::{Cursor, Write};
     use yukines_desktop::i18n::t;

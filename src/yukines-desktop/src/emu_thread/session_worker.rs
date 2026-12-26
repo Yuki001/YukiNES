@@ -346,16 +346,15 @@ impl Engine {
     }
 
     pub fn stop_movie(&mut self) -> Result<(), String> {
-        if let Some(session) = self.movie.take() {
+        if let Some(session) = &self.movie {
             if session.record && !session.movie.frames.is_empty() {
                 session.movie.save(&session.path)?;
             }
         }
+        self.movie = None;
         self.completed_movie = MovieOsdStatus::None;
         self.pending_reset = 0;
-        self.app.media.movie_recording = false;
-        self.app.media.movie_playing = false;
-        self.app.media.movie_read_only = false;
+        self.sync_movie_media();
         Ok(())
     }
 

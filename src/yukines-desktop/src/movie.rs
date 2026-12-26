@@ -3,7 +3,7 @@
 use crate::{config::atomic_write, i18n::{t, tf}};
 use std::{
     fmt::Write,
-    io::{Cursor, Read, Write as _},
+    io::{BufRead, BufReader, Cursor, Read, Write as _},
     path::{Path, PathBuf},
 };
 use yukines_bridge::movie::{Header, MovieError, Ymv, MAGIC, MAX_FILE};
@@ -37,7 +37,13 @@ fn pack_fm2(path: &Path, bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(zip.finish().map_err(|e| e.to_string())?.into_inner())
 }
 
-fn unpack_fm2(data: &[u8]) -> Result<Vec<u8>, String> {
+fn is_zip(data: &[u8]) -> bool {
+    data.starts_with(b"PK\x03\x04") || data.starts_with(b"PK\x05\x06")
+}
+
+type MovieZip<'a> = ZipArchive<Cursor<&'a [u8]>>;
+
+fn open_fm2_zip(data: &[u8]) -> Result<(MovieZip<'_>, usize), String> {
     // The ZIP reader indexes by raw name, so duplicate names disappear from
     // len(). Compare it with the on-disk entry count before choosing a movie.
     // The 22-byte end record is followed by its variable-length comment.
@@ -74,16 +80,21 @@ fn unpack_fm2(data: &[u8]) -> Result<Vec<u8>, String> {
         ) {
             return Err(t("movie.unsupported"));
         }
-        selected = Some((index, entry.size()));
+        if entry.size() > MAX_FILE as u64 {
+            return Err(invalid());
+        }
+        selected = Some(index);
     }
-    let (index, size) = selected.ok_or_else(|| t("movie.zip_count"))?;
-    if size > MAX_FILE as u64 {
-        return Err(invalid());
-    }
+    Ok((zip, selected.ok_or_else(|| t("movie.zip_count"))?))
+}
+
+fn unpack_fm2(data: &[u8]) -> Result<Vec<u8>, String> {
+    let (mut zip, index) = open_fm2_zip(data)?;
+    let entry = zip.by_index(index).map_err(|_| invalid())?;
+    let size = entry.size();
     // Read through EOF for CRC validation, but never trust a forged size.
     let mut bytes = Vec::new();
-    zip.by_index(index)
-        .map_err(|_| invalid())?
+    entry
         .take(size + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| invalid())?;
@@ -91,6 +102,64 @@ fn unpack_fm2(data: &[u8]) -> Result<Vec<u8>, String> {
         return Err(invalid());
     }
     Ok(bytes)
+}
+
+fn read_movie_bytes(reader: impl Read) -> Result<Vec<u8>, String> {
+    let mut data = Vec::new();
+    reader
+        .take(MAX_FILE as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() > MAX_FILE {
+        return Err(invalid());
+    }
+    Ok(data)
+}
+
+// Playback detects ZIPs by content, including movies with a non-ZIP extension.
+fn existing_movie_zip(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let mut reader = match std::fs::File::open(path) {
+        Ok(file) => BufReader::new(file),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    if !is_zip(reader.fill_buf().map_err(|e| e.to_string())?) {
+        return Ok(None);
+    }
+    read_movie_bytes(reader).map(Some)
+}
+
+fn update_fm2_zip(data: &[u8], bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let (mut source, movie_index) = open_fm2_zip(data)?;
+    if source.has_overlapping_files().map_err(|_| invalid())? || bytes.len() > MAX_FILE {
+        return Err(invalid());
+    }
+    let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+    out.set_raw_comment(source.comment().into())
+        .map_err(|e| e.to_string())?;
+    for index in 0..source.len() {
+        let entry = source.by_index_raw(index).map_err(|_| invalid())?;
+        // Raw copying cannot retain encryption or symbolic link semantics.
+        if entry.encrypted() || entry.is_symlink() {
+            return Err(t("movie.unsupported"));
+        }
+        if index == movie_index {
+            let options = entry
+                .options()
+                .into_full_options()
+                .with_file_comment(entry.comment());
+            out.start_file(entry.name(), options)
+                .map_err(|e| e.to_string())?;
+            out.write_all(bytes).map_err(|e| e.to_string())?;
+        } else {
+            out.raw_copy_file(entry).map_err(|e| e.to_string())?;
+        }
+    }
+    let updated = out.finish().map_err(|e| e.to_string())?.into_inner();
+    if updated.len() > MAX_FILE {
+        return Err(invalid());
+    }
+    Ok(updated)
 }
 
 pub fn localized(error: MovieError) -> String {
@@ -590,12 +659,15 @@ impl Movie {
             return Err(t("movie.empty"));
         }
         let mut bytes = self.encode()?;
-        if self.is_fm2()
-            && path
+        if self.is_fm2() {
+            if let Some(archive) = existing_movie_zip(path)? {
+                bytes = update_fm2_zip(&archive, &bytes)?;
+            } else if path
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
-        {
-            bytes = pack_fm2(path, &bytes)?;
+            {
+                bytes = pack_fm2(path, &bytes)?;
+            }
         }
         atomic_write(path, &bytes).map_err(|e| e.to_string())
     }
@@ -641,11 +713,8 @@ impl Movie {
     }
 
     pub fn read(host: &HostSession, path: &Path) -> Result<Self, String> {
-        let mut data = Vec::new();
-        std::fs::File::open(path)
-            .and_then(|file| file.take(MAX_FILE as u64 + 1).read_to_end(&mut data))
-            .map_err(|e| e.to_string())?;
-        Self::decode(host, &data)
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        Self::decode(host, &read_movie_bytes(file)?)
     }
 
     pub fn decode(host: &HostSession, data: &[u8]) -> Result<Self, String> {
@@ -677,7 +746,7 @@ impl Movie {
         }
         // ZIP entries must be text FM2. Do not recursively open nested archives.
         let unpacked;
-        let data = if data.starts_with(b"PK\x03\x04") || data.starts_with(b"PK\x05\x06") {
+        let data = if is_zip(data) {
             unpacked = unpack_fm2(data)?;
             unpacked.as_slice()
         } else {
