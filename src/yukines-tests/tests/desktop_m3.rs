@@ -653,16 +653,12 @@ fn skin_override_precedence_is_isolated_from_globals() {
 #[test]
 fn builtin_skins_load_and_validate_against_the_v1_schema() {
     let dir = skins_dir();
-    for (folder, expect_fixed_par) in [
-        ("famicom-girl", Some(2)),
-        ("snow-girl", Some(2)),
-        ("contra-girl", Some(2)),
-    ] {
+    for folder in ["famicom-girl", "snow-girl"] {
         let skin = LoadedSkin::load(&dir.join(folder).join("skin.json")).expect(folder);
         assert!(skin.definition.id.ends_with(folder));
         assert_eq!(skin.definition.schema_version, 1);
         assert_eq!(skin.definition.scale.default, 0.8, "{folder}");
-        assert_eq!(skin.definition.aspect_ratio, expect_fixed_par);
+        assert_eq!(skin.definition.aspect_ratio, Some(2), "{folder}");
         assert_eq!(skin.width as i32, skin.definition.design_size.width);
         assert_eq!(skin.height as i32, skin.definition.design_size.height);
         assert!(skin.width <= 4096 && skin.height <= 4096);
@@ -691,7 +687,6 @@ fn builtin_skins_load_and_validate_against_the_v1_schema() {
         .iter()
         .any(|s| s.id.ends_with("famicom-girl") && s.path.ends_with("skin.json")));
     assert!(discovered.iter().any(|s| s.id.ends_with("snow-girl")));
-    assert!(discovered.iter().any(|s| s.id == "yukines.contra-girl"));
 }
 
 #[test]

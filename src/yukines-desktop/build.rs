@@ -97,7 +97,7 @@ fn main() {
             sync_dir_all(&src_shaders, &dst_shaders).expect("sync external shaders");
             let dst_locales = profile_dir.join("Locales");
             sync_dir_all(&src_locales, &dst_locales).expect("sync external locales");
-            for skin in ["famicom-girl", "snow-girl", "contra-girl"] {
+            for skin in ["famicom-girl", "snow-girl"] {
                 copy_dir_all(&src_skins.join(skin), &profile_dir.join("Skins").join(skin))
                     .expect("copy external skin assets");
             }

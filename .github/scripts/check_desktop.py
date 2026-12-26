@@ -8,7 +8,7 @@ import sys
 
 
 MINIMUM_MACOS = "11.0"
-SKINS = ("famicom-girl", "snow-girl", "contra-girl")
+SKINS = ("famicom-girl", "snow-girl")
 FORBIDDEN_WIN_DLL_PREFIXES = (
     "vcruntime140",
     "msvcp140",

@@ -280,8 +280,7 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
     let discovered = manager::discover(&skins_dir);
     report.check(
         discovered.iter().any(|s| s.id.ends_with("famicom-girl"))
-            && discovered.iter().any(|s| s.id.ends_with("snow-girl"))
-            && discovered.iter().any(|s| s.id == "yukines.contra-girl"),
+            && discovered.iter().any(|s| s.id.ends_with("snow-girl")),
         format!(
             "skin discovery found {} skins ({})",
             discovered.len(),
@@ -294,7 +293,6 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
     );
     let famicom = LoadedSkin::load(&skins_dir.join("famicom-girl/skin.json"))?;
     let snow = LoadedSkin::load(&skins_dir.join("snow-girl/skin.json"))?;
-    let contra = LoadedSkin::load(&skins_dir.join("contra-girl/skin.json"))?;
     report.log(format!(
         "famicom-girl {}x{} fixedPAR={:?}; snow-girl {}x{} fixedPAR={:?}",
         famicom.width,
@@ -337,7 +335,7 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
     let frame = generate_deterministic_frame(11);
     let mut last_skin: Option<(LoadedSkin, SkinGeometrySpec)> = None;
 
-    for skin in [&contra, &famicom, &snow] {
+    for skin in [&famicom, &snow] {
         let geom = geometry(skin);
         let mut base_cfg = Config::default();
         base_cfg.set("VideoVSync", false);
