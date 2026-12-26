@@ -845,3 +845,224 @@ fn wav_writer_failure_survives_stop_until_recording_restarts() {
     assert!(!worker.published.lock().unwrap().wav_failed);
     worker.call(Engine::stop_wav).unwrap();
 }
+
+#[test]
+fn movie_read_only_jumps_state_and_read_write_branches_into_recording() {
+    use yukines_desktop::emu_thread::session_worker::SessionWorker;
+    use yukines_desktop::movie::{Movie, Sample};
+    use yukines_desktop::native_ui::{pause_bits, PauseWakeHandle};
+
+    let dir = TempDir::new();
+    let rom = dir.0.join("movie-modes.nes");
+    let movie_path = dir.0.join("modes.ymv");
+    let state_path = dir.0.join("jump.state");
+    fs::write(&rom, nes_image()).unwrap();
+    let pause = PauseWakeHandle::new();
+    pause.set_bits(pause_bits::USER);
+    let worker = SessionWorker::start(pause, false, &dir.0).unwrap();
+
+    let (rom0, movie0) = (rom.clone(), movie_path.clone());
+    worker
+        .call(move |engine| {
+            open_game(&mut engine.app, &rom0);
+            engine.after_media_change()?;
+            let mut movie = Movie::new(&engine.app.host, false)?;
+            for _ in 0..5 {
+                movie.frames.push(Sample {
+                    input: Default::default(),
+                    command: 0,
+                });
+            }
+            movie.save(&movie0)?;
+            engine.start_movie(movie0.clone(), false, false)?;
+            Ok(())
+        })
+        .unwrap();
+
+    {
+        let frame = worker.published.lock().unwrap();
+        assert!(frame.media.movie_playing);
+        assert!(!frame.media.movie_recording);
+        assert!(frame.media.movie_read_only);
+    }
+
+    let (movie1, state1) = (movie_path.clone(), state_path.clone());
+    worker
+        .call(move |engine| {
+            let info = engine.movie_info().expect("active movie");
+            assert_eq!(info.format, "YMV");
+            assert_eq!(info.frames, 5);
+            assert!(!info.record && info.read_only);
+
+            // Advance two host frames, then save a state in Read-Only mode.
+            engine.app.host.step_frame().map_err(|e| e.to_string())?;
+            engine.app.host.step_frame().map_err(|e| e.to_string())?;
+            engine.state(Some(state1.clone()), 0, true)?;
+
+            // Read-Only load jumps playback position without changing the movie.
+            engine.app.host.step_frame().map_err(|e| e.to_string())?;
+            engine.app.host.step_frame().map_err(|e| e.to_string())?;
+            engine.state(Some(state1.clone()), 0, false)?;
+            let info = engine.movie_info().expect("movie after jump");
+            assert!(info.read_only && !info.record);
+            assert_eq!(info.frames, 5, "read-only state load must not edit frames");
+            assert_eq!(info.index, 2, "read-only load seeks playback to state frame");
+
+            // Switching to Read+Write still is playback until a state branches it.
+            assert_eq!(engine.toggle_movie_read_only()?, Some(false));
+            let info = engine.movie_info().expect("read-write playback");
+            assert!(!info.read_only && !info.record);
+            assert_eq!(info.frames, 5);
+
+            // Read+Write load truncates at the state frame and resumes recording.
+            engine.state(Some(state1.clone()), 0, false)?;
+            let info = engine.movie_info().expect("recording branch");
+            assert!(info.record && !info.read_only);
+            assert_eq!(info.frames, 2);
+            assert_eq!(info.index, 2);
+            assert_eq!(info.rerecord_count, 1);
+
+            // Stop saves the edited movie (same stop path as playback).
+            engine.stop_movie()?;
+            assert!(engine.movie_info().is_none());
+            let saved = Movie::read(&engine.app.host, &movie1)?;
+            assert_eq!(saved.frames.len(), 2);
+
+            // New recordings default to Read+Write; playback defaults to Read-Only.
+            let rec_path = movie1.with_file_name("new.ymv");
+            engine.start_movie(rec_path.clone(), true, false)?;
+            let info = engine.movie_info().expect("recording");
+            assert!(info.record && !info.read_only);
+            assert_eq!(info.rerecord_count, 0);
+            engine.stop_movie()?;
+            engine.start_movie(movie1.clone(), false, false)?;
+            let info = engine.movie_info().expect("playback");
+            assert!(!info.record && info.read_only);
+            assert!(engine
+                .movie_info()
+                .expect("info")
+                .summary()
+                .contains(&yukines_desktop::i18n::t("movie.mode.play_read_only")));
+            engine.stop_movie()?;
+            Ok(())
+        })
+        .unwrap();
+
+    {
+        let frame = worker.published.lock().unwrap();
+        assert!(!frame.media.movie_playing);
+        assert!(!frame.media.movie_recording);
+        assert!(!frame.media.movie_read_only);
+    }
+}
+
+
+#[test]
+fn movie_start_options_pause_at_stop_frame_and_inspect_file() {
+    use std::time::{Duration, Instant};
+    use yukines_desktop::emu_thread::session_worker::SessionWorker;
+    use yukines_desktop::movie::{Movie, MovieSource, MovieStartOptions, Sample};
+    use yukines_desktop::native_ui::{pause_bits, PauseWakeHandle};
+
+    let dir = TempDir::new();
+    let rom = dir.0.join("stop-frame.nes");
+    let movie_path = dir.0.join("stop-frame.ymv");
+    fs::write(&rom, nes_image()).unwrap();
+    let pause = PauseWakeHandle::new();
+    pause.set_bits(pause_bits::USER);
+    let worker = SessionWorker::start(pause.clone(), false, &dir.0).unwrap();
+
+    let (rom0, movie0) = (rom.clone(), movie_path.clone());
+    worker
+        .call(move |engine| {
+            open_game(&mut engine.app, &rom0);
+            engine.after_media_change()?;
+            let mut movie = Movie::new(&engine.app.host, false)?;
+            for _ in 0..5 {
+                movie.frames.push(Sample::default());
+            }
+            movie.save(&movie0)
+        })
+        .unwrap();
+
+    let inspect_path = movie_path.clone();
+    let preview = worker
+        .call(move |engine| engine.inspect_movie(&inspect_path))
+        .unwrap();
+    assert_eq!(preview.info.frames, 5);
+    assert_eq!(preview.info.format, "YMV");
+    assert!(!preview.info.record);
+    assert!(preview.info.read_only);
+    assert!(preview.current_rom_checksum.is_some());
+
+    let start_path = movie_path.clone();
+    worker
+        .call(move |engine| {
+            engine.start_movie_with(
+                start_path,
+                MovieStartOptions {
+                    record: false,
+                    fm2: false,
+                    source: MovieSource::Savestate,
+                    read_only: true,
+                    stop_frame: Some(2),
+                    author: String::new(),
+                },
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    {
+        let frame = worker.published.lock().unwrap();
+        assert!(frame.media.movie_playing);
+        assert!(!frame.media.movie_recording);
+        assert!(frame.media.movie_read_only);
+    }
+
+    pause.clear_bits(pause_bits::USER);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while pause.load() & pause_bits::USER == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "playback did not pause at the requested frame"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let info = worker
+        .call(|engine| Ok(engine.movie_info()))
+        .unwrap()
+        .expect("movie still active after stop frame");
+    assert_eq!(info.index, 2);
+    assert_eq!(info.frames, 5);
+    assert!(info.read_only);
+    {
+        let frame = worker.published.lock().unwrap();
+        assert_eq!(
+            frame.tip.as_ref().map(|(message, error)| (message.as_str(), *error)),
+            Some((yukines_desktop::i18n::tf("tip.movie.stop_frame", &[("frame", "2")]).as_str(), false))
+        );
+    }
+
+    // Resuming plays the remaining frames and finishes in Read-Only mode.
+    pause.clear_bits(pause_bits::USER);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if worker
+            .call(|engine| Ok(engine.movie_info()))
+            .unwrap()
+            .is_none()
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "playback did not finish");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(pause.load() & pause_bits::USER != 0);
+    {
+        let frame = worker.published.lock().unwrap();
+        assert_eq!(
+            frame.tip.as_ref().map(|(message, error)| (message.as_str(), *error)),
+            Some((yukines_desktop::i18n::t("movie.finished").as_str(), false))
+        );
+    }
+}

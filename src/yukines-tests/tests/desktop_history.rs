@@ -287,9 +287,8 @@ fn fm2_zip_command_follows_fm2_recording_availability() {
     let mut snapshot = MenuSnapshot::default();
     let check = |snapshot: &MenuSnapshot, expected| {
         let items = menu_item_state(snapshot);
-        for id in [ids::MOVIE_FM2, ids::MOVIE_FM2_ZIP] {
-            assert_eq!(items[&id].2, expected);
-        }
+        // The single Record dialog owns FM2 now; only the ZIP FM2 entry stays in Tools.
+        assert_eq!(items[&ids::MOVIE_FM2_ZIP].2, expected);
     };
     check(&snapshot, false);
     snapshot.has_media = true;
@@ -488,4 +487,64 @@ fn fm2_unif_without_standard_identity_and_changed_host() {
     let before = other.save_replay().unwrap();
     assert_eq!(m.start(&mut other), Err(t("movie.mismatch")));
     assert!(other.save_replay().unwrap() == before);
+}
+
+
+#[test]
+fn movie_save_ram_recording_round_trips_and_restores_sram() {
+    use yukines_desktop::movie::MovieSource;
+
+    let mut host = HostSession::new();
+    host.set_battery_mode(BatteryMode::HostManaged);
+    let mut rom = vec![0u8; 16 + 16384];
+    rom[..16].copy_from_slice(b"NES\x1a\x01\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    host.load_bytes(&rom, "sram.nes").unwrap();
+    assert!(host.has_save_ram());
+    let mut sram = host.export_battery_bytes().unwrap();
+    assert!(!sram.is_empty());
+    // Keep the NSV1 header (magic, block count, sized-bytes length) intact.
+    for (index, byte) in sram.iter_mut().skip(12).enumerate() {
+        *byte = (index as u8).wrapping_mul(37).wrapping_add(11);
+    }
+    host.import_battery_bytes(&sram).unwrap();
+    let mut blank = sram.clone();
+    for byte in blank.iter_mut().skip(12) {
+        *byte = 0;
+    }
+
+    // FM2 Save RAM recording writes a `saveram` field and restores it on play.
+    let mut fm2 = Movie::create_recording(&mut host, true, MovieSource::SaveRam).unwrap();
+    assert_eq!(fm2.source, MovieSource::SaveRam);
+    fm2.frames.push(Sample::default());
+    let text = String::from_utf8(fm2.encode().unwrap()).unwrap();
+    assert!(text.contains("\nsaveram "), "{text}");
+    assert!(!text.contains("\nsavestate "));
+    host.import_battery_bytes(&blank).unwrap();
+    let decoded = Movie::decode(&host, text.as_bytes()).unwrap();
+    assert_eq!(decoded.source, MovieSource::SaveRam);
+    assert_eq!(decoded.frames.len(), 1);
+    decoded.start(&mut host).unwrap();
+    assert_eq!(host.export_battery_bytes().unwrap(), sram);
+
+    // YMV Save RAM recording resets the machine with SRAM still present.
+    host.import_battery_bytes(&sram).unwrap();
+    let mut ymv = Movie::create_recording(&mut host, false, MovieSource::SaveRam).unwrap();
+    assert_eq!(ymv.source, MovieSource::SaveRam);
+    ymv.frames.push(Sample::default());
+    let bytes = ymv.encode().unwrap();
+    host.import_battery_bytes(&blank).unwrap();
+    let decoded = Movie::decode(&host, &bytes).unwrap();
+    decoded.start(&mut host).unwrap();
+    assert_eq!(host.export_battery_bytes().unwrap(), sram);
+
+    // FM2 savestate recordings carry the starting state and report it.
+    host.import_battery_bytes(&sram).unwrap();
+    let mut state_movie =
+        Movie::create_recording(&mut host, true, MovieSource::Savestate).unwrap();
+    assert_eq!(state_movie.source, MovieSource::Savestate);
+    state_movie.frames.push(Sample::default());
+    let text = String::from_utf8(state_movie.encode().unwrap()).unwrap();
+    assert!(text.contains("\nsavestate "), "{text}");
+    let decoded = Movie::decode(&host, text.as_bytes()).unwrap();
+    assert_eq!(decoded.source, MovieSource::Savestate);
 }

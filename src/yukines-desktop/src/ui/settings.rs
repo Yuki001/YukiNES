@@ -199,6 +199,7 @@ pub mod ids {
     pub const OSD_FRAME: u16 = 1140;
     pub const OSD_LAG: u16 = 1141;
     pub const OSD_MOVIE_STATUS: u16 = 1142;
+    pub const INPUT_HUD_PLAYERS: u16 = 1143;
     pub const CROSSHAIR: u16 = 1137;
     pub const UNLIMITED_SPRITES: u16 = 1124;
     pub const OVERCLOCK: u16 = 1125;
@@ -287,7 +288,7 @@ pub const TAB_ABOUT: usize = 5;
 pub use crate::config::{CRT_SHADER, DEFAULT_SHADER};
 
 /// Number of general actions before the per-slot save/load shortcuts.
-pub const GENERAL_SHORTCUT_COUNT: usize = 24;
+pub const GENERAL_SHORTCUT_COUNT: usize = 26;
 /// Save slots share the menu's 0..10 numbering (`StateSlot 0..=9`).
 pub const SLOT_COUNT: usize = 10;
 
@@ -322,6 +323,8 @@ pub const SHORTCUT_DEFAULTS: [(&str, &str); GENERAL_SHORTCUT_COUNT + 2 * SLOT_CO
     ("ToggleFrameCounter", "None"),
     ("ToggleLagCounter", "None"),
     ("ResetLagCounter", "None"),
+    ("ToggleMovieReadOnly", "Q"),
+    ("StopMovie", "F7"),
     ("SaveStateSlot1", "Shift+D1"),
     ("SaveStateSlot2", "Shift+D2"),
     ("SaveStateSlot3", "Shift+D3"),
@@ -767,6 +770,10 @@ impl SettingsState {
         model.define_bool(ids::OSD_FRAME, flag("ShowFrameCounterOsd", false));
         model.define_bool(ids::OSD_LAG, flag("ShowLagCounterOsd", false));
         model.define_bool(ids::OSD_MOVIE_STATUS, flag("ShowMovieStatusOsd", false));
+        model.define_index(
+            ids::INPUT_HUD_PLAYERS,
+            (int("InputHudPlayers", 1).clamp(1, 4) - 1) as usize,
+        );
         model.define_index(ids::CROSSHAIR, config.crosshair_style() as usize);
         model.define_index(ids::UNLIMITED_SPRITES, config.sprite_limit());
         model.define_index(
@@ -1750,7 +1757,7 @@ impl SettingsState {
                 GROUP_BASE + 14,
                 t("settings.video.group_osd"),
                 DialogLayoutSpec::vstack(
-                    6,
+                    4,
                     vec![
                         DialogLayoutSpec::hstack(
                             8,
@@ -1777,6 +1784,21 @@ impl SettingsState {
                             t("settings.video.osd_input"),
                             ids::OSD_MOVIE_STATUS,
                             t("settings.video.osd_movie_status"),
+                        ),
+                        labels.row_w(
+                            LABEL_COLUMN_SM_DIP,
+                            &t("settings.video.input_hud_players"),
+                            DialogControlSpec::combo(
+                                ids::INPUT_HUD_PLAYERS,
+                                vec![
+                                    t("settings.video.input_players_1"),
+                                    t("settings.video.input_players_2"),
+                                    t("settings.video.input_players_3"),
+                                    t("settings.video.input_players_4"),
+                                ],
+                                m.index_at(ids::INPUT_HUD_PLAYERS, 0),
+                                170,
+                            ),
                         ),
                         labels.row_w(
                             LABEL_COLUMN_SM_DIP,
@@ -2760,6 +2782,10 @@ impl SettingsState {
         config.set(
             "ShowMovieStatusOsd",
             m.bool_at(ids::OSD_MOVIE_STATUS, false),
+        );
+        config.set(
+            "InputHudPlayers",
+            m.index_at(ids::INPUT_HUD_PLAYERS, 0).min(3) as i32 + 1,
         );
         config.set("LightGunCrosshair", m.index_at(ids::CROSSHAIR, 0).min(2));
         config.set_sprite_limit(m.index_at(ids::UNLIMITED_SPRITES, 0));

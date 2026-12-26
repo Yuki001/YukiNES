@@ -55,6 +55,7 @@ pub struct MediaStatus {
     pub patched: bool,
     pub movie_recording: bool,
     pub movie_playing: bool,
+    pub movie_read_only: bool,
     pub target_fps: f64,
     pub region: String,
     pub fds: Option<FdsStatus>,

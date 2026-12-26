@@ -81,6 +81,7 @@ pub mod ids {
     pub const MOVIE_FM2_ZIP: u16 = 1278;
     pub const MOVIE_PLAY: u16 = 1275;
     pub const MOVIE_STOP: u16 = 1276;
+    pub const MOVIE_TOGGLE_READ_ONLY: u16 = 1279;
     pub const HISTORY: u16 = 1277;
     pub const CHEATS: u16 = 1217;
     pub const NSF_LIST: u16 = 1218;
@@ -129,6 +130,8 @@ pub mod ids {
     pub const SHOW_LAG_COUNTER: u16 = 1427;
     pub const SHOW_MOVIE_STATUS: u16 = 1428;
     pub const RESET_LAG_COUNTER: u16 = 1429;
+    pub const INPUT_HUD_PLAYERS: u16 = 1430;
+    pub const INPUT_HUD_PLAYERS_ITEM: u16 = 1491;
     pub const VSYNC: u16 = 1408;
     pub const SETTINGS_GENERAL: u16 = 1409;
     pub const SETTINGS_VIDEO: u16 = 1410;
@@ -168,6 +171,7 @@ pub mod ids {
     pub const SKIN_ITEM_END: u16 = SKIN_ITEM + 15;
     pub const SKIN_OPACITY_ITEM_END: u16 = SKIN_OPACITY_ITEM + 3;
     pub const VIEWPORT_OPACITY_ITEM_END: u16 = VIEWPORT_OPACITY_ITEM + 3;
+    pub const INPUT_HUD_PLAYERS_ITEM_END: u16 = INPUT_HUD_PLAYERS_ITEM + 3;
     pub const SKIN_SIZE_ITEM_END: u16 = SKIN_SIZE_ITEM + 6;
 
     pub const MAX_SKINS: usize = 16;
@@ -232,6 +236,7 @@ pub struct MenuSnapshot {
     pub show_frame_counter: bool,
     pub show_lag_counter: bool,
     pub show_movie_status: bool,
+    pub input_players: u8,
     pub vsync: bool,
     pub skins: Vec<SkinEntry>,
     pub active_skin: Option<String>,
@@ -809,6 +814,20 @@ fn view_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
             snapshot.show_input,
             true,
         ),
+        submenu(
+            ids::INPUT_HUD_PLAYERS,
+            t("menu.options.input_hud_players"),
+            (1..=4)
+                .map(|count| {
+                    radio(
+                        ids::INPUT_HUD_PLAYERS_ITEM + count as u16 - 1,
+                        t(&format!("menu.options.input_hud_players_{count}")),
+                        snapshot.input_players == count,
+                        true,
+                    )
+                })
+                .collect(),
+        ),
         check(
             ids::SHOW_FRAME_COUNTER,
             t("menu.options.show_frame_counter"),
@@ -878,12 +897,16 @@ fn tools_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
             caption("movie.record", if snapshot.movie_active { "" } else { movie_key }),
             movie,
         ),
-        action(ids::MOVIE_FM2, t("movie.fm2"), fm2),
         action(ids::MOVIE_FM2_ZIP, t("movie.fm2_zip"), fm2),
         action(ids::MOVIE_PLAY, t("movie.play"), movie),
         action(
             ids::MOVIE_STOP,
             caption("movie.stop", if snapshot.movie_active { movie_key } else { "" }),
+            snapshot.movie_active,
+        ),
+        action(
+            ids::MOVIE_TOGGLE_READ_ONLY,
+            t("movie.toggle_read_only"),
             snapshot.movie_active,
         ),
         action(
@@ -1264,6 +1287,14 @@ pub fn fixed_states(snapshot: &MenuSnapshot) -> Vec<(u16, String, Option<bool>, 
             ids::SLOT_ITEM + index as u16,
             slot_label(index, snapshot.slots_used[index]),
             Some(usize::from(snapshot.slot) == index),
+            true,
+        ));
+    }
+    for count in 1..=4u8 {
+        out.push((
+            ids::INPUT_HUD_PLAYERS_ITEM + u16::from(count - 1),
+            t(&format!("menu.options.input_hud_players_{count}")),
+            Some(snapshot.input_players == count),
             true,
         ));
     }

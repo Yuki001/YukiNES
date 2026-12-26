@@ -4,12 +4,14 @@
 //! exact same declarative layouts.
 
 use crate::config::Config;
+use crate::movie::{MovieInfo, MoviePreview, MovieSource};
 use crate::ui::barcode_dialog::BarcodeState;
 use crate::ui::cheats_dialog::{CheatEditState, CheatsState};
 use crate::ui::color_dialog::ColorTuningState;
 use crate::ui::header_dialog::HeaderState;
 use crate::ui::input_dialog::InputState;
 use crate::ui::log_dialog::{LogState, NsfState};
+use crate::ui::movie_dialog;
 use crate::ui::palette_dialog::PaletteState;
 use crate::ui::peripheral_guide::PeripheralGuideState;
 use crate::ui::settings::SettingsState;
@@ -94,6 +96,31 @@ pub fn all_specs(dir: &Path) -> Vec<(&'static str, DialogSpec)> {
         keyboard: Some(yukines_bridge::ExpansionDevice::SuborKeyboard),
         passthrough: true,
     };
+    let movie_record = movie_dialog::MovieWindow::record(dir.join("sample.fm2"));
+    let mut movie_play = movie_dialog::MovieWindow::play();
+    movie_play.set_play_result(
+        Path::new("demo.fm2"),
+        Ok(MoviePreview {
+            info: MovieInfo {
+                path: Path::new("demo.fm2").to_path_buf(),
+                format: "FM2",
+                frames: 1234,
+                index: 0,
+                record: false,
+                read_only: true,
+                rerecord_count: 7,
+                source: MovieSource::PowerOn,
+                rom_name: "sample.nes".into(),
+                rom_checksum: Some([0xAB; 16]),
+                emulator: "FCEUX 2.6.6".into(),
+                pal: false,
+                author: "Author".into(),
+                comment: "Sample movie".into(),
+            },
+            current_rom_checksum: Some([0xCD; 16]),
+            new_ppu: false,
+        }),
+    );
     vec![
         ("Settings", settings.spec()),
         (
@@ -111,6 +138,8 @@ pub fn all_specs(dir: &Path) -> Vec<(&'static str, DialogSpec)> {
         ("PeripheralGuide", PeripheralGuideState::new().spec()),
         ("Log", log.spec()),
         ("NsfTrackList", NsfState::from_info(&music).spec()),
+        ("MovieRecord", movie_record.spec()),
+        ("MoviePlay", movie_play.spec()),
     ]
 }
 

@@ -1,10 +1,10 @@
 //! Movies record resolved input at the real frame boundary. YMV starts at
 //! an embedded machine state. Text FM2 starts at power-on.
-use crate::{config::atomic_write, i18n::t};
+use crate::{config::atomic_write, i18n::{t, tf}};
 use std::{
     fmt::Write,
     io::{Cursor, Read, Write as _},
-    path::Path,
+    path::{Path, PathBuf},
 };
 use yukines_bridge::movie::{Header, MovieError, Ymv, MAGIC, MAX_FILE};
 pub use yukines_bridge::movie::{Inputs, Sample};
@@ -140,13 +140,281 @@ pub fn parse_checksum(value: &str) -> Option<[u8; 16]> {
     (bits & 15 == 0).then_some(output)
 }
 
+pub fn md5_text(md5: Option<[u8; 16]>) -> String {
+    md5.map(|md5| {
+        let mut out = String::with_capacity(32);
+        for byte in md5 {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{byte:02X}");
+        }
+        out
+    })
+    .unwrap_or_else(|| "-".to_string())
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let mut bytes = [0u8; 3];
+        bytes[..chunk.len()].copy_from_slice(chunk);
+        let n = u32::from_be_bytes([0, bytes[0], bytes[1], bytes[2]]);
+        out.push(ALPHABET[((n >> 18) & 63) as usize] as char);
+        out.push(ALPHABET[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(ALPHABET[((n >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(ALPHABET[(n & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let mut values = Vec::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if byte == b'=' {
+            break;
+        }
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        values.push(u32::from(value));
+    }
+    if values.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(values.len() * 3 / 4);
+    for chunk in values.chunks(4) {
+        let mut bits = 0u32;
+        for (index, &value) in chunk.iter().enumerate() {
+            bits |= value << (18 - 6 * index);
+        }
+        out.push((bits >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((bits >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(bits as u8);
+        }
+    }
+    Some(out)
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MovieSource {
+    #[default]
+    PowerOn,
+    SoftReset,
+    Savestate,
+    SaveRam,
+}
+
+impl MovieSource {
+    pub fn label(self) -> String {
+        t(match self {
+            Self::PowerOn => "movie.source.power_on",
+            Self::SoftReset => "movie.source.soft_reset",
+            Self::Savestate => "movie.source.savestate",
+            Self::SaveRam => "movie.source.save_ram",
+        })
+    }
+}
+
+/// Live movie information for the FCEUX-style Playback / Recording windows.
+#[derive(Debug, Clone)]
+pub struct MovieInfo {
+    pub path: PathBuf,
+    pub format: &'static str,
+    pub frames: usize,
+    pub index: usize,
+    pub record: bool,
+    pub read_only: bool,
+    pub rerecord_count: u32,
+    pub source: MovieSource,
+    pub rom_name: String,
+    pub rom_checksum: Option<[u8; 16]>,
+    pub emulator: String,
+    pub pal: bool,
+    pub author: String,
+    pub comment: String,
+}
+
+impl MovieInfo {
+    pub fn mode_label(&self) -> String {
+        match (self.record, self.read_only) {
+            (true, false) => t("movie.mode.record_read_write"),
+            (true, true) => t("movie.mode.record_read_only"),
+            (false, true) => t("movie.mode.play_read_only"),
+            (false, false) => t("movie.mode.play_read_write"),
+        }
+    }
+
+    fn checksum_text(&self) -> String {
+        md5_text(self.rom_checksum)
+    }
+
+    pub fn length_text(&self) -> String {
+        let fps = if self.pal { 50.006978 } else { 60.098814 };
+        let hundredths = (self.frames as f64 * 100.0 / fps).round() as u64;
+        format!(
+            "{:02}:{:02}:{:02}.{:02}",
+            hundredths / 360000,
+            (hundredths / 6000) % 60,
+            (hundredths / 100) % 60,
+            hundredths % 100
+        )
+    }
+
+    /// Formatted body shown in the playback / recording window.
+    pub fn summary(&self) -> String {
+        let file = self
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let total = self.frames.to_string();
+        let position = self.index.min(self.frames).to_string();
+        let rerecords = self.rerecord_count.to_string();
+        let mut lines = vec![
+            tf("movie.window.info_file", &[("file", &file)]),
+            tf(
+                "movie.window.info_path",
+                &[("path", &self.path.to_string_lossy())],
+            ),
+            tf("movie.window.info_format", &[("format", self.format)]),
+            tf("movie.window.info_length", &[("length", &self.length_text())]),
+            tf("movie.window.info_frames", &[("frames", &total)]),
+            tf(
+                "movie.window.info_position",
+                &[("frame", &position), ("total", &total)],
+            ),
+            tf(
+                "movie.window.info_rerecords",
+                &[("count", &rerecords)],
+            ),
+            tf(
+                "movie.window.info_source",
+                &[("source", &self.source.label())],
+            ),
+            tf(
+                "movie.window.info_rom",
+                &[(
+                    "rom",
+                    if self.rom_name.is_empty() {
+                        "-"
+                    } else {
+                        &self.rom_name
+                    },
+                )],
+            ),
+            tf(
+                "movie.window.info_checksum",
+                &[("checksum", &self.checksum_text())],
+            ),
+            tf(
+                "movie.window.info_emulator",
+                &[(
+                    "emulator",
+                    if self.emulator.is_empty() {
+                        "-"
+                    } else {
+                        &self.emulator
+                    },
+                )],
+            ),
+            tf(
+                "movie.window.info_pal",
+                &[("pal", if self.pal { "On" } else { "Off" })],
+            ),
+        ];
+        if !self.author.is_empty() {
+            lines.push(tf("movie.window.info_author", &[("author", &self.author)]));
+        }
+        if !self.comment.is_empty() {
+            lines.push(tf(
+                "movie.window.info_comment",
+                &[("comment", &self.comment)],
+            ));
+        }
+        lines.push(tf(
+            "movie.window.info_mode",
+            &[("mode", &self.mode_label())],
+        ));
+        lines.push(String::new());
+        lines.push(t(if self.read_only {
+            "movie.window.hint_read_only"
+        } else {
+            "movie.window.hint_read_write"
+        }));
+        lines.join("\n")
+    }
+}
+
+/// Movie metadata plus the current ROM identity shown in the Play Movie dialog.
+#[derive(Debug, Clone)]
+pub struct MoviePreview {
+    pub info: MovieInfo,
+    pub current_rom_checksum: Option<[u8; 16]>,
+    pub new_ppu: bool,
+}
+
+/// Record dialog payload.
+#[derive(Debug, Clone)]
+pub struct RecordRequest {
+    pub path: PathBuf,
+    pub fm2: bool,
+    pub source: MovieSource,
+    pub author: String,
+}
+
+/// Play Movie dialog payload.
+#[derive(Debug, Clone)]
+pub struct PlayRequest {
+    pub path: PathBuf,
+    pub read_only: bool,
+    pub stop_frame: Option<usize>,
+}
+
+/// Unified movie start request used by the desktop dialogs.
+#[derive(Debug, Clone)]
+pub struct MovieStartOptions {
+    pub record: bool,
+    pub fm2: bool,
+    pub source: MovieSource,
+    pub read_only: bool,
+    pub stop_frame: Option<usize>,
+    pub author: String,
+}
+
 pub struct Movie {
     initial: Vec<u8>,
+    saveram: Vec<u8>,
+    fm2: bool,
     header: Header,
     md5: Option<[u8; 16]>,
     unverified: bool,
     name: String,
     pub frames: Inputs,
+    pub rerecord_count: u32,
+    pub source: MovieSource,
+    pub rom_name: String,
+    pub emulator: String,
+    pub pal: bool,
+    pub author: String,
+    pub comment: String,
 }
 
 impl Movie {
@@ -154,6 +422,42 @@ impl Movie {
         let movie = Self::from_host(host, fm2)?;
         if fm2 && movie.md5.is_none() {
             return Err(t("movie.unsupported"));
+        }
+        Ok(movie)
+    }
+
+    pub fn create_recording(
+        host: &mut HostSession,
+        fm2: bool,
+        source: MovieSource,
+    ) -> Result<Self, String> {
+        let mut movie = Self::from_host(host, fm2)?;
+        movie.source = source;
+        match source {
+            MovieSource::PowerOn => {
+                if !fm2 {
+                    host.reset().map_err(|e| e.to_string())?;
+                    movie.initial = host.save_replay().map_err(|e| e.to_string())?;
+                }
+            }
+            MovieSource::SaveRam => {
+                let sram = host.export_battery_bytes().map_err(|e| e.to_string())?;
+                if fm2 {
+                    movie.saveram = sram;
+                    movie.initial.clear();
+                } else {
+                    host.reset().map_err(|e| e.to_string())?;
+                    if !sram.is_empty() {
+                        host.import_battery_bytes(&sram).map_err(|e| e.to_string())?;
+                    }
+                    movie.initial = host.save_replay().map_err(|e| e.to_string())?;
+                }
+            }
+            MovieSource::Savestate | MovieSource::SoftReset => {
+                if fm2 {
+                    movie.initial = host.save_replay().map_err(|e| e.to_string())?;
+                }
+            }
         }
         Ok(movie)
     }
@@ -191,17 +495,41 @@ impl Movie {
             .unwrap_or_default()
             .to_string_lossy()
             .replace(['\n', '\r'], " ");
+        let header = Header::from_host(host).map_err(localized)?;
+        let rom_path = Path::new(&cart.rom_path);
+        let rom_name = if cart.rom_path.is_empty() {
+            name.clone()
+        } else {
+            rom_path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        };
         Ok(Self {
             initial: if fm2 {
                 Vec::new()
             } else {
                 host.save_replay().map_err(|e| e.to_string())?
             },
-            header: Header::from_host(host).map_err(localized)?,
+            saveram: Vec::new(),
+            fm2,
+            header,
             md5: cart.fm2_rom_md5,
             unverified: false,
             name,
             frames: Inputs::default(),
+            rerecord_count: 0,
+            source: if fm2 {
+                MovieSource::PowerOn
+            } else {
+                MovieSource::Savestate
+            },
+            rom_name,
+            emulator: format!("YukiNES {}", env!("CARGO_PKG_VERSION")),
+            pal: header.region == 1,
+            author: String::new(),
+            comment: String::new(),
         })
     }
 
@@ -214,18 +542,45 @@ impl Movie {
     }
 
     pub fn is_fm2(&self) -> bool {
-        self.initial.is_empty()
+        self.fm2
+    }
+
+    pub fn format(&self) -> &'static str {
+        if self.is_fm2() {
+            "FM2"
+        } else {
+            "YMV"
+        }
+    }
+
+    pub fn increment_rerecord(&mut self) {
+        self.rerecord_count = self.rerecord_count.saturating_add(1);
+    }
+
+    pub fn rom_checksum(&self) -> Option<[u8; 16]> {
+        self.md5
+    }
+
+    pub fn checksum_text(&self) -> String {
+        md5_text(self.md5).trim_end_matches('-').to_string()
     }
 
     pub fn start(&self, host: &mut HostSession) -> Result<(), String> {
         if Header::from_host(host).map_err(localized)? != self.header {
             return Err(t("movie.mismatch"));
         }
-        if self.is_fm2() {
+        if self.fm2 {
             if self.md5 != host.cart_info().and_then(|cart| cart.fm2_rom_md5) {
                 return Err(t("movie.mismatch"));
             }
-            return host.reset().map_err(|e| e.to_string());
+            host.reset().map_err(|e| e.to_string())?;
+            if !self.initial.is_empty() {
+                host.load_replay(&self.initial).map_err(|e| e.to_string())?;
+            } else if !self.saveram.is_empty() {
+                host.import_battery_bytes(&self.saveram)
+                    .map_err(|e| e.to_string())?;
+            }
+            return Ok(());
         }
         host.load_replay(&self.initial).map_err(|e| e.to_string())
     }
@@ -248,10 +603,23 @@ impl Movie {
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         if self.is_fm2() {
             let mut out = format!(
-                "version 3\nemuVersion 0\nrerecordCount 0\npalFlag {}\nromFilename {}\n\
+                "version 3\nemuVersion 0\nrerecordCount {}\npalFlag {}\nromFilename {}\n\
                  romChecksum {}\ncomment YukiNES CRC32 {:08X}\nfourscore 0\nport0 1\nport1 1\nport2 0\nbinary 0\n",
-                self.header.region, self.name, checksum(self.md5.ok_or_else(|| t("movie.unsupported"))?), self.header.crc
+                self.rerecord_count,
+                self.header.region,
+                if self.rom_name.is_empty() { &self.name } else { &self.rom_name },
+                checksum(self.md5.ok_or_else(|| t("movie.unsupported"))?),
+                self.header.crc
             );
+            if !self.author.is_empty() {
+                out.push_str(&format!("author {}\n", self.author));
+            }
+            if !self.initial.is_empty() {
+                out.push_str(&format!("savestate {}\n", base64_encode(&self.initial)));
+            }
+            if !self.saveram.is_empty() {
+                out.push_str(&format!("saveram {}\n", base64_encode(&self.saveram)));
+            }
             for i in 0..self.frames.len() {
                 let sample = self.frames.at(i).ok_or_else(invalid)?;
                 write!(out, "|{}|", sample.command).unwrap();
@@ -292,10 +660,19 @@ impl Movie {
             return Ok(Self {
                 header: ymv.header,
                 initial: ymv.initial,
+                saveram: Vec::new(),
+                fm2: false,
                 frames: ymv.frames,
                 name: String::new(),
                 md5: None,
                 unverified: false,
+                rerecord_count: 0,
+                source: MovieSource::Savestate,
+                rom_name: String::new(),
+                emulator: format!("YukiNES {}", env!("CARGO_PKG_VERSION")),
+                pal: ymv.header.region == 1,
+                author: String::new(),
+                comment: String::new(),
             });
         }
         // ZIP entries must be text FM2. Do not recursively open nested archives.
@@ -319,6 +696,8 @@ impl Movie {
         let mut version = false;
         let mut pal = 0;
         let mut ports = [true, true];
+        let mut has_savestate = false;
+        let mut has_saveram = false;
         for line in text
             .trim_start_matches('\u{feff}')
             .lines()
@@ -371,8 +750,19 @@ impl Movie {
                     ports[usize::from(key == "port1")] = value == "1"
                 }
                 "binary" | "fourscore" | "port2" | "FDS" | "NewPPU" if value == "0" => {}
-                "binary" | "fourscore" | "port0" | "port1" | "port2" | "savestate" | "FDS"
-                | "saveram" => return Err(t("movie.unsupported")),
+                "savestate" => {
+                    let bytes = base64_decode(value).ok_or_else(|| t("movie.unsupported"))?;
+                    self.initial = bytes;
+                    has_savestate = true;
+                }
+                "saveram" => {
+                    let bytes = base64_decode(value).ok_or_else(|| t("movie.unsupported"))?;
+                    self.saveram = bytes;
+                    has_saveram = true;
+                }
+                "binary" | "fourscore" | "port0" | "port1" | "port2" | "FDS" => {
+                    return Err(t("movie.unsupported"))
+                }
                 "romChecksum" => {
                     let hash = parse_checksum(value).ok_or_else(|| t("movie.checksum_invalid"))?;
                     if Some(hash) != self.md5 {
@@ -380,12 +770,28 @@ impl Movie {
                     }
                     self.unverified = false;
                 }
+                "rerecordCount" => {
+                    self.rerecord_count = value.parse().map_err(|_| invalid())?;
+                }
+                "romFilename" => self.rom_name = value.to_string(),
+                "author" => self.author = value.to_string(),
+                "emuVersion" => {
+                    let version: u32 = value.parse().map_err(|_| invalid())?;
+                    self.emulator = if version == 0 {
+                        format!("YukiNES {}", env!("CARGO_PKG_VERSION"))
+                    } else if version < 20000 {
+                        format!("FCEU {}.{:02}.{:02}", version / 10000, (version / 100) % 100, version % 100)
+                    } else {
+                        format!("FCEUX {}.{:02}.{:02}", version / 10000, (version / 100) % 100, version % 100)
+                    };
+                }
                 "comment" if value.starts_with("YukiNES CRC32 ") => {
                     if value != format!("YukiNES CRC32 {:08X}", self.header.crc) {
                         return Err(t("movie.mismatch"));
                     }
                     self.unverified = false;
                 }
+                "comment" => self.comment = value.to_string(),
                 _ if value.is_empty() && key != "romFilename" => return Err(invalid()),
                 _ => {}
             }
@@ -396,6 +802,14 @@ impl Movie {
         if pal != self.header.region {
             return Err(t("movie.mismatch"));
         }
+        self.pal = pal == 1;
+        self.source = if has_savestate && !self.initial.is_empty() {
+            MovieSource::Savestate
+        } else if has_saveram && !self.saveram.is_empty() {
+            MovieSource::SaveRam
+        } else {
+            MovieSource::PowerOn
+        };
         Ok(())
     }
 }

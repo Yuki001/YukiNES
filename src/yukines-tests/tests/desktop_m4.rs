@@ -895,7 +895,7 @@ fn nsf_track_list_lists_and_selects() {
 fn all_windows_zero_clipping_at_all_dpis() {
     let dir = TempDirGuard::new("m4-layout");
     let specs = preview::all_specs(dir.path());
-    assert_eq!(specs.len(), 13, "all top-level windows plus the nested cheat editor");
+    assert_eq!(specs.len(), 15, "all top-level windows plus the nested cheat editor");
     for (name, spec) in &specs {
         for dpi in DPIS {
             let tabs = validate_spec(spec, dpi);
@@ -1476,4 +1476,181 @@ fn appkit_titles_preserve_literal_ampersands_and_shortcut_hints() {
     assert_eq!(menu_title("ファイル(&F)"), "ファイル");
     assert_eq!(menu_title("A && B.nes"), "A & B.nes");
     assert_eq!(menu_title("Color && Composite..."), "Color & Composite...");
+}
+
+#[test]
+fn movie_record_and_play_dialogs_match_fceux_fields_and_plans() {
+    use yukines_desktop::i18n::t;
+    use yukines_desktop::movie::{md5_text, MovieInfo, MoviePreview, MovieSource};
+    use yukines_desktop::ui::movie_dialog::{self, ids, MovieWindow};
+
+    // Record input: File (+ browse), Record From, Author, OK/Cancel.
+    let mut record = MovieWindow::record("C:/movies/demo.fm2");
+    assert_eq!(record.name(), "MovieRecord");
+    let record_spec = record.spec();
+    assert_eq!(record_spec.title, t("movie.record.title"));
+    assert!(record_spec
+        .footer_buttons
+        .iter()
+        .any(|button| button.id == yukines_desktop::native_ui::dialog_ids::OK));
+    assert!(record_spec
+        .footer_buttons
+        .iter()
+        .any(|button| button.id == yukines_desktop::native_ui::dialog_ids::CANCEL));
+    for dpi in DPIS {
+        for tab in validate_spec(&record_spec, dpi) {
+            assert!(tab.ok(), "MovieRecord at {dpi}: {:?}", tab.problems);
+        }
+    }
+    let measured = yukines_desktop::native_ui::dialog_layout::measure_spec(&record_spec, 144);
+    for id in [
+        ids::FILE,
+        ids::BROWSE,
+        ids::RECORD_FROM,
+        ids::AUTHOR,
+        ids::ERROR,
+    ] {
+        assert!(
+            measured[0].controls.iter().any(|control| control.id == id),
+            "MovieRecord is missing control {id}"
+        );
+    }
+    let plan = record.plan().unwrap();
+    assert!(plan.record);
+    assert_eq!(plan.path, std::path::PathBuf::from("C:/movies/demo.fm2"));
+    assert!(plan.options.record && plan.options.fm2);
+    assert_eq!(plan.options.source, MovieSource::PowerOn);
+    assert!(plan.options.author.is_empty());
+
+    record.model.set_index(ids::RECORD_FROM, 2);
+    record.model.set_text(ids::AUTHOR, "  Someone  ");
+    record
+        .model
+        .set_text(ids::FILE, "C:/movies/demo.ymv");
+    let plan = record.plan().unwrap();
+    assert_eq!(plan.options.source, MovieSource::SaveRam);
+    assert_eq!(plan.options.author, "Someone");
+    assert!(!plan.options.fm2);
+
+    record.model.set_text(ids::FILE, "C:/movies/noext");
+    let plan = record.plan().unwrap();
+    assert_eq!(plan.path, std::path::PathBuf::from("C:/movies/noext.ymv"));
+    assert!(!plan.options.fm2);
+
+    // `.zip` destinations are compressed FM2 movies (see the record menu entry).
+    record.model.set_text(ids::FILE, "C:/movies/demo.ZIP");
+    let plan = record.plan().unwrap();
+    assert_eq!(plan.path, std::path::PathBuf::from("C:/movies/demo.ZIP"));
+    assert!(plan.options.fm2);
+    record.model.set_text(ids::FILE, "C:/movies/demo.fm2");
+
+    record.model.set_text(ids::FILE, "   ");
+    assert_eq!(record.plan().unwrap_err(), t("movie.record.no_path"));
+
+    // Play Movie: file picker, parameters + metadata + Metadata... button.
+    let info = MovieInfo {
+        path: std::path::PathBuf::from("C:/movies/demo.fm2"),
+        format: "FM2",
+        frames: 120,
+        index: 0,
+        record: false,
+        read_only: true,
+        rerecord_count: 3,
+        source: MovieSource::PowerOn,
+        rom_name: "demo.nes".into(),
+        rom_checksum: Some([0xAB; 16]),
+        emulator: "FCEUX 2.6.6".into(),
+        pal: false,
+        author: "Author".into(),
+        comment: "demo note".into(),
+    };
+    let length = info.length_text();
+    let preview = MoviePreview {
+        info,
+        current_rom_checksum: Some([0xCD; 16]),
+        new_ppu: true,
+    };
+    let mut play = MovieWindow::play();
+    assert_eq!(play.name(), "MoviePlay");
+    let preview_path = preview.info.path.clone();
+    play.set_play_result(&preview_path, Ok(preview));
+    assert_eq!(play.metadata_text(0), length);
+    assert_eq!(play.metadata_text(1), "120");
+    assert_eq!(play.metadata_text(2), "3");
+    assert_eq!(play.metadata_text(3), t("movie.source.power_on"));
+    assert_eq!(play.metadata_text(4), "demo.nes");
+    assert_eq!(play.metadata_text(5), md5_text(Some([0xAB; 16])));
+    assert_eq!(play.metadata_text(6), md5_text(Some([0xCD; 16])));
+    assert_eq!(play.metadata_text(7), "FCEUX 2.6.6");
+    assert_eq!(play.metadata_text(8), t("movie.meta.no"));
+    assert_eq!(play.metadata_text(9), t("movie.meta.yes"));
+    let details = play.details_text().expect("metadata details");
+    assert!(details.contains("demo.fm2"));
+    assert!(details.contains(&t("movie.mode.play_read_only")));
+
+    let plan = play.plan().unwrap();
+    assert!(!plan.record);
+    assert!(plan.options.read_only);
+    assert_eq!(plan.options.stop_frame, None);
+
+    play.model.set_bool(ids::READ_ONLY, false);
+    play.model.set_bool(ids::STOP_FRAME_CHECK, true);
+    play.model.set_int(ids::STOP_FRAME, 45);
+    let plan = play.plan().unwrap();
+    assert!(!plan.options.read_only);
+    assert_eq!(plan.options.stop_frame, Some(45));
+
+    play.model.set_int(ids::STOP_FRAME, 0);
+    assert_eq!(
+        play.plan().unwrap_err(),
+        t("movie.play.bad_stop_frame")
+    );
+    play.model.set_bool(ids::STOP_FRAME_CHECK, false);
+
+    let play_spec = play.spec();
+    assert_eq!(play_spec.title, t("movie.play.title"));
+    for dpi in DPIS {
+        for tab in validate_spec(&play_spec, dpi) {
+            assert!(tab.ok(), "MoviePlay at {dpi}: {:?}", tab.problems);
+        }
+    }
+    let measured = yukines_desktop::native_ui::dialog_layout::measure_spec(&play_spec, 144);
+    for id in [
+        ids::FILE,
+        ids::BROWSE,
+        ids::READ_ONLY,
+        ids::STOP_FRAME_CHECK,
+        ids::STOP_FRAME,
+        ids::METADATA,
+        ids::ERROR,
+    ] {
+        assert!(
+            measured[0].controls.iter().any(|control| control.id == id),
+            "MoviePlay is missing control {id}"
+        );
+    }
+    for index in 0..movie_dialog::META_COUNT {
+        let value = movie_dialog::meta_value_id(index);
+        let label = movie_dialog::meta_label_id(index);
+        assert!(measured[0].controls.iter().any(|control| control.id == value));
+        assert!(measured[0].controls.iter().any(|control| control.id == label));
+    }
+    assert!(play_spec
+        .footer_buttons
+        .iter()
+        .any(|button| button.id == yukines_desktop::native_ui::dialog_ids::OK));
+    assert!(play_spec
+        .footer_buttons
+        .iter()
+        .any(|button| button.id == yukines_desktop::native_ui::dialog_ids::CANCEL));
+
+    // Typing a different path invalidates the inspected metadata.
+    play.model.set_text(ids::FILE, "other.ymv");
+    play.after_value_change(ids::FILE);
+    assert!(play.details_text().is_none());
+    assert_eq!(play.metadata_text(0), "-");
+    assert_eq!(play.plan().unwrap().path, std::path::PathBuf::from("other.ymv"));
+
+    play.model.set_text(ids::FILE, "");
+    assert_eq!(play.plan().unwrap_err(), t("movie.play.no_path"));
 }
