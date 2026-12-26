@@ -190,6 +190,72 @@
         {"op":"cpu_read16","addr":"0x8000","expect":416},
         {"op":"expect_mirror","val":"H"}
       ]
+    },
+    {
+      "name": "unif_yhc_smallgame_cart",
+      "description": "NROM-128 game paired at both PRG slots.",
+      "rom": {"format":"unif","board":"Yhc-SmallGame-Cart","prg_kb":256,"chr_kb":256},
+      "steps": [
+        {"op":"cpu_write","addr":"0x5000","val":9},
+        {"op":"cpu_write","addr":"0x5002","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":144},
+        {"op":"cpu_read16","addr":"0xC000","expect":144}
+      ]
+    },
+    {
+      "name": "unif_yhc_mmc1_cart",
+      "description": "The outer register relocates the full 128 KiB group.",
+      "rom": {"format":"unif","board":"Yhc-MMC1-Cart","prg_kb":256,"chr_kb":256},
+      "steps": [
+        {"op":"cpu_write","addr":"0x5000","val":8},
+        {"op":"cpu_read16","addr":"0x8000","expect":128},
+        {"op":"cpu_read16","addr":"0xC000","expect":240}
+      ]
+    },
+    {
+      "name": "unif_yhc_mmc3_cart",
+      "description": "MMC3 banks stay within the outer group.",
+      "rom": {"format":"unif","board":"Yhc-MMC3-Cart","prg_kb":256,"chr_kb":256},
+      "steps": [
+        {"op":"cpu_write","addr":"0x5000","val":8},
+        {"op":"cpu_write","addr":"0x8000","val":6},
+        {"op":"cpu_write","addr":"0x8001","val":17},
+        {"op":"cpu_read16","addr":"0x8000","expect":136},
+        {"op":"cpu_read16","addr":"0xE000","expect":248}
+      ]
+    },
+    {
+      "name": "unif_yhc_mmc5_cart",
+      "description": "Menu WRAM has one chip, followed by an atomic MMC5 game selection.",
+      "rom": {"format":"unif","board":"Yhc-MMC5-Cart","prg_kb":256,"chr_kb":256},
+      "steps": [
+        {"op":"cpu_read","addr":"0x4806","expect":1},
+        {"op":"cpu_write","addr":"0x5113","val":4},
+        {"op":"open_bus","val":61},
+        {"op":"cpu_read","addr":"0x6000","expect":61},
+        {"op":"cpu_write","addr":"0x4800","val":8},
+        {"op":"cpu_write","addr":"0x4802","val":16},
+        {"op":"cpu_write","addr":"0x4806","val":1},
+        {"op":"cpu_read","addr":"0x4806","expect":1},
+        {"op":"cpu_read16","addr":"0xE000","expect":248}
+      ]
+    },
+    {
+      "name": "unif_yhc_vrc_hybrid_cart",
+      "description": "The hybrid selector installs VRC6 in place of the MMC3 menu.",
+      "rom": {"format":"unif","board":"Yhc-VRC-Hybrid-Cart","prg_kb":256,"chr_kb":256},
+      "steps": [
+        {"op":"cpu_read","addr":"0x4807","expect":48},
+        {"op":"cpu_write","addr":"0x4800","val":8},
+        {"op":"cpu_write","addr":"0x4802","val":16},
+        {"op":"cpu_write","addr":"0x4807","val":176},
+        {"op":"cpu_write","addr":"0x4808","val":16},
+        {"op":"cpu_write","addr":"0x4806","val":1},
+        {"op":"cpu_read","addr":"0x4806","expect":5},
+        {"op":"cpu_write","addr":"0x8000","val":3},
+        {"op":"cpu_read16","addr":"0x8000","expect":176},
+        {"op":"cpu_read16","addr":"0xE000","expect":248}
+      ]
     }
   ]
 }

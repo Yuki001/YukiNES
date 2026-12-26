@@ -34,6 +34,16 @@ pub struct MapperVrc6 {
 }
 
 impl MapperVrc6 {
+    /// Page outputs before the multicart's outer address lines.
+    pub(crate) fn bank_outputs(&self) -> ([i32; 4], &[u8; 8], u8) {
+        let first = i32::from(self.prg[0]) * 2;
+        (
+            [first, first + 1, i32::from(self.prg[1]), 0xFF],
+            &self.chr,
+            self.mode,
+        )
+    }
+
     /// iNES mapper 24 (VRC6 Rev A).
     pub fn create24(cart: &mut CartData) -> MapperVrc6 {
         MapperVrc6::new(cart, false)

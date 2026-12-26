@@ -18,6 +18,10 @@ pub struct MapperVrc3 {
 }
 
 impl MapperVrc3 {
+    pub(crate) fn switchable_bank(&self) -> u8 {
+        self.preg
+    }
+
     /// Creates the board.
     pub fn new(_cart: &mut CartData) -> MapperVrc3 {
         MapperVrc3 {

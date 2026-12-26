@@ -48,6 +48,35 @@ pub struct MapperVrc7 {
 }
 
 impl MapperVrc7 {
+    /// Page outputs before the multicart's outer address lines.
+    pub(crate) fn bank_outputs(&self) -> (&[u8; 3], &[u8; 8]) {
+        (&self.preg, &self.creg)
+    }
+
+    pub(crate) fn set_irq_latch(&mut self, value: u8) {
+        self.irq_latch = value;
+    }
+
+    pub(crate) fn clock_irq(&mut self, cycle_mode: bool, terminal: u8) {
+        if self.irq_a == 0 {
+            return;
+        }
+        if !cycle_mode {
+            self.cycle_count += 3;
+            if self.cycle_count < 341 {
+                return;
+            }
+            self.cycle_count -= 341;
+        }
+        let count = (self.irq_count as u8).wrapping_add(1);
+        if count == terminal {
+            self.irq_count = i32::from(self.irq_latch);
+            self.irq_asserted = true;
+        } else {
+            self.irq_count = i32::from(count);
+        }
+    }
+
     /// Creates the board.
     pub fn new(cart: &mut CartData) -> MapperVrc7 {
         let board = MapperVrc7 {
@@ -174,7 +203,7 @@ impl Mapper for MapperVrc7 {
                     }
                 }
                 0xE010 => {
-                    self.irq_latch = value;
+                    self.set_irq_latch(value);
                     self.irq_asserted = false;
                 }
                 0xF000 => {
@@ -215,18 +244,7 @@ impl Mapper for MapperVrc7 {
     }
 
     fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {
-        if self.irq_a == 0 {
-            return;
-        }
-        self.cycle_count += 3;
-        while self.cycle_count >= 341 {
-            self.cycle_count -= 341;
-            self.irq_count += 1;
-            if self.irq_count == 0x100 {
-                self.irq_count = i32::from(self.irq_latch);
-                self.irq_asserted = true;
-            }
-        }
+        self.clock_irq(false, 0);
     }
 
     fn save_state(&self, w: &mut StateWriter) {

@@ -569,6 +569,8 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         497 => Box::new(m400_499::mapper497::Mapper497::default()),
         498 => Box::new(m400_499::mapper498::Mapper498::new(cart)),
         499 => Box::new(m400_499::mapper499::Mapper499::new(cart)),
+        500 if matches!(cart.submapper, 4 | 5 | 7) => Box::new(m500_640::mapper500::YhcAsic::new(cart)),
+        500 if cart.submapper == 6 => Box::new(m000_099::mapper005::Mapper005::new(cart)),
         500 => Box::new(m500_640::mapper500::Mapper500::new(cart)),
         501 => Box::new(m500_640::mapper501::Mapper501::new(cart)),
         502 => Box::new(m500_640::mapper502::Mapper502::new(cart)),

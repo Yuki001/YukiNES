@@ -16,7 +16,7 @@ It is the **first NES Libretro core to support V.R. Technology VT (OneBus) ROMs*
 ## Features
 
 - **Exceptional accuracy** — Scores **147/147** on AccuracyCoin with no skips and passes the full blargg CPU, PPU and APU test suites
-- **Cartridge support** — 665 iNES / NES 2.0 mapper IDs and 245 UNIF board names
+- **Cartridge support** — 665 iNES / NES 2.0 mapper IDs and 250 UNIF board names
 - **Native desktop apps** — DirectX 12 or OpenGL on Windows x64, Metal on both Apple silicon and Intel Macs
 - **RetroArch shaders** — Load multi-pass Slang presets (`.slangp`) directly in the desktop app and adjust parameters live
 - **Custom desktop skins** — Create window skins from transparent images, drag the window anywhere and switch skins anytime
@@ -27,7 +27,7 @@ It is the **first NES Libretro core to support V.R. Technology VT (OneBus) ROMs*
 
 ## Compatibility
 
-- **Modern high-capacity multicarts** — CoolBoy, CoolGirl, BlazePro and Pixel Games
+- **Modern high-capacity multicarts** — CoolBoy, CoolGirl, BlazePro, Pixel Games and Yhc (mapper 500.0–500.7)
 - **Reset-select multicarts** — Press Reset to cycle through 4, 8 or 16 games on mapper 374
 - **Modern mappers** — Rainbow, plus automatic detection of MXM-1 and FlameCyclone on mapper 800.0 based on startup register writes and memory layout
 - **Educational computers** — Yuxing D, 98 and F models, PC-95, Bung MFC and Subor SB-2000

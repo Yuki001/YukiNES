@@ -6,6 +6,7 @@
 use crate::audio::mmc5::Mmc5Audio;
 use crate::audio::AudioChannel;
 use crate::error::EmuResult;
+use crate::mappers::m500_640::mapper500::selection::Selector;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
 use crate::rom::CartData;
@@ -17,6 +18,9 @@ const WRAM_SIZE: usize = 64 * 1024;
 
 /// MMC5 (mapper 5).
 pub struct Mapper005 {
+    /// The Yhc ExROM board adds an outer window and a separate CHR RAM chip.
+    selector: Option<Selector>,
+    chr_ram: Vec<u8>,
     wram: Vec<u8>,
     nvram_len: usize,
     /// `MMC5WRAMIndex`, 255 = unmapped.
@@ -71,7 +75,10 @@ pub struct Mapper005 {
 impl Mapper005 {
     /// Creates the MMC5 board with the power-on register defaults.
     pub fn new(cart: &mut CartData) -> Mapper005 {
+        let multicart = cart.mapper_number == 500 && cart.submapper == 6;
         let mut board = Mapper005 {
+            selector: multicart.then(|| Selector::new(false)),
+            chr_ram: if multicart { vec![0; 8192] } else { Vec::new() },
             wram: vec![0u8; WRAM_SIZE],
             nvram_len: cart.saved_work_ram_len(WRAM_SIZE),
             wram_index: [0; 8],
@@ -120,8 +127,14 @@ impl Mapper005 {
     fn build_wram_index_table(&mut self, cart: &CartData) {
         // Bit 2 selects the socket. On an 8 KiB chip the other two
         // address lines are disconnected. An empty socket floats.
-        let size = cart.prg_ram_size + cart.prg_ram_save_size;
-        self.wram_index = match (cart.nes2, size) {
+        let size = self
+            .selector
+            .as_ref()
+            .map_or(cart.prg_ram_size + cart.prg_ram_save_size, |s| {
+                s.active.wram_kib * 1024
+            });
+        self.wram_index = match (cart.nes2 || self.selector.is_some(), size) {
+            (_, 0) if self.selector.is_some() => [255; 8],
             (true, 0) if !cart.battery => [255; 8],
             (true, 0..=8192) => [0, 0, 0, 0, 255, 255, 255, 255],
             (true, 16384) => [0, 0, 0, 0, 1, 1, 1, 1],
@@ -146,8 +159,11 @@ impl Mapper005 {
             return None; // no PRG ROM: open bus
         }
 
-        let prg_banks8 = i32::max(1, cart.prg.len() as i32 / 8192);
-        let prg_banks16 = i32::max(1, cart.prg.len() as i32 / 16384);
+        let prg_banks8 = self
+            .selector
+            .as_ref()
+            .map_or(cart.prg_bank_count(8192) as i32, |s| s.active.prg_mask + 1);
+        let prg_banks16 = (prg_banks8 / 2).max(1);
 
         match self.psize & 3 {
             0 => {
@@ -247,6 +263,14 @@ impl Mapper005 {
     }
 
     fn chr_bank_count(&self, cart: &CartData, bank_size: usize) -> i32 {
+        if let Some(s) = &self.selector {
+            let bytes = if s.active.chr_ram {
+                8192
+            } else {
+                (s.active.chr_mask + 1) * 1024
+            };
+            return bytes / bank_size as i32;
+        }
         i32::max(1, cart.chr.len() as i32 / bank_size as i32)
     }
 
@@ -408,6 +432,7 @@ impl Mapper005 {
         }
         fresh.wram = std::mem::take(&mut self.wram);
         if !hard {
+            fresh.chr_ram = std::mem::take(&mut self.chr_ram);
             fresh.ex_ram = std::mem::take(&mut self.ex_ram);
             fresh.nt_ram = std::mem::take(&mut self.nt_ram);
         }
@@ -443,6 +468,8 @@ impl Mapper005 {
 }
 
 impl Mapper for Mapper005 {
+    crate::mappers::private_ram!(chr_ram);
+
     fn power_on(&mut self, cart: &mut CartData) {
         self.reset_registers(cart, true);
     }
@@ -503,8 +530,12 @@ impl Mapper for Mapper005 {
             let index = (offset & 0xFFFF) | usize::from(addr & 0x1FFF);
             self.wram.get(index).copied().unwrap_or(0)
         } else {
+            let base = self
+                .selector
+                .as_ref()
+                .map_or(0, |s| s.active.prg as usize * 8192);
             cart.prg
-                .get(offset | usize::from(addr & 0x1FFF))
+                .get(base + offset + usize::from(addr & 0x1FFF))
                 .copied()
                 .unwrap_or(0)
         }
@@ -535,6 +566,9 @@ impl Mapper for Mapper005 {
     }
 
     fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+        if let (Some(s), 0x4800..=0x4806) = (&self.selector, addr) {
+            return s.read(addr);
+        }
         if addr >= 0x5C00 {
             return self.ex_ram[usize::from(addr & 0x3FF)];
         }
@@ -548,7 +582,22 @@ impl Mapper for Mapper005 {
         }
     }
 
-    fn cpu_write_exp(&mut self, _cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
+    fn cpu_write_exp(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
+        if let (Some(s), 0x4800..=0x4806) = (&mut self.selector, addr) {
+            if let Some(clear) = s.write(cart, addr, value) {
+                if clear & 2 != 0 {
+                    self.chr_ram.fill(0);
+                }
+                if clear & 4 != 0 {
+                    self.wram.fill(0);
+                }
+                let selector = self.selector.take();
+                self.reset_registers(cart, false);
+                self.selector = selector;
+                self.build_wram_index_table(cart);
+            }
+            return;
+        }
         if addr >= 0x5C00 {
             if (self.chr_mode & 3) != 3 {
                 self.ex_ram[usize::from(addr & 0x3FF)] = value;
@@ -605,17 +654,30 @@ impl Mapper for Mapper005 {
         }
         // Vertical split pattern fetches: $5202 selects the 4KB bank and the
         // split vertical scroll replaces the tile's fine-Y row.
-        if self.split_in_region && (self.chr_mode & 3) <= 1 && addr < 0x1000 {
-            let index = ((i32::from(self.split_bank) << 12)
-                + (((i32::from(addr) & !0x07) | (i32::from(self.split_scroll_row) & 0x07)) & 0xFFF))
-                .rem_euclid(cart.chr.len() as i32);
-            return cart.chr[index as usize];
+        let index = if self.split_in_region && (self.chr_mode & 3) <= 1 && addr < 0x1000 {
+            (i32::from(self.split_bank) << 12)
+                + (((i32::from(addr) & !0x07) | (i32::from(self.split_scroll_row) & 0x07)) & 0xFFF)
+        } else {
+            self.map_chr(cart, addr, ctx)
+        };
+        if let Some(s) = &self.selector {
+            if s.active.chr_ram {
+                return self.chr_ram[index as usize & 0x1FFF];
+            }
+            let page = s.active.chr | ((index >> 10) & s.active.chr_mask);
+            return cart.read_chr_bank(page, 1024, index as usize);
         }
-        let index = self.map_chr(cart, addr, ctx).rem_euclid(cart.chr.len() as i32);
-        cart.chr[index as usize]
+        cart.chr[index.rem_euclid(cart.chr.len() as i32) as usize]
     }
 
     fn ppu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, ctx: &PpuBusCtx) {
+        if let Some(s) = &self.selector {
+            if s.active.chr_ram {
+                let index = self.map_chr(cart, addr & 0x1FFF, ctx) as usize;
+                self.chr_ram[index & 0x1FFF] = value;
+            }
+            return;
+        }
         if !cart.chr_is_ram || cart.chr.is_empty() {
             return;
         }
@@ -778,11 +840,15 @@ impl Mapper for Mapper005 {
         w.write_bytes(&self.wram);
         w.write_bytes(&self.ex_ram);
         w.write_bytes(&self.nt_ram);
+        if let Some(s) = &self.selector {
+            s.save(w);
+            w.write_bytes(&self.chr_ram);
+        }
     }
 
     fn load_state(
         &mut self,
-        _cart: &mut CartData,
+        cart: &mut CartData,
         r: &mut StateReader<'_>,
         _version: i32,
     ) -> EmuResult<()> {
@@ -826,6 +892,11 @@ impl Mapper for Mapper005 {
         r.read_into(&mut self.wram)?;
         r.read_into(&mut self.ex_ram)?;
         r.read_into(&mut self.nt_ram)?;
+        if let Some(s) = &mut self.selector {
+            s.load(cart, r)?;
+            r.read_into(&mut self.chr_ram)?;
+            self.build_wram_index_table(cart);
+        }
         Ok(())
     }
 }

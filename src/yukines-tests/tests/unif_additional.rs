@@ -36,6 +36,11 @@ fn board_names_select_the_expected_mapper_and_wiring() {
         ("BTL-MARIO1-MALEE2", 55, 0),
         ("UNL-SA-016-1M", 79, 0),
         ("BMC-8203", 583, 0),
+        ("Yhc-SmallGame-Cart", 500, 3),
+        ("Yhc-MMC1-Cart", 500, 4),
+        ("Yhc-MMC3-Cart", 500, 5),
+        ("Yhc-MMC5-Cart", 500, 6),
+        ("Yhc-VRC-Hybrid-Cart", 500, 7),
     ];
     let batch = load_batch("extended/unif_additional.json").unwrap();
     assert_eq!(batch.names().len(), names.len());

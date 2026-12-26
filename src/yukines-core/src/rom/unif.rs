@@ -7,7 +7,7 @@
 //!
 //! Supported board table:
 //!
-//! * **233 boards** resolve to an iNES/NES 2.0 mapper number (plus the
+//! * **238 boards** resolve to an iNES/NES 2.0 mapper number (plus the
 //!   YukiNES aliases `MMC3`, `AMROM`, `AOROM`), with board metadata flags
 //!   (`16KCHRR`/`32KCHRR`/`128KCHRR`/`256KCHRR` CHR-RAM sizing and `FORCE4`
 //!   four-screen mirroring).
@@ -551,7 +551,12 @@ pub const BOARDS: &[BoardEntry] = &[
     BoardEntry { name: "WX-KB4K", kind: BoardKind::Mapped(134, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "YHC-A/B/UXROM-CART", kind: BoardKind::Mapped(502, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "YHC-AXROM-CART", kind: BoardKind::Mapped(501, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
+    BoardEntry { name: "YHC-MMC1-CART", kind: BoardKind::Mapped(500, 4), chr_ram_kb: 8, four_screen: false, prg_ram_kb: 8 },
+    BoardEntry { name: "YHC-MMC3-CART", kind: BoardKind::Mapped(500, 5), chr_ram_kb: 8, four_screen: false, prg_ram_kb: 8 },
+    BoardEntry { name: "YHC-MMC5-CART", kind: BoardKind::Mapped(500, 6), chr_ram_kb: 8, four_screen: false, prg_ram_kb: 64 },
+    BoardEntry { name: "YHC-SMALLGAME-CART", kind: BoardKind::Mapped(500, 3), chr_ram_kb: 8, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "YHC-UNROM-CART", kind: BoardKind::Mapped(500, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
+    BoardEntry { name: "YHC-VRC-HYBRID-CART", kind: BoardKind::Mapped(500, 7), chr_ram_kb: 8, four_screen: false, prg_ram_kb: 64 },
     BoardEntry { name: "YOKO", kind: BoardKind::Mapped(264, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     // YukiNES aliases predating the full table (iNES board names that never
     // appear in `unif.c` but are accepted by the desktop front end).
