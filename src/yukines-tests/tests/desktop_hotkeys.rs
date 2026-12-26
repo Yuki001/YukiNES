@@ -825,6 +825,31 @@ fn recording_shortcuts_follow_keyboard_and_gamepad_edits_in_both_menu_states() {
 }
 
 #[test]
+fn timer_shortcuts_only_claim_game_controls_while_enabled() {
+    let mut cfg = Config::default();
+    cfg.set("Pad1", BTreeMap::from([("A", "D1")]));
+    cfg.set("SdlHotkeyEnable", 4);
+    cfg.set("SdlShortcutButtons", BTreeMap::from([("TimerFinish", 0)]));
+    let mut router = InputRouter::default();
+    let key = winforms_key("D1").unwrap();
+
+    for enabled in [false, true, false] {
+        cfg.set("RtaTimerEnabled", enabled);
+        router.key(key, 0, true);
+        let (input, actions) = poll(&mut router, &cfg, BACK | SOUTH);
+        if enabled {
+            assert_eq!(actions, ["TimerStartOrSplit", "TimerFinish"]);
+            assert_eq!(input.pad[0], 0);
+        } else {
+            assert!(actions.is_empty());
+            assert_eq!(input.pad[0], 3, "D1 and South should reach the game as A+B");
+        }
+        router.key(key, 0, false);
+        poll(&mut router, &cfg, 0);
+    }
+}
+
+#[test]
 fn slot_shortcuts_default_to_number_row_chords_and_route_each_slot() {
     use yukines_desktop::input::slot_shortcut_target;
 

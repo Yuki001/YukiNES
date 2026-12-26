@@ -1309,6 +1309,24 @@ fn settings_all_eight_tabs_fit_without_scrolling_and_use_gpl2() {
                 tab.page_h
             );
         }
+        let timer = &tabs[settings::TAB_TIMER];
+        for id in settings::ids::TIMER_COLOR_IDLE..=settings::ids::TIMER_COLOR_PB {
+            let edit = timer.controls.iter().find(|control| control.id == id).unwrap();
+            let sample = timer.controls.iter()
+                .find(|control| control.id == settings::ids::timer_swatch(id))
+                .expect("missing timer color preview");
+            assert_eq!(sample.kind, "preview");
+            assert_eq!(sample.rect.w, sample.rect.h);
+            assert!(sample.rect.w >= 16 * dpi as i32 / 96);
+            assert!(sample.rect.x + sample.rect.w < edit.rect.x);
+            let center = |r: &yukines_desktop::native_ui::layout::RectI32| r.y + r.h / 2;
+            assert!((center(&sample.rect) - center(&edit.rect)).abs() <= 1);
+            assert!(
+                edit.rect.w >= 80 * dpi as i32 / 96,
+                "Timer color {id} cannot show a full hex value at {dpi} dpi: {:?}",
+                edit.rect
+            );
+        }
         let about = &tabs[settings::TAB_ABOUT];
         let license = about
             .controls

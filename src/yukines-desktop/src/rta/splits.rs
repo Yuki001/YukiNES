@@ -82,6 +82,9 @@ impl SplitPlan {
     }
 
     pub fn from_json(input: &str) -> Result<Self, String> {
+        if input.trim().is_empty() {
+            return Ok(Self::default());
+        }
         serde_json::from_str(input).map_err(|error| error.to_string())
     }
 }

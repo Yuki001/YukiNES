@@ -1041,6 +1041,16 @@ fn layout_rta(
         &mut out,
     );
 
+    // Outlined RTA rows have no background fills. Draw the tip panel before the pads.
+    let mut tip_rect = None;
+    if let Some((mut panel, mut label)) = tip {
+        panel.y = (pad_top - MARGIN - panel.h).max(MARGIN);
+        label.y += panel.y;
+        tip_rect = Some((panel.x, panel.y, panel.x + panel.w, panel.y + panel.h));
+        out.fills.push(panel);
+        out.text.push(label);
+    }
+
     if let Some((cols, rows, scale, pad_w, pad_h, gap, total_h)) = pad {
         let base_x = MARGIN;
         let base_y = hud_h - MARGIN - total_h;
@@ -1066,14 +1076,6 @@ fn layout_rta(
         }
     }
 
-    let mut tip_rect = None;
-    if let Some((mut panel, mut label)) = tip {
-        panel.y = (pad_top - MARGIN - panel.h).max(MARGIN);
-        label.y += panel.y;
-        tip_rect = Some((panel.x, panel.y, panel.x + panel.w, panel.y + panel.h));
-        out.fills.insert(out.text.len(), panel);
-        out.text.push(label);
-    }
     if let Some(timer) = &state.timer {
         push_timer_hud(&mut out, timer, width, height, tip_rect);
     }

@@ -608,7 +608,8 @@ impl Engine {
         self.app.state(path, slot, false)?;
         if !movie_active {
             self.secondary_aim = (128, 120);
-            return self.after_media_change();
+            // A state load replaces the timeline, but keeps the current race.
+            return self.reset_runtime_state(VideoUpdate::Discontinuity);
         }
         let host_frame = self.app.host.frame_count();
         if let Some(session) = &mut self.movie {
@@ -701,6 +702,7 @@ impl Engine {
     }
 
     pub fn after_media_change(&mut self) -> Result<(), String> {
+        self.media_epoch += 1;
         self.secondary_aim = (128, 120);
         self.reset_runtime_state(VideoUpdate::Discontinuity)
     }
@@ -735,6 +737,7 @@ impl Engine {
     }
 
     pub fn after_reset(&mut self) -> Result<(), String> {
+        self.media_epoch += 1;
         self.reset_runtime_state(VideoUpdate::Refresh)
     }
 
@@ -751,7 +754,6 @@ impl Engine {
         self.last_pads = [0; 4];
         self.last_turbo = [(false, false); 4];
         self.last_regular = [0; 4];
-        self.media_epoch += 1;
         self.interrupt_timeline()?;
         self.app.host.rewind_clear();
         self.battery_deadline = Instant::now() + Duration::from_secs(30);

@@ -337,7 +337,13 @@ impl InputRouter {
         if &keyboard_shortcuts.source != cfg.value("ShortcutKeys") {
             *keyboard_shortcuts = KeyboardShortcuts::new(cfg);
         }
+        let timer_enabled = cfg.flag("RtaTimerEnabled", false);
         let shortcuts = keyboard_shortcuts.bindings.map(|(action, key, modifiers)| {
+            // Leave both keyboard and gamepad bindings available to the game
+            // when the timer is disabled, including any custom timer chords.
+            if !timer_enabled && action.starts_with("Timer") {
+                return None;
+            }
             // An explicit binding takes priority over a menu accelerator.
             if menu.is_some_and(|(k, m, _)| key == Some(k) && modifiers == m) {
                 menu = None;
@@ -362,7 +368,7 @@ impl InputRouter {
                 self.chord_keys
                     .extend(held_key.filter(|k| self.keys.contains(k)));
             }
-            (action, held_key, modifiers)
+            Some((action, held_key, modifiers))
         });
         self.pending_chords.clear();
         if let Some((_, modifiers, _)) = menu {
@@ -377,7 +383,7 @@ impl InputRouter {
             );
         }
         consumed.extend(&self.chord_keys);
-        for (action, key, modifiers) in shortcuts {
+        for (action, key, modifiers) in shortcuts.into_iter().flatten() {
             let button = cfg.shortcut_button(action).map_or(0, |bit| 1u64 << bit);
             let from_gamepad = enabled && button != enable && held & button != 0;
             if from_gamepad && suppress {

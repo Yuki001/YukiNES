@@ -99,19 +99,24 @@ pub fn timer_rows(snapshot: &TimerSnapshot, cfg: &TimerConfig) -> Vec<(String, [
         super::timer_commands::TimingMethod::RealTime => snapshot.display_real_time_ms,
         super::timer_commands::TimingMethod::EmulationTime => snapshot.display_emulation_time_ms,
     };
-    let mut rows: Vec<(String, [u8; 4])> = Vec::new();
-    let main = match cfg.style {
-        TimerStyle::Classic => {
+    let formatted = || {
+        if cfg.format == TimerFormat::Frames {
+            format_frames(snapshot.display_total_frames)
+        } else {
             format_time(primary_time, cfg.format, cfg.fixed_hours, cfg.show_millis)
         }
+    };
+    let mut rows: Vec<(String, [u8; 4])> = Vec::new();
+    let main = match cfg.style {
+        TimerStyle::Classic => formatted(),
         TimerStyle::Compact => {
             format_time(primary_time, TimerFormat::MmSsCc, false, true)
         }
-        TimerStyle::Frame => format_frames(snapshot.total_frames),
+        TimerStyle::Frame => format_frames(snapshot.display_total_frames),
         TimerStyle::Advanced => format!(
             "{} {}",
             method_label(snapshot.timing_method).to_uppercase(),
-            format_time(primary_time, cfg.format, cfg.fixed_hours, cfg.show_millis)
+            formatted()
         ),
     };
     let prefix = if cfg.show_state {
@@ -127,19 +132,20 @@ pub fn timer_rows(snapshot: &TimerSnapshot, cfg: &TimerConfig) -> Vec<(String, [
     rows.push((format!("{prefix}{main}{mode_suffix}"), color));
 
     if cfg.style == TimerStyle::Advanced {
-        let emu = match snapshot.timing_method {
+        let secondary_time = match snapshot.timing_method {
             super::timer_commands::TimingMethod::RealTime => snapshot.display_emulation_time_ms,
             super::timer_commands::TimingMethod::EmulationTime => snapshot.display_real_time_ms,
         };
         rows.push((
-            format!("EMU {}", format_time(emu, TimerFormat::HhMmSsMmm, true, true)),
+            format!(
+                "{} {}",
+                method_label(snapshot.timing_method.next()).to_uppercase(),
+                format_time(secondary_time, TimerFormat::HhMmSsMmm, true, true)
+            ),
             color,
         ));
-        rows.push((format!("FRAME {}", snapshot.total_frames), color));
-        rows.push((format!("LAG {}", snapshot.lag_frames), color));
-    }
-    if cfg.show_state && cfg.style == TimerStyle::Advanced {
-        rows.push((state_label(snapshot.state), color));
+        rows.push((format!("FRAME {}", snapshot.display_total_frames), color));
+        rows.push((format!("LAG {}", snapshot.display_lag_frames), color));
     }
     rows
 }
@@ -147,22 +153,18 @@ pub fn timer_rows(snapshot: &TimerSnapshot, cfg: &TimerConfig) -> Vec<(String, [
 /// End-of-run summary lines (PB delta, split count, anomaly summary).
 pub fn finish_summary_rows(snapshot: &TimerSnapshot, anomaly_summary: &str) -> Vec<String> {
     let mut rows = Vec::new();
+    let result = snapshot.selected_time_ms();
     rows.push(format!(
         "{}: {}",
         t("rta.timer.summary.final"),
-        format_time(
-            snapshot.display_real_time_ms,
-            TimerFormat::HhMmSsMmm,
-            true,
-            true
-        )
+        format_time(result, TimerFormat::HhMmSsMmm, true, true)
     ));
     if snapshot.is_pb {
         rows.push(t("rta.timer.summary.pb"));
     }
     if let Some(pb) = snapshot.pb_ms {
         if !snapshot.is_pb {
-            let delta = snapshot.display_real_time_ms - pb;
+            let delta = result - pb;
             rows.push(format!(
                 "{}: {}{}",
                 t("rta.timer.summary.delta"),

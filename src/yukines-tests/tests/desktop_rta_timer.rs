@@ -173,6 +173,103 @@ fn start_offset_countdown_crosses_zero_and_visual_pause_only_freezes_display() {
     assert_eq!(v.state(), TimerState::Running);
 }
 
+#[test]
+fn finish_applies_the_start_offset_once_and_rejects_nonpositive_bests() {
+    for offset in [-3_000, 10_000] {
+        let (mut t, clock) = timer(TimerConfig {
+            enabled: true,
+            start_offset_ms: offset,
+            ..TimerConfig::default()
+        });
+        t.set_media_context(true, Some(1), false);
+        t.execute(TimerCommand::Start, TimerTriggerSource::Keyboard);
+        clock.advance(Duration::from_secs(8));
+        t.tick(&[]);
+        t.execute(TimerCommand::Finish, TimerTriggerSource::Keyboard);
+        clock.advance(Duration::from_secs(3));
+        let expected = 8_000 + i128::from(offset);
+        let snapshot = t.snapshot();
+        let record = t.run_record(None, None, None, None, Vec::new());
+        assert_eq!(snapshot.display_real_time_ms, expected);
+        assert_eq!(snapshot.real_time_ms, expected);
+        assert_eq!(record.real_time_ms, expected);
+    }
+
+    let (mut countdown, clock) = timer(TimerConfig {
+        enabled: true,
+        start_offset_ms: -3_000,
+        ..TimerConfig::default()
+    });
+    countdown.execute(TimerCommand::Start, TimerTriggerSource::Keyboard);
+    clock.advance(Duration::from_secs(1));
+    countdown.execute(TimerCommand::Start, TimerTriggerSource::Keyboard);
+    assert_eq!(countdown.snapshot().real_time_ms, 0);
+    countdown.execute(TimerCommand::Reset, TimerTriggerSource::Keyboard);
+    countdown.execute(TimerCommand::Start, TimerTriggerSource::Keyboard);
+    assert_eq!(countdown.snapshot().real_time_ms, -3_000);
+
+    let mut history = RunHistory::default();
+    for time in [-1_000, 0] {
+        let record = make_record(time, Vec::new(), true, true);
+        assert!(!history.add(record.clone()));
+        assert!(history.personal_best(&record.category()).is_none());
+    }
+    let mut record = make_record(100, Vec::new(), true, true);
+    record.timing_method = TimingMethod::EmulationTime;
+    assert!(!history.add(record));
+}
+
+#[test]
+fn visual_pause_freezes_both_clocks_and_frames_but_results_use_live_selected_time() {
+    let mut cfg = TimerConfig {
+        enabled: true,
+        style: TimerStyle::Advanced,
+        ..TimerConfig::default()
+    };
+    let (mut t, clock) = timer(cfg.clone());
+    t.set_media_context(true, Some(1), false);
+    t.execute(TimerCommand::Start, TimerTriggerSource::Keyboard);
+    t.on_emulator_frame(0, 0);
+    t.on_emulator_frame(60, 2);
+    clock.advance(Duration::from_secs(3));
+    t.execute(TimerCommand::VisualPause, TimerTriggerSource::Keyboard);
+    let frozen = timer_rows(&t.snapshot(), &cfg);
+    clock.advance(Duration::from_secs(6));
+    t.on_emulator_frame(120, 7);
+    assert_eq!(timer_rows(&t.snapshot(), &cfg), frozen);
+
+    cfg.timing_method = TimingMethod::EmulationTime;
+    t.set_config(cfg.clone());
+    let expected = emulation_frames_to_ms(120, false);
+    t.set_personal_best(Some(expected + 1));
+    t.execute(TimerCommand::Finish, TimerTriggerSource::Keyboard);
+    let snapshot = t.snapshot();
+    assert_eq!(snapshot.timing_method, TimingMethod::EmulationTime);
+    assert_eq!(snapshot.display_real_time_ms, 3_000);
+    assert_eq!(snapshot.display_emulation_time_ms, emulation_frames_to_ms(60, false));
+    assert_eq!(snapshot.selected_time_ms(), expected);
+    assert!(snapshot.is_pb);
+    let record = t.run_record(None, None, None, None, Vec::new());
+    assert_eq!(record.time_for(record.timing_method), expected);
+    assert_eq!(record.real_time_ms, 9_000);
+    assert_eq!(record.total_frames, 120);
+    let summary = finish_summary_rows(&snapshot, "");
+    assert!(summary[0].contains(&format_time(expected, TimerFormat::HhMmSsMmm, true, true)));
+    t.set_personal_best(Some(expected - 250));
+    let slower = t.snapshot();
+    assert!(!slower.is_pb);
+    assert!(finish_summary_rows(&slower, "")[1].contains("+00:00:00.250"));
+
+    cfg.format = TimerFormat::Frames;
+    let advanced = timer_rows(&snapshot, &cfg);
+    assert!(advanced[0].0.contains("60 F"));
+    assert!(advanced[1].0.starts_with("RTA "));
+    cfg.style = TimerStyle::Classic;
+    assert!(timer_rows(&snapshot, &cfg)[0].0.contains("60 F"));
+    t.execute(TimerCommand::VisualPause, TimerTriggerSource::Keyboard);
+    assert!(timer_rows(&t.snapshot(), &cfg)[0].0.contains("120 F"));
+}
+
 // 10 + 1h/6h/24h deterministic checks: exact duration and no drift.
 #[test]
 fn long_durations_format_past_24_hours_without_wrap_or_drift() {
@@ -260,14 +357,11 @@ fn emulation_time_uses_core_clock_ratios_and_never_rolls_back() {
     assert_eq!(before.total_frames, 20);
     assert_eq!(before.non_lag_frames, 20);
 
-    // Savestate load jumps the emulator frame counter backwards.
-    t.on_emulator_frame(3, 0);
-    t.tick(&[event(RaceEventKind::LoadState)]);
-    assert_eq!(t.snapshot().total_frames, 20);
-    assert_eq!(t.snapshot().real_time_ms, before.real_time_ms);
-
     // Rewind suppresses the re-simulation range without double counting.
     t.tick(&[event(RaceEventKind::Rewind)]);
+    t.on_emulator_frame(3, 0);
+    assert_eq!(t.snapshot().total_frames, 20);
+    assert_eq!(t.snapshot().real_time_ms, before.real_time_ms);
     for frame in 4..=19 {
         t.on_emulator_frame(frame, 0);
     }
@@ -279,6 +373,21 @@ fn emulation_time_uses_core_clock_ratios_and_never_rolls_back() {
     assert_eq!(t.snapshot().total_frames, 21);
     assert_eq!(t.snapshot().lag_frames, 1);
     assert_eq!(t.snapshot().non_lag_frames, 20);
+
+    // LoadState arrives before the restored frame. Neither a backward nor
+    // a forward jump may roll back or artificially increase the counters.
+    for restored in [3, 2_000] {
+        t.tick(&[event(RaceEventKind::Rewind)]);
+        t.tick(&[event(RaceEventKind::LoadState)]);
+        let before_load = t.snapshot();
+        t.on_emulator_frame(restored, restored / 2);
+        assert_eq!(t.snapshot().total_frames, before_load.total_frames);
+        assert_eq!(t.snapshot().lag_frames, before_load.lag_frames);
+        assert_eq!(t.snapshot().real_time_ms, before_load.real_time_ms);
+        t.on_emulator_frame(restored + 1, restored / 2 + 1);
+        assert_eq!(t.snapshot().total_frames, before_load.total_frames + 1);
+        assert_eq!(t.snapshot().lag_frames, before_load.lag_frames + 1);
+    }
 
     // Soft/hard/power-cycle keep running state by default.
     for kind in [RaceEventKind::SoftReset, RaceEventKind::HardReset, RaceEventKind::PowerCycle] {
@@ -362,10 +471,21 @@ fn auto_start_modes_and_shortcut_defaults_are_consistent_and_conflict_free() {
         };
         assert_eq!(t.state(), TimerState::Idle, "{mode:?} should wait");
         t.tick(&[event(trigger)]);
+        assert_eq!(t.state(), TimerState::Idle, "{mode:?} is disabled");
+        let mut cfg = t.config().clone();
+        cfg.enabled = true;
+        t.set_config(cfg.clone());
+        t.tick(&[event(trigger)]);
         assert_eq!(t.state(), TimerState::Running, "{mode:?} should start");
+        cfg.enabled = false;
+        t.set_config(cfg);
+        assert_eq!(t.state(), TimerState::Idle, "{mode:?} should stop");
     }
     // Manual mode ignores all automatic events.
-    let (mut manual, _) = timer(TimerConfig::default());
+    let (mut manual, _) = timer(TimerConfig {
+        enabled: true,
+        ..TimerConfig::default()
+    });
     for kind in [
         RaceEventKind::RomLoaded,
         RaceEventKind::SoftReset,
@@ -441,6 +561,7 @@ fn timer_auto_resets_on_reset_shortcut_and_finished_restart() {
 
     // OnReset auto-start resets an active or finished run and begins a new one.
     let (mut reset, _) = timer(TimerConfig {
+        enabled: true,
         auto_start: AutoStartMode::OnReset,
         ..TimerConfig::default()
     });
@@ -637,6 +758,63 @@ fn timer_hud_renders_all_styles_positions_and_resolutions_without_overlap() {
 }
 
 #[test]
+fn completion_is_consumed_once_for_finish_and_last_split_and_not_on_load() {
+    use yukines_desktop::app_session::RtaMediaInfo;
+
+    let mut session = RaceSession::default();
+    let media = RtaMediaInfo {
+        rom_name: Some("Game A".into()),
+        crc32: Some(0x12345678),
+        region: Some("Pal".into()),
+        mapper: Some(1),
+        ..Default::default()
+    };
+    session.start(Some("12345678".into()), 0);
+    let (mut t, clock) = timer(TimerConfig { enabled: true, ..Default::default() });
+    t.set_media_context(true, media.crc32, true);
+    t.set_split_plan(SplitPlan { mode: SplitPlanMode::Preset, names: vec!["Goal".into()] });
+    for command in [TimerCommand::Finish, TimerCommand::Split] {
+        t.execute(TimerCommand::Start, TimerTriggerSource::Keyboard);
+        clock.advance(Duration::from_secs(2));
+        t.execute(command, TimerTriggerSource::Keyboard);
+        let record = session.take_run(&mut t, Some(&media), false).unwrap();
+        assert!(record.completed);
+        assert_eq!(record.real_time_ms, 2000);
+        assert!(session.take_run(&mut t, Some(&media), false).is_none());
+        assert!(session.take_run(&mut t, Some(&media), true).is_none());
+    }
+    t.execute(TimerCommand::Start, TimerTriggerSource::Keyboard);
+    t.on_emulator_frame(0, 0);
+    t.on_emulator_frame(100, 2);
+    let load = session.record(RaceEventKind::LoadState, TimerTriggerSource::Menu, 100, None);
+    t.tick(&[load]);
+    assert!(session.take_run(&mut t, Some(&media), false).is_none());
+    let interrupted = session.take_run(&mut t, Some(&media), true).unwrap();
+    assert!(!interrupted.completed);
+    assert_eq!(interrupted.game_name, media.rom_name);
+    assert_eq!(interrupted.rom_crc32, media.crc32);
+    assert_eq!(interrupted.emulation_time_ms, emulation_frames_to_ms(100, true));
+    assert_eq!(interrupted.anomalies, ["LoadStatex1"]);
+}
+
+#[test]
+fn split_plan_edits_validate_and_clear_to_free_splits() {
+    let dir = TempDirGuard::new("timer-split-settings");
+    let mut state = SettingsState::new(&Config::default(), false, None, dir.path());
+    state.load_split_example();
+    state.apply().unwrap();
+    let saved = state.config.text("RtaTimerSplitPlanJson", "").to_owned();
+    assert_eq!(SplitPlan::from_json(&saved).unwrap(), SplitPlan::mega_man_example());
+    state.model.set_text(settings::ids::TIMER_SPLIT_PLAN_JSON, "{");
+    assert!(state.apply().is_err());
+    assert_eq!(state.config.text("RtaTimerSplitPlanJson", ""), saved);
+    state.model.set_text(settings::ids::TIMER_SPLIT_PLAN_JSON, "");
+    state.apply().unwrap();
+    let cleared = state.config.text("RtaTimerSplitPlanJson", "");
+    assert_eq!(SplitPlan::from_json(cleared).unwrap(), SplitPlan::default());
+}
+
+#[test]
 fn phase_2_session_log_tracks_anomalies_and_survives_timer_reset() {
     let mut session = RaceSession::default();
     session.start(Some("12345678".into()), 10);
@@ -653,6 +831,14 @@ fn phase_2_session_log_tracks_anomalies_and_survives_timer_reset() {
     assert_eq!(session.anomaly_count(), 2, "reset must not erase anomalies");
     session.finish();
     assert_eq!(session.events.len(), 3);
+    for frame in 41..600 {
+        session.record(RaceEventKind::SaveState, TimerTriggerSource::Menu, frame, None);
+    }
+    assert_eq!(session.events.len(), 512);
+    assert_eq!(session.anomaly_count(), 2);
+    assert_eq!(session.summary_counts(), [("LoadState", 1), ("Rewind", 1)]);
+    session.start(Some("ABCDEF12".into()), 0);
+    assert!(!session.has_anomalies());
 }
 
 #[test]

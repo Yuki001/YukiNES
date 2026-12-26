@@ -1157,6 +1157,7 @@ fn window_checks(
             );
         }
         if name == &"Settings" {
+            SettingsState::new(&Config::default(), false, None, work).show_timer_swatches(&dialog);
             // Live audio mixer: every channel must be bound in the native tab.
             dialog.select_tab(settings::TAB_AUDIO);
             tools.pump(dialog.window());
@@ -1851,6 +1852,9 @@ fn live_checks(
                     host.tx.clone(),
                 )?;
                 require(pause.load() & pause_bits::MODAL != 0, "Modal pause missing")?;
+                if name == "Settings" {
+                    SettingsState::new(&Config::default(), false, None, out).show_timer_swatches(&dialog);
+                }
                 for page in 0..dialog.tab_count() {
                     dialog.select_tab(page);
                     host.pump(Some(dialog.window()));

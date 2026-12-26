@@ -611,6 +611,28 @@ fn sidecar_picker_stages_choose_skip_cancel_and_failure_for_rom_and_zip() {
 }
 
 #[test]
+fn uncapped_fast_forward_honors_playback_volume_without_a_recorder() {
+    use yukines_desktop::audio::{Audio, Playback};
+
+    let mut cfg = Config::default();
+    let mut audio = Audio::new();
+    let fast = Playback::Fast(0);
+    let format = AudioFormat::new(48_000, false);
+    cfg.set("FastForwardVolume", 0);
+    audio.configure(format, &cfg);
+    assert_eq!(audio.playback_params(fast, false, 800), None);
+
+    cfg.set("FastForwardVolume", 25);
+    audio.configure(format, &cfg);
+    audio.fan_out(&mut [0; 800], fast, false, false).unwrap();
+    // The first packet seeds the speed estimate, even without a device.
+    // A long synthetic second packet makes the update observable without sleeping.
+    let (gain, ratio, _) = audio.playback_params(fast, false, 48_000 * 60).unwrap();
+    assert_eq!(gain, 0.25);
+    assert!(ratio > 1.0, "uncapped playback skipped the first packet");
+}
+
+#[test]
 fn slow_motion_scales_playback_watermarks_without_resetting_recorded_dsp() {
     use yukines_desktop::audio::{Audio, Playback};
     use yukines_desktop::audio_effects::{Effects, Processor};

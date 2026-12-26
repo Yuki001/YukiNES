@@ -1,6 +1,5 @@
-//! Settings dialog (7 tabs
-//! and `docs/settings-dialog-design.md`): General / Video / Audio / Input /
-//! Shortcuts / About. `OK` / `Cancel` / `Apply` semantics come from
+//! Settings dialog: General / Video / Audio / Input / Shortcuts / RTA / Timer / About.
+//! `OK` / `Cancel` / `Apply` semantics come from
 //! [`DialogModel`]: `Apply` commits, `Cancel` returns to the last applied state.
 
 use crate::app_session::palette;
@@ -132,6 +131,7 @@ pub const PORT_LABELS: [&str; 3] = [
 
 const GROUP_BASE: u16 = 8000;
 const LABEL_BASE: u16 = 9000;
+const SWATCH_SIDE: usize = 18;
 
 pub mod ids {
     pub const PAUSE_BACKGROUND: u16 = 1001;
@@ -327,6 +327,11 @@ pub mod ids {
     pub const TIMER_EXPORT_CSV: u16 = 2131;
     pub const TIMER_CLEAR_HISTORY: u16 = 2132;
     pub const TIMER_OPEN_MANAGER: u16 = 2133;
+    pub const TIMER_SWATCH_BASE: u16 = 2140;
+
+    pub fn timer_swatch(edit: u16) -> u16 {
+        TIMER_SWATCH_BASE + (edit - TIMER_COLOR_IDLE)
+    }
 }
 
 pub const TAB_GENERAL: usize = 0;
@@ -1069,6 +1074,33 @@ impl SettingsState {
         self.model.is_dirty()
     }
 
+    pub fn show_timer_swatches(&self, dialog: &yukines_native_ui::host::Dialog) {
+        for edit in ids::TIMER_COLOR_IDLE..=ids::TIMER_COLOR_PB {
+            self.show_timer_swatch(dialog, edit);
+        }
+    }
+
+    /// Refresh the read-only sample without rewriting the edit or moving its caret.
+    pub fn show_timer_swatch(&self, dialog: &yukines_native_ui::host::Dialog, edit: u16) {
+        use crate::rta::timer_config::TimerColors;
+        if !(ids::TIMER_COLOR_IDLE..=ids::TIMER_COLOR_PB).contains(&edit) {
+            return;
+        }
+        let Some(color) = TimerColors::parse_hex(self.model.text_at(edit)) else {
+            // Keep the previous sample while a hex value is incomplete.
+            return;
+        };
+        let mut pixels = [[126, 126, 126, 255]; SWATCH_SIDE * SWATCH_SIDE];
+        for row in pixels.chunks_exact_mut(SWATCH_SIDE).take(SWATCH_SIDE - 1).skip(1) {
+            row[1..SWATCH_SIDE - 1].fill(color);
+        }
+        dialog.set_frame_preview(
+            ids::timer_swatch(edit),
+            (SWATCH_SIDE as u32, SWATCH_SIDE as u32),
+            pixels.as_flattened(),
+        );
+    }
+
     pub fn reset_timer_colors(&mut self) {
         use crate::rta::timer_config::TimerColors;
         let d = TimerColors::default();
@@ -1331,17 +1363,14 @@ impl SettingsState {
             t("settings.timer.style.advanced"),
         ]
         .to_vec());
-        let formats = combo([
-            "HH:MM:SS.mmm",
-            "HH:MM:SS.cc",
-            "HH:MM:SS",
-            "MM:SS.mmm",
-            "MM:SS.cc",
-            "Frames",
-        ]
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect());
+        let formats = vec![
+            "HH:MM:SS.mmm".into(),
+            "HH:MM:SS.cc".into(),
+            "HH:MM:SS".into(),
+            "MM:SS.mmm".into(),
+            "MM:SS.cc".into(),
+            t("settings.timer.style.frame"),
+        ];
         let methods = combo([t("settings.timer.method.real"), t("settings.timer.method.emulation")].to_vec());
         let positions = combo([
             t("settings.timer.pos.tl"),
@@ -1522,27 +1551,46 @@ impl SettingsState {
                 ],
             ),
         );
+        let mut color = |id, key: &str| {
+            let sample = DialogControlSpec {
+                id: ids::timer_swatch(id),
+                text: String::new(),
+                kind: yukines_native_ui::DialogControlKind::FramePreview,
+                pref_w_dip: SWATCH_SIDE as i32,
+                pref_h_dip: SWATCH_SIDE as i32,
+                expand_x: false,
+            };
+            DialogLayoutSpec::hstack(
+                4,
+                vec![
+                    DialogLayoutSpec::control(
+                        DialogControlSpec::label(labels.alloc(), t(key)).fixed().with_width(86),
+                    ),
+                    DialogLayoutSpec::control(sample),
+                    DialogLayoutSpec::control(DialogControlSpec::edit(id, m.text_at(id))),
+                ],
+            )
+        };
+        // Each edit needs room for the entire #RRGGBB value at every DPI.
         let colors = DialogLayoutSpec::group(
             GROUP_BASE + 73,
             t("settings.timer.group.colors"),
             DialogLayoutSpec::vstack(
-                4,
+                6,
                 vec![
-                    DialogLayoutSpec::hstack(
-                        8,
+                    DialogLayoutSpec::two_column(
+                        10,
+                        6,
                         vec![
-                            labels.row_w(95, &t("settings.timer.color.idle"), DialogControlSpec::edit(ids::TIMER_COLOR_IDLE, m.text_at(ids::TIMER_COLOR_IDLE))),
-                            labels.row_w(95, &t("settings.timer.color.countdown"), DialogControlSpec::edit(ids::TIMER_COLOR_COUNTDOWN, m.text_at(ids::TIMER_COLOR_COUNTDOWN))),
-                            labels.row_w(95, &t("settings.timer.color.running"), DialogControlSpec::edit(ids::TIMER_COLOR_RUNNING, m.text_at(ids::TIMER_COLOR_RUNNING))),
+                            color(ids::TIMER_COLOR_IDLE, "settings.timer.color.idle"),
+                            color(ids::TIMER_COLOR_COUNTDOWN, "settings.timer.color.countdown"),
+                            color(ids::TIMER_COLOR_RUNNING, "settings.timer.color.running"),
+                            color(ids::TIMER_COLOR_PAUSED, "settings.timer.color.paused"),
                         ],
-                    ),
-                    DialogLayoutSpec::hstack(
-                        8,
                         vec![
-                            labels.row_w(95, &t("settings.timer.color.paused"), DialogControlSpec::edit(ids::TIMER_COLOR_PAUSED, m.text_at(ids::TIMER_COLOR_PAUSED))),
-                            labels.row_w(95, &t("settings.timer.color.finished"), DialogControlSpec::edit(ids::TIMER_COLOR_FINISHED, m.text_at(ids::TIMER_COLOR_FINISHED))),
-                            labels.row_w(95, &t("settings.timer.color.warning"), DialogControlSpec::edit(ids::TIMER_COLOR_WARNING, m.text_at(ids::TIMER_COLOR_WARNING))),
-                            labels.row_w(95, &t("settings.timer.color.pb"), DialogControlSpec::edit(ids::TIMER_COLOR_PB, m.text_at(ids::TIMER_COLOR_PB))),
+                            color(ids::TIMER_COLOR_FINISHED, "settings.timer.color.finished"),
+                            color(ids::TIMER_COLOR_WARNING, "settings.timer.color.warning"),
+                            color(ids::TIMER_COLOR_PB, "settings.timer.color.pb"),
                         ],
                     ),
                     DialogLayoutSpec::Control(DialogControlSpec::button(
@@ -1580,8 +1628,7 @@ impl SettingsState {
         DialogLayoutSpec::vstack(
             8,
             vec![
-                DialogLayoutSpec::hstack(10, vec![general, format]),
-                DialogLayoutSpec::hstack(10, vec![appearance, colors]),
+                DialogLayoutSpec::two_column(14, 10, vec![general, appearance], vec![format, colors]),
                 splits,
             ],
         )
@@ -3402,7 +3449,11 @@ impl SettingsState {
             tc.colors.warning = color(ids::TIMER_COLOR_WARNING, tc.colors.warning);
             tc.colors.personal_best = color(ids::TIMER_COLOR_PB, tc.colors.personal_best);
             tc.write_to_config(&mut config);
-            config.set("RtaTimerSplitPlanJson", m.text_at(ids::TIMER_SPLIT_PLAN_JSON));
+            let plan = m.text_at(ids::TIMER_SPLIT_PLAN_JSON);
+            if plan != self.config.text("RtaTimerSplitPlanJson", "") {
+                crate::rta::splits::SplitPlan::from_json(plan)?;
+            }
+            config.set("RtaTimerSplitPlanJson", plan);
         }
         config.set("LightGunCrosshair", m.index_at(ids::CROSSHAIR, 0).min(2));
         config.set_sprite_limit(m.index_at(ids::UNLIMITED_SPRITES, 0));

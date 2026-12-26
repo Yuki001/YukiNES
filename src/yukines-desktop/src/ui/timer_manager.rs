@@ -3,7 +3,6 @@
 use super::dialogs::{single_page, SessionAction};
 use crate::i18n::t;
 use crate::rta::history::RunRecord;
-use crate::rta::splits::SplitPlan;
 use crate::rta::timer_display::format_time;
 use crate::rta::timer_config::TimerFormat;
 use yukines_native_ui::{
@@ -29,35 +28,15 @@ pub mod ids {
 pub struct TimerManagerState {
     pub model: DialogModel,
     pub records: Vec<RunRecord>,
-    pub split_plan_json: String,
 }
 
 impl TimerManagerState {
     pub fn new(records: Vec<RunRecord>, split_plan_json: String) -> Self {
         let mut model = DialogModel::default();
-        let items: Vec<String> = records
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                let name = r.game_name.clone().unwrap_or_else(|| t("rta.timer.unknown_rom"));
-                format!(
-                    "#{} {} {} ({})",
-                    i + 1,
-                    name,
-                    format_time(r.real_time_ms, TimerFormat::HhMmSsMmm, false, true),
-                    if r.is_clean() { "OK" } else { "!" }
-                )
-            })
-            .collect();
         model.define_index(ids::HISTORY, 0);
         model.define_text(ids::DETAIL, records.first().map_or_else(String::new, detail_for));
-        model.define_text(ids::SPLIT_JSON, split_plan_json.clone());
-        let _ = items;
-        Self {
-            model,
-            records,
-            split_plan_json,
-        }
+        model.define_text(ids::SPLIT_JSON, split_plan_json);
+        Self { model, records }
     }
 
     pub fn spec(&self) -> DialogSpec {
@@ -72,7 +51,7 @@ impl TimerManagerState {
                     "#{} {} {} ({})",
                     i + 1,
                     name,
-                    format_time(r.real_time_ms, TimerFormat::HhMmSsMmm, false, true),
+                    format_time(r.time_for(r.timing_method), TimerFormat::HhMmSsMmm, false, true),
                     if r.is_clean() { "OK" } else { "!" }
                 )
             })
@@ -157,12 +136,6 @@ impl TimerManagerState {
             let index = self.model.index_at(ids::HISTORY, 0);
             let detail = self.records.get(index).map_or_else(String::new, detail_for);
             self.model.set_text(ids::DETAIL, detail);
-        }
-        if id == ids::SPLIT_EXAMPLE {
-            self.model.set_text(
-                ids::SPLIT_JSON,
-                SplitPlan::mega_man_example().to_json().replace('\n', " "),
-            );
         }
         Vec::new()
     }

@@ -54,6 +54,8 @@ impl RunRecord {
     pub fn eligible_for_pb(&self, category: &RunCategory) -> bool {
         self.completed
             && !self.practice
+            && self.rta_mode
+            && self.time_for(category.timing_method) > 0
             && self.is_clean()
             && &self.category() == category
     }

@@ -91,7 +91,9 @@ pub struct TimerSnapshot {
     pub emulation_time_ms: i128,
     pub display_emulation_time_ms: i128,
     pub total_frames: u64,
+    pub display_total_frames: u64,
     pub lag_frames: u64,
+    pub display_lag_frames: u64,
     pub non_lag_frames: u64,
     pub splits: Vec<SplitRecord>,
     pub completed_splits: usize,
@@ -116,7 +118,9 @@ impl Default for TimerSnapshot {
             emulation_time_ms: 0,
             display_emulation_time_ms: 0,
             total_frames: 0,
+            display_total_frames: 0,
             lag_frames: 0,
+            display_lag_frames: 0,
             non_lag_frames: 0,
             splits: Vec::new(),
             completed_splits: 0,
@@ -131,20 +135,36 @@ impl Default for TimerSnapshot {
     }
 }
 
+impl TimerSnapshot {
+    /// Final results always use the live clocks, even with the HUD frozen.
+    pub fn selected_time_ms(&self) -> i128 {
+        match self.timing_method {
+            TimingMethod::RealTime => self.real_time_ms,
+            TimingMethod::EmulationTime => self.emulation_time_ms,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TimerReading {
+    real_ms: i128,
+    emulation_ms: i128,
+    total_frames: u64,
+    lag_frames: u64,
+}
+
 /// The single owner of racing timer state.
 pub struct RtaTimer<T: TimeSource = SystemTimeSource> {
     cfg: TimerConfig,
     time: T,
     state: TimerState,
-    timing_method: TimingMethod,
     visible: bool,
-    visual_pause: bool,
-    frozen_display_ms: Option<i128>,
+    frozen_display: Option<TimerReading>,
+    run_offset_ms: i64,
     start_instant: Option<Instant>,
     paused_total: Duration,
     pause_start: Option<Instant>,
     finished_real_ms: Option<i128>,
-    finished_emulation_frames: Option<u64>,
     emulation_frames: u64,
     lag_frames: u64,
     total_frames: u64,
@@ -177,20 +197,17 @@ impl Default for RtaTimer<SystemTimeSource> {
 
 impl<T: TimeSource> RtaTimer<T> {
     pub fn new(cfg: TimerConfig, time: T) -> Self {
-        let timing_method = cfg.timing_method;
         Self {
             cfg,
             time,
             state: TimerState::Idle,
-            timing_method,
             visible: true,
-            visual_pause: false,
-            frozen_display_ms: None,
+            frozen_display: None,
+            run_offset_ms: 0,
             start_instant: None,
             paused_total: Duration::ZERO,
             pause_start: None,
             finished_real_ms: None,
-            finished_emulation_frames: None,
             emulation_frames: 0,
             lag_frames: 0,
             total_frames: 0,
@@ -233,6 +250,12 @@ impl<T: TimeSource> RtaTimer<T> {
     }
 
     pub fn set_config(&mut self, cfg: TimerConfig) {
+        if self.cfg.enabled && !cfg.enabled {
+            self.reset_state(TimerTriggerSource::System);
+        }
+        if self.cfg.timing_method != cfg.timing_method {
+            self.pb_ms = None;
+        }
         self.cfg = cfg;
     }
 
@@ -266,23 +289,25 @@ impl<T: TimeSource> RtaTimer<T> {
         self.events.push(event);
     }
 
-    fn elapsed_real_ms(&self, now: Instant) -> i128 {
-        match (self.start_instant, self.finished_real_ms) {
-            (_, Some(fixed)) => fixed,
-            (Some(start), None) => {
-                let mut elapsed = now.saturating_duration_since(start);
-                elapsed = elapsed.saturating_sub(self.paused_total);
-                if let Some(pause_start) = self.pause_start {
-                    elapsed = elapsed.saturating_sub(now.saturating_duration_since(pause_start));
-                }
-                elapsed.as_millis() as i128
-            }
-            (None, None) => 0,
+    fn real_time_ms(&self, now: Instant) -> i128 {
+        if let Some(fixed) = self.finished_real_ms {
+            return fixed;
         }
+        let Some(start) = self.start_instant else {
+            return i128::from(self.cfg.start_offset_ms);
+        };
+        let end = self.pause_start.unwrap_or(now);
+        let elapsed = end.saturating_duration_since(start).saturating_sub(self.paused_total);
+        elapsed.as_millis() as i128 + i128::from(self.run_offset_ms)
     }
 
-    fn raw_display_ms(&self, now: Instant) -> i128 {
-        self.elapsed_real_ms(now) + i128::from(self.cfg.start_offset_ms)
+    fn reading(&self, now: Instant) -> TimerReading {
+        TimerReading {
+            real_ms: self.real_time_ms(now),
+            emulation_ms: emulation_frames_to_ms(self.emulation_frames, self.pal_or_dendy),
+            total_frames: self.total_frames,
+            lag_frames: self.lag_frames,
+        }
     }
 
     fn transition(&mut self, to: TimerState, now: Instant, source: TimerTriggerSource) {
@@ -292,8 +317,7 @@ impl<T: TimeSource> RtaTimer<T> {
         }
         self.state = to;
         if to == TimerState::Finished {
-            self.finished_real_ms = Some(self.raw_display_ms(now));
-            self.finished_emulation_frames = Some(self.emulation_frames);
+            self.finished_real_ms = Some(self.real_time_ms(now));
             self.pause_start = None;
         }
         self.emit(TimerEvent::StateChanged { from, to, source });
@@ -301,10 +325,10 @@ impl<T: TimeSource> RtaTimer<T> {
 
     fn begin_run(&mut self, now: Instant, source: TimerTriggerSource) {
         self.start_instant = Some(now);
+        self.run_offset_ms = self.cfg.start_offset_ms;
         self.paused_total = Duration::ZERO;
         self.pause_start = None;
         self.finished_real_ms = None;
-        self.finished_emulation_frames = None;
         self.emulation_frames = 0;
         self.lag_frames = 0;
         self.total_frames = 0;
@@ -318,8 +342,7 @@ impl<T: TimeSource> RtaTimer<T> {
         self.last_split_emulation_frames = 0;
         self.last_split_frames = 0;
         self.last_split_lag = 0;
-        self.frozen_display_ms = None;
-        self.visual_pause = false;
+        self.frozen_display = None;
         self.started_on = Some(utc_stamp());
         self.last_source = source;
         let to = if self.cfg.start_offset_ms < 0 {
@@ -353,7 +376,9 @@ impl<T: TimeSource> RtaTimer<T> {
             }
             TimerCommand::Start if self.state == TimerState::Countdown => {
                 // Skip the remaining countdown.
-                self.cfg.start_offset_ms = 0;
+                self.start_instant = Some(now);
+                self.paused_total = Duration::ZERO;
+                self.run_offset_ms = 0;
                 self.transition(TimerState::Running, now, source);
             }
             TimerCommand::StartOrSplit | TimerCommand::Split
@@ -371,7 +396,7 @@ impl<T: TimeSource> RtaTimer<T> {
                 if let Some(at) = self.pause_start.take() {
                     self.paused_total += now.saturating_duration_since(at);
                 }
-                let to = if self.raw_display_ms(now) < 0 {
+                let to = if self.real_time_ms(now) < 0 {
                     TimerState::Countdown
                 } else {
                     TimerState::Running
@@ -403,14 +428,9 @@ impl<T: TimeSource> RtaTimer<T> {
             TimerCommand::UndoSplit => self.undo_split(source),
             TimerCommand::SkipSplit => self.skip_split(source, now),
             TimerCommand::VisualPause => {
-                self.visual_pause = !self.visual_pause;
-                self.frozen_display_ms = if self.visual_pause {
-                    Some(self.raw_display_ms(now))
-                } else {
-                    None
-                };
+                self.frozen_display = self.frozen_display.is_none().then(|| self.reading(now));
                 self.emit(TimerEvent::VisualPauseChanged {
-                    frozen: self.visual_pause,
+                    frozen: self.frozen_display.is_some(),
                 });
             }
             TimerCommand::ToggleVisibility => {
@@ -420,10 +440,10 @@ impl<T: TimeSource> RtaTimer<T> {
                 });
             }
             TimerCommand::CycleTimingMethod => {
-                self.timing_method = self.timing_method.next();
-                self.cfg.timing_method = self.timing_method;
+                self.cfg.timing_method = self.cfg.timing_method.next();
+                self.pb_ms = None;
                 self.emit(TimerEvent::TimingMethodChanged {
-                    method: self.timing_method,
+                    method: self.cfg.timing_method,
                 });
             }
             _ => {}
@@ -438,7 +458,6 @@ impl<T: TimeSource> RtaTimer<T> {
         self.paused_total = Duration::ZERO;
         self.pause_start = None;
         self.finished_real_ms = None;
-        self.finished_emulation_frames = None;
         self.emulation_frames = 0;
         self.lag_frames = 0;
         self.total_frames = 0;
@@ -448,8 +467,7 @@ impl<T: TimeSource> RtaTimer<T> {
         self.rewind_origin = None;
         self.splits.clear();
         self.skipped_splits = 0;
-        self.frozen_display_ms = None;
-        self.visual_pause = false;
+        self.frozen_display = None;
         self.started_on = None;
         self.last_source = source;
         if from != TimerState::Idle {
@@ -462,7 +480,7 @@ impl<T: TimeSource> RtaTimer<T> {
     }
 
     fn record_split(&mut self, source: TimerTriggerSource, now: Instant) {
-        let real_ms = self.raw_display_ms(now);
+        let real_ms = self.real_time_ms(now);
         let index = self.splits.len();
         let record = SplitRecord {
             index,
@@ -518,7 +536,7 @@ impl<T: TimeSource> RtaTimer<T> {
             return;
         }
         let index = self.splits.len();
-        let real_ms = self.raw_display_ms(now);
+        let real_ms = self.real_time_ms(now);
         self.splits.push(SplitRecord {
             index,
             name: self.split_plan.name_for(index),
@@ -581,7 +599,7 @@ impl<T: TimeSource> RtaTimer<T> {
     /// Advances countdown transitions and applies Phase 2 emulator events.
     pub fn tick(&mut self, race_events: &[RaceEvent]) {
         let now = self.time.now();
-        if self.state == TimerState::Countdown && self.raw_display_ms(now) >= 0 {
+        if self.state == TimerState::Countdown && self.real_time_ms(now) >= 0 {
             self.transition(TimerState::Running, now, TimerTriggerSource::System);
         }
         for event in race_events {
@@ -591,10 +609,15 @@ impl<T: TimeSource> RtaTimer<T> {
 
     fn apply_race_event(&mut self, event: &RaceEvent) {
         let now = self.time.now();
+        let auto_start = if self.cfg.enabled {
+            self.cfg.auto_start
+        } else {
+            AutoStartMode::Manual
+        };
         match event.kind {
             RaceEventKind::RomLoaded => {
                 if matches!(
-                    self.cfg.auto_start,
+                    auto_start,
                     AutoStartMode::OnRomLoaded | AutoStartMode::OnPowerOn
                 ) {
                     if self.state != TimerState::Idle {
@@ -613,7 +636,7 @@ impl<T: TimeSource> RtaTimer<T> {
                 self.reset_state(TimerTriggerSource::System);
             }
             RaceEventKind::SoftReset | RaceEventKind::HardReset => {
-                if self.cfg.auto_start == AutoStartMode::OnReset {
+                if auto_start == AutoStartMode::OnReset {
                     // A reset starts a fresh attempt even when the previous
                     // run was still active or had already finished.
                     if self.state != TimerState::Idle {
@@ -624,7 +647,7 @@ impl<T: TimeSource> RtaTimer<T> {
             }
             RaceEventKind::PowerCycle => {
                 if matches!(
-                    self.cfg.auto_start,
+                    auto_start,
                     AutoStartMode::OnPowerOn | AutoStartMode::OnReset
                 ) {
                     if self.state != TimerState::Idle {
@@ -634,7 +657,7 @@ impl<T: TimeSource> RtaTimer<T> {
                 }
             }
             RaceEventKind::FirstInput => {
-                if self.cfg.auto_start == AutoStartMode::OnFirstInput
+                if auto_start == AutoStartMode::OnFirstInput
                     && self.state == TimerState::Idle
                 {
                     self.begin_run(now, TimerTriggerSource::Automatic);
@@ -651,7 +674,11 @@ impl<T: TimeSource> RtaTimer<T> {
                 }
             }
             RaceEventKind::LoadState => {
-                // No counter or clock rollback is permitted on savestate load.
+                // The first frame in the restored timeline is a new baseline.
+                self.last_emulator_frame = None;
+                self.last_emulator_lag = None;
+                self.suppress_until_frame = None;
+                self.rewind_origin = None;
             }
             _ => {}
         }
@@ -660,43 +687,39 @@ impl<T: TimeSource> RtaTimer<T> {
     /// Immutable state for the display layer. VisualPause freezes only the
     /// returned display values; the underlying run keeps accumulating.
     pub fn snapshot(&self) -> TimerSnapshot {
-        let now = self.time.now();
-        let real_ms = self.elapsed_real_ms(now);
-        let real_display = self
-            .frozen_display_ms
-            .unwrap_or_else(|| self.raw_display_ms(now));
-        let emulation_ms = match self.finished_emulation_frames {
-            Some(frames) => emulation_frames_to_ms(frames, self.pal_or_dendy),
-            None => emulation_frames_to_ms(self.emulation_frames, self.pal_or_dendy),
-        };
-        let is_pb = self.state == TimerState::Finished
-            && self.pb_ms.is_some_and(|pb| real_display > 0 && real_display < pb);
-        TimerSnapshot {
+        let current = self.reading(self.time.now());
+        let display = self.frozen_display.unwrap_or(current);
+        let mut snapshot = TimerSnapshot {
             state: self.state,
-            timing_method: self.timing_method,
+            timing_method: self.cfg.timing_method,
             visible: self.visible,
-            visual_pause: self.visual_pause,
-            real_time_ms: real_ms,
-            display_real_time_ms: real_display,
-            emulation_time_ms: emulation_ms,
-            display_emulation_time_ms: if self.visual_pause {
-                emulation_ms.min(real_display.max(0))
-            } else {
-                emulation_ms
-            },
-            total_frames: self.total_frames,
-            lag_frames: self.lag_frames,
+            visual_pause: self.frozen_display.is_some(),
+            real_time_ms: current.real_ms,
+            display_real_time_ms: display.real_ms,
+            emulation_time_ms: current.emulation_ms,
+            display_emulation_time_ms: display.emulation_ms,
+            total_frames: current.total_frames,
+            display_total_frames: display.total_frames,
+            lag_frames: current.lag_frames,
+            display_lag_frames: display.lag_frames,
             non_lag_frames: self.total_frames.saturating_sub(self.lag_frames),
             splits: self.splits.clone(),
             completed_splits: self.splits.iter().filter(|s| !s.skipped).count(),
             skipped_splits: self.skipped_splits,
             pb_ms: self.pb_ms,
-            is_pb,
+            is_pb: false,
             anomaly_count: self.anomaly_count,
             rta_mode: self.rta_mode,
             rom_crc32: self.rom_crc32,
             last_source: self.last_source,
-        }
+        };
+        let time_ms = snapshot.selected_time_ms();
+        snapshot.is_pb = self.state == TimerState::Finished
+            && self.rta_mode
+            && self.anomaly_count == 0
+            && time_ms > 0
+            && self.pb_ms.is_none_or(|pb| time_ms < pb);
+        snapshot
     }
 
     /// Builds a history record for a finished or abandoned run.
@@ -719,7 +742,7 @@ impl<T: TimeSource> RtaTimer<T> {
             emulator_version: env!("CARGO_PKG_VERSION").to_string(),
             started_on: self.started_on.clone(),
             finished_on: Some(utc_stamp()),
-            real_time_ms: self.finished_real_ms.unwrap_or_else(|| self.raw_display_ms(now)),
+            real_time_ms: self.real_time_ms(now),
             emulation_time_ms: emulation_frames_to_ms(self.emulation_frames, self.pal_or_dendy),
             total_frames: self.total_frames,
             lag_frames: self.lag_frames,
@@ -727,7 +750,7 @@ impl<T: TimeSource> RtaTimer<T> {
             completed: self.state == TimerState::Finished,
             practice: !self.rta_mode,
             rta_mode: self.rta_mode,
-            timing_method: self.timing_method,
+            timing_method: self.cfg.timing_method,
             rules_version: TIMER_RULES_VERSION,
             anomalies,
         }

@@ -484,6 +484,64 @@ fn rta_skin_fullscreen_and_nsf_are_unaffected() {
 }
 
 #[test]
+fn state_load_preserves_the_race_epoch_while_console_reset_advances_it() {
+    use yukines_desktop::emu_thread::session_worker::SessionWorker;
+    use yukines_desktop::native_ui::{pause_bits, PauseWakeHandle};
+
+    let dir = TempDirGuard::new("rta-state-epoch");
+    let path = dir.path().join("race.nes");
+    fs::write(&path, nes_image()).unwrap();
+    let pause = PauseWakeHandle::new();
+    pause.set_bits(pause_bits::USER);
+    let worker = SessionWorker::start(pause, false, dir.path()).unwrap();
+    let epoch = || worker.published.lock().unwrap().media_epoch;
+    worker.call(move |engine| {
+        open_game(&mut engine.app, &path);
+        engine.after_media_change()
+    }).unwrap();
+    let loaded = epoch();
+    assert_ne!(loaded, 0);
+    worker.call(|engine| {
+        engine.state(None, 0, true)?;
+        engine.state(None, 0, false)
+    }).unwrap();
+    assert_eq!(epoch(), loaded);
+    worker.call(|engine| engine.reset_from_menu(true)).unwrap();
+    assert_eq!(epoch(), loaded + 1);
+    worker.call(|engine| engine.reset_from_menu(false)).unwrap();
+    assert_eq!(epoch(), loaded + 2);
+}
+
+#[test]
+fn rta_tip_preserves_outlined_rows_with_or_without_controller_geometry() {
+    // A narrow viewport cannot fit a pad even when input display is enabled.
+    for (show_input, width) in [(false, 256), (true, 44), (true, 256)] {
+        let state = OsdState {
+            enabled: true,
+            rta: true,
+            show_input,
+            show_fps: true,
+            rta_info: osd::RtaInfo {
+                tag: Some("RTA".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let base = osd::layout_pixels(&state, width, 240);
+        assert_eq!(base.text.len(), 2);
+        assert_eq!(base.fills.is_empty(), !show_input || width == 44);
+
+        let layout = osd::layout_with_tip(&state, width, 240, Some(("OK", false)));
+        let (tip, rows) = layout.text.split_last().unwrap();
+        assert_eq!(tip.text, "OK");
+        assert_eq!(rows, base.text);
+        let (panel, pads) = layout.fills.split_first().unwrap();
+        assert_eq!(panel.rgba, [12, 18, 26, 224]);
+        assert_eq!(pads, base.fills);
+    }
+}
+
+#[test]
 fn rta_tip_sits_above_pads_without_shifting_hud() {
     let state = OsdState {
         enabled: true,
