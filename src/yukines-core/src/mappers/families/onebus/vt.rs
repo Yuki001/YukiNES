@@ -26,6 +26,7 @@ impl MapperOneBus {
             regs.reg4100[0x62] = 0;
         }
         match self.kind {
+            OneBusKind::M408 if self.uses_408_gpio_pair() => regs.reg4100[0x38..=0x39].fill(0),
             OneBusKind::M496 => regs.reg4100[0x42] = 0,
             OneBusKind::M270 => regs.reg4100[0x2C] = 0,
             OneBusKind::M296 => {
@@ -50,6 +51,10 @@ impl MapperOneBus {
         let cpu = &regs.reg4100;
         let ppu = &regs.reg2000;
         let (prg_mask, prg_outer, chr_mask, chr_outer) = match self.kind {
+            OneBusKind::M408 if self.uses_408_gpio_pair() => {
+                let outer = Self::outer_408_gpio_pair(cpu[0x39]);
+                (0x07FF, outer << 11, 0x3FFF, outer << 14)
+            }
             OneBusKind::M256
             | OneBusKind::M407
             | OneBusKind::M408

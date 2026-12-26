@@ -508,6 +508,15 @@ impl MapperOneBus {
         }
     }
 
+    fn uses_408_gpio_pair(&self) -> bool {
+        self.kind == OneBusKind::M408 && !self.has_security && matches!(self.submapper, 12 | 14)
+    }
+
+    /// GPIO D3 and D2 drive ROM A24 and A25 for both PRG and CHR.
+    fn outer_408_gpio_pair(gpio: u8) -> u32 {
+        u32::from(gpio & 8 != 0) | (u32::from(gpio & 4 != 0) << 1)
+    }
+
     /// Per-board `Sync()`.
     fn sync(&mut self, cart: &mut CartData) {
         match self.kind {
@@ -550,9 +559,8 @@ impl MapperOneBus {
             OneBusKind::M408 => {
                 let bank_select = if self.has_security {
                     u32::from(self.cpu410x[0x0F] >> 5)
-                } else if self.submapper == 12 || self.submapper == 14 {
-                    u32::from(self.cpu410x[0x39] & 0x08 != 0)
-                        | (u32::from(self.cpu410x[0x39] & 0x04 != 0) << 1)
+                } else if self.uses_408_gpio_pair() {
+                    Self::outer_408_gpio_pair(self.cpu410x[0x39])
                 } else {
                     u32::from(self.cpu410x[0x39] & 0x02 != 0)
                 };

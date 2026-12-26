@@ -408,6 +408,62 @@ fn vt02_opcode_decryption_only_transforms_opcode_fetches() {
 }
 
 #[test]
+fn vt02_mapper_408_14_selects_the_same_outer_region_for_prg_and_chr() {
+    const REGION: usize = 16 * 1024 * 1024;
+    const WINDOW: usize = 512 * 1024;
+    // Each region has a distinct reset vector and pattern byte in the
+    // shared PRG/CHR image.
+    let mut image = rom(
+        ConsoleKind::Vt02,
+        Spec {
+            mapper: 408,
+            submapper: 14,
+            prg_banks16k: WINDOW / 0x4000,
+            chr_banks8k: 0,
+            ..Spec::default()
+        },
+    );
+    image.resize(16 + 4 * REGION, 0);
+    image[4] = 26 << 2; // NES 2.0 exponent encoding for 64 MiB.
+    image[9] = 0x0F;
+    for (index, region) in image[16..].chunks_mut(REGION).enumerate() {
+        region[WINDOW - 4] = 0x40 + index as u8;
+        region[WINDOW - 3] = 0x80;
+        region[0x1000] = 0x50 + index as u8;
+    }
+    image[16 + 0x03B3_FFFC..16 + 0x03B3_FFFE].copy_from_slice(&0xC123u16.to_le_bytes());
+    image[16 + 0x03B4_1000] = 0xA5;
+    let mut emu = load(&image);
+    drop(image);
+    assert_eq!(emu.cpu().pc, 0x8040);
+    let bus = emu.bus_mut();
+    for (pins, region) in [(0, 0), (8, 1), (4, 2), (12, 3)] {
+        write(bus, 0x4139, pins);
+        assert_eq!(bus.cpu_read(0xFFFC, 0), 0x40 + region);
+        assert_eq!(read_chr(bus, 0x1000), 0x50 + region);
+    }
+    // The menu selects the inner block before jumping through ($FFFC).
+    write(bus, 0x2018, 0x50);
+    write(bus, 0x201A, 1);
+    write(bus, 0x410B, 1);
+    write(bus, 0x410A, 0x83);
+    write(bus, 0x4100, 0x55);
+    write(bus, 0x4139, 0x0C);
+    assert_eq!(bus.cpu_read(0xFFFC, 0), 0x23);
+    assert_eq!(bus.cpu_read(0xFFFD, 0), 0xC1);
+    assert_eq!(read_chr(bus, 0x1000), 0xA5);
+    let state = emu.save_state().unwrap();
+    emu.soft_reset();
+    assert_eq!(emu.cpu().pc, 0x8040);
+    assert_eq!(read_chr(emu.bus_mut(), 0x1000), 0x50);
+    emu.load_state(&state).unwrap();
+    let bus = emu.bus_mut();
+    assert_eq!(bus.cpu_read(0xFFFC, 0), 0x23);
+    assert_eq!(bus.cpu_read(0xFFFD, 0), 0xC1);
+    assert_eq!(read_chr(bus, 0x1000), 0xA5);
+}
+
+#[test]
 fn vt02_mapper_423_and_424_switch_outer_prg_and_chr_banks() {
     const OUTER: usize = 32 * 1024 * 1024;
     for (mapper, port) in [(423, 0x4150), (424, 0x411E)] {
