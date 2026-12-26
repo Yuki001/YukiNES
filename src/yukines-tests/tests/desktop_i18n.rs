@@ -126,6 +126,72 @@ fn locale_resource_files_have_identical_keys_and_placeholders() {
 }
 
 #[test]
+fn all_osd_tip_messages_fit_the_overlay_in_en_zh_ja() {
+    use yukines_desktop::osd::{self, OsdState};
+    let reused = [
+        "barcode.sent",
+        "movie.finished",
+        "movie.no_movie",
+        "movie.playing",
+        "movie.read_only_on",
+        "movie.read_write_on",
+        "movie.recording",
+        "movie.stopped",
+        "status.dip_applied",
+        "status.fast",
+        "status.fds_switched",
+        "status.per_game_cleared",
+        "status.per_game_saved",
+        "status.slot",
+        "status.slow",
+        "status.tape_playing",
+        "status.tape_recording",
+        "status.tape_stopped",
+        "status.vs_coin1",
+        "status.vs_coin2",
+        "status.vs_service",
+    ];
+    let fill_placeholders = |value: &str| {
+        value
+            .replace("{slot}", "10")
+            .replace("{frame}", "9999999")
+            .replace("{hex}", "0xFF")
+            .replace("{lang}", "日本語")
+            .replace("{speed}", "12.5%")
+            .replace("{side}", "Disk 2 Side B")
+            .replace("{stem}", "long-game-name.nes")
+    };
+    let game = OsdState {
+        enabled: true,
+        ..Default::default()
+    };
+    for code in ["en", "zh", "ja"] {
+        let catalog = load_catalog_file(&locales_dir().join(format!("{code}.json")))
+            .unwrap_or_else(|e| panic!("load {code}.json: {e}"));
+        for (key, value) in &catalog {
+            if !key.starts_with("tip.") && !reused.contains(&key.as_str()) {
+                continue;
+            }
+            let message = fill_placeholders(value);
+            for (w, h) in [(256, 240), (512, 448), (769, 720)] {
+                let layout = osd::layout_with_tip(&game, w, h, Some((&message, false)));
+                assert_eq!(layout.text.len(), 1, "[{code}] {key} at {w}x{h}");
+                assert_eq!(layout.fills.len(), 1, "[{code}] {key} at {w}x{h}");
+                let bg = layout.fills[0];
+                assert!(
+                    bg.x >= 0 && bg.x + bg.w <= w && bg.y >= 0 && bg.y + bg.h <= h,
+                    "[{code}] {key} panel {bg:?} out of {w}x{h}"
+                );
+                assert!(
+                    !layout.text[0].text.is_empty(),
+                    "[{code}] {key} rendered empty text"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn datach_dialog_validates_entry_and_generates_ean13() {
     let mut dialog = BarcodeState::default();
     assert_eq!(dialog.code(), None);

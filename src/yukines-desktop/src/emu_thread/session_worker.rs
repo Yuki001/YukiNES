@@ -12,8 +12,8 @@ use yukines_desktop::input::InputState;
 use yukines_desktop::osd::MovieOsdStatus;
 use yukines_desktop::{
     history::{History, STRIDE},
-    i18n::t,
-    movie::{Movie, Sample},
+    i18n::{t, tf},
+    movie::{Movie, MovieInfo, MoviePreview, MovieSource, MovieStartOptions, Sample},
 };
 use yukines_desktop::{video_frame::RgbaFrame, wav_writer::AudioFormat};
 use yukines_native_ui::system::{prevent_sleep, FrameDeadlineWaiter, WaitBackend};
@@ -60,6 +60,8 @@ pub struct Published {
     pub spectrum: [f32; yukines_desktop::nsf_screen::SPECTRUM_BAR_COUNT],
     pub wav_failed: bool,
     pub error: Option<String>,
+    /// Transient informational tip emitted by the worker (e.g. movie end / stop frame).
+    pub tip: Option<(String, bool)>,
 }
 
 impl Default for Published {
@@ -83,6 +85,7 @@ impl Default for Published {
             spectrum: [0.0; yukines_desktop::nsf_screen::SPECTRUM_BAR_COUNT],
             wav_failed: false,
             error: None,
+            tip: None,
         }
     }
 }
@@ -198,14 +201,22 @@ impl Drop for SessionWorker {
     }
 }
 
-enum MovieMode {
-    Record(PathBuf, Movie),
-    Play(Movie, usize),
+struct MovieSession {
+    path: PathBuf,
+    movie: Movie,
+    /// Playback cursor; for an active recording this tracks the next frame.
+    index: usize,
+    record: bool,
+    read_only: bool,
+    stop_frame: Option<usize>,
+    /// Host frame counter / movie timeline pair recorded when the session was anchored.
+    base_frame: i64,
+    base_index: usize,
 }
 
 pub struct Engine {
     pub history: History,
-    movie: Option<MovieMode>,
+    movie: Option<MovieSession>,
     completed_movie: MovieOsdStatus,
     pending_reset: u8,
     pub app: AppSession,
@@ -335,16 +346,16 @@ impl Engine {
     }
 
     pub fn stop_movie(&mut self) -> Result<(), String> {
-        if let Some(MovieMode::Record(path, movie)) = &self.movie {
-            if !movie.frames.is_empty() {
-                movie.save(path)?;
+        if let Some(session) = self.movie.take() {
+            if session.record && !session.movie.frames.is_empty() {
+                session.movie.save(&session.path)?;
             }
         }
-        self.movie = None;
         self.completed_movie = MovieOsdStatus::None;
         self.pending_reset = 0;
         self.app.media.movie_recording = false;
         self.app.media.movie_playing = false;
+        self.app.media.movie_read_only = false;
         Ok(())
     }
 
@@ -360,45 +371,274 @@ impl Engine {
         Ok(())
     }
 
+    /// Live metadata and mode snapshot for the FCEUX-style movie windows.
+    pub fn movie_info(&self) -> Option<MovieInfo> {
+        let session = self.movie.as_ref()?;
+        let movie = &session.movie;
+        Some(MovieInfo {
+            path: session.path.clone(),
+            format: movie.format(),
+            frames: movie.frames.len(),
+            index: if session.record {
+                movie.frames.len()
+            } else {
+                session.index
+            },
+            record: session.record,
+            read_only: session.read_only,
+            rerecord_count: movie.rerecord_count,
+            source: movie.source,
+            rom_name: movie.rom_name.clone(),
+            rom_checksum: movie.rom_checksum(),
+            emulator: movie.emulator.clone(),
+            pal: movie.pal,
+            author: movie.author.clone(),
+            comment: movie.comment.clone(),
+        })
+    }
+
+    /// True when the current media and controller setup supports FM2 movies.
+    pub fn movie_fm2_supported(&self) -> bool {
+        Movie::new(&self.app.host, true).is_ok()
+    }
+
+    /// Inspect a movie file for the Play Movie dialog without starting it.
+    pub fn inspect_movie(&self, path: &Path) -> Result<MoviePreview, String> {
+        let movie = Movie::read(&self.app.host, path)?;        Ok(MoviePreview {
+            info: MovieInfo {
+                path: path.to_path_buf(),
+                format: movie.format(),
+                frames: movie.frames.len(),
+                index: 0,
+                record: false,
+                read_only: true,
+                rerecord_count: movie.rerecord_count,
+                source: movie.source,
+                rom_name: movie.rom_name.clone(),
+                rom_checksum: movie.rom_checksum(),
+                emulator: movie.emulator.clone(),
+                pal: movie.pal,
+                author: movie.author.clone(),
+                comment: movie.comment.clone(),
+            },
+            current_rom_checksum: self.app.host.cart_info().and_then(|cart| cart.fm2_rom_md5),
+            new_ppu: false,
+        })
+    }
+
     fn movie_osd_status(&self) -> MovieOsdStatus {
         match &self.movie {
             None => self.completed_movie,
-            Some(MovieMode::Record(_, movie)) => MovieOsdStatus::Recording {
-                frame: movie.frames.len(),
+            Some(session) if session.record => MovieOsdStatus::Recording {
+                frame: session.movie.frames.len(),
             },
-            Some(MovieMode::Play(movie, index)) => MovieOsdStatus::Playing {
-                frame: *index,
-                total: movie.frames.len(),
+            Some(session) => MovieOsdStatus::Playing {
+                frame: session.index,
+                total: session.movie.frames.len(),
             },
         }
     }
 
-    pub fn start_movie(&mut self, path: PathBuf, record: bool, fm2: bool) -> Result<Option<String>, String> {
+    fn sync_movie_media(&mut self) {
+        match &self.movie {
+            Some(session) => {
+                self.app.media.movie_recording = session.record;
+                self.app.media.movie_playing = !session.record;
+                self.app.media.movie_read_only = session.read_only;
+            }
+            None => {
+                self.app.media.movie_recording = false;
+                self.app.media.movie_playing = false;
+                self.app.media.movie_read_only = false;
+            }
+        }
+    }
+
+    pub fn start_movie(
+        &mut self,
+        path: PathBuf,
+        record: bool,
+        fm2: bool,
+    ) -> Result<Option<String>, String> {
+        // New recordings start Read+Write; playback starts Read-Only.
+        self.start_movie_with(
+            path,
+            MovieStartOptions {
+                record,
+                fm2,
+                source: if fm2 {
+                    MovieSource::PowerOn
+                } else {
+                    MovieSource::Savestate
+                },
+                read_only: !record,
+                stop_frame: None,
+                author: String::new(),
+            },
+        )
+    }
+
+    pub fn start_movie_mode(
+        &mut self,
+        path: PathBuf,
+        record: bool,
+        fm2: bool,
+        read_only: bool,
+    ) -> Result<Option<String>, String> {
+        self.start_movie_with(
+            path,
+            MovieStartOptions {
+                record,
+                fm2,
+                source: if fm2 {
+                    MovieSource::PowerOn
+                } else {
+                    MovieSource::Savestate
+                },
+                read_only,
+                stop_frame: None,
+                author: String::new(),
+            },
+        )
+    }
+
+    pub fn start_movie_with(
+        &mut self,
+        path: PathBuf,
+        options: MovieStartOptions,
+    ) -> Result<Option<String>, String> {
         if self.movie.is_some()
             || self.app.host.tape_status() != TapeStatus::Stopped
             || self.app.media.song.is_some()
         {
             return Err(t("movie.unsupported"));
         }
-        let movie = if record {
-            Movie::new(&self.app.host, fm2)?
+        let source = options.source;
+        let fm2 = options.fm2;
+        let mut movie = if options.record {
+            Movie::create_recording(&mut self.app.host, fm2, source)?
         } else {
             Movie::read(&self.app.host, &path)?
         };
-        if !record || fm2 {
+        if options.record {
+            movie.author = options.author.trim().to_string();
+        }
+        if !options.record || fm2 {
             movie.start(&mut self.app.host)?;
+        }
+        if !options.record
+            || fm2
+            || matches!(source, MovieSource::PowerOn | MovieSource::SaveRam)
+        {
             self.reset_runtime_state(VideoUpdate::Discontinuity)?;
         }
         let warning = movie.warning();
+        let base_frame = self.app.host.frame_count();
         self.completed_movie = MovieOsdStatus::None;
-        self.movie = Some(if record {
-            MovieMode::Record(path, movie)
-        } else {
-            MovieMode::Play(movie, 0)
+        self.movie = Some(MovieSession {
+            path,
+            movie,
+            index: 0,
+            record: options.record,
+            read_only: options.read_only,
+            stop_frame: if options.record {
+                None
+            } else {
+                options.stop_frame.filter(|&frame| frame > 0)
+            },
+            base_frame,
+            base_index: 0,
         });
-        self.app.media.movie_recording = record;
-        self.app.media.movie_playing = !record;
+        self.sync_movie_media();
         Ok(warning)
+    }
+
+    /// Flips between Read-Only and Read+Write for the active movie session.
+    /// Returns `Some(read_only)` when a movie is active, `None` otherwise.
+    pub fn toggle_movie_read_only(&mut self) -> Result<Option<bool>, String> {
+        let Some(session) = &mut self.movie else {
+            return Ok(None);
+        };
+        if session.read_only {
+            session.read_only = false;
+            // A read-write playback at the end continues as a new recording.
+            if !session.record && session.index >= session.movie.frames.len() {
+                session.record = true;
+            }
+            self.sync_movie_media();
+            return Ok(Some(false));
+        }
+        if session.record {
+            if !session.movie.frames.is_empty() {
+                session.movie.save(&session.path)?;
+            }
+            session.record = false;
+            session.read_only = true;
+            session.index = session.movie.frames.len();
+            self.sync_movie_media();
+            return Ok(Some(true));
+        }
+        session.read_only = true;
+        self.sync_movie_media();
+        Ok(Some(true))
+    }
+
+    /// Shared Save/Load State entry. Loading while a movie is active either
+    /// seeks playback (Read-Only) or branches/edits the recording (Read+Write).
+    pub fn state(&mut self, path: Option<PathBuf>, slot: u8, save: bool) -> Result<(), String> {
+        if save {
+            self.app.state(path, slot, true)?;
+            return Ok(());
+        }
+        let movie_active = self.movie.is_some();
+        self.app.state(path, slot, false)?;
+        if !movie_active {
+            self.secondary_aim = (128, 120);
+            return self.after_media_change();
+        }
+        let host_frame = self.app.host.frame_count();
+        if let Some(session) = &mut self.movie {
+            let pos = (session.base_index as i64 + host_frame - session.base_frame)
+                .clamp(0, session.movie.frames.len() as i64) as usize;
+            if session.read_only {
+                // Read-Only: loading only jumps playback to the state's position.
+                session.index = pos;
+            } else if session.record {
+                // Read+Write recording: load truncates the movie at the state
+                // timeline so subsequent input is appended/edited.
+                session.movie.frames.truncate(pos);
+                session.movie.increment_rerecord();
+                session.index = pos;
+            } else {
+                // Read+Write playback: loading branches into editing mode.
+                session.movie.frames.truncate(pos);
+                session.movie.increment_rerecord();
+                session.record = true;
+                session.read_only = false;
+                session.index = pos;
+            }
+        }
+        self.sync_movie_media();
+        self.reset_runtime_preserving_movie()?;
+        Ok(())
+    }
+
+    fn reset_runtime_preserving_movie(&mut self) -> Result<(), String> {
+        self.frame_advance = false;
+        self.advance_limit = None;
+        self.pending_reset = 0;
+        self.input_epoch = 0;
+        self.last_pads = [0; 4];
+        self.last_turbo = [(false, false); 4];
+        self.history.clear();
+        self.app.host.rewind_clear();
+        self.battery_deadline = Instant::now() + Duration::from_secs(30);
+        self.secondary_aim = (128, 120);
+        self.publish_current(VideoUpdate::Discontinuity);
+        if let Err(error) = self.clear_audio() {
+            self.report_error(error);
+        }
+        Ok(())
     }
 
     pub fn takeover(&mut self, position: usize, held: bool) -> Result<(), String> {
@@ -407,7 +647,7 @@ impl Engine {
             .len()
             .checked_sub(position)
             .ok_or_else(|| t("history.empty"))?;
-        if matches!(&self.movie, Some(MovieMode::Record(_, m)) if m.frames.len() < distance) {
+        if matches!(&self.movie, Some(session) if session.record && session.movie.frames.len() < distance) {
             self.stop_movie()?;
         }
         let input = self.history.takeover(&mut self.app.host, position)?;
@@ -415,9 +655,16 @@ impl Engine {
         if self.app.host.has_dual_pointers() {
             self.secondary_aim = (input.pointer2.x, input.pointer2.y);
         }
-        if let Some(MovieMode::Record(_, m)) = &mut self.movie {
-            m.frames.truncate(m.frames.len() - distance);
-        } else {
+        let mut stop = false;
+        if let Some(session) = &mut self.movie {
+            if session.record {
+                let keep = session.movie.frames.len() - distance;
+                session.movie.frames.truncate(keep);
+            } else {
+                stop = true;
+            }
+        }
+        if stop {
             self.stop_movie()?;
         }
         self.last_pads = input.pad;
@@ -440,7 +687,8 @@ impl Engine {
     }
 
     pub fn reset_from_menu(&mut self, soft: bool) -> Result<(), String> {
-        if matches!(self.movie, Some(MovieMode::Play(..))) || self.pending_reset != 0 {
+        let playing = self.movie.as_ref().is_some_and(|session| !session.record);
+        if playing || self.pending_reset != 0 {
             self.stop_movie()?;
         }
         if soft {
@@ -454,8 +702,14 @@ impl Engine {
         let recording = self.movie.take();
         self.after_reset()?;
         if let Some(mode) = recording {
-            self.movie = Some(mode);
-            self.app.media.movie_recording = true;
+            let base_frame = self.app.host.frame_count();
+            let base_index = mode.movie.frames.len();
+            self.movie = Some(MovieSession {
+                base_frame,
+                base_index,
+                ..mode
+            });
+            self.sync_movie_media();
             self.pending_reset = if soft { 1 } else { 2 };
         }
         Ok(())
@@ -540,7 +794,12 @@ impl Engine {
             frame.movie_osd = movie_osd;
             frame.active_pads = self.last_pads;
             frame.active_turbo = self.last_turbo;
-            frame.media = self.app.media.clone();
+            let mut media = self.app.media.clone();
+            let session = self.movie.as_ref();
+            media.movie_recording = session.is_some_and(|s| s.record);
+            media.movie_playing = session.is_some_and(|s| !s.record);
+            media.movie_read_only = session.is_some_and(|s| s.read_only);
+            frame.media = media;
         }
     }
 
@@ -576,7 +835,12 @@ impl Engine {
             frame.active_turbo = self.last_turbo;
             frame.frame = current.clone();
             frame.spectrum = self.audio.spectrum;
-            frame.media = self.app.media.clone();
+            let mut media = self.app.media.clone();
+            let session = self.movie.as_ref();
+            media.movie_recording = session.is_some_and(|s| s.record);
+            media.movie_playing = session.is_some_and(|s| !s.record);
+            media.movie_read_only = session.is_some_and(|s| s.read_only);
+            frame.media = media;
         }
         current
     }
@@ -584,6 +848,12 @@ impl Engine {
     fn report_error(&self, message: String) {
         if let Ok(mut frame) = self.published.lock() {
             frame.error = Some(message);
+        }
+    }
+
+    fn report_tip(&self, message: String, error: bool) {
+        if let Ok(mut frame) = self.published.lock() {
+            frame.tip = Some((message, error));
         }
     }
 
@@ -616,14 +886,43 @@ impl Engine {
                 trigger: pad & 1 != 0,
             };
         }
-        let playing = matches!(self.movie, Some(MovieMode::Play(..)));
-        if let Some(MovieMode::Play(movie, index)) = &self.movie {
-            let sample = movie.frames.at(*index).ok_or_else(|| t("movie.invalid"))?;
-            if sample.command != 0 {
-                sample.prepare(host).map_err(yukines_desktop::movie::localized)?;
-                self.history.clear();
+        // A movie converted to playback at its end has nothing left to play.
+        if self
+            .movie
+            .as_ref()
+            .is_some_and(|s| !s.record && s.index >= s.movie.frames.len())
+        {
+            let total = self
+                .movie
+                .as_ref()
+                .map_or(0, |s| s.movie.frames.len());
+            self.stop_movie()?;
+            self.completed_movie = MovieOsdStatus::Playing { frame: total, total };
+            self.pause.set_bits(pause_bits::USER);
+            return Ok(());
+        }
+        let playing = self.movie.as_ref().is_some_and(|s| !s.record);
+        if let Some(session) = &self.movie {
+            if !session.record {
+                let sample = session
+                    .movie
+                    .frames
+                    .at(session.index)
+                    .ok_or_else(|| t("movie.invalid"))?;
+                if sample.command != 0 {
+                    let before = host.frame_count();
+                    sample.prepare(host).map_err(yukines_desktop::movie::localized)?;
+                    self.history.clear();
+                    if host.frame_count() != before {
+                        let timeline = session.index;
+                        if let Some(session) = &mut self.movie {
+                            session.base_index = timeline;
+                            session.base_frame = host.frame_count();
+                        }
+                    }
+                }
+                frame_input = sample.input;
             }
-            frame_input = sample.input;
         }
         if self.app.media.song.is_none() && host.tape_status() == TapeStatus::Stopped {
             self.history.before_frame(host)?;
@@ -686,9 +985,11 @@ impl Engine {
             self.history.clear();
         }
         let mut movie_finished = false;
+        let mut switch_to_record = false;
+        let mut paused_at_stop = false;
         match &mut self.movie {
-            Some(MovieMode::Record(_, movie)) => {
-                let input = if movie.is_fm2() {
+            Some(session) if session.record => {
+                let input = if session.movie.is_fm2() {
                     yukines_bridge::FrameInput {
                         pad: frame_input.pad,
                         ..Default::default()
@@ -696,18 +997,33 @@ impl Engine {
                 } else {
                     frame_input
                 };
-                movie.frames.push(Sample {
+                session.movie.frames.push(Sample {
                     input,
                     command: std::mem::take(&mut self.pending_reset),
                 });
             }
-            Some(MovieMode::Play(movie, index)) => {
-                *index += 1;
-                if *index == movie.frames.len() {
-                    movie_finished = true;
+            Some(session) => {
+                session.index += 1;
+                if session.stop_frame == Some(session.index) {
+                    session.stop_frame = None;
+                    paused_at_stop = true;
+                }
+                if session.index == session.movie.frames.len() {
+                    if session.read_only {
+                        movie_finished = true;
+                    } else {
+                        switch_to_record = true;
+                    }
                 }
             }
             None => {}
+        }
+        if switch_to_record {
+            if let Some(session) = &mut self.movie {
+                session.record = true;
+                session.read_only = false;
+            }
+            self.sync_movie_media();
         }
         let is_recording = self.recording_avi();
         self.app
@@ -725,6 +1041,11 @@ impl Engine {
         if self.app.media.fds.is_some() {
             self.app.media.fds = self.app.host.fds_status();
         }
+        let stop_frame_index = paused_at_stop
+            .then(|| self.movie.as_ref().map_or(0, |session| session.index));
+        if paused_at_stop {
+            self.pause.set_bits(pause_bits::USER);
+        }
         if movie_finished {
             let last = self.movie_osd_status();
             self.stop_movie()?;
@@ -733,8 +1054,15 @@ impl Engine {
         }
         let current = self.publish_current(VideoUpdate::Advance(1));
         self.stats.published += 1;
+        if let Some(frame) = stop_frame_index {
+            self.report_tip(
+                tf("tip.movie.stop_frame", &[("frame", &frame.to_string())]),
+                false,
+            );
+        }
         if movie_finished {
             self.report_error(t("movie.finished"));
+            self.report_tip(t("movie.finished"), false);
         }
         let mut queue = self.queue.inner.lock().expect("record queue poisoned");
         // A stopped PlayChoice timer can return without advancing the machine.

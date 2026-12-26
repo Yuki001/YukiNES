@@ -828,7 +828,10 @@ fn recording_shortcuts_follow_keyboard_and_gamepad_edits_in_both_menu_states() {
 fn slot_shortcuts_default_to_number_row_chords_and_route_each_slot() {
     use yukines_desktop::input::slot_shortcut_target;
 
-    assert_eq!(SHORTCUT_DEFAULTS.len(), 44);
+    assert_eq!(
+        SHORTCUT_DEFAULTS.len(),
+        yukines_desktop::ui::settings::GENERAL_SHORTCUT_COUNT + 2 * yukines_desktop::ui::settings::SLOT_COUNT
+    );
     let cfg = Config::default();
     for slot in 1..=10u8 {
         let digit = if slot == 10 {
@@ -945,4 +948,59 @@ fn slow_motion_menu_reflects_latch_and_media_availability() {
         let (_, checked, enabled) = &states[&menus::ids::SLOW_MOTION];
         assert_eq!((*checked, *enabled), (Some(slow), has_media));
     }
+}
+
+#[test]
+fn movie_mode_and_stop_shortcuts_default_to_q_and_f7() {
+    for (action, default) in [("ToggleMovieReadOnly", "Q"), ("StopMovie", "F7")] {
+        let found = SHORTCUT_DEFAULTS
+            .iter()
+            .find(|(name, _)| *name == action)
+            .copied()
+            .expect("movie shortcut default");
+        assert_eq!(found.1, default);
+
+        let cfg = Config::default();
+        let key = winforms_key(default).expect("valid default key");
+        let mut router = InputRouter::default();
+        router.key(key, 0, true);
+        assert_eq!(poll(&mut router, &cfg, 0).1, [action]);
+        assert!(poll(&mut router, &cfg, 0).1.is_empty());
+        router.key(key, 0, false);
+        assert!(poll(&mut router, &cfg, 0).1.is_empty());
+    }
+}
+
+#[test]
+fn input_hud_player_count_defaults_to_one_and_persists_1_to_4() {
+    let dir = yukines_tests::TempDirGuard::new("input-hud-players");
+    let mut state = SettingsState::new_with_devices(
+        &Config::default(),
+        false,
+        None,
+        dir.path(),
+        vec![],
+    );
+    assert_eq!(state.model.index_at(ids::INPUT_HUD_PLAYERS, 0), 0);
+    for (index, expected) in [(1usize, 2), (2, 3), (3, 4), (0, 1)] {
+        state.apply_value(ids::INPUT_HUD_PLAYERS, DialogValue::Index(index));
+        state.apply().expect("apply input HUD players");
+        assert_eq!(state.config.int("InputHudPlayers", 1), expected);
+        let reopened = SettingsState::new_with_devices(
+            &state.config,
+            false,
+            None,
+            dir.path(),
+            vec![],
+        );
+        assert_eq!(
+            reopened.model.index_at(ids::INPUT_HUD_PLAYERS, 0),
+            index
+        );
+    }
+    // Invalid stored values clamp into the supported 1..=4 range.
+    let mut clamped = Config::default();
+    clamped.set("InputHudPlayers", 99);
+    let state = SettingsState::new_with_devices(&clamped, false, None, dir.path(), vec![]);
+    assert_eq!(state.model.index_at(ids::INPUT_HUD_PLAYERS, 0), 3);
 }

@@ -64,8 +64,11 @@ pub struct OsdState {
     pub last_frame_lagged: bool,
     pub show_movie_status: bool,
     pub movie_status: MovieOsdStatus,
+    /// Whether the active movie session is Read-Only (versus Read+Write).
+    pub movie_read_only: bool,
     pub show_input: bool,
-    pub four_players: bool,
+    /// Number of NES controller widgets to draw (1-4).
+    pub input_players: u8,
     pub pads: [u16; 4],
     pub turbo: [(bool, bool); 4],
     pub enabled: bool,
@@ -116,11 +119,12 @@ pub fn lag_row(lag_count: u64, lagged: bool) -> String {
     }
 }
 
-pub fn movie_status_row(movie_status: MovieOsdStatus) -> String {
+pub fn movie_status_row(movie_status: MovieOsdStatus, read_only: bool) -> String {
+    let mode = if read_only { "R-O" } else { "R+W" };
     match movie_status {
         MovieOsdStatus::None => "No Movie".to_string(),
-        MovieOsdStatus::Recording { frame } => format!("REC {frame}"),
-        MovieOsdStatus::Playing { frame, total } => format!("PLAY {frame}/{total}"),
+        MovieOsdStatus::Recording { frame } => format!("REC {frame} {mode}"),
+        MovieOsdStatus::Playing { frame, total } => format!("PLAY {frame}/{total} {mode}"),
     }
 }
 
@@ -445,10 +449,13 @@ pub fn layout_with_tip(
     let avail_w = width - 2 * MARGIN;
     let candidates: &[(i32, i32)] = if !state.show_input {
         &[]
-    } else if state.four_players {
-        &[(4, 1), (2, 2), (1, 4)]
     } else {
-        &[(2, 1), (1, 2)]
+        match state.input_players.clamp(1, 4) {
+            1 => &[(1, 1)],
+            2 => &[(2, 1), (1, 2)],
+            3 => &[(3, 1), (1, 3)],
+            _ => &[(4, 1), (2, 2), (1, 4)],
+        }
     };
     let grid = candidates.iter().find_map(|&(cols, rows)| {
         let req_w = cols * PAD_LOGICAL_W + (cols - 1) * PAD_LOGICAL_GAP;
@@ -476,7 +483,7 @@ pub fn layout_with_tip(
             MovieOsdStatus::Recording { .. } => OSD_MOVIE_REC,
             MovieOsdStatus::Playing { .. } => OSD_MOVIE_PLAY,
         };
-        rows.push((movie_status_row(state.movie_status), color));
+        rows.push((movie_status_row(state.movie_status, state.movie_read_only), color));
     }
 
     let mut y_after_text = MARGIN;

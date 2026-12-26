@@ -31,6 +31,7 @@ use yukines_desktop::ui::header_dialog::HeaderState;
 use yukines_desktop::ui::input_dialog::{self, InputState};
 use yukines_desktop::ui::log_dialog::{LogState, NsfState};
 use yukines_desktop::ui::menus::{self, ids, MenuSnapshot, SkinEntry};
+use yukines_desktop::ui::movie_dialog;
 use yukines_desktop::ui::palette_dialog::PaletteState;
 use yukines_desktop::ui::peripheral_guide::{self, PeripheralGuideState};
 use yukines_desktop::ui::shader_parameters::ShaderParameterState;
@@ -145,6 +146,7 @@ enum BusinessWindow {
     Barcode(BarcodeState),
     DipSwitches(DipState),
     History(yukines_desktop::ui::history_dialog::Viewer),
+    Movie(yukines_desktop::ui::movie_dialog::MovieWindow),
     PeripheralGuide(PeripheralGuideState),
     Log(LogState),
     Nsf(NsfState),
@@ -165,6 +167,7 @@ impl BusinessWindow {
             Self::Patch(state) => state.spec(),
             Self::Barcode(state) => state.spec(),
             Self::History(state) => state.spec(),
+            Self::Movie(state) => state.spec(),
             Self::DipSwitches(state) => state.spec(),
             Self::PeripheralGuide(state) => state.spec(),
             Self::Log(state) => state.spec(),
@@ -186,6 +189,7 @@ impl BusinessWindow {
             Self::Patch(state) => &state.model,
             Self::Barcode(state) => &state.model,
             Self::History(state) => &state.model,
+            Self::Movie(state) => &state.model,
             Self::DipSwitches(state) => &state.model,
             Self::PeripheralGuide(state) => &state.model,
             Self::Log(state) => &state.model,
@@ -225,6 +229,12 @@ impl BusinessWindow {
                 state.seek(value.as_int().max(1) as usize);
                 Vec::new()
             }
+            Self::Movie(state) => {
+                if state.model.set(id, value) {
+                    state.after_value_change(id);
+                }
+                Vec::new()
+            }
             Self::DipSwitches(state) => {
                 state.model.set(id, value);
                 Vec::new()
@@ -246,7 +256,8 @@ impl BusinessWindow {
             Self::ColorTuning(state) => state.apply(),
             Self::Stereo(state) => state.apply(),
             Self::Header(state) => state.apply(),
-            Self::Log(_)
+            Self::Movie(_)
+            | Self::Log(_)
             | Self::Patch(_)
             | Self::Barcode(_)
             | Self::DipSwitches(_)
@@ -267,7 +278,8 @@ impl BusinessWindow {
             Self::ColorTuning(state) => state.cancel(),
             Self::Stereo(state) => state.cancel(),
             Self::Header(state) => state.cancel(),
-            Self::Log(_)
+            Self::Movie(_)
+            | Self::Log(_)
             | Self::Patch(_)
             | Self::Barcode(_)
             | Self::DipSwitches(_)
@@ -305,6 +317,7 @@ impl BusinessWindow {
             Self::Patch(_) => "PatchPicker",
             Self::Barcode(_) => "BarcodeReader",
             Self::History(_) => "History",
+            Self::Movie(state) => state.name(),
             Self::DipSwitches(_) => "DipSwitches",
             Self::PeripheralGuide(_) => "PeripheralGuide",
             Self::Log(_) => "Log",
@@ -365,7 +378,12 @@ pub fn run(start: Startup) -> Result<(), String> {
             match app.event(event) {
                 Ok(false) => running = false,
                 Ok(true) => {}
-                Err(error) => app.status = error,
+                Err(error) => {
+                    app.status = error.clone();
+                    if app.tips.current(std::time::Instant::now()).is_none() {
+                        app.tips.error(error);
+                    }
+                }
             }
         }
         if !running {
@@ -430,10 +448,29 @@ pub fn run(start: Startup) -> Result<(), String> {
         );
         input.background = !focused;
         app.worker.set_input(input, gameplay_focus && media.has_mouse);
-        app.menu_dirty |= toggles != (app.router.fast_toggle, app.router.slow_toggle);
+        let toggles_now = (app.router.fast_toggle, app.router.slow_toggle);
+        if toggles_now != toggles {
+            let message = if app.router.fast_toggle {
+                Some(t("status.fast"))
+            } else if app.router.slow_toggle {
+                Some(tf(
+                    "status.slow",
+                    &[("speed", &settings::speed_percent(app.store.values.slow_speed_permille()))],
+                ))
+            } else {
+                Some(t("tip.speed_normal"))
+            };
+            if let Some(message) = message {
+                app.tips.show(message);
+            }
+        }
+        app.menu_dirty |= toggles_now != toggles;
         for action in actions {
             if let Err(error) = app.shortcut(action) {
-                app.status = error;
+                app.status = error.clone();
+                if app.tips.current(std::time::Instant::now()).is_none() {
+                    app.tips.error(error);
+                }
             }
         }
         if let Some(recorder) = &mut app.recorder {
@@ -621,6 +658,7 @@ fn fill_config_snapshot(
     snapshot.show_frame_counter = cfg.flag("ShowFrameCounterOsd", false);
     snapshot.show_lag_counter = cfg.flag("ShowLagCounterOsd", false);
     snapshot.show_movie_status = cfg.flag("ShowMovieStatusOsd", false);
+    snapshot.input_players = cfg.int("InputHudPlayers", 1).clamp(1, 4) as u8;
     snapshot.vsync = cfg.flag("VideoVSync", false);
     snapshot.slot = cfg.int("StateSlot", 0).clamp(0, 9) as u8;
     snapshot.skins = skins.to_vec();
@@ -1187,6 +1225,10 @@ impl Desktop {
             return Ok(());
         }
         let actions = self.dialogs[index].window.apply_value(control, value);
+        if matches!(self.dialogs[index].window, BusinessWindow::Movie(_)) {
+            self.sync_movie_native(dialog_id);
+            return self.run_actions(actions);
+        }
         if matches!(self.dialogs[index].window, BusinessWindow::Settings(_))
             && control == settings::ids::DATA_KIND
         {
@@ -1309,6 +1351,14 @@ impl Desktop {
             }
             self.sync_native(dialog_id)?;
             self.run_actions(actions)?;
+            return Ok(());
+        }
+        if matches!(name, "MoviePlay" | "MovieRecord") {
+            match control {
+                movie_dialog::ids::BROWSE => self.browse_movie_dialog(dialog_id)?,
+                movie_dialog::ids::METADATA => self.show_movie_metadata(dialog_id)?,
+                _ => {}
+            }
             return Ok(());
         }
         match (name, control) {
@@ -1815,6 +1865,9 @@ impl Desktop {
                         state.model.index_at(nsf_ids::TRACKS, 0));
                     native.set_control_text(nsf_ids::STATUS, &state.status_text());
                 }
+                BusinessWindow::Movie(state) => {
+                    movie_dialog::push_native(native, state);
+                }
                 _ => {}
             }
         }
@@ -1841,6 +1894,19 @@ impl Desktop {
             }
             return Ok(());
         }
+        if accepted && matches!(self.dialogs[index].window, BusinessWindow::Movie(_)) {
+            match self.submit_movie_dialog(dialog_id) {
+                Ok(true) => {}
+                Ok(false) => return Ok(()),
+                Err(error) => {
+                    if let BusinessWindow::Movie(state) = &mut self.dialogs[index].window {
+                        state.set_error(error);
+                    }
+                    self.sync_movie_native(dialog_id);
+                    return Ok(());
+                }
+            }
+        }
         if accepted {
             let window = &self.dialogs[index];
             if let BusinessWindow::History(state) = &window.window {
@@ -1855,7 +1921,9 @@ impl Desktop {
                         engine.interrupt_timeline()?;
                         Ok(engine.app.host.set_barcode(&code))
                     })? {
-                        self.status = t("barcode.sent");
+                        let message = t("barcode.sent");
+                        self.status = message.clone();
+                        self.tips.show(message);
                         None
                     } else {
                         Some(t("barcode.unavailable"))
@@ -1864,6 +1932,7 @@ impl Desktop {
                     Some(t("barcode.invalid"))
                 };
                 if let Some(error) = error {
+                    self.tips.error(error.clone());
                     if let Some(native) = &window.native {
                         native.set_control_text(barcode_dialog::STATUS, &error);
                         native.focus_control(barcode_dialog::CODE);
@@ -2044,6 +2113,7 @@ impl Desktop {
     fn dispatch_menu(&mut self, id: u16, selection: Option<ShaderSource>) -> Result<(), String> {
         if let Some(source) = selection {
             self.select_shader(source);
+            self.tips.show(t("tip.shader_loaded"));
             Ok(())
         } else {
             self.command(id)
@@ -2210,7 +2280,11 @@ impl Desktop {
                 }
             }
             ids::CONFIG_FOLDER => self.open_config_folder()?,
-            ids::PAUSE => self.toggle_pause(),
+            ids::PAUSE => {
+                self.toggle_pause();
+                let paused = self.worker.pause.load() & pause_bits::USER != 0;
+                self.tips.show(t(if paused { "tip.paused" } else { "tip.resumed" }));
+            }
             ids::FRAME_ADVANCE => {
                 self.worker.pause.set_bits(pause_bits::USER);
                 self.worker.call(|engine| {
@@ -2323,6 +2397,7 @@ impl Desktop {
                     engine.interrupt_timeline()?;
                     engine.app.host.fds_eject_disk().map_err(|e| e.to_string())
                 })?;
+                self.tips.show(t("tip.fds_ejected"));
             }
             ids::FDS_NEXT_SIDE => {
                 let err_msg = t("status.err_open_fds");
@@ -2345,7 +2420,9 @@ impl Desktop {
                     engine.app.host.insert_vs_coin(0);
                     Ok(())
                 })?;
-                self.status = t("status.vs_coin1");
+                let message = t("status.vs_coin1");
+                self.status = message.clone();
+                self.tips.show(message);
             }
             ids::VS_COIN2 => {
                 self.worker.call(|engine| {
@@ -2353,7 +2430,9 @@ impl Desktop {
                     engine.app.host.insert_vs_coin(1);
                     Ok(())
                 })?;
-                self.status = t("status.vs_coin2");
+                let message = t("status.vs_coin2");
+                self.status = message.clone();
+                self.tips.show(message);
             }
             ids::VS_SERVICE => {
                 self.worker.call(|engine| {
@@ -2361,7 +2440,9 @@ impl Desktop {
                     engine.app.host.press_vs_service_button();
                     Ok(())
                 })?;
-                self.status = t("status.vs_service");
+                let message = t("status.vs_service");
+                self.status = message.clone();
+                self.tips.show(message);
             }
             ids::DIP_SWITCHES => {
                 let media = self.media();
@@ -2415,6 +2496,7 @@ impl Desktop {
                         .map_err(|e| e.to_string())?;
                     engine.after_media_change()
                 })?;
+                self.tips.show(t("tip.tape_ejected"));
             }
             ids::SAVE_STATE | ids::LOAD_STATE => {
                 self.state(None, id == ids::SAVE_STATE)?;
@@ -2513,6 +2595,15 @@ impl Desktop {
             ids::HISTORY => self.open_history()?,
             ids::MOVIE_RECORD | ids::MOVIE_FM2 | ids::MOVIE_FM2_ZIP | ids::MOVIE_PLAY
             | ids::MOVIE_STOP => self.movie_command(id)?,
+            ids::MOVIE_TOGGLE_READ_ONLY => self.toggle_movie_read_only()?,
+            ids::INPUT_HUD_PLAYERS_ITEM..=ids::INPUT_HUD_PLAYERS_ITEM_END => {
+                self.store
+                    .values
+                    .set("InputHudPlayers", i32::from(id - ids::INPUT_HUD_PLAYERS_ITEM) + 1);
+                self.overlay_key = None;
+                self.save_preferences();
+                self.menu_dirty = true;
+            }
             ids::CHEATS => self.open_cheats()?,
             ids::NSF_LIST => self.open_nsf_list()?,
             ids::HEADER_EDITOR => self.open_header()?,
@@ -2542,13 +2633,20 @@ impl Desktop {
                                 }
                             })?;
                             self.status.clear();
+                            self.tips.show(t(if record {
+                                "status.tape_recording"
+                            } else {
+                                "status.tape_playing"
+                            }));
                         }
                     }
                 }
             }
             ids::STOP_TAPE => {
                 if self.stop_data_recorder()? {
-                    self.log(t("status.tape_stopped"));
+                    let message = t("status.tape_stopped");
+                    self.log(message.clone());
+                    self.tips.show(message);
                 }
             }
             ids::PER_GAME_SAVE => self.update_per_game(true)?,
@@ -2561,7 +2659,14 @@ impl Desktop {
                     self.apply_skin_or_normal()?;
                 }
             }
-            ids::FULLSCREEN => self.toggle_fullscreen()?,
+            ids::FULLSCREEN => {
+                self.toggle_fullscreen()?;
+                self.tips.show(t(if self.fullscreen {
+                    "tip.fullscreen_on"
+                } else {
+                    "tip.fullscreen_off"
+                }));
+            }
             ids::ALWAYS_ON_TOP => {
                 let enabled = !self.store.values.always_on_top();
                 if let Err(error) = self.set_always_on_top(enabled) {
@@ -2630,11 +2735,13 @@ impl Desktop {
                     false,
                 )? {
                     self.select_shader(ShaderSource::RetroArch(manager::config_path(&self.dir, &path)));
+                    self.tips.show(t("tip.shader_loaded"));
                 }
             }
             ids::CLEAR_PRESETS => {
                 self.store.values.clear_recent_presets();
                 self.save_preferences();
+                self.tips.show(t("tip.shader_cleared"));
             }
             ids::SHADER_PARAMETERS => {
                 if self.window_of_kind("Shader Parameters").is_none() {
@@ -2646,6 +2753,7 @@ impl Desktop {
             ids::RELOAD_SLANG => {
                 self.cancel_shader_parameter_editor();
                 self.view.reload_shader()?;
+                self.tips.show(t("tip.shader_reloaded"));
             }
             ids::SHOW_FPS => {
                 let value = !self.store.values.flag("ShowFpsOsd", false);
@@ -2682,6 +2790,7 @@ impl Desktop {
                 if media.path.is_some() && media.song.is_none() {
                     self.worker.call(Engine::reset_lag_count)?;
                     self.overlay_key = None;
+                    self.tips.show(t("tip.lag_reset"));
                 }
             }
             ids::VSYNC => {
@@ -2698,6 +2807,7 @@ impl Desktop {
                 let languages = i18n::available_languages();
                 if let Some(lang) = languages.get(index) {
                     self.switch_language(&lang.code)?;
+                    self.tips.show(tf("tip.language_changed", &[("lang", &lang.name)]));
                 }
             }
             ids::SETTINGS_GENERAL => self.open_settings(settings::TAB_GENERAL)?,
@@ -2807,6 +2917,8 @@ impl Desktop {
             "ToggleFrameCounter" => ids::SHOW_FRAME_COUNTER,
             "ToggleLagCounter" => ids::SHOW_LAG_COUNTER,
             "ResetLagCounter" => ids::RESET_LAG_COUNTER,
+            "ToggleMovieReadOnly" => ids::MOVIE_TOGGLE_READ_ONLY,
+            "StopMovie" => ids::MOVIE_STOP,
             _ => return Ok(()),
         };
         self.menu_dirty = true;
@@ -3218,6 +3330,7 @@ impl Desktop {
             Ok(())
         })?;
         self.status = tf("status.dip_applied", &[("hex", &format!("0x{value:02X}"))]);
+        self.tips.show(self.status.clone());
         Ok(())
     }
 
@@ -3559,7 +3672,9 @@ impl Desktop {
         }
         self.menu_dirty = true;
         let message = if save { "status.per_game_saved" } else { "status.per_game_cleared" };
-        self.log(tf(message, &[("stem", &stem)]));
+        let message = tf(message, &[("stem", &stem)]);
+        self.log(message.clone());
+        self.tips.show(message);
         Ok(())
     }
 
@@ -3765,8 +3880,13 @@ impl Desktop {
             last_frame_lagged,
             show_movie_status,
             movie_status,
+            movie_read_only: media.movie_read_only,
             show_input,
-            four_players: media.four_players,
+            input_players: self
+                .store
+                .values
+                .int("InputHudPlayers", 1)
+                .clamp(1, 4) as u8,
             pads,
             turbo,
             enabled: media.path.is_some(),
@@ -3879,7 +3999,7 @@ impl Desktop {
     }
 
     fn update_status(&mut self) {
-        let (media, fast, slow, wav_failed) = {
+        let (media, fast, slow, wav_failed, worker_tip) = {
             let mut frame = self
                 .worker
                 .published
@@ -3890,8 +4010,21 @@ impl Desktop {
                 // Worker notifications include automatic movie completion and pause.
                 self.menu_dirty = true;
             }
-            (frame.media.clone(), frame.fast, frame.slow_speed_permille, frame.wav_failed)
+            (
+                frame.media.clone(),
+                frame.fast,
+                frame.slow_speed_permille,
+                frame.wav_failed,
+                frame.tip.take(),
+            )
         };
+        if let Some((message, error)) = worker_tip {
+            if error {
+                self.tips.error(message);
+            } else {
+                self.tips.show(message);
+            }
+        }
         if self.wav && wav_failed {
             self.wav = false;
             self.menu_dirty = true;
@@ -3938,9 +4071,19 @@ impl Desktop {
             None => info,
         };
         let info = if media.movie_recording {
-            format!("{} | {info}", t("movie.recording"))
+            let mode = t(if media.movie_read_only {
+                "movie.mode.read_only_short"
+            } else {
+                "movie.mode.read_write_short"
+            });
+            format!("{} [{}] | {info}", t("movie.recording"), mode)
         } else if media.movie_playing {
-            format!("{} | {info}", t("movie.playing"))
+            let mode = t(if media.movie_read_only {
+                "movie.mode.read_only_short"
+            } else {
+                "movie.mode.read_write_short"
+            });
+            format!("{} [{}] | {info}", t("movie.playing"), mode)
         } else {
             info
         };

@@ -709,8 +709,9 @@ fn osd_layout_stacks_rows_and_respects_toggles() {
         last_frame_lagged: true,
         show_movie_status: true,
         movie_status: osd::MovieOsdStatus::None,
+        movie_read_only: true,
         show_input: true,
-        four_players: true,
+        input_players: 4,
         pads: [0x01, 0x02, 0x10, 0x80],
         turbo: [(false, false); 4],
     };
@@ -723,23 +724,42 @@ fn osd_layout_stacks_rows_and_respects_toggles() {
 
     let rec = osd::layout(&OsdState {
         movie_status: osd::MovieOsdStatus::Recording { frame: 45 },
+        movie_read_only: false,
         last_frame_lagged: false,
         ..four_p
     });
     assert_eq!(rec.text[1].text, "Frame: 45");
     assert_eq!(rec.text[2].text, "Lag: 14");
     assert_ne!(rec.text[2].rgba, [255, 96, 96, 255]);
-    assert_eq!(rec.text[3].text, "REC 45");
+    assert_eq!(rec.text[3].text, "REC 45 R+W");
 
     let play = osd::layout(&OsdState {
         movie_status: osd::MovieOsdStatus::Playing {
             frame: 45,
             total: 120,
         },
+        movie_read_only: true,
         ..four_p
     });
     assert_eq!(play.text[1].text, "Frame: 45/120");
-    assert_eq!(play.text[3].text, "PLAY 45/120");
+    assert_eq!(play.text[3].text, "PLAY 45/120 R-O");
+
+    // HUD player count can be set to 1, 2, 3 or 4 controllers without clipping.
+    for players in 1..=4u8 {
+        let hud = OsdState {
+            input_players: players,
+            show_movie_status: false,
+            show_lag_counter: false,
+            show_frame_counter: false,
+            ..four_p
+        };
+        let fitted = osd::layout(&hud);
+        assert!(!fitted.fills.is_empty(), "players={players}");
+        for fill in &fitted.fills {
+            assert!(fill.x >= 0 && fill.x + fill.w <= 256, "players={players}: {fill:?}");
+            assert!(fill.y >= 0 && fill.y + fill.h <= 240, "players={players}: {fill:?}");
+        }
+    }
 
     // Simultaneous normal A + Turbo A shows both white button face and amber turbo indicator bar.
     let both_turbo = osd::layout(&OsdState {
@@ -890,7 +910,7 @@ fn osd_tip_fits_between_counters_and_pads_and_shortens_long_messages() {
         show_lag_counter: true,
         show_movie_status: true,
         show_input: true,
-        four_players: true,
+        input_players: 4,
         ..Default::default()
     };
     let message = "スロット10のステートを読み込めませんでした\n请检查文件";
@@ -1056,6 +1076,7 @@ fn osd_controller_hud_draws_a_detailed_nes_pad_silhouette() {
     let layout = osd::layout(&OsdState {
         enabled: true,
         show_input: true,
+        input_players: 2,
         pads: [0x10 | 0x01 | 0x04, 0, 0, 0],
         ..Default::default()
     });
@@ -1089,6 +1110,7 @@ fn osd_controller_hud_draws_a_detailed_nes_pad_silhouette() {
     let turbo = osd::layout(&OsdState {
         enabled: true,
         show_input: true,
+        input_players: 2,
         turbo: [(true, false), (false, true), (false, false), (false, false)],
         ..Default::default()
     });
