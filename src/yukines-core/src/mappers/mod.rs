@@ -101,6 +101,8 @@ pub struct BusTransfer {
     pub target: u16,
     pub to_ppu: bool,
     pub length: u16,
+    /// Skip pairs touching CPU I/O, board registers, or either bus boundary.
+    pub memory_only: bool,
 }
 
 /// Cartridge board behaviour.

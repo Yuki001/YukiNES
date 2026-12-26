@@ -440,6 +440,21 @@ impl Bus {
         // their own registers, but cannot start a nested transfer.
         self.mapper_bus_engine = false;
         for offset in 0..transfer.length {
+            if transfer.memory_only {
+                let valid = |start: u16, ppu: bool| {
+                    start.checked_add(offset).is_some_and(|a| {
+                        if ppu { a < 0x4000 } else { !(0x2000..=0x407F).contains(&a) }
+                    })
+                };
+                let source_ok = match transfer.source {
+                    TransferSource::Cpu(a) => valid(a, false),
+                    TransferSource::Ppu(a) => valid(a, true),
+                    TransferSource::Fill(_) => true,
+                };
+                if !source_ok || !valid(transfer.target, transfer.to_ppu) {
+                    continue;
+                }
+            }
             let value = match transfer.source {
                 TransferSource::Cpu(a) => self.dma_cpu_read(a.wrapping_add(offset), cpu_cycle),
                 TransferSource::Ppu(a) => self.transfer_ppu_read(a.wrapping_add(offset)),

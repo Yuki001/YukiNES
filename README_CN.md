@@ -29,7 +29,7 @@ YukiNES 是一款用纯 Rust 编写的高精度 FC / NES 模拟器，提供 **Wi
 
 - **现代大容量卡带** — CoolBoy、CoolGirl、BlazePro、Pixel Games 等多合一卡带
 - **复位合卡** — Mapper 374 支持按复位键轮换 4、8 或 16 款游戏
-- **新型 Mapper** — Rainbow、MXM-1 等现代卡带芯片
+- **新型 Mapper** — 支持 Rainbow，并根据启动时的寄存器写入和存储布局区分共用 800.0 的 MXM-1 与 FlameCyclone
 - **学习机** — 裕兴 D / 98 / F 型、PC-95、Bung MFC、小霸王 SB-2000
 - **街机** — VS. System、PlayChoice-10（单屏模式）
 - **键盘与鼠标** — 小霸王、步步高、裕兴键鼠，Family BASIC、东达 PEC-586、普泽 Bit-79 键盘

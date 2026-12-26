@@ -746,7 +746,7 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         765 => Box::new(m700_799::mmc3::LegacyMmc3::new(cart)),
         766 => Box::new(m400_499::mapper499::Mapper499::new(cart)),
         767 => m700_799::mapper767::create(cart),
-        800 if m800_899::mapper800::matches_layout(cart) => {
+        800 if cart.nes2 && cart.submapper == 0 && !m800_899::mapper800::is_mxm(cart) => {
             Box::new(m800_899::mapper800::FlameCyclone::new(cart))
         }
         800 | 801 if cart.nes2 && cart.submapper == 0 => Box::new(families::mxm::Mxm1::new(cart)?),
