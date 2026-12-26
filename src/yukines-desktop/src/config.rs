@@ -451,6 +451,11 @@ impl Config {
         self.flag("AlwaysOnTop", false)
     }
 
+    /// Zero selects uncapped fast-forward. Positive values are fixed multipliers.
+    pub fn fast_forward_speed(&self) -> u32 {
+        self.int("FastForwardSpeed", 0).clamp(0, 16) as u32
+    }
+
     pub fn slow_speed_permille(&self) -> u32 {
         self.int("SlowMotionSpeedPermille", 500).clamp(100, 900) as u32
     }

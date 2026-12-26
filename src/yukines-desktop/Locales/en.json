@@ -601,6 +601,7 @@
   "settings.general.epsm_rom": "EPSM ADPCM ROM",
   "settings.general.epsm_rom_invalid": "The EPSM ADPCM ROM must be a readable 8 KiB (8192-byte) file. Check {path}.",
   "settings.general.fast_forward": "Fast-forward speed",
+  "settings.general.fast_forward_unlimited": "Unlimited (full speed)",
   "settings.general.slow_motion": "Slow-motion speed",
   "settings.general.fds_auto_insert": "Auto-insert / switch FDS disk",
   "settings.general.fds_bios": "FDS BIOS",

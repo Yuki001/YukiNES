@@ -724,6 +724,184 @@ fn finished_movie_survives_paused_commands_until_the_next_live_frame() {
     assert_eq!(frame.active_pads, [0; 4]);
 }
 
+fn run_worker_steps(
+    worker: &yukines_desktop::emu_thread::session_worker::SessionWorker,
+    steps: u64,
+) -> std::time::Duration {
+    use std::time::{Duration, Instant};
+    use yukines_desktop::native_ui::pause_bits;
+
+    worker.take_stats().unwrap();
+    worker
+        .call(move |engine| {
+            engine.advance_limit = Some(steps);
+            Ok(())
+        })
+        .unwrap();
+    let start = Instant::now();
+    worker.pause.clear_bits(pause_bits::USER);
+    while !worker.pause.is_paused() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    start.elapsed()
+}
+
+#[test]
+fn unlimited_tab_preserves_simulation_stop_frame_and_every_avi_frame() {
+    use yukines_bridge::CompositeVideoMode;
+    use yukines_desktop::emu_thread::session_worker::SessionWorker;
+    use yukines_desktop::input::InputRouter;
+    use yukines_desktop::native_ui::{pause_bits, sdl_input::winforms_key, PauseWakeHandle};
+    use yukines_desktop::video_frame::RgbaFrame;
+
+    let dir = TempDir::new();
+    let path = dir.0.join("color.nes");
+    let mut image = nes_image();
+    // Increment the backdrop colour once per vblank so a stale decode is visible.
+    let program = [
+        0xa2, 0, 0x2c, 2, 0x20, 0x10, 0xfb, // LDX #0 / BIT $2002 / BPL
+        0xa9, 0x3f, 0x8d, 6, 0x20, 0xa9, 0, 0x8d, 6, 0x20, // PPUADDR = $3F00
+        0xe8, 0x8e, 7, 0x20, // INX / STX $2007
+        0x8d, 6, 0x20, 0x8d, 6, 0x20, 0x4c, 2, 0x80, // PPUADDR = 0 / JMP $8002
+    ];
+    image[16..16 + program.len()].copy_from_slice(&program);
+    fs::write(&path, image).unwrap();
+
+    let mut cfg = Config::default();
+    cfg.set("EnableAudio", false);
+    let mut router = InputRouter::default();
+    let tab = winforms_key("Tab").unwrap();
+    router.key(tab, 0, true);
+    let held = router.update(&cfg, [None; 4], true).0;
+    assert!(held.fast);
+    let pause = PauseWakeHandle::new();
+    pause.set_bits(pause_bits::USER);
+    let worker = SessionWorker::start(pause, true, &dir.0).unwrap();
+    worker.set_input(held, false);
+    let live = LiveConfig {
+        composite_mode: CompositeVideoMode::NtscComposite,
+        ..Default::default()
+    };
+    let mut reference = AppSession::with_save_dir(dir.0.join("reference"));
+    reference
+        .open(
+            path.clone(),
+            &BootConfig::default(),
+            live.clone(),
+            Palette::default(),
+            false,
+        )
+        .unwrap();
+    let prefs = cfg.clone();
+    worker
+        .call(move |engine| {
+            let mut live = live;
+            engine.configure_audio(&mut live, &prefs);
+            engine.app.open(
+                path,
+                &BootConfig::default(),
+                live,
+                Palette::default(),
+                false,
+            )?;
+            engine.after_media_change()
+        })
+        .unwrap();
+    let initial = worker.published.lock().unwrap().revision;
+    let mut audio = [0; 4096];
+    let mut reference_frame = |step| {
+        reference.host.apply_input(&held.frame(step)).unwrap();
+        reference.host.step_frame().unwrap();
+        reference.host.read_audio_i16(&mut audio).unwrap();
+        RgbaFrame::from(reference.host.frame_view().unwrap())
+    };
+    let elapsed = run_worker_steps(&worker, 23);
+    for step in 0..21 {
+        reference_frame(step);
+    }
+    let previous = reference_frame(21);
+    let expected = reference_frame(22);
+    assert!(previous.pixels != expected.pixels);
+    {
+        let frame = worker.published.lock().unwrap();
+        assert_eq!(frame.revision, initial + 23);
+        assert_eq!(frame.video_sequence, 23);
+        assert_eq!(frame.video_count, 23);
+        assert_eq!(frame.frame.size, (512, 240));
+        assert!(frame.frame.pixels == expected.pixels);
+    }
+    let (stats, _) = worker.take_stats().unwrap();
+    assert_eq!((stats.completed, stats.core_discontinuities), (23, 0));
+    assert!(stats.wait_backend.is_none());
+    // Allow an immediate first preview plus one forced stop frame.
+    let rate = worker.published.lock().unwrap().media.target_fps;
+    assert!(stats.published <= 2 + (elapsed.as_secs_f64() * rate) as u64);
+    assert_eq!(worker.call(|e| Ok(e.history.len())).unwrap(), 23);
+
+    worker
+        .call(|e| {
+            e.begin_recording();
+            Ok(())
+        })
+        .unwrap();
+    run_worker_steps(&worker, 6);
+    assert_eq!(worker.call(|e| Ok(e.end_recording())).unwrap(), 6);
+    for seq in 1..=6 {
+        let packet = worker.queue.pop_remaining_including_ninth().unwrap();
+        assert_eq!(packet.frame_seq, seq);
+        assert!(packet.frame.pixels == reference_frame(22 + seq).pixels);
+        assert!(!packet.pcm.is_empty());
+    }
+    assert_eq!(worker.take_stats().unwrap().0.published, 6);
+    router.key(tab, 0, false);
+    worker.set_input(router.update(&cfg, [None; 4], true).0, false);
+    run_worker_steps(&worker, 3);
+    assert!(!worker.published.lock().unwrap().fast);
+    assert_eq!(worker.take_stats().unwrap().0.published, 3);
+}
+
+#[test]
+fn unlimited_fast_forward_polls_playchoice_coins_without_spinning() {
+    use yukines_desktop::emu_thread::session_worker::SessionWorker;
+    use yukines_desktop::input::InputState;
+    use yukines_desktop::native_ui::{pause_bits, PauseWakeHandle};
+
+    let dir = TempDir::new();
+    let rom = dir.0.join("credit.nes");
+    let mut bytes = nes_image();
+    bytes[7] |= 2;
+    fs::write(&rom, bytes).unwrap();
+    let pause = PauseWakeHandle::new();
+    pause.set_bits(pause_bits::USER);
+    let worker = SessionWorker::start(pause, true, &dir.0).unwrap();
+    worker
+        .call(move |engine| {
+            open_game(&mut engine.app, &rom);
+            engine.after_media_change()
+        })
+        .unwrap();
+    let mut input = InputState {
+        fast: true,
+        ..Default::default()
+    };
+    worker.set_input(input, false);
+    run_worker_steps(&worker, 3);
+    assert_eq!(
+        worker.published.lock().unwrap().media.playchoice_seconds,
+        Some(0)
+    );
+    assert!(!worker.published.lock().unwrap().fast);
+
+    input.pad[1] = 4; // P2 Select inserts a coin.
+    worker.set_input(input, false);
+    run_worker_steps(&worker, 3);
+    let frame = worker.published.lock().unwrap();
+    assert!(frame.fast);
+    assert_eq!(frame.media.playchoice_seconds, Some(180));
+    assert_eq!(frame.frame_count, 3);
+}
+
 #[test]
 fn slow_motion_wait_is_interrupted_for_commands_pause_step_and_release() {
     use std::time::{Duration, Instant};

@@ -93,7 +93,7 @@ impl Default for Published {
 enum VideoUpdate {
     Discontinuity,
     Refresh,
-    Advance(i32),
+    Advance { direction: i32, steps: u64 },
 }
 
 enum Command {
@@ -235,6 +235,8 @@ pub struct Engine {
     stats: LoopStats,
     measure: bool,
     deadline: Instant,
+    next_fast_video: Instant,
+    pending_fast_frames: u64,
     battery_deadline: Instant,
     input_epoch: u64,
     secondary_aim: (i32, i32),
@@ -285,6 +287,8 @@ impl Engine {
             stats: LoopStats::default(),
             measure,
             deadline: Instant::now(),
+            next_fast_video: Instant::now(),
+            pending_fast_frames: 0,
             battery_deadline: Instant::now() + Duration::from_secs(30),
             input_epoch: 0,
             secondary_aim: (128, 120),
@@ -297,7 +301,7 @@ impl Engine {
         let playback = cfg.flag("EnableAudio", true);
         let device = cfg.text("OutputDeviceName", "");
         self.slow_speed_permille = cfg.slow_speed_permille();
-        self.fast_speed = cfg.int("FastForwardSpeed", 0).clamp(0, 16) as u32;
+        self.fast_speed = cfg.fast_forward_speed();
         // Both file headers describe the same PCM stream. Keep its format
         // stable until the last active recorder has stopped.
         if self.audio.wav.is_some() || self.recording_avi() {
@@ -673,7 +677,10 @@ impl Engine {
             self.clear_audio()?;
         }
         self.publish_current(if held {
-            VideoUpdate::Advance(-1)
+            VideoUpdate::Advance {
+                direction: -1,
+                steps: 1,
+            }
         } else {
             VideoUpdate::Discontinuity
         });
@@ -802,6 +809,15 @@ impl Engine {
         }
     }
 
+    fn flush_fast_video(&mut self) {
+        let steps = std::mem::take(&mut self.pending_fast_frames);
+        if steps != 0 {
+            self.app.host.refresh_composite_frame();
+            self.publish_current(VideoUpdate::Advance { direction: 1, steps });
+            self.stats.published += 1;
+        }
+    }
+
     fn publish_current(&self, update: VideoUpdate) -> RgbaFrame {
         let current = self
             .app
@@ -810,20 +826,25 @@ impl Engine {
             .map(RgbaFrame::from)
             .unwrap_or_default();
         if let Ok(mut frame) = self.published.lock() {
-            frame.revision += 1;
-            match update {
+            // FPS and the shader timeline count emulated steps, including
+            // intermediate frames that never needed their own desktop image.
+            let revisions = match update {
                 VideoUpdate::Discontinuity => {
                     frame.video_epoch += 1;
                     frame.video_direction = 0;
+                    1
                 }
                 VideoUpdate::Refresh => {
                     frame.video_direction = 0;
+                    1
                 }
-                VideoUpdate::Advance(direction) => {
-                    frame.video_sequence += 1;
+                VideoUpdate::Advance { direction, steps } => {
+                    frame.video_sequence += steps;
                     frame.video_direction = direction;
+                    steps
                 }
-            }
+            };
+            frame.revision += revisions;
             let frame_count = self.app.host.frame_count().max(0) as u64;
             frame.video_count = frame_count as usize;
             frame.frame_count = frame_count;
@@ -870,6 +891,8 @@ impl Engine {
             }
             return Ok(());
         }
+        let is_recording = self.recording_avi();
+        let defer_video = playback == Playback::Fast(0) && !is_recording;
         let host = &mut self.app.host;
         let mut frame_input = input.frame(self.input_epoch);
         if host.has_dual_pointers() {
@@ -930,7 +953,8 @@ impl Engine {
         }
         host.apply_input(&frame_input).map_err(|e| e.to_string())?;
         let before = host.frame_count();
-        host.step_frame().map_err(|e| e.to_string())?;
+        host.step_frame_with_video(!defer_video)
+            .map_err(|e| e.to_string())?;
         if host.frame_count() != before {
             self.completed_movie = MovieOsdStatus::None;
         }
@@ -1024,7 +1048,6 @@ impl Engine {
             }
             self.sync_movie_media();
         }
-        let is_recording = self.recording_avi();
         self.app
             .host
             .compute_run_ahead(!playing && matches!(playback, Playback::Normal) && !is_recording)
@@ -1051,8 +1074,28 @@ impl Engine {
             self.completed_movie = last;
             self.pause.set_bits(pause_bits::USER);
         }
-        let current = self.publish_current(VideoUpdate::Advance(1));
-        self.stats.published += 1;
+        if defer_video {
+            // Only the preview follows the native frame cadence. Never wait
+            // for the display, and always show the exact frame we stop on.
+            self.pending_fast_frames += 1;
+            if start >= self.next_fast_video || self.pause.is_paused() || self.at_advance_limit() {
+                self.flush_fast_video();
+                // Keep fractional frame time across previews. Restarting the
+                // interval on each step would halve the refresh rate at 1.1x.
+                let interval = Duration::from_secs_f64(1.0 / self.app.host.target_fps());
+                self.next_fast_video = (self.next_fast_video + interval).max(start);
+            }
+        } else {
+            let current = self.publish_current(VideoUpdate::Advance {
+                direction: 1,
+                steps: 1,
+            });
+            self.stats.published += 1;
+            // A stopped PlayChoice timer can return without advancing the machine.
+            if is_recording && self.app.host.frame_count() != before {
+                self.queue_record_frame(current, count);
+            }
+        }
         if let Some(frame) = stop_frame_index {
             self.report_tip(
                 tf("tip.movie.stop_frame", &[("frame", &frame.to_string())]),
@@ -1063,9 +1106,17 @@ impl Engine {
             self.report_error(t("movie.finished"));
             self.report_tip(t("movie.finished"), false);
         }
+        Ok(())
+    }
+
+    fn at_advance_limit(&self) -> bool {
+        self.advance_limit
+            .is_some_and(|limit| self.stats.completed >= limit)
+    }
+
+    fn queue_record_frame(&self, current: RgbaFrame, count: usize) {
         let mut queue = self.queue.inner.lock().expect("record queue poisoned");
-        // A stopped PlayChoice timer can return without advancing the machine.
-        if queue.recording && self.app.host.frame_count() != before {
+        if queue.recording {
             queue.last_produced_seq += 1;
             let frame = QueuedRecordFrame {
                 frame_seq: queue.last_produced_seq,
@@ -1081,7 +1132,6 @@ impl Engine {
                 queue.held_ninth = Some(frame);
             }
         }
-        Ok(())
     }
 
     fn run(&mut self, rx: &mpsc::Receiver<Command>) {
@@ -1093,7 +1143,11 @@ impl Engine {
         'run: loop {
             loop {
                 match rx.try_recv() {
-                    Ok(Command::Action(action)) => action(self),
+                    Ok(Command::Action(action)) => {
+                        // Commands may inspect or replace the current timeline.
+                        self.flush_fast_video();
+                        action(self);
+                    }
                     Ok(Command::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => break 'run,
                     Err(mpsc::TryRecvError::Empty) => break,
                 }
@@ -1105,13 +1159,19 @@ impl Engine {
             let (effective_fast, effective_slow, rewind) = effective_speed(
                 &input, fds_fast, self.fast_speed, self.slow_speed_permille,
             );
+            // With no PlayChoice credit the machine is frozen. Poll coin
+            // inputs at normal speed instead of spinning on empty steps.
+            let effective_fast = effective_fast
+                .filter(|&speed| speed != 0 || self.app.media.playchoice_seconds != Some(0));
             let speed = (effective_fast, effective_slow, rewind);
             waiter.set_active(active && effective_fast != Some(0));
-            if previous_speed.2 != rewind {
-                self.publish_current(VideoUpdate::Discontinuity);
-            }
             if was_active != active || previous_speed != speed || self.frame_advance {
+                self.flush_fast_video();
+                if previous_speed.2 != rewind {
+                    self.publish_current(VideoUpdate::Discontinuity);
+                }
                 self.deadline = Instant::now();
+                self.next_fast_video = self.deadline;
                 if let Err(error) = self.audio.clear_playback() {
                     self.report_error(error);
                 }
@@ -1186,10 +1246,7 @@ impl Engine {
             }
             self.deadline += period;
             self.frame_advance = false;
-            if self
-                .advance_limit
-                .is_some_and(|limit| self.stats.completed >= limit)
-            {
+            if self.at_advance_limit() {
                 self.advance_limit = None;
                 self.pause.set_bits(pause_bits::USER);
             }

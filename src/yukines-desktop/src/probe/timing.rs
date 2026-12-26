@@ -22,6 +22,7 @@ use yukines_native_ui::{pause_bits, MenuSpec, PauseWakeHandle, UiEvent};
 enum Mode {
     Normal,
     FastForward,
+    Unlimited,
     SlowMotion,
     Pause,
     RecordingBackpressure,
@@ -151,6 +152,7 @@ fn run_matrix(
                     for mode in [
                         Mode::Normal,
                         Mode::FastForward,
+                        Mode::Unlimited,
                         Mode::SlowMotion,
                         Mode::Pause,
                         Mode::RecordingBackpressure,
@@ -227,7 +229,7 @@ impl Harness<'_> {
         self.worker.pause.set_bits(pause_bits::USER);
         self.worker.set_input(
             InputState {
-                fast: case.mode == Mode::FastForward,
+                fast: matches!(case.mode, Mode::FastForward | Mode::Unlimited),
                 slow: case.mode == Mode::SlowMotion,
                 ..InputState::default()
             },
@@ -241,7 +243,9 @@ impl Harness<'_> {
             };
             let mut cfg = Config::default();
             cfg.set("EnableAudio", false);
-            cfg.set("FastForwardSpeed", 2);
+            if case.mode != Mode::Unlimited {
+                cfg.set("FastForwardSpeed", 2);
+            }
             cfg.set("FastForwardVolume", 25);
             cfg.set("VideoVSync", case.vsync);
             cfg.set("DynamicRateControl", true);
@@ -319,6 +323,7 @@ impl Harness<'_> {
         let frames = match case.mode {
             Mode::Normal => 90,
             Mode::FastForward => 72,
+            Mode::Unlimited => 120,
             Mode::SlowMotion => 32,
             Mode::RecordingBackpressure => 56,
             Mode::Pause => 0,
@@ -352,6 +357,11 @@ impl Harness<'_> {
             None
         };
 
+        let video_progress = |worker: &SessionWorker| {
+            let frame = worker.published.lock().expect("frame poisoned");
+            (frame.video_sequence, frame.video_count, frame.revision)
+        };
+        let (sequence, count, revision) = video_progress(&self.worker);
         if frames > 0 {
             self.worker.call(move |engine| {
                 engine.advance_limit = Some(frames);
@@ -383,6 +393,8 @@ impl Harness<'_> {
             Ok::<(), String>(())
         })();
         self.worker.pause.set_bits(pause_bits::USER);
+        // Inspect the stop frame before any worker command can flush the preview.
+        let stopped = video_progress(&self.worker);
         let recording = recorder
             .map(|recorder| recording::finish(&self.worker, recorder))
             .transpose();
@@ -464,11 +476,18 @@ impl Harness<'_> {
         if let Some(error) = failure {
             return Err(error);
         }
-        if stats.completed != frames || stats.published != frames || stats.core_discontinuities != 0
-        {
-            return Err(format!(
-                "Expected {frames} consecutive, published simulation completions"
-            ));
+        if stats.completed != frames || stats.core_discontinuities != 0 {
+            return Err(format!("Expected {frames} consecutive simulation completions"));
+        }
+        if case.mode == Mode::Unlimited {
+            if stats.wait_backend.is_some()
+                || !(1..=frames).contains(&stats.published)
+                || stopped != (sequence + frames, count + frames as usize, revision + frames)
+            {
+                return Err("Unlimited fast-forward waited or lost the last frame".into());
+            }
+        } else if stats.published != frames {
+            return Err(format!("Expected {frames} published frames"));
         }
         if stats.intervals.len() as u64 != frames.saturating_sub(1) {
             return Err(format!(
@@ -549,7 +568,7 @@ impl Harness<'_> {
         if case.audio
             && matches!(
                 case.mode,
-                Mode::Normal | Mode::FastForward | Mode::SlowMotion
+                Mode::Normal | Mode::FastForward | Mode::Unlimited | Mode::SlowMotion
             )
             && (audio.min_bytes.is_none() || audio.max_bytes == 0)
         {

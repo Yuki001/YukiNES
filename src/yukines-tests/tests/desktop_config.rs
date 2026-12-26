@@ -311,6 +311,32 @@ fn mac_app_moves_without_losing_configuration_or_writing_into_its_bundle() {
 }
 
 #[test]
+fn fast_forward_defaults_to_unlimited_and_preserves_each_speed() {
+    use yukines_desktop::native_ui::DialogValue;
+    use yukines_desktop::ui::settings::{ids, SettingsState, FF_SPEEDS};
+
+    let dir = TempDir::new();
+    let mut store = ConfigStore::open(dir.0.clone());
+    let settings =
+        |config: &Config| SettingsState::new_with_devices(config, false, None, &dir.0, vec![]);
+    assert_eq!(store.values.fast_forward_speed(), 0);
+    let mut state = settings(&store.values);
+    assert_eq!(state.model.index_at(ids::FAST_FORWARD, usize::MAX), 0);
+    assert_eq!(FF_SPEEDS, [0, 2, 3, 4, 5, 6, 8, 10, 16]);
+    for (index, speed) in FF_SPEEDS.into_iter().enumerate().rev() {
+        state.apply_value(ids::FAST_FORWARD, DialogValue::Index(index));
+        state.apply().unwrap();
+        store.values = state.config;
+        store.save().unwrap();
+        store = ConfigStore::open(dir.0.clone());
+        assert_eq!(store.values.int("FastForwardSpeed", -1), speed as i32);
+        assert_eq!(store.values.fast_forward_speed(), speed as u32);
+        state = settings(&store.values);
+        assert_eq!(state.model.index_at(ids::FAST_FORWARD, usize::MAX), index);
+    }
+}
+
+#[test]
 fn slow_motion_defaults_and_settings_survive_reopening() {
     use yukines_desktop::native_ui::DialogValue;
     use yukines_desktop::ui::settings::{ids, speed_percent, SettingsState, SLOW_SPEEDS};

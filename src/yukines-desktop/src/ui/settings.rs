@@ -647,7 +647,7 @@ impl SettingsState {
         model.define_bool(ids::PAUSE_BACKGROUND, flag("PauseInBackground", false));
         model.define_index(
             ids::FAST_FORWARD,
-            nearest_index(&FF_SPEEDS, int("FastForwardSpeed", 0)),
+            nearest_index(&FF_SPEEDS, i64::from(config.fast_forward_speed())),
         );
         model.define_index(
             ids::SLOW_SPEED,
@@ -1055,7 +1055,7 @@ impl SettingsState {
                                     .iter()
                                     .map(|speed| {
                                         if *speed == 0 {
-                                            t("common.unlimited")
+                                            t("settings.general.fast_forward_unlimited")
                                         } else {
                                             format!("{speed}x")
                                         }

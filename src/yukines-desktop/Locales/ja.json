@@ -601,6 +601,7 @@
   "settings.general.epsm_rom": "EPSM ADPCM ROM",
   "settings.general.epsm_rom_invalid": "EPSM ADPCM ROM には読み取り可能な 8 KiB（8192 バイト）のファイルが必要です。{path} を確認してください。",
   "settings.general.fast_forward": "早送り速度",
+  "settings.general.fast_forward_unlimited": "無制限（最高速）",
   "settings.general.slow_motion": "スロー再生速度",
   "settings.general.fds_auto_insert": "FDS 自動ディスク挿入/切替",
   "settings.general.fds_bios": "FDS BIOS",

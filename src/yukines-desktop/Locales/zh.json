@@ -601,6 +601,7 @@
   "settings.general.epsm_rom": "EPSM ADPCM ROM",
   "settings.general.epsm_rom_invalid": "EPSM ADPCM ROM 必须是可读取的 8 KiB（8192 字节）文件。请检查 {path}。",
   "settings.general.fast_forward": "快进速度",
+  "settings.general.fast_forward_unlimited": "无限制（全速）",
   "settings.general.slow_motion": "慢动作速度",
   "settings.general.fds_auto_insert": "FDS 自动插盘/换面",
   "settings.general.fds_bios": "FDS BIOS",

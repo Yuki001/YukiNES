@@ -414,6 +414,12 @@ impl HostSession {
         Ok(())
     }
 
+    /// Decode the latest completed frame after deferring composite video for one
+    /// or more steps. This does not advance the machine or generate more audio.
+    pub fn refresh_composite_frame(&mut self) {
+        self.emu.refresh_composite_frame();
+    }
+
     /// Generates a speculative run-ahead display frame for the current frame
     /// (after the caller has drained real audio and updated rewind), then
     /// rolls the emulator back cleanly to the real frame state.
