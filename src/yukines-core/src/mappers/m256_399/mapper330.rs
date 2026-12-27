@@ -14,6 +14,7 @@ use crate::savestate::{StateReader, StateWriter};
 /// Mapper 330.
 pub struct Mapper330 {
     pages: PageTable,
+    has_wram: bool,
     prg_latch: [u8; 3],
     chr_latch: [u8; 8],
     irq: bool,
@@ -30,6 +31,7 @@ impl Mapper330 {
         pages.chr_chip_ram = false;
         Mapper330 {
             pages,
+            has_wram: cart.battery || cart.prg_ram_size != 0 || cart.prg_ram_save_size != 0,
             prg_latch: [0; 3],
             chr_latch: [0; 8],
             irq: false,
@@ -84,7 +86,7 @@ impl Mapper for Mapper330 {
     }
 
     fn wram_enabled(&self) -> bool {
-        false
+        self.has_wram
     }
 
     fn irq_line(&self) -> bool {
@@ -127,6 +129,8 @@ impl Mapper for Mapper330 {
         if addr < 0x8000 {
             return;
         }
+        // A10 selects the register group. A0 through A9 are not decoded.
+        let addr = addr & 0xFC00;
         if (addr & 0x400) == 0 {
             if (0x8000..=0xB800).contains(&addr) {
                 let slot = usize::from((addr - 0x8000) >> 11);

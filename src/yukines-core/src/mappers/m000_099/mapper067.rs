@@ -14,7 +14,7 @@ pub struct Mapper067 {
     mirr: u8,
     sun_toggle: u8,
     irq_a: u8,
-    irq_count: i16,
+    irq_count: u16,
     irq_latch: i16,
     irq_asserted: bool,
 }
@@ -93,9 +93,8 @@ impl Mapper for Mapper067 {
             0xB800 => self.creg[3] = value,
             0xC000 | 0xC800 => {
                 let shift = (self.sun_toggle ^ 1) << 3;
-                let mask = 0xFFi32 << (self.sun_toggle << 3);
-                self.irq_count =
-                    (i32::from(self.irq_count) & mask | (i32::from(value) << shift)) as i16;
+                let mask = 0xFFu16 << (self.sun_toggle << 3);
+                self.irq_count = (self.irq_count & mask) | (u16::from(value) << shift);
                 self.sun_toggle ^= 1;
             }
             0xD800 => {
@@ -136,10 +135,9 @@ impl Mapper for Mapper067 {
             return;
         }
         self.irq_count = self.irq_count.wrapping_sub(1);
-        if self.irq_count <= 0 {
+        if self.irq_count == u16::MAX {
             self.irq_asserted = true;
             self.irq_a = 0;
-            self.irq_count = -1; // unchecked((short)0xFFFF)
         }
     }
 
@@ -149,7 +147,7 @@ impl Mapper for Mapper067 {
         w.write_bytes(&self.creg);
         w.write_u8(self.mirr);
         w.write_u8(self.irq_a);
-        w.write_i16(self.irq_count);
+        w.write_u16(self.irq_count);
         w.write_i16(self.irq_latch);
         w.write_bool(self.irq_asserted);
     }
@@ -165,7 +163,7 @@ impl Mapper for Mapper067 {
         r.read_into(&mut self.creg)?;
         self.mirr = r.read_u8()?;
         self.irq_a = r.read_u8()?;
-        self.irq_count = r.read_i16()?;
+        self.irq_count = r.read_u16()?;
         self.irq_latch = r.read_i16()?;
         self.irq_asserted = r.read_bool()?;
         self.update_mirror(cart);

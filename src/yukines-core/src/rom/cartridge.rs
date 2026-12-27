@@ -587,13 +587,28 @@ impl Cartridge {
         }
     }
 
+    // UNIF SOROM used to expose just one chip. Keep CHR and the MMC1
+    // registers at their original offsets and append the second chip.
+    fn state_wram_len(&self) -> usize {
+        if self.data.from_unif && self.data.mapper_number == 1 && self.data.wram.len() == 16384 {
+            8192
+        } else {
+            self.data.wram.len()
+        }
+    }
+
     /// Serializes WRAM (and CHR when it is RAM) followed by the mapper state.
     pub fn save_state(&self, w: &mut StateWriter) {
-        w.write_bytes(&self.data.wram);
+        let wram_len = self.state_wram_len();
+        w.write_bytes(&self.data.wram[..wram_len]);
         if self.data.chr_is_ram {
             w.write_bytes(&self.data.chr[..self.state_chr_len()]);
         }
         self.mapper.save_state(w);
+        if wram_len < self.data.wram.len() {
+            w.write_bytes(b"WRMX");
+            w.write_bytes(&self.data.wram[wram_len..]);
+        }
         if self.data.chr_is_ram && self.state_chr_len() < self.data.chr.len() {
             w.write_bytes(b"CHRX");
             w.write_bytes(&self.data.chr[self.state_chr_len()..]);
@@ -614,13 +629,21 @@ impl Cartridge {
 
     /// Restores WRAM/CHR and the mapper state.
     pub fn load_state(&mut self, r: &mut StateReader<'_>, version: i32) -> EmuResult<()> {
-        let wram_len = self.data.wram.len();
+        let wram_len = self.state_wram_len();
         r.read_into(&mut self.data.wram[..wram_len])?;
         if self.data.chr_is_ram {
             let chr_len = self.state_chr_len();
             r.read_into(&mut self.data.chr[..chr_len])?;
         }
         self.mapper.load_state(&mut self.data, r, version)?;
+        if wram_len < self.data.wram.len() {
+            if r.consume_prefix(b"WRMX") {
+                r.read_into(&mut self.data.wram[wram_len..])?;
+            } else {
+                // Both bank selections addressed the same bytes in old states.
+                self.data.wram.copy_within(..wram_len, wram_len);
+            }
+        }
         let chr_len = self.state_chr_len();
         if self.data.chr_is_ram && chr_len < self.data.chr.len() {
             let extra = &mut self.data.chr[chr_len..];

@@ -24,8 +24,7 @@ pub struct MapperMmc1 {
 impl MapperMmc1 {
     /// Creates an MMC1 board.
     ///
-    /// SOROM/SXROM banked WRAM: >16KB -> CHR reg0 bits 2-3
-    /// select among 4 pages; >8KB -> bit 3 selects among 2 pages. With the
+    /// SOROM, SZROM and SXROM select WRAM banks via CHR register 0. With the
     /// default 8KB the bus fast path handles `$6000-$7FFF` directly, so the
     /// decision is made once here and exposed through `wram_enabled()`.
     pub fn new(cart: &CartData) -> Self {
@@ -43,6 +42,11 @@ impl MapperMmc1 {
     fn wram_bank(&self, cart: &CartData) -> usize {
         if cart.wram.len() > 16384 {
             ((self.chr_bank0 >> 2) & 3) as usize
+        } else if cart.prg_ram_size == 8192 && cart.prg_ram_save_size == 8192 {
+            // SOROM selects with D3, SZROM with D4. A high bit selects
+            // the battery-backed chip, stored first in the WRAM buffer.
+            let shift = if !cart.from_unif && !cart.chr_is_ram { 4 } else { 3 };
+            ((!self.chr_bank0 >> shift) & 1) as usize
         } else {
             ((self.chr_bank0 >> 3) & 1) as usize
         }

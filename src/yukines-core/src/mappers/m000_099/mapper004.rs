@@ -44,8 +44,19 @@ impl Mmc3Variant for StockMmc3 {
     }
 
     fn on_reset(&mut self, core: &mut Mmc3Core, _cart: &mut CartData) {
+        if self.mmc6_hardware {
+            core.a001b = 0;
+        }
         if core.submapper == 3 {
             core.exp[..2].fill(0);
+        }
+    }
+
+    fn cmd_write(&mut self, core: &mut Mmc3Core, cart: &mut CartData, addr: u16, value: u8) {
+        core.default_cmd_write(cart, addr, value);
+        // MMC6 holds both half-RAM permissions in reset while $8000.5 is low.
+        if self.mmc6_hardware && core.bank_select & 0x20 == 0 {
+            core.a001b = 0;
         }
     }
 

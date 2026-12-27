@@ -40,6 +40,11 @@ impl M118 {
             self.mir[slot as usize] = (value & 0x80) != 0;
         }
     }
+
+    fn nt_index(&self, addr: u16) -> usize {
+        let page = usize::from((addr >> 10) & 3);
+        usize::from(self.mir[page]) * 0x400 + usize::from(addr & 0x3FF)
+    }
 }
 
 impl Mmc3Variant for M118 {
@@ -60,16 +65,13 @@ impl Mmc3Variant for M118 {
         }
     }
 
-    fn read_nt_override(&mut self, addr: u16) -> Option<u8> {
-        let page = ((addr >> 10) & 3) as usize;
-        let screen = usize::from(self.mir[page]);
-        Some(self.nt_ram[screen * 0x400 + usize::from(addr & 0x3FF)])
+    fn nt_peek(&self, addr: u16) -> Option<u8> {
+        Some(self.nt_ram[self.nt_index(addr)])
     }
 
     fn write_nt_override(&mut self, addr: u16, value: u8) -> bool {
-        let page = ((addr >> 10) & 3) as usize;
-        let screen = usize::from(self.mir[page]);
-        self.nt_ram[screen * 0x400 + usize::from(addr & 0x3FF)] = value;
+        let index = self.nt_index(addr);
+        self.nt_ram[index] = value;
         true
     }
 

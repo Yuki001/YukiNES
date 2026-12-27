@@ -2,6 +2,48 @@
   "batch": "Legacy headers, multicarts and dedicated hardware",
   "cases": [
     {
+      "name": "m016_lz93d50_high_writes",
+      "mapper": 16,
+      "description": "The LZ93D50 only decodes register writes in the high window.",
+      "rom": {"mapper":16,"submapper":5,"prg_16k":16,"chr_8k":32,"prg_nvram_bytes":256,"battery":true},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8008","val":3},
+        {"op":"cpu_write","addr":"0x6008","val":4},
+        {"op":"cpu_read16","addr":"0x8000","expect":48},
+        {"op":"cpu_write","addr":"0xFFF8","val":5},
+        {"op":"cpu_read16","addr":"0x8000","expect":80}
+      ]
+    },
+    {
+      "name": "m330_sango_nvram",
+      "mapper": 330,
+      "description": "Independent 8 KiB battery RAM remains visible across bank switches.",
+      "rom": {"mapper":330,"prg_16k":32,"chr_8k":32,"prg_nvram_bytes":8192,"battery":true},
+      "steps": [
+        {"op":"cpu_write","addr":"0x6F41","val":240},
+        {"op":"cpu_write","addr":"0x6F3F","val":128},
+        {"op":"cpu_write","addr":"0xF3FF","val":3},
+        {"op":"cpu_read16","addr":"0xC000","expect":24},
+        {"op":"cpu_read","addr":"0x6F41","expect":240},
+        {"op":"cpu_read","addr":"0x6F3F","expect":128}
+      ]
+    },
+    {
+      "name": "m559_subor_nvram",
+      "mapper": 559,
+      "description": "Subor 0102 exposes the declared battery RAM at $6000-$7FFF.",
+      "rom": {"mapper":559,"prg_16k":16,"chr_8k":64,"prg_nvram_bytes":8192,"battery":true},
+      "steps": [
+        {"op":"cpu_write","addr":"0x9800","val":1},
+        {"op":"cpu_write","addr":"0x6000","val":90},
+        {"op":"cpu_write","addr":"0x6F43","val":240},
+        {"op":"cpu_write","addr":"0x7FFF","val":165},
+        {"op":"cpu_read","addr":"0x6000","expect":90},
+        {"op":"cpu_read","addr":"0x6F43","expect":240},
+        {"op":"cpu_read","addr":"0x7FFF","expect":165}
+      ]
+    },
+    {
       "name": "m099_chr_ram_follows_out2",
       "mapper": 99,
       "description": "OUT2 selects the same 8 KiB page for pattern writes and reads.",

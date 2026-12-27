@@ -314,6 +314,11 @@ pub trait Mmc3Variant: Send {
         None
     }
 
+    /// Partially driven expansion reads or disconnected PRG sockets.
+    fn open_bus_read(&self, _core: &Mmc3Core, _addr: u16, _open_bus: u8) -> Option<u8> {
+        None
+    }
+
     /// `HandlesNametables`: the board owns its 2 KiB nametable RAM.
     fn handles_nametables(&self) -> bool {
         false
@@ -640,6 +645,9 @@ impl<V: Mmc3Variant> Mapper for Mmc3Board<V> {
         if addr < 0x8000 {
             return self.variant.read_wram(&self.core, cart, addr, ctx.open_bus);
         }
+        if let Some(v) = self.variant.open_bus_read(&self.core, addr, ctx.open_bus) {
+            return v;
+        }
         if let Some(v) = self.variant.peek_prg_override(&self.core, cart, addr) {
             return v;
         }
@@ -677,7 +685,8 @@ impl<V: Mmc3Variant> Mapper for Mmc3Board<V> {
         if self.variant.dip_at_5000() {
             return if addr >= 0x5000 { cart.dip_switch } else { ctx.open_bus };
         }
-        self.variant.read_exp(&self.core, cart, addr)
+        self.variant.open_bus_read(&self.core, addr, ctx.open_bus)
+            .unwrap_or_else(|| self.variant.read_exp(&self.core, cart, addr))
     }
 
     fn cpu_write_exp(&mut self, cart: &mut CartData, addr: u16, val: u8, _ctx: &CpuBusCtx) {

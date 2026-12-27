@@ -82,12 +82,23 @@ impl Eeprom93c6 {
         chip
     }
 
+    /// Power resets the serial interface and write-enable latch, not the cells.
+    pub(crate) fn power_on(&mut self) {
+        *self = Self {
+            storage: self.storage,
+            ..Self::new(self.capacity, self.word_size)
+        };
+    }
+
     /// `eeprom_93Cx6_read`.
     pub(crate) fn read(&self) -> bool {
         self.output
     }
 
     fn store(&mut self, value: u16) {
+        if !self.write_enabled {
+            return;
+        }
         if self.word_size == 16 {
             let low = (self.address as usize) << 1;
             if let Some(cell) = self.storage.get_mut(low) {

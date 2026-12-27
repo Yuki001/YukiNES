@@ -2177,10 +2177,10 @@
     {
       "name": "m558_93cxx_serial_eeprom_prg_64_units",
       "mapper": 558,
-      "description": "Exercise EEPROM EWEN, byte programming, sequential readout and erase. With D1 compensation on, the EEPROM input swap remains active only on the one MiB PRG variant.",
+      "description": "Exercise EEPROM EWEN, byte programming, sequential readout and erase. With compensation disabled, D0 is the clock and D1 is data.",
       "rom": {"mapper":558,"prg_16k":64,"chr_8k":1,"prg_ram_kb":8,"prg_nvram_bytes":512,"battery":true},
       "steps": [
-        {"op": "cpu_write", "addr": "0x5300", "val": 5},
+        {"op": "cpu_write", "addr": "0x5300", "val": 4},
         {"op": "cpu_write", "addr": "0x5200", "val": 0},
         {"op": "cpu_write", "addr": "0x5200", "val": 6},
         {"op": "cpu_write", "addr": "0x5200", "val": 7},
@@ -2505,7 +2505,7 @@
         {"op": "cpu_write", "addr": "0x5200", "val": 6},
         {"op": "cpu_write", "addr": "0x5200", "val": 7},
         {"op": "soft_reset"},
-        {"op": "cpu_write", "addr": "0x5300", "val": 5},
+        {"op": "cpu_write", "addr": "0x5300", "val": 4},
         {"op": "cpu_write", "addr": "0x5200", "val": 0},
         {"op": "cpu_write", "addr": "0x5200", "val": 6},
         {"op": "cpu_write", "addr": "0x5200", "val": 7},
@@ -2562,7 +2562,7 @@
     {
       "name": "m558_93cxx_serial_eeprom_prg_128_units",
       "mapper": 558,
-      "description": "Exercise EEPROM EWEN, byte programming, sequential readout and erase. With D1 compensation on, the EEPROM input swap remains active only on the one MiB PRG variant.",
+      "description": "Exercise EEPROM EWEN, byte programming, sequential readout and erase. With compensation enabled, D0 is data and D1 is the clock.",
       "rom": {"mapper":558,"prg_16k":128,"chr_8k":1,"prg_ram_kb":8,"prg_nvram_bytes":512,"battery":true},
       "steps": [
         {"op": "cpu_write", "addr": "0x5300", "val": 5},

@@ -9,6 +9,7 @@ use crate::savestate::{StateReader, StateWriter};
 
 pub struct Mapper559 {
     core: Nes2Vrc24Core,
+    has_wram: bool,
     ext_prg: u8,
     nt: [u8; 4],
     nt_ram: Vec<u8>,
@@ -19,6 +20,7 @@ impl Mapper559 {
     pub fn new(cart: &mut CartData) -> Mapper559 {
         let mut mapper = Mapper559 {
             core: Nes2Vrc24Core::new(true, true, 0x400, 0x800),
+            has_wram: cart.battery || cart.prg_ram_size != 0 || cart.prg_ram_save_size != 0,
             ext_prg: 0xFE,
             nt: [0xE0, 0xE0, 0xE1, 0xE1],
             nt_ram: vec![0; 2048],
@@ -92,7 +94,7 @@ impl Mapper for Mapper559 {
     }
 
     fn wram_enabled(&self) -> bool {
-        false
+        self.has_wram
     }
 
     fn power_on(&mut self, cart: &mut CartData) {

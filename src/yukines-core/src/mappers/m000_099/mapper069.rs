@@ -27,7 +27,7 @@ pub struct Mapper069 {
     creg: [u8; 8], // 1 KiB CHR banks
     mirr: u8,
     irq_a: u8, // hardware stores the whole byte
-    irq_count: i32,
+    irq_count: u16,
     irq_asserted: bool,
     snd_cmd: u8,
     sreg: [u8; 16],
@@ -57,6 +57,11 @@ impl Mapper069 {
         cart.mirroring = mirroring_from(self.mirr);
     }
 
+    fn wram_index(&self, cart: &CartData, addr: u16) -> usize {
+        let bank = usize::from(self.preg[3] & 0x3F);
+        (bank * 8192 + usize::from(addr & 0x1FFF)) % cart.wram.len()
+    }
+
     fn write_param(&mut self, cart: &mut CartData, value: u8) {
         match self.cmd {
             0..=7 => self.creg[usize::from(self.cmd)] = value,
@@ -72,8 +77,8 @@ impl Mapper069 {
                 self.irq_a = value;
                 self.irq_asserted = false; // X6502_IRQEnd(FCEU_IQEXT)
             }
-            0xE => self.irq_count = (self.irq_count & 0xFF00) | i32::from(value),
-            0xF => self.irq_count = (self.irq_count & 0x00FF) | (i32::from(value) << 8),
+            0xE => self.irq_count = (self.irq_count & 0xFF00) | u16::from(value),
+            0xF => self.irq_count = (self.irq_count & 0x00FF) | (u16::from(value) << 8),
             _ => {}
         }
     }
@@ -118,6 +123,17 @@ impl Mapper for Mapper069 {
         false
     }
 
+    fn banked_work_ram<'a>(&'a self, cart: &'a CartData) -> Option<&'a [u8]> {
+        if cart.wram.len() <= 8192 {
+            return None;
+        }
+        if self.preg[3] & 0xC0 != 0xC0 {
+            return Some(&[]);
+        }
+        let offset = self.wram_index(cart, 0);
+        Some(&cart.wram[offset..(offset + 8192).min(cart.wram.len())])
+    }
+
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         let banks = i32::max(1, cart.prg.len() as i32 / 8192);
         let bank = if addr < 0xA000 {
@@ -159,7 +175,7 @@ impl Mapper for Mapper069 {
     fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         match self.preg[3] & 0xC0 {
             0x40 => ctx.open_bus,
-            0xC0 => cart.wram[usize::from(addr & 0x1FFF)],
+            0xC0 => cart.wram[self.wram_index(cart, addr)],
             _ => {
                 let banks = i32::max(1, cart.prg.len() as i32 / 8192);
                 let b = (i32::from(self.preg[3]) & 0x3F) % banks;
@@ -174,7 +190,7 @@ impl Mapper for Mapper069 {
     /// WRAM writable only when `(preg[3] & 0xC0) == 0xC0`.
     fn cpu_write_wram(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
         if (self.preg[3] & 0xC0) == 0xC0 {
-            let index = usize::from(addr & 0x1FFF);
+            let index = self.wram_index(cart, addr);
             cart.wram[index] = value;
         }
     }
@@ -196,14 +212,13 @@ impl Mapper for Mapper069 {
     }
 
     fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {
-        if self.irq_a == 0 {
+        // D7 clocks the counter even when D0 masks the IRQ output.
+        if self.irq_a & 0x80 == 0 {
             return;
         }
-        self.irq_count -= 1;
-        if self.irq_count <= 0 {
+        self.irq_count = self.irq_count.wrapping_sub(1);
+        if self.irq_count == u16::MAX && self.irq_a & 1 != 0 {
             self.irq_asserted = true;
-            self.irq_a = 0;
-            self.irq_count = 0xFFFF;
         }
     }
 
@@ -236,7 +251,7 @@ impl Mapper for Mapper069 {
         w.write_bytes(&self.creg);
         w.write_u8(self.mirr);
         w.write_u8(self.irq_a);
-        w.write_i32(self.irq_count);
+        w.write_i32(i32::from(self.irq_count));
         w.write_bool(self.irq_asserted);
         w.write_u8(self.snd_cmd);
         w.write_bytes(&self.sreg);
@@ -254,7 +269,7 @@ impl Mapper for Mapper069 {
         r.read_into(&mut self.creg)?;
         self.mirr = r.read_u8()?;
         self.irq_a = r.read_u8()?;
-        self.irq_count = r.read_i32()?;
+        self.irq_count = r.read_i32()? as u16;
         self.irq_asserted = r.read_bool()?;
         self.snd_cmd = r.read_u8()?;
         r.read_into(&mut self.sreg)?;

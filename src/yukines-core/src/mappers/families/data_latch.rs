@@ -59,11 +59,11 @@ impl LatchKind {
             LatchKind::M86 => (0xFF, 0x6000, 0x6FFF, false),
             LatchKind::M87 => (0xFF, 0x6000, 0xFFFF, false),
             LatchKind::M89 => (0, 0x8000, 0xFFFF, false),
-            LatchKind::M93 => (0, 0x8000, 0xFFFF, false),
+            LatchKind::M93 => (0, 0x8000, 0xFFFF, true),
             LatchKind::M97 => (0xFF, 0x8000, 0xFFFF, false),
             LatchKind::M101 => (0xFF, 0x6000, 0x7FFF, false),
             LatchKind::M107 => (0xFF, 0x8000, 0xFFFF, false),
-            LatchKind::M113 => (0, 0x4100, 0x7FFF, false),
+            LatchKind::M113 => (0, 0x4100, 0x5FFF, false),
             LatchKind::M140 => (0, 0x6000, 0x7FFF, false),
             LatchKind::M144 => (0, 0x8001, 0xFFFF, false),
             LatchKind::M152 => (0, 0x8000, 0xFFFF, false),
@@ -85,7 +85,8 @@ impl LatchKind {
     fn owns_mirroring(self) -> bool {
         matches!(
             self,
-            LatchKind::M78 | LatchKind::M89 | LatchKind::M97 | LatchKind::M152 | LatchKind::M179
+            LatchKind::M78 | LatchKind::M89 | LatchKind::M97 | LatchKind::M113
+                | LatchKind::M152 | LatchKind::M179
         )
     }
 
@@ -310,7 +311,7 @@ impl MapperDataLatch {
                 };
             }
             LatchKind::M93 => {
-                core.set_prg16(cart, 0x8000, i32::from(latche >> 4));
+                core.set_prg16(cart, 0x8000, i32::from((latche >> 4) & 7));
                 core.set_prg16(cart, 0xC000, -1);
                 core.set_chr8(cart, 0);
             }
@@ -335,6 +336,11 @@ impl MapperDataLatch {
             LatchKind::M113 => {
                 core.set_prg32(cart, 0x8000, i32::from((latche >> 3) & 7));
                 core.set_chr8(cart, i32::from(((latche >> 3) & 8) | (latche & 7)));
+                core.mirroring = if latche & 0x80 != 0 {
+                    Mirroring::Vertical
+                } else {
+                    Mirroring::Horizontal
+                };
             }
             LatchKind::M140 => {
                 core.set_prg32(cart, 0x8000, i32::from(latche >> 4));
@@ -467,7 +473,6 @@ impl Mapper for MapperDataLatch {
             LatchKind::M29 | LatchKind::M87 => addr >= 0x6000,
             LatchKind::M38 | LatchKind::M86 | LatchKind::M101 | LatchKind::M140
             | LatchKind::M184 => self.in_window(addr),
-            LatchKind::M113 => addr >= 0x4100,
             _ => false,
         };
         if hit {
@@ -477,7 +482,7 @@ impl Mapper for MapperDataLatch {
 
     fn cpu_write_exp(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
         let hit = match self.kind {
-            LatchKind::M113 => addr >= 0x4100,
+            LatchKind::M113 => self.in_window(addr) && addr & 0x0100 != 0,
             LatchKind::M179 | LatchKind::M240 => self.in_window(addr),
             _ => false,
         };
@@ -487,6 +492,10 @@ impl Mapper for MapperDataLatch {
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
+        if self.kind == LatchKind::M93 && cart.chr_is_ram && self.core.latche & 1 == 0 {
+            // With CHR RAM deselected, the multiplexed bus retains A0-A7.
+            return addr as u8;
+        }
         if self.kind == LatchKind::M13 {
             // CPROM: writes route through the 4 KiB banks (fixed bank 0 low,
             // Latche & 3 high).
@@ -503,6 +512,9 @@ impl Mapper for MapperDataLatch {
     }
 
     fn ppu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &PpuBusCtx) {
+        if self.kind == LatchKind::M93 && self.core.latche & 1 == 0 {
+            return;
+        }
         if self.kind == LatchKind::M13 {
             let addr = addr & 0x1FFF;
             let bank = if addr < 0x1000 {

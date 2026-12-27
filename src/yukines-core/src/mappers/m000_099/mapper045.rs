@@ -37,16 +37,19 @@ impl Mmc3Variant for M45 {
         true
     }
 
-    fn peek_prg_override(
-        &self,
-        core: &Mmc3Core,
-        _cart: &CartData,
-        addr: u16,
-    ) -> Option<u8> {
-        if addr >= 0x8000 && self.prg_open_bus(core) {
-            return Some(0xFF);
+    fn open_bus_read(&self, core: &Mmc3Core, addr: u16, open_bus: u8) -> Option<u8> {
+        match addr {
+            0x4020..=0x4FFF => Some(open_bus),
+            0x5000..=0x5FFF => {
+                // The New Year 15-in-1 menu probes A4..A11 one at a time.
+                // The selected line reads low on D0; D1..D7 float.
+                let selected = 0x10u16 << (core.exp[5] & 7);
+                let d0 = u8::from(addr & 0x0FF0 & !selected != 0);
+                Some((open_bus & 0xFE) | d0)
+            }
+            0x8000..=0xFFFF if self.prg_open_bus(core) => Some(open_bus),
+            _ => None,
         }
-        None
     }
 
     fn p_wrap(&self, core: &Mmc3Core, v: i32) -> i32 {
@@ -85,19 +88,6 @@ impl Mmc3Variant for M45 {
                 .unwrap_or(0);
         }
         0xFF
-    }
-
-    fn read_exp(&self, core: &Mmc3Core, _cart: &CartData, addr: u16) -> u8 {
-        let open_bus = 0xFF;
-        if addr < 0x5000 {
-            return open_bus;
-        }
-        let mask = 1i32 << (core.exp[5] + 4);
-        if (i32::from(addr) & (mask | (mask - 1))) != 0 {
-            open_bus | 1
-        } else {
-            open_bus
-        }
     }
 
     fn on_power_on(&mut self, core: &mut Mmc3Core, _cart: &mut CartData) {

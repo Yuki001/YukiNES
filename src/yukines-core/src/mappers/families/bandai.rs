@@ -1,7 +1,7 @@
 //! Bandai mappers — iNES 16 (submappers 1-5), 153, 157, 159.
 //!
 //!
-//! - 16 Bandai LZ93D50 + 24C02 EEPROM (submapper 5 = 24C01 variant)
+//! - 16 Bandai LZ93D50 + 24C02 EEPROM (submapper 5)
 //! - 153 Bandai FCG-1/2 with 8 KiB battery-backed SRAM instead of EEPROM
 //! - 157 Bandai Datach: LZ93D50 + 24C01 + 24C02 + barcode reader port
 //! - 159 Bandai LZ93D50 + 24C01 EEPROM
@@ -108,8 +108,7 @@ impl X24c0x {
                         }
                     }
                 }
-                _ => {
-                    // ST_WRITE
+                ST_WRITE => {
                     if self.bitcount == 8 {
                         // ACK
                         self.out = 0;
@@ -124,6 +123,8 @@ impl X24c0x {
                         }
                     }
                 }
+                // Idle clocks do not shift in data before a START.
+                _ => {}
             }
         }
 
@@ -593,7 +594,9 @@ impl Mapper for MapperBandai {
                 }
             }
             BandaiKind::Datach => self.datach_write(addr, value, cart),
-            _ => self.lz_write(addr, value, cart),
+            // Unspecified mapper 16 accepts either register window.
+            BandaiKind::Lz16 if cart.submapper == 0 => self.lz_write(addr, value, cart),
+            BandaiKind::Lz16 | BandaiKind::Lz159 => {}
         }
     }
 

@@ -36,7 +36,7 @@ pub struct MapperVrc7 {
     mirr: u8,
     irq_latch: u8,
     irq_a: u8,
-    irq_d: u8,
+    irq_control: u8, // D2 cycle mode, D0 enable after acknowledge
     irq_count: i32,
     cycle_count: i32,
     irq_asserted: bool,
@@ -85,7 +85,7 @@ impl MapperVrc7 {
             mirr: 0,
             irq_latch: 0,
             irq_a: 0,
-            irq_d: 0,
+            irq_control: 0,
             irq_count: 0,
             cycle_count: 0,
             irq_asserted: false,
@@ -116,13 +116,22 @@ impl Mapper for MapperVrc7 {
         self.irq_asserted
     }
 
+    fn wram_enabled(&self) -> bool {
+        self.mirr & 0x80 != 0
+    }
+
     fn wants_audio_clock(&self) -> bool {
         true
     }
 
     fn audio_clock(&mut self, machine: Machine) {
         if !self.opll_muted {
-            vrc7::clock(&mut self.opll, &mut self.opll_timer, &mut self.opll_out, machine);
+            vrc7::clock(
+                &mut self.opll,
+                &mut self.opll_timer,
+                &mut self.opll_out,
+                machine,
+            );
         }
     }
 
@@ -171,80 +180,66 @@ impl Mapper for MapperVrc7 {
     }
 
     fn cpu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
-        // another two-in-one: fold A3 into A4
-        let a = addr | ((addr & 8) << 1);
-        if (0xA000..=0xDFFF).contains(&a) {
-            let a = a & 0xF010;
-            let index = usize::from(((a >> 4) & 1) | ((a - 0xA000) >> 11));
-            self.creg[index] = value;
-        } else if a == 0x9030 {
-            // OPLL (YM2413) register data write
-            if !self.opll_muted {
-                self.opll.write_io(1, value);
+        // Boards without a specified wiring accept either pin. Multicarts
+        // pass an already decoded register select on A4.
+        let select = match (cart.mapper_number, cart.submapper) {
+            (85, 1) => 0x08,
+            (85, 2) => 0x10,
+            (85, _) => 0x18,
+            _ => 0x10,
+        };
+        let index = u16::from(addr & select != 0);
+        match (addr & 0xF000) | (index << 4) {
+            0x8000 => self.preg[0] = value,
+            0x8010 => self.preg[1] = value,
+            0x9000 => self.preg[2] = value,
+            0x9010 => {
+                if !self.opll_muted {
+                    self.opll.write_io(u32::from((addr >> 5) & 1), value);
+                }
             }
-        } else {
-            match a & 0xF010 {
-                0x8000 => self.preg[0] = value,
-                0x8010 => self.preg[1] = value,
-                0x9000 => self.preg[2] = value,
-                0x9010 => {
-                    // OPLL register index; ignored while $E000 bit 6 is set
-                    if !self.opll_muted {
-                        self.opll.write_io(0, value);
-                    }
+            0xA000..=0xD010 => {
+                let slot = ((addr >> 12) - 0xA) * 2 + index;
+                self.creg[usize::from(slot)] = value;
+            }
+            0xE000 => {
+                self.mirr = value & 0x83;
+                self.update_mirroring(cart);
+                self.opll_muted = value & 0x40 != 0;
+                if self.opll_muted {
+                    self.opll_out = 0;
                 }
-                0xE000 => {
-                    self.mirr = value & 3;
-                    self.update_mirroring(cart);
-                    // bit 6: writes to $9010/$9030 are disregarded while set
-                    self.opll_muted = (value & 0x40) != 0;
-                    if self.opll_muted {
-                        self.opll_out = 0;
-                    }
-                }
-                0xE010 => {
-                    self.set_irq_latch(value);
-                    self.irq_asserted = false;
-                }
-                0xF000 => {
-                    self.irq_a = value & 2;
-                    self.irq_d = value & 1;
-                    if (value & 2) != 0 {
-                        self.irq_count = i32::from(self.irq_latch);
-                    }
+            }
+            0xE010 => self.set_irq_latch(value),
+            0xF000 => {
+                self.irq_a = value & 2;
+                self.irq_control = value & 5;
+                if self.irq_a != 0 {
+                    self.irq_count = i32::from(self.irq_latch);
                     self.cycle_count = 0;
-                    self.irq_asserted = false;
                 }
-                _ => {
-                    // 0xF010
-                    self.irq_a = self.irq_d;
-                    self.irq_asserted = false;
-                }
+                self.irq_asserted = false;
             }
+            0xF010 => {
+                self.irq_a = self.irq_control & 1;
+                self.irq_asserted = false;
+            }
+            _ => {}
         }
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
-        let addr = addr & 0x1FFF;
-        let banks = i32::max(1, cart.chr.len() as i32 / 1024);
-        let b = i32::from(self.creg[usize::from(addr >> 10)]).rem_euclid(banks);
-        cart.chr
-            .get((b * 1024) as usize | usize::from(addr & 0x3FF))
-            .copied()
-            .unwrap_or(0)
+        let bank = self.creg[usize::from((addr >> 10) & 7)];
+        cart.read_chr_bank(i32::from(bank), 1024, usize::from(addr))
     }
 
     fn ppu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &PpuBusCtx) {
-        if cart.chr_is_ram {
-            let index = usize::from(addr & 0x1FFF);
-            if index < cart.chr.len() {
-                cart.chr[index] = value;
-            }
-        }
+        let bank = self.creg[usize::from((addr >> 10) & 7)];
+        cart.write_chr_bank(i32::from(bank), 1024, usize::from(addr), value);
     }
 
     fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {
-        self.clock_irq(false, 0);
+        self.clock_irq(self.irq_control & 4 != 0, 0);
     }
 
     fn save_state(&self, w: &mut StateWriter) {
@@ -253,7 +248,7 @@ impl Mapper for MapperVrc7 {
         w.write_u8(self.mirr);
         w.write_u8(self.irq_latch);
         w.write_u8(self.irq_a);
-        w.write_u8(self.irq_d);
+        w.write_u8(self.irq_control);
         w.write_i32(self.irq_count);
         w.write_i32(self.cycle_count);
         w.write_bool(self.irq_asserted);
@@ -274,7 +269,7 @@ impl Mapper for MapperVrc7 {
         self.mirr = r.read_u8()?;
         self.irq_latch = r.read_u8()?;
         self.irq_a = r.read_u8()?;
-        self.irq_d = r.read_u8()?;
+        self.irq_control = r.read_u8()?;
         self.irq_count = r.read_i32()?;
         self.cycle_count = r.read_i32()?;
         self.irq_asserted = r.read_bool()?;

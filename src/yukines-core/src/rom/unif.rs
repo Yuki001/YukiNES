@@ -221,7 +221,7 @@ impl UnifImage {
         let chr_len = chr.len();
         let crc = crate::rom::patcher::crc32(&[&self.prg, if chr_ram { &[][..] } else { &chr[..] }]);
         let mirroring = power_on_mirroring(&self.board, self.mirroring);
-        CartData {
+        let mut cart = CartData {
             prg: self.prg,
             chr,
             chr_is_ram: chr_ram,
@@ -239,7 +239,16 @@ impl UnifImage {
             rom_crc32: crc,
             rom_path: self.path,
             ..CartData::default()
+        };
+        if cart.mapper_number == 1 && self.board.prg_ram_kb == 16 {
+            cart.resize_wram_from_header(cart.prg_ram_size);
+            // Only the second of SOROM's two 8 KiB chips has a battery connection.
+            if self.battery {
+                cart.prg_ram_save_size = 8192;
+                cart.prg_ram_size -= cart.prg_ram_save_size;
+            }
         }
+        cart
     }
 }
 
@@ -504,7 +513,7 @@ pub const BOARDS: &[BoardEntry] = &[
     BoardEntry { name: "SLROM", kind: BoardKind::Mapped(1, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "SMB2J", kind: BoardKind::Mapped(304, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "SNROM", kind: BoardKind::Mapped(1, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 8 },
-    BoardEntry { name: "SOROM", kind: BoardKind::Mapped(1, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 8 },
+    BoardEntry { name: "SOROM", kind: BoardKind::Mapped(1, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 16 },
     BoardEntry { name: "SSS-NROM-256", kind: BoardKind::Custom(UnifCustomBoard::SssNrom256), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "STREETFIGTER-GAME4IN1", kind: BoardKind::Mapped(49, 1), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },
     BoardEntry { name: "SUNSOFT_UNROM", kind: BoardKind::Mapped(93, 0), chr_ram_kb: 0, four_screen: false, prg_ram_kb: 0 },

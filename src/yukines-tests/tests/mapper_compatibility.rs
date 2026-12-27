@@ -2238,7 +2238,8 @@ fn mixed_prg_ram_retains_only_the_battery_socket_after_power_and_disk_load() {
         rom[6] |= 2;
         rom[10] = 0x77;
         let bank = |e: &mut Emulator, volatile: bool| match mapper {
-            1 => serial(e, 0xa000, u8::from(volatile) << 3),
+            // SOROM selects the battery-backed chip when CHR0 D3 is high.
+            1 => serial(e, 0xa000, u8::from(!volatile) << 3),
             5 => {
                 write(e, 0x5102, 2);
                 write(e, 0x5103, 1);

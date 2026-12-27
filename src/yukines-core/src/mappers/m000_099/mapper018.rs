@@ -31,7 +31,7 @@ impl Mapper018 {
     /// Creates the board (M18Power).
     pub fn new(cart: &mut CartData) -> Mapper018 {
         let board = Mapper018 {
-            preg: [0, 1, 0xFE, 0xFF], // preg[3] is ~0, not mapped by Sync
+            preg: [0, 1, 0xFE, 0], // $9002 disables WRAM at power-on
             creg: [0; 8],
             mirr: 0,
             irq_a: 0,
@@ -43,14 +43,12 @@ impl Mapper018 {
         board
     }
 
-    /// `if (mirr & 2) setmirror(MI_0) else setmirror(mirr & 1)`.
     fn update_mirror(&self, cart: &mut CartData) {
-        cart.mirroring = if (self.mirr & 2) != 0 {
-            Mirroring::SingleLow
-        } else if (self.mirr & 1) != 0 {
-            Mirroring::Vertical
-        } else {
-            Mirroring::Horizontal
+        cart.mirroring = match self.mirr & 3 {
+            0 => Mirroring::Horizontal,
+            1 => Mirroring::Vertical,
+            2 => Mirroring::SingleLow,
+            _ => Mirroring::SingleHigh,
         };
     }
 }
@@ -66,6 +64,19 @@ impl Mapper for Mapper018 {
 
     fn irq_line(&self) -> bool {
         self.irq_asserted
+    }
+
+    fn wram_enabled(&self) -> bool {
+        // Only the fully writable mode can use the bus's direct WRAM path.
+        self.preg[3] & 3 == 3
+    }
+
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if self.preg[3] & 1 != 0 {
+            cart.wram[usize::from(addr & 0x1FFF)]
+        } else {
+            ctx.open_bus
+        }
     }
 
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
@@ -118,15 +129,19 @@ impl Mapper for Mapper018 {
                 0xE003 => {
                     self.irq_latch = (self.irq_latch & 0x0FFF) | (i32::from(value & 0x0F) << 12);
                 }
-                0xF000 => self.irq_count = self.irq_latch,
-                0xF001 => {
-                    self.irq_a = value & 1;
-                    self.irq_asserted = false; // X6502_IRQEnd(FCEU_IQEXT)
+                0xF000 => {
+                    self.irq_count = self.irq_latch;
+                    self.irq_asserted = false;
                 }
-                _ => {
+                0xF001 => {
+                    self.irq_a = value & 0x0F;
+                    self.irq_asserted = false;
+                }
+                0xF002 => {
                     self.mirr = value & 3;
                     self.update_mirror(cart);
                 }
+                _ => {} // $F003 is the speech control port.
             }
         }
     }
@@ -150,16 +165,21 @@ impl Mapper for Mapper018 {
         }
     }
 
-    /// M18IRQHook: one CPU cycle per call here.
     fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {
-        if self.irq_a == 0 || self.irq_count == 0 {
+        if self.irq_a & 1 == 0 {
             return;
         }
-        self.irq_count -= 1;
-        if self.irq_count <= 0 {
+        // The narrowest selected width wins. Upper nibbles retain their value.
+        let mask = match self.irq_a & 0x0E {
+            0 => 0xFFFF,
+            2 => 0x0FFF,
+            4 | 6 => 0x00FF,
+            _ => 0x000F,
+        };
+        let count = self.irq_count.wrapping_sub(1) & mask;
+        self.irq_count = (self.irq_count & !mask) | count;
+        if count == 0 {
             self.irq_asserted = true;
-            self.irq_count = 0;
-            self.irq_a = 0;
         }
     }
 

@@ -56,12 +56,13 @@ impl Mapper558 {
 
     fn write_reg(&mut self, cart: &mut CartData, addr: u16, value: u8) {
         let index = usize::from((addr >> 8) & 3);
-        let mut value = (value & !0x03) | (value >> 1 & 0x01) | (value << 1 & 0x02);
-        let swap_limit = if self.pages.prg_units == 64 { 1 } else { 2 };
-        if self.reg[3] & 0x02 != 0 && index <= swap_limit {
-            value = (value & !0x03) | (value >> 1 & 0x01) | (value << 1 & 0x02);
-        }
-        self.reg[index] = value;
+        // Register 3 always sees the crossed pins. Its D1 compensates for
+        // the wiring on the other three registers, including the serial port.
+        self.reg[index] = if index == 3 || self.reg[3] & 0x02 == 0 {
+            (value & !0x03) | (value >> 1 & 0x01) | (value << 1 & 0x02)
+        } else {
+            value
+        };
         self.sync(cart);
     }
 
@@ -94,7 +95,7 @@ impl Mapper for Mapper558 {
         self.pages = Self::new_pages(cart);
         self.reg = [0; 4];
         if self.have_eeprom {
-            self.eeprom = Eeprom93c6::new(512, 8);
+            self.eeprom.power_on();
         }
         self.sync(cart);
     }
