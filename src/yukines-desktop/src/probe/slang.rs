@@ -875,11 +875,12 @@ impl Probe<'_> {
                 .any(|level| *level > 0.02)
         })?;
         self.app.save_screenshot(&self.dir.join("nsf-transformed.png"), false)?;
+        self.wait("NSF previous-track restart threshold", |p| p.app.media().nsf_elapsed_ms >= 2_000)?;
         self.app.worker.pause.set_bits(pause_bits::USER);
         self.app.worker.call(|_| Ok(()))?;
         let initial = self.app.media();
         require(!initial.nsf_shuffle && !initial.nsf_repeat, "NSF playback modes did not default to off")?;
-        require(initial.nsf_elapsed_ms > 0, "NSF clock did not advance before pause")?;
+        require(initial.nsf_elapsed_ms >= 2_000, "NSF clock did not reach two seconds before pause")?;
         for (degrees, rotation) in [(90, 1), (180, 2), (270, 3)] {
             self.app.store.values.set("Rotation", degrees);
             self.app.apply_video();
@@ -887,7 +888,9 @@ impl Probe<'_> {
             self.check_input_size(NES_SIZE)?;
             for (button, shuffle, repeat) in [
                 (nsf_screen::SHUFFLE, true, false),
+                (nsf_screen::PREVIOUS, true, false),
                 (nsf_screen::REPEAT, true, true),
+                (nsf_screen::PREVIOUS, true, true),
                 (nsf_screen::NEXT, true, true),
                 (nsf_screen::SHUFFLE, false, true),
                 (nsf_screen::REPEAT, false, false),
@@ -902,7 +905,18 @@ impl Probe<'_> {
                 require(self.app.worker.pause.load() & pause_bits::USER != 0, "NSF controls cleared pause")?;
                 require((after.nsf_shuffle, after.nsf_repeat) == (shuffle, repeat),
                     &format!("NSF mode mismatch after clicking {button:?} at {degrees} degrees"))?;
-                if button == nsf_screen::NEXT {
+                if button == nsf_screen::PREVIOUS {
+                    let (song, total) = before.song.ok_or("Missing NSF track")?;
+                    let expected = if before.nsf_elapsed_ms >= 2_000 {
+                        song
+                    } else if song == 1 {
+                        total
+                    } else {
+                        song - 1
+                    };
+                    require(after.song == Some((expected, total)) && after.nsf_elapsed_ms == 0,
+                        "NSF Previous did not restart or step back according to the playback clock")?;
+                } else if button == nsf_screen::NEXT {
                     let (song, total) = before.song.ok_or("Missing NSF track")?;
                     let next = if song == total { 1 } else { song + 1 };
                     require(after.song == Some((next, total)), "NSF Next did not advance with both modes on")?;

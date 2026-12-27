@@ -4030,7 +4030,13 @@ impl Desktop {
         self.worker.call(move |engine| {
             let nsf = engine.app.host.nsf_info().ok_or(err_msg)?;
             let total = nsf.total_songs.max(1);
-            let next = (nsf.current_song + delta - 1).rem_euclid(total) + 1;
+            // Previous restarts after two seconds. Selecting the current song
+            // resets its clock, so a second press goes back one track.
+            let next = if delta < 0 && nsf.elapsed_ms >= 2_000 {
+                nsf.current_song
+            } else {
+                (nsf.current_song + delta - 1).rem_euclid(total) + 1
+            };
             engine
                 .app
                 .host

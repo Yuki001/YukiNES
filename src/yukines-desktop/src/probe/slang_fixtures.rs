@@ -214,7 +214,8 @@ pub fn vt_rom() -> Vec<u8> {
 
 pub fn nsf_file() -> Vec<u8> {
     let mut nsf = vec![0; 0x80];
-    nsf[..14].copy_from_slice(b"NESM\x1a\x01\x02\x01\x00\x80\x00\x80\x15\x80");
+    // With three tracks Previous and Next have distinct destinations.
+    nsf[..14].copy_from_slice(b"NESM\x1a\x01\x03\x01\x00\x80\x00\x80\x15\x80");
     nsf[14..23].copy_from_slice(b"Slang NSF");
     // INIT enables a steady pulse. PLAY and INIT both return with RTS.
     nsf.extend([

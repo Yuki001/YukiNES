@@ -113,7 +113,7 @@ fn slang_desktop_media_fixtures_publish_native_frames_and_nsf_audio() {
     }
 
     host.load_bytes(&fixtures::nsf_file(), "transport.nsf").unwrap();
-    assert_eq!(host.nsf_info().unwrap().total_songs, 2);
+    assert_eq!(host.nsf_info().unwrap().total_songs, 3);
     let mut samples = [0; 8192];
     let mut heard = false;
     for _ in 0..4 {
