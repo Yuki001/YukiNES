@@ -704,6 +704,8 @@ fn fill_config_snapshot(
     snapshot.show_frame_counter = cfg.flag("ShowFrameCounterOsd", false);
     snapshot.show_lag_counter = cfg.flag("ShowLagCounterOsd", false);
     snapshot.show_movie_status = cfg.flag("ShowMovieStatusOsd", false);
+    snapshot.rta_mode = cfg.flag("RtaMode", false);
+    snapshot.rta_timer_enabled = cfg.flag("RtaTimerEnabled", false);
     snapshot.input_players = cfg.int("InputHudPlayers", 1).clamp(1, 4) as u8;
     snapshot.vsync = cfg.flag("VideoVSync", false);
     snapshot.slot = cfg.int("StateSlot", 0).clamp(0, 9) as u8;
@@ -3153,6 +3155,19 @@ impl Desktop {
                 self.overlay_key = None;
                 self.save_preferences();
             }
+            ids::RTA_MODE => {
+                let enabled = !self.store.values.flag("RtaMode", false);
+                self.store.values.set("RtaMode", enabled);
+                self.overlay_key = None;
+                self.save_preferences();
+            }
+            ids::RTA_TIMER => {
+                let enabled = !self.store.values.flag("RtaTimerEnabled", false);
+                self.store.values.set("RtaTimerEnabled", enabled);
+                self.apply_timer_config();
+                self.overlay_key = None;
+                self.save_preferences();
+            }
             ids::RESET_LAG_COUNTER => {
                 let media = self.media();
                 if media.path.is_some() && media.song.is_none() {
@@ -3183,6 +3198,8 @@ impl Desktop {
             ids::SETTINGS_AUDIO => self.open_settings(settings::TAB_AUDIO)?,
             ids::SETTINGS_INPUT => self.open_settings(settings::TAB_INPUT)?,
             ids::SETTINGS_SHORTCUTS => self.open_settings(settings::TAB_SHORTCUTS)?,
+            ids::SETTINGS_RTA => self.open_settings(settings::TAB_RTA)?,
+            ids::SETTINGS_TIMER => self.open_settings(settings::TAB_TIMER)?,
             ids::SHOW_LOG => self.open_log()?,
             ids::PERIPHERAL_GUIDE => self.open_peripheral_guide(None)?,
             ids::ABOUT => self.open_settings(settings::TAB_ABOUT)?,

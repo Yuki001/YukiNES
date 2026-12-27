@@ -6,11 +6,11 @@ use std::collections::HashMap;
 /// Gutter reserved for the vertical scrollbar (DIP).
 pub const SCROLLBAR_DIP: i32 = 18;
 
-/// Resolves the physical client size of a dialog.
+/// Resolves the preferred client size in physical pixels.
 ///
 /// A `height_dip <= 0` requests automatic sizing:
-/// the client height is derived from the measured (DPI-scaled) content height,
-/// clamped to the work area (scrolling engages above that).
+/// the tallest measured page sets the height. Native hosts apply screen limits
+/// when opening so simulated DPI measurements are independent of the desktop.
 pub fn dialog_client_size(spec: &DialogSpec, dpi: u32) -> (i32, i32) {
     let dpi = dpi.max(72);
     let margin = scale_dip(10, dpi);
@@ -43,20 +43,7 @@ pub fn dialog_client_size(spec: &DialogSpec, dpi: u32) -> (i32, i32) {
             content_h.max(compute_layout(&node, pad, pad, avail_w).content_size.h + pad * 2);
     }
     let page_h = content_h.max(scale_dip(80, dpi));
-    #[cfg(windows)]
-    let screen_h = unsafe {
-        windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
-            windows_sys::Win32::UI::WindowsAndMessaging::SM_CYSCREEN,
-        )
-    }
-    .max(600);
-    // AppKit caps the measured size to the owner screen's visible frame when opening.
-    #[cfg(not(windows))]
-    let screen_h = i32::MAX;
-    let max_h = (f64::from(screen_h) * 0.92) as i32;
-    let client_h = (page_h + margin * 2 + footer_h + tab_extra)
-        .min(max_h)
-        .max(200);
+    let client_h = (page_h + margin * 2 + footer_h + tab_extra).max(200);
     (client_w, client_h)
 }
 

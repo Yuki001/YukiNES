@@ -1166,7 +1166,7 @@ impl SettingsState {
                 |stem| tf("settings.profile_title", &[("stem", stem)]),
             ),
             width_dip: 900,
-            height_dip: 620,
+            height_dip: 0,
             tabs: vec![
                 DialogTabSpec {
                     title: t("settings.tab.general"),
@@ -2511,6 +2511,8 @@ impl SettingsState {
     }
 
     fn audio_page(&self) -> DialogLayoutSpec {
+        // A native closed combo box can extend a few pixels past its measured row.
+        const ROW_GAP: i32 = 6;
         let mut labels = label_builder();
         let m = &self.model;
         let check = |id, key| {
@@ -2540,7 +2542,7 @@ impl SettingsState {
             GROUP_BASE + 20,
             t("settings.audio.group_output"),
             DialogLayoutSpec::vstack(
-                2,
+                ROW_GAP,
                 vec![
                     DialogLayoutSpec::hstack(
                         8,
@@ -2596,7 +2598,7 @@ impl SettingsState {
             GROUP_BASE + 22,
             t("settings.audio.group_quirks"),
             DialogLayoutSpec::vstack(
-                2,
+                ROW_GAP,
                 vec![
                     row(ids::AUDIO_PROFILE, "settings.audio.profile", profiles),
                     check(ids::SWAP_DUTY, "settings.audio.swap_duty"),
@@ -2643,8 +2645,8 @@ impl SettingsState {
                 ],
             )
         };
-        let builtin = DialogLayoutSpec::vstack(2, (0..5).map(channel_row).collect::<Vec<_>>());
-        let expansion = DialogLayoutSpec::vstack(2, (5..=EPSM_CHANNEL).map(channel_row).collect());
+        let builtin = DialogLayoutSpec::vstack(4, (0..5).map(channel_row).collect::<Vec<_>>());
+        let expansion = DialogLayoutSpec::vstack(4, (5..=EPSM_CHANNEL).map(channel_row).collect());
         let timing = NSF_TIMING
             .iter()
             .map(|&(id, _, key, default, max)| {
@@ -2729,7 +2731,7 @@ impl SettingsState {
                 DialogLayoutSpec::hstack(14, volumes),
             ],
         );
-        DialogLayoutSpec::vstack(6, vec![top, playback, channels])
+        DialogLayoutSpec::vstack(8, vec![top, playback, channels])
     }
 
     fn input_page(&self) -> DialogLayoutSpec {

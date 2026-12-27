@@ -410,6 +410,44 @@ fn always_on_top_matches_view_menu_refresh_and_skin_popup() {
 }
 
 #[test]
+fn tools_menu_groups_rta_settings_and_refreshes_both_toggles_independently() {
+    use yukines_desktop::i18n::t;
+    use MenuItemSpec::{Action, Check, Separator};
+
+    for (rta_mode, timer) in [(false, false), (true, false), (false, true), (true, true)] {
+        let snapshot = MenuSnapshot {
+            rta_mode,
+            rta_timer_enabled: timer,
+            ..MenuSnapshot::default()
+        };
+        let states = menus::menu_item_state(&snapshot);
+        for (id, key, checked) in [
+            (ids::RTA_MODE, "menu.tools.rta_mode", Some(rta_mode)),
+            (ids::RTA_TIMER, "menu.tools.timer", Some(timer)),
+            (ids::SETTINGS_RTA, "menu.tools.rta_settings", None),
+            (ids::SETTINGS_TIMER, "menu.tools.timer_settings", None),
+        ] {
+            assert_eq!(states[&id], (t(key), checked, true));
+        }
+        for popup in [false, true] {
+            let spec = menus::build_menu(&snapshot, popup);
+            let tools = find_submenu(&spec.items, ids::TOOLS_ROOT).unwrap();
+            assert!(tools.windows(6).any(|group| matches!(
+                group,
+                [
+                    Separator,
+                    Check { id: ids::RTA_MODE, checked: mode, enabled: true, .. },
+                    Check { id: ids::RTA_TIMER, checked: clock, enabled: true, .. },
+                    Action { id: ids::SETTINGS_RTA, enabled: true, .. },
+                    Action { id: ids::SETTINGS_TIMER, enabled: true, .. },
+                    Separator,
+                ] if (*mode, *clock) == (rta_mode, timer)
+            )));
+        }
+    }
+}
+
+#[test]
 fn floppy_menus_follow_machine_changes_and_ejected_disks() {
     use yukines_bridge::DriveUnit::{A, B};
     use yukines_desktop::app_session::AppSession;

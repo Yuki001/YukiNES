@@ -47,13 +47,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetFocus, SetActiveWindow, SetFocus,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics, GetWindowLongPtrW,
     GetWindowRect, LoadCursorW, MoveWindow, RegisterClassExW, SendMessageW,
     SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
     BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_GROUPBOX, BS_PUSHBUTTON, CBS_DROPDOWNLIST,
     CREATESTRUCTW, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, ES_WANTRETURN,
     GWL_EXSTYLE, GWLP_USERDATA, IDC_ARROW, IDCANCEL, IDOK, LBS_NOTIFY, NONCLIENTMETRICSW,
-    SPI_GETNONCLIENTMETRICS,
+    SM_CYSCREEN, SPI_GETNONCLIENTMETRICS,
     SW_HIDE, SW_SHOW, SW_SHOWNA, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_HSCROLL, WM_MOUSEWHEEL,
     WM_NCDESTROY,
     WM_NOTIFY, WM_SETFONT, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
@@ -230,6 +230,10 @@ impl PseudoModalDialog {
         let margin = scale_dip(10, dpi);
         let footer_h = scale_dip(34, dpi);
         let (mut client_w, mut client_h) = dialog_client_size(spec, dpi);
+        if spec.height_dip <= 0 {
+            let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(600);
+            client_h = client_h.min((f64::from(screen_h) * 0.92) as i32);
+        }
         let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
         let ex_style = WS_EX_CONTROLPARENT;
 

@@ -83,6 +83,10 @@ pub mod ids {
     pub const MOVIE_STOP: u16 = 1276;
     pub const MOVIE_TOGGLE_READ_ONLY: u16 = 1279;
     pub const HISTORY: u16 = 1277;
+    pub const RTA_MODE: u16 = 1280;
+    pub const RTA_TIMER: u16 = 1281;
+    pub const SETTINGS_RTA: u16 = 1282;
+    pub const SETTINGS_TIMER: u16 = 1283;
     pub const CHEATS: u16 = 1217;
     pub const NSF_LIST: u16 = 1218;
     pub const HEADER_EDITOR: u16 = 1219;
@@ -236,6 +240,8 @@ pub struct MenuSnapshot {
     pub show_frame_counter: bool,
     pub show_lag_counter: bool,
     pub show_movie_status: bool,
+    pub rta_mode: bool,
+    pub rta_timer_enabled: bool,
     pub input_players: u8,
     pub vsync: bool,
     pub skins: Vec<SkinEntry>,
@@ -914,6 +920,11 @@ fn tools_items(snapshot: &MenuSnapshot) -> Vec<MenuItemSpec> {
             t("menu.tools.reset_lag"),
             snapshot.has_media && !snapshot.is_nsf,
         ),
+        SEPARATOR,
+        check(ids::RTA_MODE, t("menu.tools.rta_mode"), snapshot.rta_mode, true),
+        check(ids::RTA_TIMER, t("menu.tools.timer"), snapshot.rta_timer_enabled, true),
+        action(ids::SETTINGS_RTA, t("menu.tools.rta_settings"), true),
+        action(ids::SETTINGS_TIMER, t("menu.tools.timer_settings"), true),
         SEPARATOR,
         action(ids::CHEATS, t("menu.emu.cheats"), snapshot.has_media),
         action(ids::NSF_LIST, t("menu.emu.nsf_list"), snapshot.is_nsf),

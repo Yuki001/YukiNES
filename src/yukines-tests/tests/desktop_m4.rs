@@ -1042,6 +1042,34 @@ fn settings_state(dir: &Path) -> SettingsState {
 }
 
 #[test]
+fn settings_audio_output_rows_keep_clearance_on_short_screens() {
+    use yukines_desktop::native_ui::dialog_layout::{dialog_client_size, measure_spec_in_client};
+    use yukines_desktop::native_ui::layout::scale_dip;
+    use settings::ids::{BUFFER_FACTOR, OUTPUT_DEVICE, SAMPLE_RATE, STEREO_SETUP};
+
+    let dir = TempDirGuard::new("m4-settings-audio-spacing");
+    let spec = settings_state(dir.path()).spec();
+    assert_eq!(spec.height_dip, 0);
+    for dpi in [96, 120, 144, 192] {
+        let (width, height) = dialog_client_size(&spec, dpi);
+        let compact = scale_dip(500, dpi);
+        for h in [height, compact] {
+            let tabs = measure_spec_in_client(&spec, dpi, (width, h));
+            let audio = &tabs[settings::TAB_AUDIO];
+            assert_eq!(audio.content_h > audio.page_h, h == compact);
+            let rows = [OUTPUT_DEVICE, BUFFER_FACTOR, SAMPLE_RATE, STEREO_SETUP]
+                .map(|id| audio.controls.iter().find(|c| c.id == id).unwrap().rect);
+            for pair in rows.windows(2) {
+                assert!(
+                    pair[1].y - pair[0].bottom() >= scale_dip(6, dpi),
+                    "audio rows too close at {dpi} dpi: {pair:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn settings_audio_tab_has_twelve_channel_mixer() {
     let dir = TempDirGuard::new("m4-settings-audio-spec");
     let state = settings_state(dir.path());

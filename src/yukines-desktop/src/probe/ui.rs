@@ -1760,6 +1760,8 @@ fn live_checks(
     let snapshot = menus::MenuSnapshot {
         has_media: true,
         paused: true,
+        rta_mode: true,
+        rta_timer_enabled: true,
         slot: 3,
         recent: vec!["A & B.nes".to_owned()],
         ..Default::default()
@@ -1783,7 +1785,7 @@ fn live_checks(
                 format!("Missing menu {id}"),
             )?;
         }
-        for id in [menu_ids::EMU_ROOT, menu_ids::RECENT, menu_ids::SLOT] {
+        for id in [menu_ids::EMU_ROOT, menu_ids::RECENT, menu_ids::SLOT, menu_ids::TOOLS_ROOT] {
             require(probe::refresh_menu(owner, &host.menu, id), "Missing popup")?;
         }
         require(
@@ -1799,6 +1801,24 @@ fn live_checks(
             "Dynamic item not enabled",
         )?;
         expect(host, UiEvent::MenuCommand(menu_ids::RECENT_ITEM))?;
+        for id in [menu_ids::RTA_MODE, menu_ids::RTA_TIMER] {
+            require(
+                probe::checked(&handle, id) == Some(true),
+                format!("Tools check {id} not refreshed"),
+            )?;
+        }
+        for id in [
+            menu_ids::RTA_MODE,
+            menu_ids::RTA_TIMER,
+            menu_ids::SETTINGS_RTA,
+            menu_ids::SETTINGS_TIMER,
+        ] {
+            require(
+                probe::perform_command(owner, &host.menu, id),
+                format!("Missing Tools command {id}"),
+            )?;
+            expect(host, UiEvent::MenuCommand(id))?;
+        }
         let extra = format!("native.shortcuts.{language}");
         if let Some(press) = probe::menu_shortcuts() {
             for (shortcut, id) in [
