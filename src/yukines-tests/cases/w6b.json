@@ -161,7 +161,7 @@
     {
       "name": "m352_reset_cycles_raw_prg_count_and_chr_together",
       "mapper": 352,
-      "description": "Three games share a six-unit PRG image. Reset advances both PRG and CHR, wraps at the raw PRG count divided by two and leaves mirroring fixed.",
+      "description": "Three games share a six-unit PRG image. Reset advances PRG and CHR together and wraps at the raw PRG count divided by two. Mirroring follows the game index, so slots 2 and 0 both use H.",
       "rom": {"mapper":352,"prg_16k":6,"chr_8k":4,"mirroring":"H"},
       "steps": [
         {"op": "cpu_read16", "addr": "0x8000", "expect": 0},
@@ -204,7 +204,7 @@
         {"op": "chr_read16", "addr": "0x1400", "expect": 13},
         {"op": "chr_read16", "addr": "0x1800", "expect": 14},
         {"op": "chr_read16", "addr": "0x1C00", "expect": 15},
-        {"op": "expect_mirror", "val": "H"},
+        {"op": "expect_mirror", "val": "V"},
         {"op": "soft_reset"},
         {"op": "cpu_read16", "addr": "0x8000", "expect": 64},
         {"op": "cpu_read16", "addr": "0xA000", "expect": 72},
@@ -246,7 +246,47 @@
         {"op": "chr_read16", "addr": "0x1400", "expect": 13},
         {"op": "chr_read16", "addr": "0x1800", "expect": 14},
         {"op": "chr_read16", "addr": "0x1C00", "expect": 15},
+        {"op": "expect_mirror", "val": "V"}
+      ]
+    },
+    {
+      "name": "m352_sub0_ks106c_game_selects_mirroring",
+      "mapper": 352,
+      "description": "KS106C overrides a vertical header with H on even games and V on odd games.",
+      "rom": {"mapper":352,"submapper":0,"prg_16k":8,"chr_8k":4,"mirroring":"V"},
+      "steps": [
+        {"op": "expect_mirror", "val": "H"},
+        {"op": "soft_reset"},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 32},
+        {"op": "chr_read16", "addr": "0x0000", "expect": 8},
+        {"op": "expect_mirror", "val": "V"},
+        {"op": "soft_reset"},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 64},
+        {"op": "chr_read16", "addr": "0x0000", "expect": 16},
+        {"op": "expect_mirror", "val": "H"},
+        {"op": "soft_reset"},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 96},
+        {"op": "chr_read16", "addr": "0x0000", "expect": 24},
+        {"op": "expect_mirror", "val": "V"},
+        {"op": "soft_reset"},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 0},
+        {"op": "chr_read16", "addr": "0x0000", "expect": 0},
         {"op": "expect_mirror", "val": "H"}
+      ]
+    },
+    {
+      "name": "m352_sub1_fixed_header_mirroring",
+      "mapper": 352,
+      "description": "Submapper 1 keeps the header mirroring as reset selects different games.",
+      "rom": {"mapper":352,"submapper":1,"prg_16k":8,"chr_8k":4,"mirroring":"V"},
+      "steps": [
+        {"op": "expect_mirror", "val": "V"},
+        {"op": "soft_reset"},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 32},
+        {"op": "expect_mirror", "val": "V"},
+        {"op": "soft_reset"},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 64},
+        {"op": "expect_mirror", "val": "V"}
       ]
     },
     {

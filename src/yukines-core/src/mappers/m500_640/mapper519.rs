@@ -14,6 +14,8 @@ pub struct Mapper519 {
     data_latch: u8,
     lock_bit: u8,
     hw_mode: u8,
+    // Four 4-bit registers, independent of the bank lock and soft reset.
+    scratch: [u8; 4],
 }
 
 impl Mapper519 {
@@ -27,6 +29,7 @@ impl Mapper519 {
             data_latch: 0,
             lock_bit: 0,
             hw_mode: 0,
+            scratch: [0; 4],
         };
         board.power_on(cart);
         board
@@ -79,6 +82,10 @@ impl Mapper for Mapper519 {
         false
     }
 
+    fn has_exp_reads(&self) -> bool {
+        true
+    }
+
     fn power_on(&mut self, cart: &mut CartData) {
         self.pages.prg = [PrgPage::ZERO; 64];
         self.pages.chr = [ChrPage::ZERO; 8];
@@ -88,6 +95,7 @@ impl Mapper for Mapper519 {
         self.data_latch = 0;
         self.lock_bit = 0;
         self.hw_mode = 0;
+        self.scratch = [0; 4];
         self.sync(cart);
     }
 
@@ -107,11 +115,11 @@ impl Mapper for Mapper519 {
         if addr >= 0x8000 {
             self.read_rom(cart, addr)
         } else {
-            ctx.open_bus
+            self.peek_cpu_exp(cart, addr, ctx)
         }
     }
 
-    fn cpu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
+    fn cpu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, ctx: &CpuBusCtx) {
         if addr >= 0x8000 {
             if self.lock_bit == 0 {
                 self.addr_latch = (addr & 0xFF) as u8;
@@ -120,24 +128,23 @@ impl Mapper for Mapper519 {
             }
             self.data_latch = (self.data_latch & !0x03) | (value & 0x03);
             self.sync(cart);
+        } else {
+            self.cpu_write_exp(cart, addr, value, ctx);
         }
     }
 
-    fn cpu_read_exp(&mut self, _cart: &CartData, _addr: u16, ctx: &CpuBusCtx) -> u8 {
-        ctx.open_bus
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if (0x5800..=0x5FFF).contains(&addr) {
+            self.scratch[usize::from(addr & 3)]
+        } else {
+            ctx.open_bus
+        }
     }
 
-    fn cpu_read_wram(&mut self, _cart: &CartData, _addr: u16, ctx: &CpuBusCtx) -> u8 {
-        ctx.open_bus
-    }
-
-    fn cpu_write_wram(
-        &mut self,
-        _cart: &mut CartData,
-        _addr: u16,
-        _value: u8,
-        _ctx: &CpuBusCtx,
-    ) {
+    fn cpu_write_exp(&mut self, _cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
+        if (0x5800..=0x5FFF).contains(&addr) {
+            self.scratch[usize::from(addr & 3)] = value & 0x0F;
+        }
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
@@ -154,6 +161,8 @@ impl Mapper for Mapper519 {
         w.write_u8(self.data_latch);
         w.write_u8(self.lock_bit);
         w.write_u8(self.hw_mode);
+        w.write_bytes(b"S519");
+        w.write_bytes(&self.scratch);
     }
 
     fn load_state(
@@ -167,6 +176,13 @@ impl Mapper for Mapper519 {
         self.data_latch = r.read_u8()?;
         self.lock_bit = r.read_u8()?;
         self.hw_mode = r.read_u8()?;
+        if r.consume_prefix(b"S519") {
+            for value in &mut self.scratch {
+                *value = r.read_u8()? & 0x0F;
+            }
+        } else {
+            self.scratch = [0; 4];
+        }
         Ok(())
     }
 }

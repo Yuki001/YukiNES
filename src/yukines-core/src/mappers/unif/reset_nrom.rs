@@ -1,15 +1,15 @@
-//! `BMC-RESETNROM-XIN1` / `BMC-KS106C` (UNIF boards `RESETNROM-XIN1` and
-//! `KS106C`, hardware `resetnromxin1.c`): a NROM multicart whose only register
-//! is the reset button.
+//! `BMC-RESETNROM-XIN1` / `BMC-KS106C` reset-based NROM multicarts.
 //!
 //! Every soft reset advances a shared PRG/CHR block counter, so `$8000-$FFFF`
 //! switches to the next 32 KiB game and the CHR latch follows the same index.
 //! `KS106C` wraps the counter at four games (`limit = 3`), `RESETNROM-XIN1` at
-//! two (`limit = 1`).
+//! two (`limit = 1`). Only KS106C also switches mirroring with the game.
 
 use super::{chr_byte, prg_byte};
 use crate::mappers::common::mmc3::bank_mask;
+use crate::mappers::common::page_table::mirror_from_code;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
+use crate::ppu::Mirroring;
 use crate::rom::CartData;
 use crate::savestate::{StateReader, StateWriter};
 use crate::EmuError;
@@ -23,11 +23,23 @@ pub struct ResetNrom {
 }
 
 impl ResetNrom {
-    /// Creates the board; `ks106c` selects the 4-in-1 wrap limit.
+    const KS106C_LIMIT: u8 = 0x03;
+
+    /// Creates the board with either two or four games.
     pub fn new(ks106c: bool) -> ResetNrom {
         ResetNrom {
             gameblock: 0,
-            limit: if ks106c { 0x03 } else { 0x01 },
+            limit: if ks106c { Self::KS106C_LIMIT } else { 0x01 },
+        }
+    }
+
+    fn select_game(&mut self, cart: &mut CartData, game: u8) {
+        self.gameblock = game;
+        // Explicit single-screen and four-screen UNIF wiring is fixed.
+        if self.limit == Self::KS106C_LIMIT
+            && matches!(cart.mirroring, Mirroring::Horizontal | Mirroring::Vertical)
+        {
+            cart.mirroring = mirror_from_code(game & 1);
         }
     }
 
@@ -44,12 +56,12 @@ impl ResetNrom {
 }
 
 impl Mapper for ResetNrom {
-    fn power_on(&mut self, _cart: &mut CartData) {
-        self.gameblock = 0;
+    fn power_on(&mut self, cart: &mut CartData) {
+        self.select_game(cart, 0);
     }
 
-    fn reset(&mut self, _cart: &mut CartData) {
-        self.gameblock = self.gameblock.wrapping_add(1) & self.limit;
+    fn reset(&mut self, cart: &mut CartData) {
+        self.select_game(cart, self.gameblock.wrapping_add(1) & self.limit);
     }
 
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
@@ -80,11 +92,11 @@ impl Mapper for ResetNrom {
 
     fn load_state(
         &mut self,
-        _cart: &mut CartData,
+        cart: &mut CartData,
         r: &mut StateReader<'_>,
         _version: i32,
     ) -> Result<(), EmuError> {
-        self.gameblock = r.read_u8()?;
+        self.select_game(cart, r.read_u8()?);
         Ok(())
     }
 }

@@ -1,10 +1,8 @@
-//! NES 2.0 mapper batch `W6C` — 37 cases across the third 32
+//! NES 2.0 mapper batch `W6C` — 38 cases across the third 32
 //! standalone/custom boards.
 //!
-//! Every case is the exact declarative case that passes on the real
-//! declarative mapper test suite,
-//! replayed through the shared executor in `yukines_tests::nes2_spec`, plus a
-//! save-state round trip at the end of each case.
+//! The shared executor in `yukines_tests::nes2_spec` replays each declarative
+//! case and checks a save-state round trip.
 //!
 //! One `#[test]` per case keeps `cargo test` parallel-friendly and pins a
 //! failure to a single mapper path.
@@ -14,7 +12,7 @@ use yukines_tests::nes2_spec;
 const CASES: &str = "w6c.json";
 
 /// Case names in `w6c.json`, in file order.
-const W6C_CASES: [&str; 37] = [
+const W6C_CASES: [&str; 38] = [
     "m476_four_expansion_registers_and_karaoke_pad",
     "m486_ks7009_direct_dxrom_registers_and_full_width",
     "m487_sub0_nina_and_color_dreams_modes",
@@ -23,6 +21,7 @@ const W6C_CASES: [&str; 37] = [
     "m495_dual_ppu_latches_and_chr_selected_mirroring",
     "m518_subor_ports_and_nametable_latched_background_chr",
     "m519_eh8813a_lock_chr_inner_and_hardware_pad_cycle",
+    "m519_eh8813a_scratch_nibbles_and_aliases",
     "m521_dreamtech_exact_5020_and_fixed_upper",
     "m526_bj56_direct_windows_ram_and_free_running_irq",
     "m528_address_game_select_and_vrc_irq_modes",
@@ -94,6 +93,7 @@ nes2_cases! {
     m495_dual_ppu_latches_and_chr_selected_mirroring,
     m518_subor_ports_and_nametable_latched_background_chr,
     m519_eh8813a_lock_chr_inner_and_hardware_pad_cycle,
+    m519_eh8813a_scratch_nibbles_and_aliases,
     m521_dreamtech_exact_5020_and_fixed_upper,
     m526_bj56_direct_windows_ram_and_free_running_irq,
     m528_address_game_select_and_vrc_irq_modes,

@@ -1,10 +1,8 @@
-//! NES 2.0 mapper batch `W6B` — 47 cases across the second 32
+//! NES 2.0 mapper batch `W6B` — 49 cases across the second 32
 //! standalone/custom boards (custom/one-off hardware, batch 2/3).
 //!
-//! Every case is the exact declarative case that passes on the real
-//! declarative mapper test suite,
-//! replayed through the shared executor in `yukines_tests::nes2_spec`, plus a
-//! save-state round trip at the end of each case.
+//! The shared executor in `yukines_tests::nes2_spec` replays each declarative
+//! case and checks a save-state round trip.
 //!
 //! One `#[test]` per case keeps `cargo test` parallel-friendly and pins a
 //! failure to a single mapper path.
@@ -14,10 +12,12 @@ use yukines_tests::nes2_spec;
 const CASES: &str = "w6b.json";
 
 /// Case names in `w6b.json`, in file order.
-const W6B_CASES: [&str; 47] = [
+const W6B_CASES: [&str; 49] = [
     "m346_ks7012_exact_addresses_and_wram",
     "m347_ks7030_split_wram_and_displaced_prg_pages",
     "m352_reset_cycles_raw_prg_count_and_chr_together",
+    "m352_sub0_ks106c_game_selects_mirroring",
+    "m352_sub1_fixed_header_mirroring",
     "m354_sub0_address_modes_chr_protection_and_6000_retention",
     "m354_sub1_address_modes_chr_protection_and_6000_retention",
     "m355_without_pic_rom_passthrough_memory",
@@ -100,6 +100,8 @@ nes2_cases! {
     m346_ks7012_exact_addresses_and_wram,
     m347_ks7030_split_wram_and_displaced_prg_pages,
     m352_reset_cycles_raw_prg_count_and_chr_together,
+    m352_sub0_ks106c_game_selects_mirroring,
+    m352_sub1_fixed_header_mirroring,
     m354_sub0_address_modes_chr_protection_and_6000_retention,
     m354_sub1_address_modes_chr_protection_and_6000_retention,
     m355_without_pic_rom_passthrough_memory,

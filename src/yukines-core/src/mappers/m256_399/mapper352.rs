@@ -1,4 +1,6 @@
-//! Mapper 352 — reset-based NROM-256 multicart (`352.c`).
+//! Mapper 352 — reset-based NROM-256 multicart.
+//! On KS106C the game counter also selects horizontal (even) or vertical
+//! (odd) nametable mirroring. Submapper 1 uses fixed header wiring.
 
 use crate::error::EmuResult;
 use crate::mappers::common::page_table::PageTable;
@@ -26,6 +28,9 @@ impl Mapper352 {
         let game = i32::from(self.reg);
         self.pages.set_prg32(0x8000, game);
         self.pages.set_chr8(game);
+        if cart.submapper == 0 {
+            self.pages.set_mirror_code(self.reg & 1);
+        }
         self.pages.apply_mirror(cart);
     }
 }
@@ -87,6 +92,8 @@ impl Mapper for Mapper352 {
     ) -> EmuResult<()> {
         self.pages.load(cart, r, false)?;
         self.reg = r.read_u8()?;
+        // Older states stored the header mirroring even on switched boards.
+        self.sync(cart);
         Ok(())
     }
 }

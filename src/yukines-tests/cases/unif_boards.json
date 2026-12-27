@@ -634,6 +634,26 @@
       ]
     },
     {
+      "name": "unif_ks106c_game_selects_mirroring",
+      "description": "KS106C selects H for games 0 and 2 and V for games 1 and 3 with a standard two-screen setup.",
+      "rom": {"format":"unif","board":"BMC-KS106C","prg_kb":128,"chr_kb":32,"mirroring":"H"},
+      "steps": [
+        {"op": "expect_mirror", "val": "H"},
+        {"op": "soft_reset"},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 32},
+        {"op": "expect_mirror", "val": "V"},
+        {"op": "soft_reset"},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 64},
+        {"op": "expect_mirror", "val": "H"},
+        {"op": "soft_reset"},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 96},
+        {"op": "expect_mirror", "val": "V"},
+        {"op": "soft_reset"},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 0},
+        {"op": "expect_mirror", "val": "H"}
+      ]
+    },
+    {
       "name": "unif_kg256_latches_prg_chr_mirroring_and_reset",
       "description": "Four low address aliases and the high write latch drive PRG width, outer banks, CHR, and mirroring. The fourth register has no mapping effect.",
       "rom": {"format":"unif","board":"KG256","prg_kb":256,"chr_kb":128,"mirroring":"H"},

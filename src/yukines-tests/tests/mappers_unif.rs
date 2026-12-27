@@ -1,9 +1,8 @@
 //! UNIF board batch — all 213 supported UNIF boards plus the three YukiNES
 //! aliases (`MMC3`, `AMROM`, `AOROM`).
 //!
-//! Declarative UNIF cases (24 cases / 978 steps) replayed through the shared
-//! executor in `yukines_tests::nes2_spec`, plus a save-state round trip at the
-//! end of each case.
+//! The shared executor in `yukines_tests::nes2_spec` synthesizes a UNIF image
+//! for each declarative case, replays the steps and checks a save-state round trip.
 //!
 //! Two guards keep the table honest:
 //!
@@ -22,7 +21,7 @@ use yukines_tests::nes2_spec;
 const CASES: &str = "unif_boards.json";
 
 /// Case names in `unif_boards.json`, in file order.
-const UNIF_CASES: [&str; 24] = [
+const UNIF_CASES: [&str; 25] = [
     "unif_le05_bios_mirror_and_chr_latch",
     "unif_pec586_512k_overlay_protection_and_wram",
     "unif_pec586_lookup_table_prg",
@@ -32,6 +31,7 @@ const UNIF_CASES: [&str; 24] = [
     "unif_81_01_31_c_mmc3_outer_chr_ram_and_tks_mirroring",
     "unif_resetnrom_xin1_split_prg_and_reset_cycle",
     "unif_ks106c_split_prg_and_reset_cycle",
+    "unif_ks106c_game_selects_mirroring",
     "unif_kg256_latches_prg_chr_mirroring_and_reset",
     "unif_k3088_three_outer_bits_and_no_reset_mode_select",
     "unif_streetfigter_power_outer_bank_and_partial_port",
@@ -200,6 +200,7 @@ unif_cases! {
     unif_81_01_31_c_mmc3_outer_chr_ram_and_tks_mirroring,
     unif_resetnrom_xin1_split_prg_and_reset_cycle,
     unif_ks106c_split_prg_and_reset_cycle,
+    unif_ks106c_game_selects_mirroring,
     unif_kg256_latches_prg_chr_mirroring_and_reset,
     unif_k3088_three_outer_bits_and_no_reset_mode_select,
     unif_streetfigter_power_outer_bank_and_partial_port,

@@ -1,15 +1,20 @@
 //! Cartridge RAM, serial memory and register decoding on the CPU/PPU buses.
 
-use yukines_core::{ppu::Mirroring, Emulator};
+use yukines_core::{
+    ppu::Mirroring, savestate::CURRENT_STATE_VERSION, Emulator, StateReader, StateWriter,
+};
 use yukines_tests::synthetic_rom::{build, Spec};
 
 fn machine(spec: Spec) -> Emulator {
+    load_image(&build(spec), "mapper-memory.nes")
+}
+
+fn load_image(bytes: &[u8], path: &str) -> Emulator {
     let mut emu = Emulator::new();
     emu.config.auto_patch = false;
     emu.config.auto_save_battery = false;
     emu.config.load_battery_from_disk = false;
-    emu.load_rom_from_bytes(&build(spec), "mapper-memory.nes")
-        .unwrap();
+    emu.load_rom_from_bytes(bytes, path).unwrap();
     emu
 }
 
@@ -214,5 +219,172 @@ fn hes_ntd8_mirroring_and_banks_only_change_on_decoded_writes() {
         assert_eq!(e.cart().data.mirroring, Mirroring::Vertical);
         assert_eq!(read(&mut e, 0x8000), 12);
         assert_eq!(e.cart_mut().ppu_read(0, &Default::default()), 64);
+    }
+}
+
+fn check_reset_games(mut e: Emulator, modes: &[Mirroring]) {
+    let check = |e: &mut Emulator, slot: usize| {
+        let bus = e.bus_mut();
+        assert_eq!(bus.peek(0x8000), bus.cart.data.prg[slot * 32768]);
+        assert_eq!(bus.cart.ppu_read(0, &Default::default()), (slot * 8) as u8);
+        assert_eq!(bus.cart.data.mirroring, modes[slot]);
+
+        let addresses = [0x2011, 0x2411, 0x2811, 0x2c11];
+        for (addr, value) in addresses.into_iter().zip([1, 2, 3, 4]) {
+            bus.ppu.poke_nametable(&mut bus.cart, None, addr, value);
+        }
+        let expected = match modes[slot] {
+            Mirroring::Horizontal => [2, 2, 4, 4],
+            Mirroring::Vertical => [3, 4, 3, 4],
+            Mirroring::SingleLow | Mirroring::SingleHigh => [4; 4],
+            Mirroring::FourScreen => [1, 2, 3, 4],
+        };
+        assert_eq!(
+            addresses.map(|addr| bus.ppu.peek_nametable(&bus.cart, None, addr)),
+            expected,
+            "game {slot}"
+        );
+    };
+    check(&mut e, 0);
+    e.soft_reset();
+    check(&mut e, 1);
+    let state = e.save_state().unwrap();
+    for slot in 2..=modes.len() {
+        e.soft_reset();
+        check(&mut e, slot % modes.len());
+    }
+    e.load_state(&state).unwrap();
+    check(&mut e, 1);
+    e.soft_reset();
+    check(&mut e, 2 % modes.len());
+    e.soft_reset();
+    e.reset();
+    check(&mut e, 0);
+}
+
+fn mapper352(submapper: u8, vertical: bool) -> Emulator {
+    machine(Spec {
+        mapper: 352,
+        submapper,
+        vertical,
+        prg_banks16k: 8,
+        chr_banks8k: 4,
+        ..Spec::default()
+    })
+}
+
+#[test]
+fn mapper352_only_submapper_zero_switches_mirroring_with_the_game() {
+    use Mirroring::{Horizontal as H, Vertical as V};
+    for (vertical, fixed) in [(false, H), (true, V)] {
+        check_reset_games(mapper352(0, vertical), &[H, V, H, V]);
+        check_reset_games(mapper352(1, vertical), &[fixed; 4]);
+    }
+}
+
+#[test]
+fn unif_ks106c_switches_soft_mirroring_without_affecting_resetnrom() {
+    use yukines_tests::nes2_spec::{parse_json, synthesize_unif};
+    use Mirroring::{FourScreen, Horizontal as H, SingleHigh, SingleLow, Vertical as V};
+    let board = |name: &str, mode: &str| {
+        let spec = parse_json(&format!(
+            r#"{{"board":"{name}","mirroring":"{mode}","prg_kb":128,"chr_kb":32}}"#
+        ))
+        .unwrap();
+        load_image(&synthesize_unif(&spec).unwrap(), "mapper-memory.unf")
+    };
+    for mode in ["H", "V", "mapper_controlled"] {
+        check_reset_games(board("BMC-KS106C", mode), &[H, V, H, V]);
+    }
+    for (mode, fixed) in [("0", SingleLow), ("1", SingleHigh), ("4", FourScreen)] {
+        check_reset_games(board("BMC-KS106C", mode), &[fixed; 4]);
+    }
+    check_reset_games(board("BMC-RESETNROM-XIN1", "V"), &[V, V]);
+}
+
+#[test]
+fn mapper352_legacy_page_table_uses_the_saved_game_for_mirroring() {
+    let mut e = mapper352(0, false);
+    e.soft_reset();
+    let mut w = StateWriter::new();
+    e.cart().mapper.save_state(&mut w);
+    let mut legacy = w.into_bytes();
+    legacy[1] = 0; // The old page table kept the header's horizontal flag in slot 1.
+    e.reset();
+    let cart = e.cart_mut();
+    cart.mapper
+        .load_state(
+            &mut cart.data,
+            &mut StateReader::new(&legacy),
+            CURRENT_STATE_VERSION,
+        )
+        .unwrap();
+    assert_eq!(cart.data.mirroring, Mirroring::Vertical);
+    assert_eq!(e.bus().peek(0x8000), 4);
+}
+
+fn mapper519() -> Emulator {
+    machine(Spec {
+        mapper: 519,
+        prg_banks16k: 8,
+        chr_banks8k: 16,
+        ..Spec::default()
+    })
+}
+
+#[test]
+fn mapper519_scratch_decodes_four_nibbles_independently_of_the_bank_lock() {
+    let mut e = mapper519();
+    for (addr, value) in (0x5800..).zip([0xa5, 0x3c, 0xe7, 0xb2]) {
+        write(&mut e, addr, value);
+    }
+    for addr in [0x4800, 0x5000, 0x57ff, 0x6000] {
+        write(&mut e, addr, 0xff);
+        e.bus_mut().dma_drive_bus(0xd1);
+        assert_eq!(e.bus().peek(addr), 0xd1);
+        assert_eq!(read(&mut e, addr), 0xd1);
+    }
+    for addr in 0x5800..=0x5fff {
+        let expected = [5, 12, 7, 2][usize::from(addr & 3)];
+        e.bus_mut().dma_drive_bus(0x5f);
+        assert_eq!(e.bus().peek(addr), expected);
+        assert_eq!(read(&mut e, addr), expected);
+    }
+    write(&mut e, 0x8102, 4); // Select and lock the second 32 KiB game.
+    write(&mut e, 0x5ff8, 0x6d);
+    write(&mut e, 0x8000, 1);
+    assert_eq!(read(&mut e, 0x8000), 4);
+    assert_eq!(e.cart_mut().ppu_read(0, &Default::default()), 40);
+    let cells = |e: &mut Emulator| [0x5800, 0x5ffd, 0x5802, 0x5fff].map(|addr| read(e, addr));
+    assert_eq!(cells(&mut e), [13, 12, 7, 2]);
+    let state = e.save_state().unwrap();
+    e.soft_reset();
+    assert_eq!(cells(&mut e), [13, 12, 7, 2]);
+    e.reset();
+    assert_eq!(cells(&mut e), [0; 4]);
+    e.load_state(&state).unwrap();
+    assert_eq!(cells(&mut e), [13, 12, 7, 2]);
+    assert_eq!(read(&mut e, 0x8000), 4);
+}
+
+#[test]
+fn mapper519_legacy_state_clears_scratch_without_consuming_peripheral_data() {
+    let mut e = mapper519();
+    let mut w = StateWriter::new();
+    e.cart().save_state(&mut w);
+    let mut legacy = w.into_bytes();
+    assert!(legacy.ends_with(b"S519\0\0\0\0"));
+    legacy.truncate(legacy.len() - 8);
+    legacy.extend_from_slice(&[0x42; 16]);
+    for addr in 0x5800..=0x5803 {
+        write(&mut e, addr, 0xaf);
+    }
+    let mut r = StateReader::new(&legacy);
+    e.cart_mut()
+        .load_state(&mut r, CURRENT_STATE_VERSION)
+        .unwrap();
+    assert_eq!(r.remaining(), 16);
+    for addr in 0x5800..=0x5803 {
+        assert_eq!(read(&mut e, addr), 0);
     }
 }
