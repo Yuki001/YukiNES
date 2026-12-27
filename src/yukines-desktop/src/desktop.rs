@@ -7,7 +7,7 @@ mod history_window;
 use crate::desktop_view::DesktopView;
 use crate::emu_thread::session_worker::{Engine, SessionWorker};
 use crate::recording;
-use crate::video::live_display::{Overlay, OverlayMode, SpectrumBars};
+use crate::video::live_display::Overlay;
 use crate::video::readback::OffscreenRecorder;
 use crate::video::slang_display::SlangNotice;
 use std::path::{Path, PathBuf};
@@ -52,7 +52,6 @@ use yukines_native_ui::host::{
     RawMouse, WindowEvents, WindowId,
 };
 use yukines_native_ui::graphics::RenderTarget;
-use yukines_native_ui::text_layer::{render_layer, FillRect, StrokeLine, TextFace, TextRun};
 use yukines_native_ui::{
     pause_bits, DialogModel, DialogSpec, DialogValue, PauseWakeHandle, UiEvent,
 };
@@ -4168,7 +4167,6 @@ impl Desktop {
         snapshot: &crate::desktop_view::PresentSnapshot,
     ) -> Result<(), String> {
         let media = &snapshot.media;
-        let spectrum = snapshot.spectrum;
         let revision = snapshot.revision;
         let frame_count = snapshot.frame_count;
         let lag_count = snapshot.lag_count;
@@ -4184,8 +4182,8 @@ impl Desktop {
         }
         let cfg = self.effective(media);
         self.last_revision = revision;
-        if media.song.is_some() {
-            let (song, total) = media.song.unwrap_or((1, 1));
+        if let Some(mut nsf) = media.nsf_frame(&snapshot.spectrum) {
+            let song = nsf.panel.state.song;
             if let Some(id) = self.window_of_kind("NsfTrackList") {
                 if let Some(BusinessWindow::Nsf(state)) =
                     self.window_mut(id).map(|window| &mut window.window)
@@ -4196,51 +4194,10 @@ impl Desktop {
                     }
                 }
             }
-            let state = yukines_desktop::nsf_screen::NsfScreenState {
-                title: media.nsf_title.clone(),
-                artist: media.nsf_artist.clone(),
-                copyright: media.nsf_copyright.clone(),
-                song,
-                total_songs: total,
-                elapsed_secs: media.nsf_elapsed_ms as f64 / 1000.0,
-                paused: self.worker.pause.is_paused(),
-            };
-            let tip = self.tips.current(Instant::now());
-            let key = hash_text(&[
-                state.title.clone(),
-                state.artist.clone(),
-                state.copyright.clone(),
-                state.song.to_string(),
-                state.total_songs.to_string(),
-                (media.nsf_elapsed_ms / 1000).to_string(),
-                format!("{:?}:{}", media.nsf_duration_ms, media.nsf_fade_ms),
-                state.paused.to_string(),
-                tip.map(|(message, error)| format!("{error}:{message}")).unwrap_or_default(),
-            ]);
-            if self.overlay_key != Some(key) {
-                let layout = yukines_desktop::nsf_screen::layout_with_tip(
-                    &state, media.nsf_duration_ms, media.nsf_fade_ms, tip,
-                );
-                let rgba = render_layout(&layout.fills, &layout.lines, &layout.text)?;
-                let bars = SpectrumBars {
-                    x0: layout.bars.x0 as f32,
-                    y_base: layout.bars.y_base as f32,
-                    pitch: layout.bars.pitch as f32,
-                    width: layout.bars.width as f32,
-                    max_height: layout.bars.max_height as f32,
-                    count: layout.bars.count as u32,
-                };
-                self.view.set_overlay(Some(&Overlay {
-                    rgba,
-                    mode: OverlayMode::Nsf,
-                    bars,
-                    spectrum,
-                }))?;
-                self.overlay_key = Some(key);
-            } else {
-                self.view.update_spectrum(&spectrum);
-            }
-            return Ok(());
+            nsf.panel.state.paused = self.worker.pause.is_paused();
+            nsf.panel.tip = self.tips.current(now).map(|(message, error)| (message.to_owned(), error));
+            self.overlay_key = None;
+            return self.view.set_overlay(Some(Overlay::Nsf(nsf)));
         }
 
         let input_players = self
@@ -4360,13 +4317,8 @@ impl Desktop {
         }
         let key = hash_osd(layer_w, layer_h, &layout);
         if self.overlay_key != Some(key) {
-            let rgba = render_layout_sized(layer_w as i32, layer_h as i32, &layout.fills, &[], &layout.text)?;
-            self.view.set_overlay(Some(&Overlay {
-                rgba,
-                mode: OverlayMode::Osd,
-                bars: SpectrumBars::default(),
-                spectrum,
-            }))?;
+            let rgba = crate::video::overlay::osd(&layout, layer_w as i32, layer_h as i32)?;
+            self.view.set_overlay(Some(Overlay::Osd(rgba)))?;
             self.overlay_key = Some(key);
         }
         Ok(())
@@ -4619,15 +4571,6 @@ fn tape_file(path: PathBuf) -> Result<(PathBuf, TapeFormat), String> {
     Ok((path, format))
 }
 
-fn hash_text(parts: &[String]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for part in parts {
-        part.hash(&mut hasher);
-    }
-    hasher.finish()
-}
-
 fn hash_osd(layer_w: u32, layer_h: u32, layout: &osd::OsdLayout) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -4636,61 +4579,6 @@ fn hash_osd(layer_w: u32, layer_h: u32, layout: &osd::OsdLayout) -> u64 {
     layout.fills.hash(&mut hasher);
     layout.text.hash(&mut hasher);
     hasher.finish()
-}
-
-fn render_layout(
-    fills: &[yukines_desktop::osd::Fill],
-    lines: &[yukines_desktop::nsf_screen::ScreenLine],
-    text: &[yukines_desktop::osd::Text],
-) -> Result<Vec<u8>, String> {
-    render_layout_sized(256, 240, fills, lines, text)
-}
-
-fn render_layout_sized(
-    width: i32,
-    height: i32,
-    fills: &[yukines_desktop::osd::Fill],
-    lines: &[yukines_desktop::nsf_screen::ScreenLine],
-    text: &[yukines_desktop::osd::Text],
-) -> Result<Vec<u8>, String> {
-    let fill_rects: Vec<FillRect> = fills
-        .iter()
-        .map(|fill| FillRect {
-            x: fill.x,
-            y: fill.y,
-            w: fill.w,
-            h: fill.h,
-            color: fill.rgba,
-        })
-        .collect();
-    let strokes: Vec<StrokeLine> = lines
-        .iter()
-        .map(|((x1, y1), (x2, y2), color)| StrokeLine {
-            x1: *x1,
-            y1: *y1,
-            x2: *x2,
-            y2: *y2,
-            color: *color,
-        })
-        .collect();
-    let runs: Vec<TextRun> = text
-        .iter()
-        .map(|run| TextRun {
-            x: run.x,
-            y: run.y,
-            height: run.height,
-            face: if run.mono {
-                TextFace::Mono
-            } else {
-                TextFace::Message
-            },
-            bold: run.bold,
-            color: run.rgba,
-            outline: run.outline.then_some([0, 0, 0, 220]),
-            text: run.text.clone(),
-        })
-        .collect();
-    render_layer(width, height, &fill_rects, &strokes, &runs)
 }
 
 fn strip_menu_mnemonic(label: &str) -> String {

@@ -691,6 +691,7 @@ impl FrameGpu {
 /// Completely decoupled from Swapchain presentation and unaffected by window mode switches.
 pub struct OffscreenRecorder {
     gpu: OffscreenGpu,
+    nsf_renderer: super::nsf_renderer::NsfRenderer,
     factor: u32,
     slots: Vec<ReadbackSlot>,
     pending_order: VecDeque<usize>,
@@ -702,6 +703,11 @@ pub struct OffscreenRecorder {
     async_failure: Arc<Mutex<Option<(u64, String)>>>,
     pause_wake: Option<PauseWakeHandle>,
     simulated_device_lost_at_seq: Option<u64>,
+}
+
+enum RecordingSource<'a> {
+    Rgba((u32, u32), &'a [u8]),
+    Nsf(&'a yukines_desktop::nsf_screen::NsfFrame),
 }
 
 impl OffscreenRecorder {
@@ -778,6 +784,7 @@ impl OffscreenRecorder {
 
         Ok(Self {
             gpu,
+            nsf_renderer: Default::default(),
             factor,
             slots,
             pending_order: VecDeque::new(),
@@ -831,6 +838,27 @@ impl OffscreenRecorder {
         pcm: Vec<i16>,
         fps: f64,
     ) -> Result<bool, String> {
+        self.submit(frame_seq, RecordingSource::Rgba(size, rgba), pcm, fps)
+    }
+
+    pub fn submit_record_frame(&mut self, frame: crate::emu_thread::QueuedRecordFrame) -> Result<(), String> {
+        let source = match frame.nsf.as_deref() {
+            Some(nsf) => RecordingSource::Nsf(nsf),
+            None => RecordingSource::Rgba(frame.frame.size, &frame.frame.pixels),
+        };
+        if !self.submit(frame.frame_seq, source, frame.pcm, frame.fps)? {
+            return Err(format!("AVI could not accept frame {}", frame.frame_seq));
+        }
+        Ok(())
+    }
+
+    fn submit(
+        &mut self,
+        frame_seq: u64,
+        source: RecordingSource<'_>,
+        pcm: Vec<i16>,
+        fps: f64,
+    ) -> Result<bool, String> {
         if let Some((seq, msg)) = self.check_failure() {
             return Err(format!("Recording aborted at first_unwritten_seq={seq}: {msg}"));
         }
@@ -847,16 +875,23 @@ impl OffscreenRecorder {
             return Ok(false);
         };
 
-        self.gpu.upload_source(rgba, size)?;
-
         let mut encoder = self
             .gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("m1_rec_encoder"),
             });
-        let (tex, w, h) = self.gpu.encode_scale_pass(&mut encoder, self.factor)?;
-        let tex_copy = tex.clone();
+        let tex_copy = match source {
+            RecordingSource::Rgba(size, rgba) => {
+                self.gpu.upload_source(rgba, size)?;
+                self.gpu.encode_scale_pass(&mut encoder, self.factor)?.0.clone()
+            }
+            // Draw glyphs directly at the selected AVI resolution, including 2×.
+            RecordingSource::Nsf(frame) => {
+                self.nsf_renderer.encode(&self.gpu, &mut encoder, frame, self.factor)?
+            }
+        };
+        let (w, h) = (tex_copy.width(), tex_copy.height());
 
         let slot = &mut self.slots[slot_idx];
         let stride = padded_row_bytes(w);

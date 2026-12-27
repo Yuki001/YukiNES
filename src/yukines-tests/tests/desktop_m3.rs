@@ -1042,9 +1042,7 @@ fn nsf_screen_layout_and_hit_test_match_the_reference_geometry() {
     let layout = nsf_screen::layout(&state);
     assert!(layout.fills.iter().any(|f| f.x == 16 && f.y == 194));
     assert!(layout.text.iter().any(|t| t.text == "03 / 12"));
-    // The gradient background and the spectrum graph trough are drawn by `nsf-screen.wgsl`, so the
-    // no part of the overlay layer may be opaque over the graph interior (otherwise the live GPU
-    // spectrum bars would be occluded).
+    // Text and controls must leave the GPU spectrum visible.
     let (gx, gy, gw, gh) = nsf_screen::graph_rect();
     for fill in &layout.fills {
         let overlaps_graph =
@@ -1059,6 +1057,10 @@ fn nsf_screen_layout_and_hit_test_match_the_reference_geometry() {
         );
     }
     let bars = nsf_screen::bars();
+    assert!(bars.max_height >= 80);
+    assert!(layout.text.iter().all(|run| {
+        run.y + run.height <= bars.y_base - bars.max_height || run.y >= bars.y_base
+    }));
     assert!(bars.y_base > gy && bars.y_base < gy + gh);
     assert!(bars.x0 >= gx && bars.x0 + bars.pitch * bars.count <= gx + gw);
     assert!(layout.text.iter().any(|t| t.text == "02:05"));
@@ -1079,6 +1081,47 @@ fn nsf_screen_layout_and_hit_test_match_the_reference_geometry() {
         NsfAction::None,
         "no tracks means no track-bar selection"
     );
+}
+
+#[test]
+fn nsf_progress_uses_subsecond_audio_time_without_rerasterizing_the_clock() {
+    use yukines_desktop::app_session::MediaStatus;
+
+    let mut media = MediaStatus::default();
+    media.song = Some((2, 3));
+    media.nsf_duration_ms = Some(600);
+    media.nsf_fade_ms = 200;
+    let snapshot = |media: &MediaStatus| media.nsf_frame(&[0.0; nsf_screen::SPECTRUM_BAR_COUNT]).unwrap();
+    let first = snapshot(&media);
+    assert_eq!(first.playback_fraction(), Some(0.0));
+    media.nsf_elapsed_ms = 600;
+    let fading = snapshot(&media);
+    assert_eq!(fading.playback_fraction(), Some(0.75));
+    assert_eq!(first.panel, fading.panel);
+    media.nsf_elapsed_ms = 900;
+    assert_eq!(snapshot(&media).playback_fraction(), Some(1.0));
+    media.nsf_duration_ms = None;
+    assert_eq!(snapshot(&media).playback_fraction(), None);
+}
+
+#[test]
+fn nsf_raster_scale_tracks_the_visible_area_without_changing_pointer_coordinates() {
+    for rotation in 0..4 {
+        for (width, height, expected) in [
+            (256, 240, 1),
+            (512, 480, 2),
+            (600, 560, 3),
+            (1920, 1080, 5),
+            (3840, 2160, 6),
+        ] {
+            let (w, h) = if rotation & 1 == 0 { (width, height) } else { (height, width) };
+            let layout = VideoLayout::compute(w, h, 256, 240, 1.0, rotation, true, false);
+            assert_eq!(nsf_screen::display_scale(&layout), expected);
+            assert_eq!((layout.source_w, layout.source_h), (256, 240));
+        }
+    }
+    let cropped = VideoLayout::compute(717, 672, 239, 224, 1.0, 0, false, false);
+    assert_eq!(nsf_screen::display_scale(&cropped), 3);
 }
 
 #[test]

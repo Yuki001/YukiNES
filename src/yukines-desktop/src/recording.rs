@@ -49,15 +49,7 @@ pub fn pump(worker: &SessionWorker, recorder: &mut OffscreenRecorder) -> Result<
         let Some(frame) = worker.queue.pop_for_gpu(&worker.pause) else {
             break;
         };
-        if !recorder.submit_native_frame(
-            frame.frame_seq,
-            frame.frame.size,
-            &frame.frame.pixels,
-            frame.pcm,
-            frame.fps,
-        )? {
-            return Err(format!("AVI could not accept frame {}", frame.frame_seq));
-        }
+        recorder.submit_record_frame(frame)?;
     }
     Ok(())
 }
@@ -72,15 +64,7 @@ pub fn finish(
         while !recorder.has_free_slot() {
             recorder.poll_completions(true)?;
         }
-        if !recorder.submit_native_frame(
-            frame.frame_seq,
-            frame.frame.size,
-            &frame.frame.pixels,
-            frame.pcm,
-            frame.fps,
-        )? {
-            return Err(format!("AVI could not drain frame {}", frame.frame_seq));
-        }
+        recorder.submit_record_frame(frame)?;
     }
     let summary = recorder.drain_and_close(last)?;
     Ok((last, summary))

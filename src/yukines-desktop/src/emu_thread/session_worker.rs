@@ -1158,6 +1158,7 @@ impl Engine {
             let frame = QueuedRecordFrame {
                 frame_seq: queue.last_produced_seq,
                 frame: current,
+                nsf: self.app.media.nsf_frame(&self.audio.spectrum),
                 fps: self.app.host.target_fps(),
                 // fan_out applies effects in place. Playback mute and speed
                 // changes affect the device only, just as for WAV output.

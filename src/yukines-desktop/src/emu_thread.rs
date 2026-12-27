@@ -10,6 +10,7 @@ use yukines_native_ui::{pause_bits, PauseWakeHandle};
 pub struct QueuedRecordFrame {
     pub frame_seq: u64,
     pub frame: RgbaFrame,
+    pub nsf: Option<Box<crate::nsf_screen::NsfFrame>>,
     pub fps: f64,
     pub pcm: Vec<i16>,
 }
@@ -256,6 +257,7 @@ fn emu_loop(
                 let frame = QueuedRecordFrame {
                     frame_seq: seq,
                     fps: 60.0,
+                    nsf: None,
                     frame: RgbaFrame {
                         size: NES_SIZE,
                         pixels: rgba.into(),

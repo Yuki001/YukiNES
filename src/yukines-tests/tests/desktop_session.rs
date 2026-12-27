@@ -769,6 +769,56 @@ fn run_worker_steps(
 }
 
 #[test]
+fn queued_avi_frames_keep_their_nsf_track_and_pcm_across_a_paused_song_change() {
+    use yukines_desktop::emu_thread::session_worker::SessionWorker;
+    use yukines_desktop::native_ui::{pause_bits, PauseWakeHandle};
+
+    let dir = TempDir::new();
+    let path = dir.0.join("tracks.nsf");
+    let mut nsf = vec![0; 128];
+    nsf[..14].copy_from_slice(b"NESM\x1a\x01\x02\x01\x00\x80\x00\x80\x01\x80");
+    nsf[14..20].copy_from_slice(b"Tracks");
+    nsf.extend([0x60, 0x60]); // INIT and PLAY both return immediately.
+    fs::write(&path, nsf).unwrap();
+    let pause = PauseWakeHandle::new();
+    pause.set_bits(pause_bits::USER);
+    let worker = SessionWorker::start(pause, false, &dir.0).unwrap();
+    worker
+        .call(move |engine| {
+            let mut live = LiveConfig::default();
+            let mut cfg = Config::default();
+            cfg.set("EnableAudio", false);
+            engine.configure_audio(&mut live, &cfg);
+            engine.app.open(path, &BootConfig::default(), live, Palette::default(), false)?;
+            engine.after_media_change()?;
+            engine.begin_recording();
+            Ok(())
+        })
+        .unwrap();
+    run_worker_steps(&worker, 2);
+    worker
+        .call(|engine| {
+            engine.app.host.nsf_select_song(2).map_err(|e| e.to_string())?;
+            engine.app.refresh();
+            engine.after_media_change()
+        })
+        .unwrap();
+    run_worker_steps(&worker, 1);
+    assert_eq!(worker.call(|engine| Ok(engine.end_recording())).unwrap(), 3);
+
+    // Only drain after switching tracks, so consulting the current UI would get this wrong.
+    for song in [1, 1, 2] {
+        let packet = worker.queue.pop_remaining_including_ninth().unwrap();
+        assert!(!packet.pcm.is_empty());
+        let panel = packet.nsf.unwrap().panel;
+        assert_eq!((panel.state.song, panel.state.total_songs), (song, 2));
+        assert_eq!(panel.state.title, "Tracks");
+        assert!(!panel.state.paused && panel.tip.is_none());
+    }
+    assert!(worker.queue.pop_remaining_including_ninth().is_none());
+}
+
+#[test]
 fn unlimited_tab_preserves_simulation_stop_frame_and_every_avi_frame() {
     use yukines_bridge::CompositeVideoMode;
     use yukines_desktop::emu_thread::session_worker::SessionWorker;

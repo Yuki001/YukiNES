@@ -4,13 +4,13 @@
 //! where `osd.wgsl` / `nsf-screen.wgsl` do the actual composition into the viewport layer. All GDI
 //! usage stays inside this module (Win32 API isolation rule).
 
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GetDC,
-    ReleaseDC, SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DIB_RGB_COLORS, FF_DONTCARE, FONT_QUALITY, OUT_TT_PRECIS,
-    TRANSPARENT,
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GdiFlush,
+    GetBoundsRect, GetDC, ReleaseDC, SelectObject, SetBkMode, SetBoundsRect, SetTextColor, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DCB_ACCUMULATE, DCB_ENABLE, DCB_RESET,
+    DEFAULT_CHARSET, DIB_RGB_COLORS, FF_DONTCARE, FONT_QUALITY, OUT_TT_PRECIS, TRANSPARENT,
 };
 
 const ANTIALIASED_QUALITY: FONT_QUALITY = 4;
@@ -65,7 +65,8 @@ pub(crate) fn rasterize_text(
             return Err("CreateDIBSection failed".to_string());
         }
         let old = SelectObject(mem_dc, dib);
-        let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, pixel_count * 4);
+        bits.cast::<u8>().write_bytes(0, pixel_count * 4);
+        SetBoundsRect(mem_dc, null(), DCB_ENABLE | DCB_RESET);
         SetBkMode(mem_dc, TRANSPARENT as i32);
         SetTextColor(mem_dc, 0x00FF_FFFF);
         // Outlined runs expand into 9 draws per glyph line; reuse GDI fonts
@@ -73,7 +74,9 @@ pub(crate) fn rasterize_text(
         let mut font_cache: Vec<(i32, i32, Vec<u16>, isize)> = Vec::new();
 
         for run in runs {
-            pixels.fill(0);
+            if run.text.is_empty() || run.x >= width || run.y >= height {
+                continue;
+            }
             let font_height = run.height.abs().max(1);
             let weight: i32 = if run.bold { 700 } else { 400 };
             let face = match run.face {
@@ -129,18 +132,34 @@ pub(crate) fn rasterize_text(
             if !font.is_null() {
                 SelectObject(mem_dc, previous);
             }
-            // GDI renders white-on-black: the brightest channel is the anti-aliased coverage.
-            for (index, src) in pixels.chunks_exact(4).enumerate() {
-                let coverage = src[0].max(src[1]).max(src[2]);
-                if coverage == 0 {
-                    continue;
+            // Let GDI account for font fallback and glyph overhang. If bounds tracking
+            // is unavailable, DrawTextW still clips to the supplied rectangle.
+            GdiFlush();
+            let mut bounds = rect;
+            if GetBoundsRect(mem_dc, &mut bounds, DCB_RESET) & DCB_ACCUMULATE == 0 {
+                bounds = rect;
+            }
+            let left = bounds.left.clamp(0, width);
+            let right = bounds.right.clamp(left, width);
+            let pixels = std::slice::from_raw_parts_mut(bits.cast::<u8>(), pixel_count * 4);
+            for y in bounds.top.max(0)..bounds.bottom.min(height) {
+                let start = ((y * width + left) * 4) as usize;
+                let end = ((y * width + right) * 4) as usize;
+                let row = &mut pixels[start..end];
+                for (index, src) in row.chunks_exact(4).enumerate() {
+                    // The brightest channel is the anti-aliased coverage on black.
+                    let coverage = src[0].max(src[1]).max(src[2]);
+                    if coverage == 0 {
+                        continue;
+                    }
+                    let alpha = u32::from(coverage) * u32::from(run.color[3]) / 255;
+                    blend_pixel(
+                        canvas,
+                        start + index * 4,
+                        [run.color[0], run.color[1], run.color[2], alpha as u8],
+                    );
                 }
-                let alpha = u32::from(coverage) * u32::from(run.color[3]) / 255;
-                blend_pixel(
-                    canvas,
-                    index * 4,
-                    [run.color[0], run.color[1], run.color[2], alpha as u8],
-                );
+                row.fill(0);
             }
         }
 

@@ -432,16 +432,11 @@ impl DesktopView {
         };
     }
 
-    pub fn set_overlay(&mut self, overlay: Option<&Overlay>) -> Result<(), String> {
-        self.last_revision = None;
-        self.display.set_overlay(overlay)
-    }
-
-    pub fn update_spectrum(
-        &mut self,
-        spectrum: &[f32; yukines_desktop::nsf_screen::SPECTRUM_BAR_COUNT],
-    ) {
-        self.display.update_spectrum(spectrum);
+    pub fn set_overlay(&mut self, overlay: Option<Overlay>) -> Result<(), String> {
+        if self.display.set_overlay(overlay)? {
+            self.last_revision = None;
+        }
+        Ok(())
     }
 
     /// Physical pixel size of the viewport layer (game + letterbox bars).

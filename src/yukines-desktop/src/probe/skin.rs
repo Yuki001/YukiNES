@@ -6,7 +6,7 @@ use super::host::{decode_png, frame, require, Host};
 use crate::desktop_view::DesktopView;
 use crate::emu_thread::generate_deterministic_frame;
 use crate::probe::save_rgba_png;
-use crate::video::live_display::{Overlay, OverlayMode, SpectrumBars};
+use crate::video::live_display::{Overlay, OverlayMode};
 use crate::video::VideoLayout;
 use std::{
     path::Path,
@@ -18,7 +18,6 @@ use yukines_desktop::probe_report::Cases;
 use yukines_desktop::skin::definition::LoadedSkin;
 use yukines_desktop::skin::manager;
 use yukines_desktop::ui::menus::{self, ids, MenuSnapshot};
-use yukines_native_ui::text_layer::{render_layer, FillRect, StrokeLine, TextFace, TextRun};
 use yukines_native_ui::{
     host::{pump_once, RawMouse},
     probe::{self, artwork_rgba, check_background, drag_skin, right_click_skin},
@@ -157,52 +156,13 @@ pub(super) fn find_skin_point(
     None
 }
 
-fn overlay_from_osd(
-    state: &OsdState,
-    width: i32,
-    height: i32,
-    spectrum: [f32; yukines_desktop::nsf_screen::SPECTRUM_BAR_COUNT],
-) -> Result<Overlay, String> {
+fn overlay_from_osd(state: &OsdState, width: i32, height: i32) -> Result<Overlay, String> {
     let layout = osd::layout_pixels(state, width, height);
-    let rgba = render_layer(
-        width,
-        height,
-        &layout
-            .fills
-            .iter()
-            .map(|fill| FillRect {
-                x: fill.x,
-                y: fill.y,
-                w: fill.w,
-                h: fill.h,
-                color: fill.rgba,
-            })
-            .collect::<Vec<_>>(),
-        &[],
-        &layout
-            .text
-            .iter()
-            .map(|run| TextRun {
-                x: run.x,
-                y: run.y,
-                height: run.height,
-                face: TextFace::Mono,
-                bold: run.bold,
-                color: run.rgba,
-                outline: None,
-                text: run.text.clone(),
-            })
-            .collect::<Vec<_>>(),
-    )?;
-    Ok(Overlay {
-        rgba,
-        mode: OverlayMode::Osd,
-        bars: SpectrumBars::default(),
-        spectrum,
-    })
+    crate::video::overlay::osd(&layout, width, height).map(Overlay::Osd)
 }
 
-fn overlay_from_nsf() -> Result<Overlay, String> {
+fn nsf_preview_frame() -> Box<yukines_desktop::nsf_screen::NsfFrame> {
+    use yukines_desktop::nsf_screen::{NsfFrame, NsfPanel};
     let state = yukines_desktop::nsf_screen::NsfScreenState {
         title: "Mega Turrican".into(),
         artist: "Sonic Probe".into(),
@@ -212,61 +172,24 @@ fn overlay_from_nsf() -> Result<Overlay, String> {
         elapsed_secs: 83.0,
         paused: false,
     };
-    let layout = yukines_desktop::nsf_screen::layout_with_timing(&state, Some(180_000), 5000);
-    let rgba = render_layer(
-        256,
-        240,
-        &layout
-            .fills
-            .iter()
-            .map(|fill| FillRect {
-                x: fill.x,
-                y: fill.y,
-                w: fill.w,
-                h: fill.h,
-                color: fill.rgba,
-            })
-            .collect::<Vec<_>>(),
-        &layout
-            .lines
-            .iter()
-            .map(|((x1, y1), (x2, y2), color)| StrokeLine {
-                x1: *x1,
-                y1: *y1,
-                x2: *x2,
-                y2: *y2,
-                color: *color,
-            })
-            .collect::<Vec<_>>(),
-        &layout
-            .text
-            .iter()
-            .map(|run| TextRun {
-                x: run.x,
-                y: run.y,
-                height: run.height,
-                face: TextFace::Mono,
-                bold: run.bold,
-                color: run.rgba,
-                outline: None,
-                text: run.text.clone(),
-            })
-            .collect::<Vec<_>>(),
-    )?;
-    Ok(Overlay {
-        rgba,
-        mode: OverlayMode::Nsf,
-        bars: SpectrumBars {
-            x0: layout.bars.x0 as f32,
-            y_base: layout.bars.y_base as f32,
-            pitch: layout.bars.pitch as f32,
-            width: layout.bars.width as f32,
-            max_height: layout.bars.max_height as f32,
-            count: layout.bars.count as u32,
+    Box::new(NsfFrame {
+        panel: NsfPanel {
+            state,
+            duration_ms: Some(180_000),
+            fade_ms: 5000,
+            language: yukines_desktop::i18n::current_code(),
+            tip: None,
         },
+        elapsed_ms: 83_000,
         spectrum: std::array::from_fn(|i| {
-            let t = i as f32 / yukines_desktop::nsf_screen::SPECTRUM_BAR_COUNT as f32;
-            (0.35 + 0.55 * (t * std::f32::consts::TAU * 4.0).sin().abs()).clamp(0.25, 0.95)
+            // Uneven peaks exercise the full meter palette and its low-level detail.
+            let x = i as f32;
+            let peaks = [(12., 0.46, 6.), (31., 0.93, 5.), (58., 0.7, 11.), (81., 0.87, 3.),
+                         (105., 0.63, 6.), (128., 0.42, 11.), (153., 0.72, 4.), (190., 0.45, 9.)];
+            let level = peaks.into_iter().map(|(center, gain, width)| {
+                gain / (1.0 + ((x - center) / width).powi(2))
+            }).sum::<f32>();
+            (0.08 + level * (0.84 + 0.16 * (x * 1.8).cos())).min(1.0)
         }),
     })
 }
@@ -896,12 +819,7 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
         "OSD rows fit completely inside the viewport layer (no right-edge clipping)",
     );
 
-    view.set_overlay(Some(&overlay_from_osd(
-        &osd_state,
-        lw as i32,
-        lh as i32,
-        [0.5; yukines_desktop::nsf_screen::SPECTRUM_BAR_COUNT],
-    )?))?;
+    view.set_overlay(Some(overlay_from_osd(&osd_state, lw as i32, lh as i32)?))?;
     report.check(
         view.display().overlay_present() && view.display().overlay_mode() == OverlayMode::Osd,
         "OSD overlay is uploaded with the OSD compositing mode",
@@ -1037,12 +955,7 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
         enabled: true,
         ..Default::default()
     };
-    view.set_overlay(Some(&overlay_from_osd(
-        &empty,
-        lw as i32,
-        lh as i32,
-        [0.0; yukines_desktop::nsf_screen::SPECTRUM_BAR_COUNT],
-    )?))?;
+    view.set_overlay(Some(overlay_from_osd(&empty, lw as i32, lh as i32)?))?;
     view.present_frame(Some(&black))?;
     let (ew, eh, empty_rgba) = view.capture()?;
     let empty_green = (0..24usize)
@@ -1062,12 +975,7 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
     view.settings(&base_cfg, skin.definition.viewport.fit == "stretch")?;
     view.set_skin_visuals(0.8, 1.0, 1.0)?;
     let (sw, sh) = view.target_size();
-    view.set_overlay(Some(&overlay_from_osd(
-        &osd_state,
-        sw as i32,
-        sh as i32,
-        [0.5; yukines_desktop::nsf_screen::SPECTRUM_BAR_COUNT],
-    )?))?;
+    view.set_overlay(Some(overlay_from_osd(&osd_state, sw as i32, sh as i32)?))?;
     view.present_frame(Some(&black))?;
     let (w1, h1, full_opacity) = view.capture()?;
     let opacity_full = view.last_present_opacity();
@@ -1131,8 +1039,7 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
         false,
     )?;
     view.settings(&base_cfg, false)?;
-    let nsf_overlay = overlay_from_nsf()?;
-    view.set_overlay(Some(&nsf_overlay))?;
+    view.set_overlay(Some(Overlay::Nsf(nsf_preview_frame())))?;
     view.present_frame(Some(&black))?;
     let (nw, nh, nsf_rgba) = view.capture()?;
     save_rgba_png(&out_dir.join("nsf_player_screen.png"), nw, nh, &nsf_rgba)?;
@@ -1161,55 +1068,38 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
             "GPU NSF player screen renders transport controls ({nw}x{nh}, sample {transport:?})"
         ),
     );
-    let accent_pixels = (0..nh as usize)
-        .flat_map(|y| (0..nw as usize).map(move |x| (x, y)))
-        .filter(|(x, y)| {
-            let p = px(*x, *y);
-            p[1] > 120 && p[1] > p[0] && p[1] > p[2]
-        })
-        .count();
-    report.check(
-        accent_pixels > 100,
-        format!("NSF player screen shows the green accent chrome ({accent_pixels} px)"),
-    );
-    // Live spectrum bars must be visible inside the graph area, above the bar baseline.
-    let graph = yukines_desktop::nsf_screen::graph_rect();
     let bars = yukines_desktop::nsf_screen::bars();
-    let (gw, gh) = (nw as i32, nh as i32);
-    let mut bar_columns = 0;
-    let mut bar_pixels = 0;
+    let mut colors = [0; 3];
+    let mut columns = 0;
     for column in 0..bars.count {
-        let x_nes = bars.x0 + column * bars.pitch + bars.width / 2;
-        let y_nes = bars.y_base - 4;
-        let x = rect.x + x_nes * rect.w / 256;
-        let y = rect.y + y_nes * rect.h / 240;
-        if x < 0 || y < 0 || x >= gw || y >= gh {
-            continue;
-        }
-        let p = px(x as usize, y as usize);
-        if p[1] > 80 && p[1] > p[0] && p[1] > p[2] {
-            bar_columns += 1;
-        }
-    }
-    for y_nes in (bars.y_base - bars.max_height)..bars.y_base {
-        for x_nes in graph.0..(graph.0 + graph.2) {
-            let x = rect.x + x_nes * rect.w / 256;
-            let y = rect.y + y_nes * rect.h / 240;
-            if x < 0 || y < 0 || x >= gw || y >= gh {
+        let x = bars.x0 + column * bars.pitch;
+        let mut lit = false;
+        for y in bars.y_base - bars.max_height..bars.y_base {
+            let [r, g, b, _] = sample_at(x, y);
+            if g > 140 && r < 130 && g > b {
+                colors[0] += 1;
+            } else if r > 200 && g > 175 && b < 120 {
+                colors[1] += 1;
+            } else if r > 210 && g < 130 && b < 120 {
+                colors[2] += 1;
+            } else {
                 continue;
             }
-            let p = px(x as usize, y as usize);
-            if p[1] > 80 && p[1] > p[0] && p[1] > p[2] {
-                bar_pixels += 1;
-            }
+            lit = true;
         }
+        columns += i32::from(lit);
     }
     report.check(
-        bar_columns >= bars.count * 3 / 4 && bar_pixels > 200,
-        format!(
-            "live GPU spectrum bars are visible inside the graph ({bar_columns}/{} columns, {bar_pixels} px)",
-            bars.count
-        ),
+        columns >= bars.count * 3 / 4 && colors.iter().all(|&count| count > 5),
+        format!("NSF spectrum covers {columns} columns with green, yellow and red levels {colors:?}"),
+    );
+    let (_, top, _, height) = yukines_desktop::nsf_screen::graph_rect();
+    let time_y = top + height + 4;
+    let elapsed = sample_at(bars.x0 + bars.count / 3, time_y);
+    let remaining = sample_at(bars.x0 + bars.count / 2, time_y);
+    report.check(
+        elapsed[2] > 200 && remaining[2] < 130,
+        "NSF elapsed time includes the fade and is independent of the track selector",
     );
 
     // Inverse-transform hit test across rotation + horizontal flip.
@@ -1265,6 +1155,31 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
     report.check(
         unaltered.len() == 256 * 240 * 4 && unaltered.iter().all(|b| *b == 0),
         "Unaltered (1x) screenshot keeps the raw 256x240 frame",
+    );
+    // Repaint while paused without sending another PPU frame. Exercise CJK
+    // metadata and a track with no known length.
+    let language = yukines_desktop::i18n::current_code();
+    yukines_desktop::i18n::set_language("zh")?;
+    let mut paused = nsf_preview_frame();
+    paused.panel.state.title = "星空列车".into();
+    paused.panel.state.artist = "音频测试".into();
+    paused.panel.state.copyright.clear();
+    paused.panel.state.paused = true;
+    paused.panel.duration_ms = None;
+    view.set_overlay(Some(Overlay::Nsf(paused)))?;
+    view.present_frame(None)?;
+    let (pw, ph, paused_pixels) = view.capture()?;
+    yukines_desktop::i18n::set_language(&language)?;
+    save_rgba_png(&out_dir.join("nsf_paused.png"), pw, ph, &paused_pixels)?;
+    let at = |x: i32, y: i32| {
+        let px = rect.x + x * rect.w / 256;
+        let py = rect.y + y * rect.h / 240;
+        paused_pixels[((py as u32 * pw + px as u32) * 4 + 2) as usize]
+    };
+    let (x, y, w, h) = yukines_desktop::nsf_screen::PLAY;
+    report.check(
+        at(bars.x0 + bars.count / 3, time_y) < 100 && at(x + w / 2, y + h / 2) < 100,
+        "NSF pause shows a play icon and hides progress for an untimed song",
     );
     view.set_overlay(None)?;
 

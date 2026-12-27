@@ -1,18 +1,24 @@
 use crate::emu_thread::generate_deterministic_frame;
+use crate::emu_thread::session_worker::SessionWorker;
 use crate::output::avi_recorder::{
     strict_verify_avi_riff, AviCodec, RiffAudit, DEFAULT_MAX_VOLUME_BYTES,
 };
 use crate::probe::save_rgba_png;
+use crate::recording;
 use crate::video::readback::{
     AviStreamConfig, DisplayParams, OffscreenGpu, OffscreenRecorder,
 };
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, Instant};
+use yukines_bridge::{tools::Palette, BootConfig, LiveConfig};
+use yukines_desktop::config::Config;
+use yukines_desktop::nsf_screen;
 use yukines_desktop::video_frame::NES_SIZE;
 use yukines_desktop::video_layout::FrameCrop;
 use yukines_desktop::wav_writer::AudioFormat;
-use yukines_native_ui::{h264, vfw, PauseWakeHandle};
+use yukines_native_ui::{h264, pause_bits, vfw, PauseWakeHandle};
 
 const AUDIO: AudioFormat = AudioFormat { rate: 48_000, channels: 2 };
 const SAMPLES_PER_FRAME: u32 = AUDIO.rate / 60;
@@ -388,6 +394,125 @@ fn probe_native_resolution(
     Ok(())
 }
 
+fn probe_nsf_recording(dir: &Path, factor: u32) -> Result<(), String> {
+    // Reuse the pulse fixture with distinct titles so a stale track is visible in the AVI.
+    let pulse = super::slang_fixtures::nsf_file();
+    let mut nsfe = b"NSFE".to_vec();
+    let mut info = pulse[8..14].to_vec();
+    info.extend([0, 0, 2, 0]);
+    for (id, bytes) in [
+        (b"INFO", info.as_slice()),
+        (b"auth", b"Test Signals\0YukiNES\0"),
+        (b"tlbl", b"Square Pulse\0Second Track\0"),
+        (b"DATA", &pulse[128..]),
+        (b"NEND", &[]),
+    ] {
+        nsfe.extend((bytes.len() as u32).to_le_bytes());
+        nsfe.extend(id);
+        nsfe.extend(bytes);
+    }
+    let source = dir.join("pulse.nsfe");
+    fs::write(&source, nsfe).map_err(|e| e.to_string())?;
+    let pause = PauseWakeHandle::new();
+    pause.set_bits(pause_bits::USER);
+    let worker = SessionWorker::start(pause, false, dir)?;
+    worker.call(move |engine| {
+        let mut live = LiveConfig { sample_rate: 48_000, stereo: true, ..Default::default() };
+        let mut cfg = Config::default();
+        cfg.set("EnableAudio", false);
+        engine.configure_audio(&mut live, &cfg);
+        engine.app.open(source, &BootConfig::default(), live, Palette::default(), false)?;
+        engine.after_media_change()
+    })?;
+    let path = dir.join(format!("nsf_{factor}x.avi"));
+    let mut rec = recording::start(&worker, path.clone(), factor, AviCodec::Rgb24, Duration::ZERO)?;
+    // Fill the FFT window on track 1. Leave track 2 queued for the stop-time drain.
+    for (limit, switch_track) in [(16, false), (17, true)] {
+        worker.call(move |engine| {
+            if switch_track {
+                engine.app.host.nsf_select_song(2).map_err(|e| e.to_string())?;
+                engine.app.refresh();
+                engine.after_media_change()?;
+            }
+            engine.advance_limit = Some(limit);
+            Ok(())
+        })?;
+        worker.pause.clear_bits(pause_bits::USER);
+        let start = Instant::now();
+        while !worker.pause.is_paused() || (!switch_track && worker.queue.len_and_ninth().0 != 0) {
+            if !switch_track {
+                recording::pump(&worker, &mut rec)?;
+            }
+            if start.elapsed() > Duration::from_secs(5) {
+                return Err(format!("NSF {factor}x recording timed out before frame {limit}"));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let (last, summary) = recording::finish(&worker, rec)?;
+    if last != 17 || summary.total_frames != last || summary.volumes.len() != 1
+        || summary.failure_reason.is_some() || !summary.bad_seq_errors.is_empty()
+    {
+        return Err(format!("Incomplete NSF {factor}x recording: {summary:?}"));
+    }
+    let audit = strict_verify_avi_riff(&path)?;
+    let (w, h) = (NES_SIZE.0 * factor, NES_SIZE.1 * factor);
+    if (audit.width, audit.height) != (w, h) || audit.codec != AviCodec::Rgb24
+        || audit.decoded_chunk_count != 17 || audit.audio != Some(AUDIO)
+    {
+        return Err(format!("Invalid NSF {factor}x stream: {audit:?}"));
+    }
+    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+    let pcm = movi_packets(&bytes, &audit, b"01wb")?;
+    if pcm.len() != 17 || pcm.iter().any(|packet| packet.iter().all(|&b| b == 0)) {
+        return Err(format!("Missing pulse audio in NSF {factor}x recording"));
+    }
+    // RGB24 rows are bottom-up BGR, with no padding at either supported width.
+    let video = movi_packets(&bytes, &audit, b"00dc")?;
+    let stride = w as usize * 3;
+    if video.len() != 17 || video.iter().any(|frame| frame.len() != stride * h as usize) {
+        return Err(format!("Invalid RGB24 packets in NSF {factor}x recording"));
+    }
+    let (left, top, width, _) = nsf_screen::graph_rect();
+    let bars = nsf_screen::bars();
+    let row = |y: i32| (h - y as u32 * factor) as usize * stride;
+    let graph = row(bars.y_base)..row(bars.y_base - bars.max_height);
+    // Look for red and green rising together after FFT warm-up. Static labels
+    // and a monochrome green spectrum cannot satisfy this check.
+    let column = |x: i32| (x as u32 * factor * 3) as usize;
+    let colored = graph.clone().step_by(stride).any(|offset| {
+        let span = offset + column(left)..offset + column(left + width);
+        let silent = video[0][span.clone()].chunks_exact(3);
+        let active = video[15][span].chunks_exact(3);
+        silent.zip(active).any(|(off, on)| {
+            on[2] > 96 && on[1] > 96
+                && on[2].saturating_sub(off[2]) > 64 && on[1].saturating_sub(off[1]) > 64
+        })
+    });
+    if !colored {
+        return Err(format!("NSF {factor}x AVI has no live multicolor spectrum"));
+    }
+    let header = |i: usize| &video[i][row(top)..];
+    // Both titles need distinct bright strokes. A blank last frame must fail too.
+    let brightened = |a: &[u8], b: &[u8]| {
+        a.iter().zip(b).filter(|(x, y)| y.saturating_sub(**x) > 64).count()
+    };
+    if brightened(&video[0][graph.clone()], &video[15][graph]) < 12
+        || brightened(header(15), header(16)) < 100
+        || brightened(header(16), header(15)) < 100
+    {
+        return Err(format!("NSF {factor}x AVI lost the live spectrum or track change"));
+    }
+    // A nearest-neighbour upscale of the 1× player would duplicate every pixel pair.
+    if factor == 2 && !header(15).chunks_exact(6).any(|pair| pair[1].abs_diff(pair[4]) > 64) {
+        return Err("NSF 2x AVI has no high-resolution text detail".into());
+    }
+    let rgba: Vec<_> = video[15].chunks_exact(stride).rev()
+        .flat_map(|row| row.chunks_exact(3).flat_map(|bgr| [bgr[2], bgr[1], bgr[0], 255]))
+        .collect();
+    save_rgba_png(&path.with_extension("png"), w, h, &rgba)
+}
+
 pub fn run_avi_probe(
     out_dir: &Path,
     cases: &mut yukines_desktop::probe_report::Cases,
@@ -626,6 +751,12 @@ pub fn run_avi_probe(
         "recording.screenshot",
         "Paused frame capture and native resolution changes",
     );
+    for factor in [1, 2] {
+        probe_nsf_recording(&avi_dir, factor)?;
+        let detail = format!("NSF {factor}x: live spectrum, track switch on final frame and stereo PCM");
+        report.push_str(&format!("[PASS] {detail}\n"));
+        cases.pass(&format!("recording.nsf_{factor}x"), detail);
+    }
     let report_path = out_dir.join("avi_report.txt");
     fs::write(&report_path, &report).map_err(|e| format!("write {report_path:?}: {e}"))?;
     println!("{report}");

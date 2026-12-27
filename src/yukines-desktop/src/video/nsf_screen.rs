@@ -1,10 +1,8 @@
-//! NSF player screen layout and hit testing in 256x240 NES pixel space.
-//!
-//! Layout mirrors the reference `NsfPlayerScreen` geometry exactly so that hit tests and pointer
-//! mapping stay identical. The text/graphics layer is rasterized by native-ui and the spectrum
-//! bars are drawn by `Shaders/nsf-screen.wgsl` from the single per-frame audio analysis.
+//! NSF layout and hit testing use 256×240 logical coordinates. Text and controls are
+//! rasterized at the output scale, independently of the audio-driven GPU spectrum.
 
 use super::osd::{Fill, Text};
+use crate::video_layout::VideoLayout;
 
 pub const WIDTH: i32 = 256;
 pub const HEIGHT: i32 = 240;
@@ -20,14 +18,12 @@ pub const PLAY: (i32, i32, i32, i32) = (66, 194, 68, 29);
 pub const NEXT: (i32, i32, i32, i32) = (140, 194, 44, 29);
 pub const LIST: (i32, i32, i32, i32) = (190, 194, 50, 29);
 pub const TRACK_BAR: (i32, i32, i32, i32) = (16, 179, 224, 10);
-pub const GRAPH: (i32, i32, i32, i32) = (15, 119, 226, 46);
+pub const GRAPH: (i32, i32, i32, i32) = (15, 52, SPECTRUM_BAR_COUNT as i32 + 2, 96);
 
-/// Graph trough colour, kept in sync with `Shaders/nsf-screen.wgsl`.
-pub const GRAPH_TROUGH: [u8; 4] = [3, 10, 4, 255];
-const ACCENT: [u8; 4] = [85, 255, 112, 255];
-const MUTED: [u8; 4] = [91, 162, 99, 255];
-const PRIMARY: [u8; 4] = [184, 255, 190, 255];
-const DIM: [u8; 4] = [29, 70, 34, 255];
+const ACCENT: [u8; 4] = [119, 194, 255, 255];
+const MUTED: [u8; 4] = [167, 182, 200, 255];
+const PRIMARY: [u8; 4] = [244, 248, 255, 255];
+const DIM: [u8; 4] = [58, 70, 87, 255];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NsfAction {
@@ -60,7 +56,7 @@ pub struct NsfScreenLayout {
     pub bars: SpectrumBars,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NsfScreenState {
     pub title: String,
     pub artist: String,
@@ -69,6 +65,59 @@ pub struct NsfScreenState {
     pub total_songs: i32,
     pub elapsed_secs: f64,
     pub paused: bool,
+}
+
+/// All inputs to the cached text and controls. The clock changes only once a second.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NsfPanel {
+    pub state: NsfScreenState,
+    pub duration_ms: Option<u32>,
+    pub fade_ms: u32,
+    /// Invalidate cached labels even when switching languages while paused.
+    pub language: String,
+    pub tip: Option<(String, bool)>,
+}
+
+/// Capture the player and its matching spectrum before the next audio block arrives.
+pub struct NsfFrame {
+    pub panel: NsfPanel,
+    pub spectrum: [f32; SPECTRUM_BAR_COUNT],
+    pub elapsed_ms: u64,
+}
+
+impl NsfFrame {
+    /// Advance the time indicator with the audio clock, including short effects
+    /// and the fade. The track selector remains independent of this fraction.
+    pub fn playback_fraction(&self) -> Option<f32> {
+        let total = u64::from(self.panel.duration_ms?) + u64::from(self.panel.fade_ms);
+        (total != 0).then(|| self.elapsed_ms.min(total) as f32 / total as f32)
+    }
+}
+
+/// Integer steps keep edges aligned and avoid reallocating on every resize event.
+/// Bound the native glyph bitmap and the GPU render target even on a 4K display.
+pub fn display_scale(layout: &VideoLayout) -> u32 {
+    let rect = layout.output_rect;
+    let (w, h) = if layout.rotation & 1 == 0 {
+        (rect.w, rect.h)
+    } else {
+        (rect.h, rect.w)
+    };
+    (w.max(1) as u32)
+        .div_ceil(layout.source_w.max(1))
+        .max((h.max(1) as u32).div_ceil(layout.source_h.max(1)))
+        .clamp(1, 6)
+}
+
+impl NsfPanel {
+    pub fn layout(&self) -> NsfScreenLayout {
+        layout_with_tip(
+            &self.state,
+            self.duration_ms,
+            self.fade_ms,
+            self.tip.as_ref().map(|(s, error)| (s.as_str(), *error)),
+        )
+    }
 }
 
 /// The dark spectrum-graph interior drawn by the GPU shader (not by the overlay layer).
@@ -81,12 +130,13 @@ pub fn bar_count() -> i32 {
 }
 
 pub fn bars() -> SpectrumBars {
+    let y_base = GRAPH.1 + GRAPH.3 - 13;
     SpectrumBars {
         x0: GRAPH.0 + 1,
-        y_base: 153,
+        y_base,
         pitch: 1,
         width: 1,
-        max_height: 32,
+        max_height: y_base - GRAPH.1 - 1,
         count: bar_count(),
     }
 }
@@ -231,9 +281,8 @@ impl NsfSpectrumAnalyzer {
                     }
                     amplitude /= (last - first + 1) as f64;
                 }
-                let level = (1.0 + amplitude * BAND_WEIGHTS[range]).log2() * 32.0 / 12.0;
-                let quantized = level.round().clamp(0.0, 32.0) as f32;
-                self.levels[range * 28 + column] = quantized / 32.0;
+                let level = (1.0 + amplitude * BAND_WEIGHTS[range]).log2() / 12.0;
+                self.levels[range * 28 + column] = level.clamp(0.0, 1.0) as f32;
             }
         }
     }
@@ -284,11 +333,19 @@ pub fn layout(state: &NsfScreenState) -> NsfScreenLayout {
     layout_with_timing(state, None, 0)
 }
 
-fn fit_text(value: &str, height: i32) -> String {
-    let mut remaining = 220;
+fn char_width(ch: char, height: i32) -> i32 {
+    if ch.is_ascii() {
+        (height * 3 + 2) / 5
+    } else {
+        height
+    }
+}
+
+fn fit_text(value: &str, height: i32, width: i32) -> String {
+    let mut remaining = width;
     let mut result = String::new();
     for ch in value.chars() {
-        remaining -= if ch.is_ascii() { (height * 3 + 4) / 5 } else { height };
+        remaining -= char_width(ch, height);
         if remaining < 0 {
             result.pop();
             result.push('…');
@@ -313,202 +370,153 @@ pub fn layout_with_tip(
     fade_ms: u32,
     tip: Option<(&str, bool)>,
 ) -> NsfScreenLayout {
-    // NOTE: the full-screen gradient and the spectrum-graph trough are drawn procedurally by
-    // `Shaders/nsf-screen.wgsl`; this overlay layer must stay transparent there so the live GPU
-    // spectrum bars are not occluded.
-    let mut fills = vec![
-        // Accent block.
-        Fill {
-            x: 15,
-            y: 14,
-            w: 4,
-            h: 4,
-            rgba: ACCENT,
-        },
-        // Track-bar trough.
-        Fill {
-            x: TRACK_BAR.0,
-            y: TRACK_BAR.1,
-            w: TRACK_BAR.2,
-            h: TRACK_BAR.3,
-            rgba: [18, 51, 23, 255],
-        },
-    ];
-    // Transport buttons.
-    for (rect, primary) in [
-        (PREVIOUS, false),
-        (PLAY, true),
-        (NEXT, false),
-        (LIST, false),
-    ] {
-        fills.push(Fill {
-            x: rect.0,
-            y: rect.1,
-            w: rect.2,
-            h: rect.3,
-            rgba: if primary {
-                [10, 43, 15, 255]
-            } else {
-                [6, 22, 9, 255]
-            },
-        });
-    }
+    use crate::i18n::t;
 
+    let (left, track_y, width, track_h) = TRACK_BAR;
+    let right = left + width;
+    let mut fills = Vec::new();
+    let mut fill = |x, y, w, h, rgba| fills.push(Fill { x, y, w, h, rgba });
     let mut lines = Vec::new();
-    lines.push(((15, 29), (241, 29), DIM));
-    // Graph border (the interior/trough itself is painted by `nsf-screen.wgsl`).
-    let (gx, gy, gw, gh) = GRAPH;
-    lines.push(((gx, gy), (gx + gw - 1, gy), DIM));
-    lines.push(((gx, gy + gh - 1), (gx + gw - 1, gy + gh - 1), DIM));
-    lines.push(((gx, gy), (gx, gy + gh - 1), DIM));
-    lines.push(((gx + gw - 1, gy), (gx + gw - 1, gy + gh - 1), DIM));
-    for band in 1..8 {
-        let x = GRAPH.0 + 1 + band * 28;
-        lines.push(((x, GRAPH.1 + 1), (x, 153), DIM));
+    let mut runs = Vec::new();
+
+    // Leave the top right for the file format and playback indicator.
+    let title = if state.title.trim().is_empty() {
+        t("nsf.untitled")
+    } else {
+        fit_text(&state.title, 15, width - 40)
+    };
+    let artist = if state.artist.trim().is_empty() {
+        t("nsf.artist_unknown")
+    } else {
+        fit_text(&state.artist, 11, width)
+    };
+    let has_credit = !state.copyright.trim().is_empty();
+    let heading_y = if has_credit { 6 } else { 11 };
+    runs.push(text(&title, left, heading_y, 15, true, PRIMARY));
+    runs.push(text(
+        &artist,
+        left,
+        heading_y + 18,
+        11,
+        false,
+        [203, 216, 231, 255],
+    ));
+    if has_credit {
+        runs.push(text(
+            &fit_text(&state.copyright, 9, width),
+            left,
+            37,
+            9,
+            false,
+            MUTED,
+        ));
     }
-    for (rect, primary) in [
-        (PREVIOUS, false),
-        (PLAY, true),
-        (NEXT, false),
-        (LIST, false),
-    ] {
-        let color = if primary { ACCENT } else { [37, 111, 45, 255] };
-        lines.push((
-            (rect.0, rect.1),
-            (rect.0 + rect.2 - 1, rect.1),
-            color,
-        ));
-        lines.push((
-            (rect.0, rect.1 + rect.3 - 1),
-            (rect.0 + rect.2 - 1, rect.1 + rect.3 - 1),
-            color,
-        ));
-        lines.push((
-            (rect.0, rect.1),
-            (rect.0, rect.1 + rect.3 - 1),
-            color,
-        ));
-        lines.push((
-            (rect.0 + rect.2 - 1, rect.1),
-            (rect.0 + rect.2 - 1, rect.1 + rect.3 - 1),
-            color,
-        ));
+    let status = if state.paused { MUTED } else { ACCENT };
+    runs.push(text("NSF", right - 17, heading_y + 4, 10, true, status));
+    let heights = if state.paused { [9, 0, 9] } else { [5, 10, 7] };
+    for (index, height) in heights.into_iter().enumerate() {
+        if height > 0 {
+            fill(
+                right - 31 + index as i32 * 4,
+                heading_y + 13 - height,
+                2,
+                height,
+                status,
+            );
+        }
     }
 
+    // The graph spans eight frequency bands. Keep its legend outside the active bars.
+    let bars = bars();
+    let (gx, gy, gw, gh) = GRAPH;
+    let bottom = gy + gh - 1;
+    lines.push(((gx, gy), (gx + gw - 1, gy), DIM));
+    lines.push(((gx, bottom), (gx + gw - 1, bottom), DIM));
+    let labels = ["20Hz", "150", "400", "700", "1k", "2k", "4k", "6k", "20k"];
+    for (index, label) in labels.into_iter().enumerate() {
+        let anchor = bars.x0 + index as i32 * bars.count / 8;
+        let label_width = label.len() as i32 * char_width('0', 8);
+        let x = (anchor - label_width / 2).clamp(left, right - label_width);
+        runs.push(text(label, x, bars.y_base + 1, 8, false, MUTED));
+    }
+
+    // Only the text changes once per second. The shader advances the progress bar.
     let mut clock = elapsed_text(state.elapsed_secs);
     if let Some(duration) = duration_ms {
-        clock.push_str(&format!(" / {}", elapsed_text(f64::from(duration) / 1000.0)));
+        clock.push_str(&format!(
+            " / {}",
+            elapsed_text(f64::from(duration) / 1000.0)
+        ));
         if fade_ms > 0 {
             clock.push_str(&format!(" + {}", elapsed_text(f64::from(fade_ms) / 1000.0)));
         }
     }
-    let clock_height = if clock.len() > 21 { 8 } else { 10 };
-    let clock_x = 239 - clock.len() as i32 * (clock_height * 3 / 5);
-    let title = fit_text(&state.title, 14);
-    let artist = fit_text(&state.artist, 11);
-    let mut text_runs = vec![
-        text("NES / MUSIC PLAYER", 23, 10, 8, true, ACCENT),
-        text("NSF", 221, 10, 8, true, MUTED),
-        text(
-            if state.title.trim().is_empty() {
-                "Untitled soundtrack"
-            } else {
-                &title
-            },
-            15,
-            34,
-            14,
-            true,
-            PRIMARY,
-        ),
-        text(
-            if state.artist.trim().is_empty() {
-                "Unknown artist"
-            } else {
-                &artist
-            },
-            16,
-            56,
-            11,
-            false,
-            MUTED,
-        ),
-        text(
-            &format!("{:02} / {:02}", state.song, state.total_songs.max(1)),
-            14,
-            83,
-            22,
-            true,
-            PRIMARY,
-        ),
-        text(
-            if state.paused { "PAUSED" } else { "NOW PLAYING" },
-            171,
-            93,
-            8,
-            true,
-            if state.paused { MUTED } else { ACCENT },
-        ),
-        text(&clock, clock_x, 106, clock_height, false, MUTED),
-        text("SPECTRUM  /  Hz", 16, 109, 8, true, MUTED),
-        text("SELECT TRACK", 16, 168, 8, true, MUTED),
-        text("CLICK TO JUMP", 173, 168, 8, true, MUTED),
-        match tip {
-            Some((message, error)) => {
-                let color = if error { [255, 128, 112, 255] } else { PRIMARY };
-                text(&fit_text(message, 10), 16, 225, 10, true, color)
-            }
-            None => text("LEFT / RIGHT: TRACK     P: PAUSE", 30, 225, 8, true, MUTED),
-        },
-        text("|<", 30, 202, 11, false, ACCENT),
-        text(if state.paused { "PLAY" } else { "PAUSE" }, 82, 202, 11, false, ACCENT),
-        text(">|", 154, 202, 11, false, ACCENT),
-        text("LIST", 201, 202, 11, false, ACCENT),
-    ];
-    if !state.copyright.trim().is_empty() {
-        text_runs.push(text(&fit_text(&state.copyright, 8), 16, 72, 8, false, MUTED));
+
+    let total = state.total_songs.max(1);
+    let song = state.song.clamp(1, total);
+    let number = format!("{song:02} / {total:02}");
+    let number_height = if number.len() > 7 { 12 } else { 14 };
+    let available = width - number.len() as i32 * char_width('0', number_height) - 6;
+    if clock.len() as i32 * char_width('0', 8) > available {
+        clock.retain(|c| c != ' ');
     }
-    for (index, label) in ["20", "150", "400", "700", "1k", "2k", "4k", "6k", "20k"]
-        .into_iter()
-        .enumerate()
-    {
-        let mut x = GRAPH.0 + 1 + index as i32 * 28;
-        if index == 7 {
-            x -= 7;
+    let clock_height = (8..=12)
+        .rev()
+        .find(|&h| clock.len() as i32 * char_width('0', h) <= available)
+        .unwrap_or(8);
+    let clock = fit_text(&clock, clock_height, available);
+    let clock_x = right
+        - clock
+            .chars()
+            .map(|c| char_width(c, clock_height))
+            .sum::<i32>();
+    runs.push(text(&number, left, 157, number_height, true, PRIMARY));
+    runs.push(text(
+        &clock,
+        clock_x,
+        158 + (12 - clock_height) / 2,
+        clock_height,
+        false,
+        PRIMARY,
+    ));
+
+    let center = track_y + track_h / 2;
+    let track_x = |n: i32| left + ((n - 1) * (width - 1) + (total - 1) / 2) / (total - 1).max(1);
+    fill(left, center - 1, width, 2, DIM);
+    if total > 1 {
+        let step = if total <= width / 4 { 1 } else { 10 };
+        for track in (1..total).step_by(step).chain([total]) {
+            fill(track_x(track), center - 2, 1, 4, MUTED);
         }
-        if index == 8 {
-            x -= 14;
-        }
-        text_runs.push(text(label, x, 155, 7, false, MUTED));
     }
-    // Track position bar + marker.
-    let fraction = if state.total_songs > 1 {
-        f64::from(state.song - 1) / f64::from(state.total_songs - 1)
-    } else {
-        0.0
+    fill(track_x(song) - 1, track_y, 3, track_h, ACCENT);
+
+    for rect in [PREVIOUS, PLAY, NEXT, LIST] {
+        let color = if rect == PLAY {
+            ACCENT
+        } else {
+            [39, 49, 63, 255]
+        };
+        fill(rect.0, rect.1, rect.2, rect.3, color);
+    }
+
+    let (hint, color) = match tip {
+        Some((message, error)) => (
+            fit_text(message, 9, width),
+            if error { [255, 133, 123, 255] } else { PRIMARY },
+        ),
+        None if state.paused => (t("status.paused"), ACCENT),
+        None if total == 1 => (String::new(), MUTED),
+        None => (fit_text(&t("nsf.controls"), 9, width), MUTED),
     };
-    let marker_x = TRACK_BAR.0
-        + (fraction * f64::from(TRACK_BAR.2 - 1)).round() as i32;
-    fills.push(Fill {
-        x: TRACK_BAR.0,
-        y: TRACK_BAR.1,
-        w: (marker_x - TRACK_BAR.0 + 1).max(2),
-        h: TRACK_BAR.3,
-        rgba: ACCENT,
-    });
-    fills.push(Fill {
-        x: marker_x - 1,
-        y: TRACK_BAR.1 - 2,
-        w: 3,
-        h: TRACK_BAR.3 + 4,
-        rgba: [205, 255, 210, 255],
-    });
+    let hint_width: i32 = hint.chars().map(|ch| char_width(ch, 9)).sum();
+    runs.push(text(&hint, (WIDTH - hint_width) / 2, 225, 9, false, color));
 
     NsfScreenLayout {
         fills,
         lines,
-        text: text_runs,
-        bars: bars(),
+        text: runs,
+        bars,
     }
 }
 

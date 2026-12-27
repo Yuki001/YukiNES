@@ -1,4 +1,5 @@
 use crate::config::{atomic_write, Config, GameProfile, MediaPaths};
+use crate::nsf_screen::{NsfFrame, NsfPanel, NsfScreenState, SPECTRUM_BAR_COUNT};
 use crate::ui::cheat_finder::CheatFinder;
 use sevenz_rust2::{Archive, BlockDecoder, Password};
 use sha2::{Digest, Sha256};
@@ -101,6 +102,29 @@ pub struct MediaStatus {
 }
 
 impl MediaStatus {
+    pub fn nsf_frame(&self, spectrum: &[f32; SPECTRUM_BAR_COUNT]) -> Option<Box<NsfFrame>> {
+        let (song, total_songs) = self.song?;
+        Some(Box::new(NsfFrame {
+            panel: NsfPanel {
+                state: NsfScreenState {
+                    title: self.nsf_title.clone(),
+                    artist: self.nsf_artist.clone(),
+                    copyright: self.nsf_copyright.clone(),
+                    song,
+                    total_songs,
+                    elapsed_secs: (self.nsf_elapsed_ms / 1000) as f64,
+                    paused: false,
+                },
+                duration_ms: self.nsf_duration_ms,
+                fade_ms: self.nsf_fade_ms,
+                language: crate::i18n::current_code(),
+                tip: None,
+            },
+            spectrum: *spectrum,
+            elapsed_ms: self.nsf_elapsed_ms,
+        }))
+    }
+
     pub fn has_game_profile(&self) -> bool {
         self.profile.as_ref().is_some_and(|p| p.video.is_some() || p.settings().is_some())
     }
