@@ -7,7 +7,7 @@ mod history_window;
 use crate::desktop_view::DesktopView;
 use crate::emu_thread::session_worker::{Engine, SessionWorker};
 use crate::recording;
-use crate::video::live_display::Overlay;
+use crate::video::live_display::{Overlay, OverlayMode};
 use crate::video::readback::OffscreenRecorder;
 use crate::video::slang_display::SlangNotice;
 use std::path::{Path, PathBuf};
@@ -478,18 +478,13 @@ pub fn run(start: Startup) -> Result<(), String> {
         app.worker.set_input(input, gameplay_focus && media.has_mouse);
         let toggles_now = (app.router.fast_toggle, app.router.slow_toggle);
         if toggles_now != toggles {
-            let message = if app.router.fast_toggle {
-                Some(t("status.fast"))
+            if app.router.fast_toggle {
+                app.show_tip("status.fast");
             } else if app.router.slow_toggle {
-                Some(tf(
-                    "status.slow",
-                    &[("speed", &settings::speed_percent(app.store.values.slow_speed_permille()))],
-                ))
+                let speed = settings::speed_percent(app.store.values.slow_speed_permille());
+                app.tips.show(app.tip_text("status.slow", &[("speed", &speed)]));
             } else {
-                Some(t("tip.speed_normal"))
-            };
-            if let Some(message) = message {
-                app.tips.show(message);
+                app.show_tip("tip.speed_normal");
             }
         }
         app.menu_dirty |= toggles_now != toggles;
@@ -504,7 +499,7 @@ pub fn run(start: Startup) -> Result<(), String> {
         if let Some(recorder) = &mut app.recorder {
             if let Err(error) = recording::pump(&app.worker, recorder) {
                 let _ = app.stop_avi();
-                app.tips.error(t("tip.avi_failed"));
+                app.error_tip("tip.avi_failed");
                 app.status = error;
             }
         }
@@ -1703,7 +1698,7 @@ impl Desktop {
                         self.run_history.export_json(&path)
                     };
                     match result {
-                        Ok(()) => self.tips.show(t("tip.rta.history_exported")),
+                        Ok(()) => self.show_tip("tip.rta.history_exported"),
                         Err(error) => self.tips.error(error),
                     }
                 }
@@ -1718,7 +1713,7 @@ impl Desktop {
                     if let Err(error) = self.run_history.save(&RunHistory::path_in(&self.dir)) {
                         self.tips.error(error);
                     } else {
-                        self.tips.show(t("tip.rta.history_cleared"));
+                        self.show_tip("tip.rta.history_cleared");
                     }
                 }
             }
@@ -1770,7 +1765,7 @@ impl Desktop {
                         self.run_history.export_json(&path)
                     };
                     match result {
-                        Ok(()) => self.tips.show(t("tip.rta.history_exported")),
+                        Ok(()) => self.show_tip("tip.rta.history_exported"),
                         Err(error) => self.tips.error(error),
                     }
                 }
@@ -1800,7 +1795,7 @@ impl Desktop {
                                     DialogValue::Text(json),
                                 );
                             }
-                            self.tips.show(t("tip.rta.split_plan_saved"));
+                            self.show_tip("tip.rta.split_plan_saved");
                         }
                         Err(error) => self.tips.error(error),
                     }
@@ -2479,7 +2474,7 @@ impl Desktop {
     fn dispatch_menu(&mut self, id: u16, selection: Option<ShaderSource>) -> Result<(), String> {
         if let Some(source) = selection {
             self.select_shader(source);
-            self.tips.show(t("tip.shader_loaded"));
+            self.show_tip("tip.shader_loaded");
             Ok(())
         } else {
             self.command(id)
@@ -2650,7 +2645,7 @@ impl Desktop {
             ids::PAUSE => {
                 self.toggle_pause();
                 let paused = self.worker.pause.load() & pause_bits::USER != 0;
-                self.tips.show(t(if paused { "tip.paused" } else { "tip.resumed" }));
+                self.show_tip(if paused { "tip.paused" } else { "tip.resumed" });
             }
             ids::FRAME_ADVANCE => {
                 self.worker.pause.set_bits(pause_bits::USER);
@@ -2918,8 +2913,8 @@ impl Desktop {
             }
             ids::RECORD_AVI => {
                 if self.recorder.is_some() {
-                    let saved = self.stop_avi().inspect_err(|_| self.tips.error(t("tip.avi_failed")))?;
-                    self.tips.show(t(if saved { "tip.avi_saved" } else { "tip.avi_empty" }));
+                    let saved = self.stop_avi().inspect_err(|_| self.error_tip("tip.avi_failed"))?;
+                    self.show_tip(if saved { "tip.avi_saved" } else { "tip.avi_empty" });
                 } else {
                     if self.media().path.is_none() {
                         return Err(t("status.err_open_media_avi"));
@@ -3030,11 +3025,11 @@ impl Desktop {
             }
             ids::FULLSCREEN => {
                 self.toggle_fullscreen()?;
-                self.tips.show(t(if self.fullscreen {
+                self.show_tip(if self.fullscreen {
                     "tip.fullscreen_on"
                 } else {
                     "tip.fullscreen_off"
-                }));
+                });
             }
             ids::ALWAYS_ON_TOP => {
                 let enabled = !self.store.values.always_on_top();
@@ -3104,13 +3099,13 @@ impl Desktop {
                     false,
                 )? {
                     self.select_shader(ShaderSource::RetroArch(manager::config_path(&self.dir, &path)));
-                    self.tips.show(t("tip.shader_loaded"));
+                    self.show_tip("tip.shader_loaded");
                 }
             }
             ids::CLEAR_PRESETS => {
                 self.store.values.clear_recent_presets();
                 self.save_preferences();
-                self.tips.show(t("tip.shader_cleared"));
+                self.show_tip("tip.shader_cleared");
             }
             ids::SHADER_PARAMETERS => {
                 if self.window_of_kind("Shader Parameters").is_none() {
@@ -3122,7 +3117,7 @@ impl Desktop {
             ids::RELOAD_SLANG => {
                 self.cancel_shader_parameter_editor();
                 self.view.reload_shader()?;
-                self.tips.show(t("tip.shader_reloaded"));
+                self.show_tip("tip.shader_reloaded");
             }
             ids::SHOW_FPS => {
                 let value = !self.store.values.flag("ShowFpsOsd", false);
@@ -3189,7 +3184,12 @@ impl Desktop {
                 let languages = i18n::available_languages();
                 if let Some(lang) = languages.get(index) {
                     self.switch_language(&lang.code)?;
-                    self.tips.show(tf("tip.language_changed", &[("lang", &lang.name)]));
+                    let label = if self.view.display().overlay_mode() == OverlayMode::Nsf {
+                        &lang.code
+                    } else {
+                        &lang.name
+                    };
+                    self.tips.show(self.tip_text("tip.language_changed", &[("lang", label)]));
                 }
             }
             ids::SETTINGS_GENERAL => self.open_settings(settings::TAB_GENERAL)?,
@@ -3352,7 +3352,7 @@ impl Desktop {
     fn select_slot(&mut self, slot: u8) {
         self.store.values.set("StateSlot", slot);
         self.save_preferences();
-        self.tips.show(tf("status.slot", &[("slot", &(slot + 1).to_string())]));
+        self.tips.show(self.tip_text("status.slot", &[("slot", &(slot + 1).to_string())]));
     }
 
     fn fds_switched(&mut self, side: i32) {
@@ -3363,13 +3363,31 @@ impl Desktop {
         self.tips.show(self.status.clone());
     }
 
+    // Resolve the viewport language once per action. Native status text and
+    // dialogs always use the selected interface language.
+    fn tip_text(&self, key: &str, args: &[(&str, &str)]) -> String {
+        if self.view.display().overlay_mode() == OverlayMode::Nsf {
+            i18n::english_format(key, args)
+        } else {
+            tf(key, args)
+        }
+    }
+
+    fn show_tip(&mut self, key: &str) {
+        self.tips.show(self.tip_text(key, &[]));
+    }
+
+    fn error_tip(&mut self, key: &str) {
+        self.tips.error(self.tip_text(key, &[]));
+    }
+
     // Keep diagnostic details in the status bar and show a short localized
     // result in the viewport only after the operation actually completes.
     fn tip_result(&mut self, result: Result<(), String>, success: &str, failure: &str) -> Result<(), String> {
         if result.is_ok() {
-            self.tips.show(t(success));
+            self.show_tip(success);
         } else {
-            self.tips.error(t(failure));
+            self.error_tip(failure);
         }
         result
     }
@@ -3421,7 +3439,7 @@ impl Desktop {
                 Some(DataDirectory::Wav) => "tip.wav_failed",
                 _ => return,
             };
-            self.tips.error(t(key));
+            self.error_tip(key);
         })
     }
 
@@ -3561,11 +3579,10 @@ impl Desktop {
     ) -> Result<(), String> {
         let quick = path.is_none();
         let slot_number = (slot + 1).to_string();
-        let message = |key| tf(key, &[("slot", &slot_number)]);
+        let args = [("slot", slot_number.as_str())];
         if quick && !save && self.media().slot_is_empty(slot) {
-            let empty = message("tip.slot_empty");
-            self.tips.error(empty.clone());
-            return Err(empty);
+            self.tips.error(self.tip_text("tip.slot_empty", &args));
+            return Err(tf("tip.slot_empty", &args));
         }
         if !save && !self.can_discard_floppy()? {
             return Ok(());
@@ -3583,7 +3600,7 @@ impl Desktop {
             (false, false) => ("tip.file_loaded", "tip.file_load_failed"),
         };
         if let Err(error) = result {
-            self.tips.error(message(failure));
+            self.tips.error(self.tip_text(failure, &args));
             return Err(error);
         }
         self.record_race_event(
@@ -3597,7 +3614,7 @@ impl Desktop {
         }
         self.cached_slots_used = self.media().slots_used();
         self.menu_dirty = true;
-        self.tips.show(message(success));
+        self.tips.show(self.tip_text(success, &args));
         Ok(())
     }
 
@@ -4062,10 +4079,10 @@ impl Desktop {
             self.apply_video();
         }
         self.menu_dirty = true;
-        let message = if save { "status.per_game_saved" } else { "status.per_game_cleared" };
-        let message = tf(message, &[("stem", &stem)]);
-        self.log(message.clone());
-        self.tips.show(message);
+        let key = if save { "status.per_game_saved" } else { "status.per_game_cleared" };
+        let args = [("stem", stem.as_str())];
+        self.log(tf(key, &args));
+        self.tips.show(self.tip_text(key, &args));
         Ok(())
     }
 
@@ -4446,7 +4463,7 @@ impl Desktop {
         if self.wav && wav_failed {
             self.wav = false;
             self.menu_dirty = true;
-            self.tips.error(t("tip.wav_failed"));
+            self.error_tip("tip.wav_failed");
             if let Err(error) = self.apply_live() {
                 self.status = error;
             }

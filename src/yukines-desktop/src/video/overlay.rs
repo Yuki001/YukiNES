@@ -55,13 +55,71 @@ pub(super) fn nsf(panel: &NsfPanel, scale: i32) -> Result<Vec<u8>, String> {
         });
     }
     transport_icons(&mut fills, scale, &panel.state);
-    render_layer(
-        WIDTH * scale,
-        HEIGHT * scale,
-        &fills,
-        &[],
-        &runs(&layout.text, scale),
-    )
+    let mut text = runs(&layout.text, scale);
+    if scale == 1 {
+        text.retain(|run| !compact_label(&mut fills, run));
+    }
+    render_layer(WIDTH * scale, HEIGHT * scale, &fills, &[], &text)
+}
+
+/// A five-pixel cell keeps counters open and leaves a full pixel between
+/// adjacent letters at the native resolution used by Slang presets and 1x AVI.
+fn compact_label(fills: &mut Vec<FillRect>, run: &TextRun) -> bool {
+    if !(8..=9).contains(&run.height) {
+        return false;
+    }
+    let start = fills.len();
+    for (index, ch) in run.text.chars().enumerate() {
+        // Four bits per row, top to bottom. Use the native font for a whole
+        // line if it needs any glyph outside the compact label alphabet.
+        let rows: u32 = match ch {
+            '0' => 0x6999996,
+            '1' => 0x2622227,
+            '2' => 0x691248f,
+            '3' => 0xe11611e,
+            '4' => 0x1359f11,
+            '5' => 0xf88e11e,
+            '6' => 0x688e996,
+            '7' => 0xf112244,
+            '8' => 0x6996996,
+            '9' => 0x6997116,
+            'B' => 0xe99e99e,
+            'C' => 0x7888887,
+            'D' => 0xe99999e,
+            'F' => 0xf88e888,
+            'H' => 0x999f999,
+            'I' => 0xe44444e,
+            'M' => 0x9ff9999,
+            'N' => 0x9ddbb99,
+            'O' => 0x6999996,
+            'Q' => 0x69999a5,
+            'R' => 0xe99eaa9,
+            'S' => 0x788611e,
+            'T' => 0xe444444,
+            'V' => 0x9999966,
+            'k' => 0x889aca9,
+            'z' => 0x00f124f,
+            _ => {
+                fills.truncate(start);
+                return false;
+            }
+        };
+        let left = run.x + index as i32 * 5;
+        for y in 0..7 {
+            for x in 0..4 {
+                if rows & (1 << (27 - y * 4 - x)) != 0 {
+                    fills.push(FillRect {
+                        x: left + x,
+                        y: run.y + 1 + y,
+                        w: 1,
+                        h: 1,
+                        color: run.color,
+                    });
+                }
+            }
+        }
+    }
+    true
 }
 
 /// Construct the transport glyphs in physical pixels so their shapes do not

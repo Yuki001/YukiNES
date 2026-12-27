@@ -395,6 +395,7 @@
   "nsf.title": "NSFトラック一覧",
   "nsf.track": "トラック {number}",
   "nsf.controls": "目盛りのあるバーをクリックして曲を選択",
+  "nsf.action_failed": "操作に失敗しました",
   "nsf.shuffle_on": "シャッフル再生 オン",
   "nsf.shuffle_off": "シャッフル再生 オフ",
   "nsf.repeat_on": "1曲リピート オン",

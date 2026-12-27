@@ -395,6 +395,7 @@
   "nsf.title": "NSF 曲目列表",
   "nsf.track": "曲目 {number}",
   "nsf.controls": "点击刻度条切换曲目",
+  "nsf.action_failed": "操作失败",
   "nsf.shuffle_on": "随机播放已开启",
   "nsf.shuffle_off": "随机播放已关闭",
   "nsf.repeat_on": "单曲循环已开启",

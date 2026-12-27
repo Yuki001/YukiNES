@@ -124,7 +124,6 @@ impl MediaStatus {
                 },
                 duration_ms: self.nsf_duration_ms,
                 fade_ms: self.nsf_fade_ms,
-                language: crate::i18n::current_code(),
                 tip: None,
             },
             spectrum: *spectrum,

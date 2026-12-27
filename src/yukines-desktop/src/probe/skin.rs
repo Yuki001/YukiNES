@@ -12,7 +12,7 @@ use std::{
     path::Path,
     sync::mpsc::{self, Receiver},
 };
-use yukines_desktop::config::Config;
+use yukines_desktop::config::{Config, ShaderSource, CRT_SHADER, SCALE2X_SHADER};
 use yukines_desktop::osd::{self, OsdState};
 use yukines_desktop::probe_report::Cases;
 use yukines_desktop::skin::definition::LoadedSkin;
@@ -161,6 +161,27 @@ fn overlay_from_osd(state: &OsdState, width: i32, height: i32) -> Result<Overlay
     crate::video::overlay::osd(&layout, width, height).map(Overlay::Osd)
 }
 
+fn activate_preset(view: &mut DesktopView, name: &str, frame: &[u8]) -> Result<(), String> {
+    let source = ShaderSource::built_in(name);
+    let mut cfg = Config::default();
+    cfg.set_shader_source(None, &source);
+    view.settings(&cfg, false)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        view.present_frame(Some(frame))?;
+        if let Some(crate::video::slang_display::SlangNotice::Failed(error)) =
+            view.take_shader_notice()
+        {
+            return Err(format!("{name} load failed: {error}"));
+        }
+        if view.display().active_shader() == source {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    Err(format!("Timed out loading {name}"))
+}
+
 fn nsf_preview_frame() -> Box<yukines_desktop::nsf_screen::NsfFrame> {
     use yukines_desktop::nsf_screen::{NsfFrame, NsfPanel};
     let state = yukines_desktop::nsf_screen::NsfScreenState {
@@ -180,7 +201,6 @@ fn nsf_preview_frame() -> Box<yukines_desktop::nsf_screen::NsfFrame> {
             state,
             duration_ms: Some(180_000),
             fade_ms: 5000,
-            language: yukines_desktop::i18n::current_code(),
             tip: None,
         },
         elapsed_ms: 83_000,
@@ -914,30 +934,7 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
     // Built-in pixel-art .slangp presets must never alter OSD pixel size: the same OSD
     // rasterization is composited on top of the viewport layer. Wait until async Slang
     // loading completes so we actually verify the rendered Scale2x preset.
-    let scale2x_source =
-        yukines_desktop::config::ShaderSource::built_in(yukines_desktop::config::SCALE2X_SHADER);
-    let mut scaled_cfg = Config::default();
-    scaled_cfg.set_shader_source(None, &scale2x_source);
-    view.settings(&scaled_cfg, false)?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let mut scale2x_active = false;
-    while std::time::Instant::now() < deadline {
-        view.present_frame(Some(&black))?;
-        if let Some(crate::video::slang_display::SlangNotice::Failed(error)) =
-            view.take_shader_notice()
-        {
-            return Err(format!("Scale2x slangp load failed: {error}"));
-        }
-        if view.display().active_shader() == scale2x_source {
-            scale2x_active = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    report.check(
-        scale2x_active,
-        "Scale2x slangp preset activated asynchronously before OSD capture",
-    );
+    activate_preset(&mut view, SCALE2X_SHADER, &black)?;
     let (fw, fh, filtered_rgba) = view.capture()?;
     let mut filtered_green = 0;
     for y in 0..40 {
@@ -1160,18 +1157,48 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
     let language = yukines_desktop::i18n::current_code();
     yukines_desktop::i18n::set_language("zh")?;
     let mut paused = nsf_preview_frame();
-    paused.panel.state.title = "星空列车".into();
-    paused.panel.state.artist = "音频测试".into();
+    paused.panel.state.title = "星空列车 / Star Express".into();
+    paused.panel.state.artist = "音频测试 / Sonic Probe".into();
     paused.panel.state.copyright.clear();
     paused.panel.state.paused = true;
     paused.panel.state.shuffle = true;
     paused.panel.state.repeat = true;
     paused.panel.duration_ms = None;
+    let labels = paused.panel.layout().text;
+    report.check(
+        labels.iter().all(|run| run.text.is_ascii())
+            && ["Star Express", "Sonic Probe", "Paused"].iter()
+                .all(|name| labels.iter().any(|run| run.text == *name))
+            && yukines_desktop::i18n::current_code() == "zh",
+        "NSF shows English labels without changing the desktop language",
+    );
     view.set_overlay(Some(Overlay::Nsf(paused)))?;
     view.present_frame(None)?;
     let (pw, ph, paused_pixels) = view.capture()?;
-    yukines_desktop::i18n::set_language(&language)?;
     save_rgba_png(&out_dir.join("nsf_paused.png"), pw, ph, &paused_pixels)?;
+    for (preset, suffix) in [(SCALE2X_SHADER, "scale2x"), (CRT_SHADER, "crt")] {
+        activate_preset(&mut view, preset, &black)?;
+        let (w, h, pixels) = view.capture()?;
+        save_rgba_png(&out_dir.join(format!("nsf_paused_{suffix}.png")), w, h, &pixels)?;
+        require((pw, ph) == (w, h), "NSF preset changed viewport size")?;
+        // Title and artist share the player's filter, including CRT curvature.
+        // Both must remain visible while the preset reshapes the glyphs.
+        let mut strokes = 0;
+        let mut changed = 0;
+        for y in rect.y + 20 * rect.h / 240..rect.y + 54 * rect.h / 240 {
+            for x in rect.x + 16 * rect.w / 256..rect.x + 160 * rect.w / 256 {
+                let i = (y as usize * w as usize + x as usize) * 4 + 1;
+                strokes += usize::from(pixels[i] > 128);
+                changed += usize::from(paused_pixels[i].abs_diff(pixels[i]) > 32);
+            }
+        }
+        report.check(
+            strokes > 100 && changed > 100,
+            format!("NSF text passes through {preset} ({changed} changed, {strokes} bright pixels)"),
+        );
+    }
+    view.settings(&base_cfg, false)?;
+    yukines_desktop::i18n::set_language(&language)?;
     let at = |x, y| sample(&paused_pixels, pw, ph, x, y);
     let (x, y, w, h) = yukines_desktop::nsf_screen::PLAY;
     report.check(

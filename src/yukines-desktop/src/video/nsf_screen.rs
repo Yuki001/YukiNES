@@ -2,6 +2,7 @@
 //! rasterized at the output scale, independently of the audio-driven GPU spectrum.
 
 use super::osd::{Fill, Text};
+use crate::i18n::{english, english_format};
 use crate::video_layout::VideoLayout;
 
 pub const WIDTH: i32 = 256;
@@ -166,7 +167,7 @@ impl NsfScreenState {
             NsfAction::Repeat => "nsf.repeat_off",
             _ => return None,
         };
-        Some(crate::i18n::t(key))
+        Some(english(key))
     }
 }
 
@@ -176,8 +177,6 @@ pub struct NsfPanel {
     pub state: NsfScreenState,
     pub duration_ms: Option<u32>,
     pub fade_ms: u32,
-    /// Invalidate cached labels even when switching languages while paused.
-    pub language: String,
     pub tip: Option<(String, bool)>,
 }
 
@@ -413,12 +412,12 @@ pub fn hit_test(x: i32, y: i32, total_songs: i32) -> NsfAction {
     NsfAction::None
 }
 
-fn text(run: &str, x: i32, y: i32, height: i32, bold: bool, rgba: [u8; 4]) -> Text {
+fn text(run: &str, x: i32, y: i32, height: i32, rgba: [u8; 4]) -> Text {
     Text {
         x,
         y,
         height,
-        bold,
+        bold: true,
         mono: true,
         rgba,
         outline: false,
@@ -438,17 +437,42 @@ fn char_width(ch: char, height: i32) -> i32 {
     }
 }
 
+// Keep Latin names and dates from bilingual tags. The track list and the
+// original media metadata always retain the unabridged strings.
+fn player_label(value: &str) -> String {
+    let mut label = String::new();
+    let mut gap = false;
+    for ch in value.trim().chars() {
+        if ch.is_ascii_graphic() || matches!(ch, '\u{00c0}'..='\u{024f}' | '©' | '·') {
+            if gap && !label.is_empty() {
+                label.push(' ');
+            }
+            label.push(ch);
+            gap = false;
+        } else {
+            gap = true;
+        }
+    }
+    if !value.is_ascii() {
+        if !label.chars().any(char::is_alphanumeric) {
+            return String::new();
+        }
+        label = label.trim_matches([' ', '-', '/', '|', '·', ':']).to_owned();
+    }
+    label
+}
+
 fn fit_text(value: &str, height: i32, width: i32) -> String {
     let mut remaining = width;
     let mut result = String::new();
     for ch in value.chars() {
         let advance = char_width(ch, height);
         if remaining < advance {
-            while remaining < char_width('…', height) {
+            while remaining < 3 * char_width('.', height) {
                 let Some(last) = result.pop() else { return result };
                 remaining += char_width(last, height);
             }
-            result.push('…');
+            result.push_str("...");
             break;
         }
         remaining -= advance;
@@ -471,8 +495,6 @@ pub fn layout_with_tip(
     fade_ms: u32,
     tip: Option<(&str, bool)>,
 ) -> NsfScreenLayout {
-    use crate::i18n::t;
-
     let (left, track_y, width, track_h) = TRACK_BAR;
     let right = left + width;
     let mut fills = Vec::new();
@@ -484,7 +506,7 @@ pub fn layout_with_tip(
     for (slot, channel) in meters.channels().enumerate() {
         let (x, y) = meters.origin(slot as i32);
         let (name, [r, g, b]) = CHANNELS[channel];
-        runs.push(text(name, x, y, 9, true, [r, g, b, 255]));
+        runs.push(text(name, x, y, 9, [r, g, b, 255]));
     }
 
     // Only the top row can have a third meter column. Reclaim its space below
@@ -497,10 +519,11 @@ pub fn layout_with_tip(
             fill(left + i as i32 * 4, tag_y + 8 - height, 2, height, status);
         }
     }
-    runs.push(text("NSF", left + 13, tag_y, 9, true, status));
-    let has_credit = !state.copyright.trim().is_empty();
+    runs.push(text("NSF", left + 13, tag_y, 9, status));
+    let copyright = player_label(&state.copyright);
+    let has_credit = !copyright.is_empty();
     let title_y = tag_y + MeterLayout::HEIGHT + if has_credit { 0 } else { 5 };
-    let header_line = |value: &str, y, max_height, min_height, bold, color| {
+    let header_line = |value: &str, y, max_height, min_height, color| {
         let available = meters.text_width(y, max_height);
         let height = (min_height..=max_height)
             .rev()
@@ -513,23 +536,34 @@ pub fn layout_with_tip(
             })
             .unwrap_or(min_height);
         let value = fit_text(value, height, available);
-        text(&value, left, y + (max_height - height) / 2, height, bold, color)
+        text(&value, left, y + (max_height - height) / 2, height, color)
     };
-    let untitled = state.title.trim().is_empty().then(|| t("nsf.untitled"));
-    let unknown = state.artist.trim().is_empty().then(|| t("nsf.artist_unknown"));
-    let title = header_line(untitled.as_deref().unwrap_or(&state.title), title_y, 15, 11, true, PRIMARY);
+    let total = state.total_songs.max(1);
+    let song = state.song.clamp(1, total);
+    let mut title = player_label(&state.title);
+    if title.is_empty() {
+        title = if state.title.trim().is_empty() {
+            english("nsf.untitled")
+        } else {
+            english_format("nsf.track", &[("number", &song.to_string())])
+        };
+    }
+    let mut artist = player_label(&state.artist);
+    if artist.is_empty() {
+        artist = english("nsf.artist_unknown");
+    }
+    let title = header_line(&title, title_y, 15, 11, PRIMARY);
     let artist_height = (title.height - 1).min(11);
     runs.push(title);
     runs.push(header_line(
-        unknown.as_deref().unwrap_or(&state.artist),
+        &artist,
         title_y + 16,
         artist_height,
         9,
-        false,
         [135, 211, 145, 255],
     ));
     if has_credit {
-        runs.push(header_line(&state.copyright, title_y + 29, 9, 9, false, MUTED));
+        runs.push(header_line(&copyright, title_y + 29, 9, 9, MUTED));
     }
 
     // The graph spans eight frequency bands. Keep its legend outside the active bars.
@@ -543,7 +577,7 @@ pub fn layout_with_tip(
         let anchor = bars.x0 + index as i32 * bars.count / 8;
         let label_width = label.len() as i32 * char_width('0', 8);
         let x = (anchor - label_width / 2).clamp(left, right - label_width);
-        runs.push(text(label, x, bars.y_base + 1, 8, false, MUTED));
+        runs.push(text(label, x, bars.y_base + 1, 8, MUTED));
     }
 
     // Only the text changes once per second. The shader advances the progress bar.
@@ -558,8 +592,6 @@ pub fn layout_with_tip(
         }
     }
 
-    let total = state.total_songs.max(1);
-    let song = state.song.clamp(1, total);
     let number = format!("{song:02} / {total:02}");
     let number_height = if number.len() > 7 { 12 } else { 14 };
     let available = width - number.len() as i32 * char_width('0', number_height) - 6;
@@ -576,13 +608,12 @@ pub fn layout_with_tip(
             .chars()
             .map(|c| char_width(c, clock_height))
             .sum::<i32>();
-    runs.push(text(&number, left, 157, number_height, true, PRIMARY));
+    runs.push(text(&number, left, 157, number_height, PRIMARY));
     runs.push(text(
         &clock,
         clock_x,
         158 + (12 - clock_height) / 2,
         clock_height,
-        false,
         PRIMARY,
     ));
 
@@ -611,16 +642,19 @@ pub fn layout_with_tip(
     }
 
     let (hint, color) = match tip {
-        Some((message, error)) => (
-            fit_text(message, 9, width),
+        Some((message, error)) if message.is_ascii() => (
+            message.to_owned(),
             if error { [255, 133, 123, 255] } else { PRIMARY },
         ),
-        None if state.paused => (t("status.paused"), ACCENT),
-        None if total == 1 => (String::new(), MUTED),
-        None => (fit_text(&t("nsf.controls"), 9, width), MUTED),
+        Some((_, true)) => (english("nsf.action_failed"), [255, 133, 123, 255]),
+        _ if state.paused => (english("status.paused"), ACCENT),
+        _ if total == 1 => (String::new(), MUTED),
+        _ => (english("nsf.controls"), MUTED),
     };
-    let hint_width: i32 = hint.chars().map(|ch| char_width(ch, 9)).sum();
-    runs.push(text(&hint, (WIDTH - hint_width) / 2, 225, 9, false, color));
+    let hint_height = 10;
+    let hint = fit_text(&hint, hint_height, width);
+    let hint_width: i32 = hint.chars().map(|ch| char_width(ch, hint_height)).sum();
+    runs.push(text(&hint, (WIDTH - hint_width) / 2, 225, hint_height, color));
 
     NsfScreenLayout {
         fills,

@@ -1090,6 +1090,34 @@ fn nsf_screen_layout_and_hit_test_match_the_reference_geometry() {
 }
 
 #[test]
+fn nsf_player_uses_english_while_retaining_the_original_track_metadata() {
+    use yukines_desktop::app_session::MediaStatus;
+    let mut media = MediaStatus::default();
+    media.song = Some((3, 12));
+    media.nsf_title = "星空列车".into();
+    media.nsf_artist = "作者 / Sonic Probe".into();
+    media.nsf_copyright = "游戏原声 · 1993".into();
+    let mut panel = media.nsf_frame(&[0.0; nsf_screen::SPECTRUM_BAR_COUNT]).unwrap().panel;
+    let layout = panel.layout();
+    for label in ["Track 3", "Sonic Probe", "1993", "Click the bar to select a track"] {
+        assert!(layout.text.iter().any(|run| run.text == label), "{label}");
+    }
+    assert!(layout.text.iter().all(|run| run.text.is_ascii() && run.bold));
+    assert_eq!(panel.state.title, "星空列车");
+    assert_eq!(panel.state.artist, "作者 / Sonic Probe");
+    assert_eq!(panel.state.mode_hint(30, 200).as_deref(), Some("Shuffle off"));
+    panel.state.repeat = true;
+    assert_eq!(panel.state.mode_hint(62, 200).as_deref(), Some("Repeat on"));
+    panel.state.artist = "未知".into();
+    panel.state.paused = true;
+    panel.tip = Some(("已暂停".into(), false));
+    assert!(panel.layout().text.iter().any(|run| run.text == "Unknown artist"));
+    assert_eq!(panel.layout().text.last().unwrap().text, "Paused");
+    panel.tip = Some(("失败".into(), true));
+    assert_eq!(panel.layout().text.last().unwrap().text, "Action failed");
+}
+
+#[test]
 fn nsf_meters_pack_five_rows_per_column_for_every_expansion_mask() {
     use yukines_desktop::app_session::MediaStatus;
     use nsf_screen::{MeterLayout, CHANNELS, GRAPH};

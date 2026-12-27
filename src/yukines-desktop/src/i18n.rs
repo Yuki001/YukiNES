@@ -346,7 +346,20 @@ pub fn t(key: &str) -> String {
 
 /// Looks up a localized template string and replaces `{name}` placeholders.
 pub fn tf(key: &str, args: &[(&str, &str)]) -> String {
-    let mut text = t(key);
+    format_message(t(key), args)
+}
+
+/// The NSF player and its recordings use the English catalog independently of the UI.
+pub fn english(key: &str) -> String {
+    state().read().ok().and_then(|s| s.fallback.get(key).cloned())
+        .unwrap_or_else(|| key.to_owned())
+}
+
+pub fn english_format(key: &str, args: &[(&str, &str)]) -> String {
+    format_message(english(key), args)
+}
+
+fn format_message(mut text: String, args: &[(&str, &str)]) -> String {
     for (name, value) in args {
         let placeholder = format!("{{{name}}}");
         text = text.replace(&placeholder, value);
