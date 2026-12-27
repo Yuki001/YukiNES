@@ -78,7 +78,7 @@ impl Mapper for Mapper242 {
         self.sync_mirror(cart);
     }
 
-    // Mapper242_Reset: advance DIP and return to menu
+    // Return to the menu with the next pad setting.
     fn reset(&mut self, cart: &mut CartData) {
         self.dipswitch = self.dipswitch.wrapping_add(1);
         self.dipswitch &= 31;
@@ -91,13 +91,24 @@ impl Mapper for Mapper242 {
         self.peek_cpu(cart, addr, ctx)
     }
 
-    fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        // M242Read: latch bit8 set with zero low byte ORs the DIP into the address
-        let addr = if addr >= 0x8000 && (self.latche & 0x0100) != 0 && (self.latche & 0x00FF) == 0 {
-            addr | u16::from(self.dipswitch)
-        } else {
-            addr
-        };
+    fn peek_cpu(&self, cart: &CartData, mut addr: u16, ctx: &CpuBusCtx) -> u8 {
+        let menu = self.latche & 0x01FF == 0x0100;
+        let second_menu =
+            self.two_chips && (self.latche & 0x03FF == 0x00C0 || self.latche & 0x0800 != 0);
+        if menu || second_menu {
+            match self.submapper {
+                // Legacy images mix single games and multicarts. Keep the
+                // original address-line behavior at the standard port.
+                0 if menu => addr |= u16::from(self.dipswitch),
+                // A two-position pad controls chip enable, leaving A0 intact.
+                3 if self.dipswitch & 1 != 0 => return ctx.open_bus,
+                3 => {}
+                _ => {
+                    let mask = if self.submapper == 2 { 0x1F } else { 0x0F };
+                    addr = (addr & !mask) | (u16::from(self.dipswitch) & mask);
+                }
+            }
+        }
 
         let s = i32::from(self.latche & 1);
         let mut p = i32::from((self.latche >> 2) & 0x1F);

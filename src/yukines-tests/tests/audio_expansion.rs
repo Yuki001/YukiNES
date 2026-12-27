@@ -1318,3 +1318,117 @@ fn sunsoft5b_cartridge_restores_recovery_and_resets_gain() {
         -90.0 * yukines_core::audio::calibration::SUNSOFT5B_STEP
     );
 }
+
+fn pcm_board(mapper: u16) -> Emulator {
+    let mut e = Emulator::new();
+    e.config.auto_patch = false;
+    e.config.load_battery_from_disk = false;
+    e.config.auto_save_battery = false;
+    let rom = build(Spec {
+        mapper,
+        prg_banks16k: 32,
+        chr_banks8k: if mapper == 266 { 16 } else { 0 },
+        ..Spec::default()
+    });
+    e.load_rom_from_bytes(&rom, "pcm-board.nes").unwrap();
+    e
+}
+
+#[test]
+fn city_fight_dac_is_independent_of_prg_and_apu_direct_load() {
+    let mut e = pcm_board(266);
+    let level = |e: &Emulator| e.cart().mapper.expansion_audio_level(&e.cart().data);
+    assert_eq!(level(&e), 0.0);
+    e.bus_mut().cpu_write(0x4011, 0x38, 0);
+    let direct_level = e.bus().apu.dmc_counter;
+    assert_ne!(direct_level, 0);
+    e.bus_mut().cpu_write(0x96af, 0xf8, 0);
+    assert_eq!(e.bus().peek(0x8000), 8);
+    let mut last = f32::NEG_INFINITY;
+    for code in 0..16 {
+        e.bus_mut().cpu_write(0x9edf, 0xf0 | code, 0);
+        let sample = level(&e);
+        assert!(sample > last);
+        e.bus_mut().cpu_write(0x980c, code, 0);
+        assert_eq!(level(&e), sample);
+        assert_eq!(e.bus().peek(0x8000), 8);
+        assert_eq!(e.bus().apu.dmc_counter, direct_level);
+        last = sample;
+    }
+    e.bus_mut().cpu_write(0x900c, 0x04, 0);
+    assert_eq!(level(&e), last);
+    let state = e.save_state().unwrap();
+    e.reset();
+    assert_eq!(level(&e), 0.0);
+    e.load_state(&state).unwrap();
+    assert_eq!(level(&e), last);
+    assert_eq!(e.bus().peek(0x8000), 4);
+
+    // Legacy snapshots ended with an unpacked six-bit PRG latch.
+    let mut w = StateWriter::new();
+    e.cart().mapper.save_state(&mut w);
+    let mut bytes = w.into_bytes();
+    *bytes.last_mut().unwrap() = 0x2d;
+    bytes.push(0xa5);
+    let mut r = StateReader::new(&bytes);
+    let cart = e.cart_mut();
+    cart.mapper
+        .load_state(
+            &mut cart.data,
+            &mut r,
+            yukines_core::savestate::CURRENT_STATE_VERSION,
+        )
+        .unwrap();
+    assert_eq!(r.read_u8().unwrap(), 0xa5);
+    assert_eq!(level(&e), 0.0);
+    assert_eq!(e.bus().peek(0x8000), 4);
+}
+
+#[test]
+fn cartridge_pcm_reaches_mono_and_stereo_with_dmc_channel_controls() {
+    use yukines_core::audio::AudioChannel;
+    let dmc = AudioChannel::Dmc.index();
+    for mapper in [405, 600, 601, 602, 266] {
+        let mut e = pcm_board(mapper);
+        let bus = e.bus_mut();
+        let (port, sample) = if mapper == 266 {
+            (0x9edf, 15)
+        } else {
+            (0x4027, 128)
+        };
+        bus.apu.channel_enabled.fill(false);
+        bus.apu.stereo_delay_ms = 0;
+        let mut render = |stereo, pan, volume, enabled, expansion| {
+            bus.apu.stereo = stereo;
+            bus.apu.channel_pans[dmc] = pan;
+            bus.apu.channel_volumes[dmc] = volume;
+            bus.apu.channel_enabled[dmc] = enabled;
+            bus.apu.enable_expansion = expansion;
+            bus.apu.clear_samples();
+            bus.cpu_write(port, 0, 0);
+            for i in 0..4000 {
+                if i == 2000 {
+                    bus.cpu_write(port, sample, 0);
+                }
+                bus.apu.tick(&mut bus.input, &mut bus.cart, bus.machine);
+            }
+            let mut buf = vec![0; bus.apu.available()];
+            assert!(bus.apu.read_samples(&mut buf) > 50);
+            let mut peaks = [0; 2];
+            for (i, s) in buf.into_iter().enumerate() {
+                let side = if stereo { i & 1 } else { 0 };
+                peaks[side] = peaks[side].max(i32::from(s).abs());
+            }
+            peaks
+        };
+        let [peak, _] = render(false, 0, 100, true, true);
+        assert!(peak > 0, "silent PCM on {mapper}");
+        let [half, _] = render(false, 0, 50, true, true);
+        assert!((peak - 2 * half).abs() <= 2, "volume on {mapper}");
+        assert_eq!(render(false, 0, 100, false, true), [0, 0]);
+        assert_eq!(render(false, 0, 100, true, false), [0, 0]);
+        let [left, right] = render(true, -100, 100, true, true);
+        assert!(left > 0 && right == 0, "left pan on {mapper}");
+        assert_eq!(render(true, 100, 100, true, true), [0, left]);
+    }
+}

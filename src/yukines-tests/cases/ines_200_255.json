@@ -163,6 +163,37 @@
       ]
     },
     {
+      "name": "m200_small_menu_enable_lines",
+      "mapper": 200,
+      "description": "Each pad independently disconnects the 64 KiB ROM during menu detection.",
+      "rom": {"mapper":200,"prg_16k":4,"chr_8k":4,"submapper":0,"patches":[{"region":"prg","offset":2592,"bytes":[90]}]},
+      "steps": [
+        {"op":"cpu_write","addr":"0xF004","val":0},
+        {"op":"cpu_read","addr":"0xCA20","expect":90},
+        {"op":"cpu_write","addr":"0xF008","val":0},
+        {"op":"cpu_read","addr":"0xCA20","expect":90},
+        {"op":"soft_reset"},
+        {"op":"cpu_write","addr":"0xF004","val":0},
+        {"op":"open_bus","val":202},
+        {"op":"cpu_read","addr":"0xCA20","expect":202},
+        {"op":"cpu_write","addr":"0xF008","val":0},
+        {"op":"cpu_read","addr":"0xCA20","expect":90},
+        {"op":"soft_reset"},
+        {"op":"cpu_write","addr":"0xF004","val":0},
+        {"op":"cpu_read","addr":"0xCA20","expect":90},
+        {"op":"cpu_write","addr":"0xF008","val":0},
+        {"op":"open_bus","val":97},
+        {"op":"cpu_read","addr":"0xCA20","expect":97},
+        {"op":"soft_reset"},
+        {"op":"cpu_write","addr":"0xF004","val":0},
+        {"op":"open_bus","val":136},
+        {"op":"cpu_read","addr":"0xCA20","expect":136},
+        {"op":"cpu_write","addr":"0xF008","val":0},
+        {"op":"open_bus","val":119},
+        {"op":"cpu_read","addr":"0xCA20","expect":119}
+      ]
+    },
+    {
       "name": "m201_address_latch_modes_and_reset",
       "mapper": 201,
       "description": "Power mapping, ignored low write, address-selected PRG/CHR banks, mirror decode and reset. Data bytes do not select banks.",
@@ -629,6 +660,25 @@
         {"op":"chr_read16","addr":"0x1800","expect":54},
         {"op":"chr_read16","addr":"0x1c00","expect":55},
         {"op":"expect_mirror","val":"V"}
+      ]
+    },
+    {
+      "name": "m204_pad_selects_menu_after_reset",
+      "mapper": 204,
+      "description": "The menu detects an optional chip enable by comparing a signature in the first bank.",
+      "rom": {"mapper":204,"prg_16k":8,"chr_8k":8,"submapper":0,"patches":[{"region":"prg","offset":2623,"bytes":[90]}]},
+      "steps": [
+        {"op":"cpu_write","addr":"0xF008","val":0},
+        {"op":"cpu_read","addr":"0xCA3F","expect":90},
+        {"op":"soft_reset"},
+        {"op":"cpu_write","addr":"0xF008","val":0},
+        {"op":"open_bus","val":202},
+        {"op":"cpu_read","addr":"0xCA3F","expect":202},
+        {"op":"cpu_write","addr":"0xF000","val":0},
+        {"op":"cpu_read","addr":"0xCA3F","expect":90},
+        {"op":"soft_reset"},
+        {"op":"cpu_write","addr":"0xF008","val":0},
+        {"op":"cpu_read","addr":"0xCA3F","expect":90}
       ]
     },
     {
@@ -1644,6 +1694,29 @@
         {"op":"chr_read16","addr":"0x1800","expect":70},
         {"op":"chr_read16","addr":"0x1c00","expect":71},
         {"op":"expect_mirror","val":"V"}
+      ]
+    },
+    {
+      "name": "m200_menu_table_address_and_chip_enable",
+      "mapper": 200,
+      "description": "The menu reads a 32-entry table or probes a chip enable at an unaligned address.",
+      "rom": {"mapper":200,"prg_16k":8,"chr_8k":8,"submapper":0,"patches":[{"region":"prg","offset":1792,"bytes":[21,42,63]},{"region":"prg","offset":2623,"bytes":[90]}]},
+      "steps": [
+        {"op":"cpu_write","addr":"0xF008","val":0},
+        {"op":"cpu_read","addr":"0xC700","expect":21},
+        {"op":"cpu_read","addr":"0xC710","expect":21},
+        {"op":"cpu_read","addr":"0xCA3F","expect":90},
+        {"op":"soft_reset"},
+        {"op":"cpu_write","addr":"0xF008","val":0},
+        {"op":"cpu_read","addr":"0xC700","expect":42},
+        {"op":"open_bus","val":202},
+        {"op":"cpu_read","addr":"0xCA3F","expect":202},
+        {"op":"cpu_write","addr":"0xF000","val":0},
+        {"op":"cpu_read","addr":"0xCA3F","expect":90},
+        {"op":"soft_reset"},
+        {"op":"cpu_write","addr":"0xF008","val":0},
+        {"op":"cpu_read","addr":"0xC700","expect":63},
+        {"op":"cpu_read","addr":"0xCA3F","expect":90}
       ]
     },
     {
@@ -3818,6 +3891,29 @@
       ]
     },
     {
+      "name": "m221_menu_pads_and_empty_socket",
+      "mapper": 221,
+      "description": "The low window returns the menu selection. Unpopulated PRG sockets follow the CPU data bus.",
+      "rom": {"mapper":221,"prg_16k":32,"chr_8k":0,"submapper":0},
+      "steps": [
+        {"op":"open_bus","val":96},
+        {"op":"cpu_read","addr":"0x6000","expect":0},
+        {"op":"cpu_read","addr":"0x7FFF","expect":0},
+        {"op":"cpu_write","addr":"0x8080","val":0},
+        {"op":"open_bus","val":88},
+        {"op":"cpu_read","addr":"0x8000","expect":88},
+        {"op":"open_bus","val":128},
+        {"op":"cpu_read","addr":"0xE321","expect":128},
+        {"op":"soft_reset"},
+        {"op":"cpu_read","addr":"0x6000","expect":1},
+        {"op":"cpu_read16","addr":"0xC000","expect":0},
+        {"op":"soft_reset"},
+        {"op":"cpu_read","addr":"0x6147","expect":2},
+        {"op":"soft_reset"},
+        {"op":"cpu_read","addr":"0x6000","expect":3}
+      ]
+    },
+    {
       "name": "m221_n625092_modes_chr_protect_sub1",
       "mapper": 221,
       "description": "Address latches select NROM-128/256 and UNROM; submapper wiring changes outer bit, mode and CHR-RAM protection. Write the same latch twice so fceumm applies its delayed CHR mapping permission update.",
@@ -3861,7 +3957,11 @@
         {"op":"cpu_write","addr":"0x8200","val":0},
         {"op":"cpu_write","addr":"0x8200","val":0},
         {"op":"chr_write","addr":291,"val":167},
-        {"op":"chr_read","addr":291,"expect":167}
+        {"op":"chr_read","addr":291,"expect":167},
+        {"op":"cpu_read","addr":"0x6000","expect":0},
+        {"op":"soft_reset"},
+        {"op":"cpu_read","addr":"0x6000","expect":1},
+        {"op":"cpu_read16","addr":"0x8000","expect":0}
       ]
     },
     {
@@ -4554,6 +4654,31 @@
       ]
     },
     {
+      "name": "m235_empty_socket_stays_disconnected",
+      "mapper": 235,
+      "description": "Reading an empty socket repeatedly must not reactivate the previously mapped chip.",
+      "rom": {"mapper":235,"prg_16k":64,"chr_8k":0,"submapper":0},
+      "steps": [
+        {"op":"cpu_write","addr":"0x8003","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":96},
+        {"op":"cpu_write","addr":"0x81FF","val":0},
+        {"op":"open_bus","val":192},
+        {"op":"cpu_read","addr":"0xC00F","expect":192},
+        {"op":"open_bus","val":102},
+        {"op":"cpu_read","addr":"0x8001","expect":102},
+        {"op":"open_bus","val":31},
+        {"op":"cpu_read","addr":"0xFFFF","expect":31},
+        {"op":"cpu_write","addr":"0x8002","val":0},
+        {"op":"cpu_read16","addr":"0x8000","expect":64},
+        {"op":"cpu_write","addr":"0x8201","val":0},
+        {"op":"cpu_write","addr":"0x8001","val":0},
+        {"op":"cpu_read16","addr":"0xC000","expect":48},
+        {"op":"cpu_write","addr":"0x8100","val":0},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":0}
+      ]
+    },
+    {
       "name": "m236_realtec_modes_dip_reset_rom",
       "mapper": 236,
       "description": "Two address latches select UNROM/NROM modes; CHR-ROM variant banks CHR, CHR-RAM variant supplies outer PRG bits; reset advances DIP.",
@@ -4907,9 +5032,68 @@
       ]
     },
     {
+      "name": "m242_second_chip_16_menu_table",
+      "mapper": 242,
+      "description": "The 128 KiB replacement chip selects a 16-entry menu table using the alternate address decodes.",
+      "rom": {"mapper":242,"prg_16k":40,"chr_8k":0,"submapper":1,"patches":[{"region":"prg","offset":527104,"bytes":[17,34,51]},{"region":"prg","offset":527120,"bytes":[81,82]}]},
+      "steps": [
+        {"op":"cpu_write","addr":"0x80C0","val":0},
+        {"op":"cpu_read","addr":"0xCB0F","expect":17},
+        {"op":"cpu_read","addr":"0xCB1B","expect":81},
+        {"op":"soft_reset"},
+        {"op":"cpu_write","addr":"0x80C0","val":0},
+        {"op":"cpu_read","addr":"0xCB0F","expect":34},
+        {"op":"cpu_read","addr":"0xCB1B","expect":82},
+        {"op":"cpu_write","addr":"0x8800","val":0},
+        {"op":"cpu_read","addr":"0xCB0E","expect":34},
+        {"op":"cpu_write","addr":"0x8000","val":0},
+        {"op":"cpu_read","addr":"0xCB00","expect":17},
+        {"op":"soft_reset"},
+        {"op":"cpu_write","addr":"0x8100","val":0},
+        {"op":"cpu_read","addr":"0xCB00","expect":51}
+      ]
+    },
+    {
+      "name": "m242_five_pad_address_lines",
+      "mapper": 242,
+      "description": "All five low address lines come from the pad position when the menu is enabled.",
+      "rom": {"mapper":242,"prg_16k":32,"chr_8k":0,"submapper":2,"patches":[{"region":"prg","offset":3328,"bytes":[49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80]}]},
+      "steps": [
+        {"op":"cpu_write","addr":"0xF100","val":0},
+        {"op":"cpu_read","addr":"0xCD1F","expect":49},
+        {"op":"soft_reset"},
+        {"op":"cpu_write","addr":"0xF100","val":0},
+        {"op":"cpu_read","addr":"0xCD1F","expect":50},
+        {"op":"cpu_write","addr":"0xF000","val":0},
+        {"op":"cpu_read","addr":"0xCD1F","expect":80}
+      ]
+    },
+    {
+      "name": "m242_menu_chip_enable",
+      "mapper": 242,
+      "description": "The two-position menu disconnects PRG on alternate resets without shifting the address.",
+      "rom": {"mapper":242,"prg_16k":32,"chr_8k":0,"submapper":3,"patches":[{"region":"prg","offset":129354,"bytes":[177,208]}]},
+      "steps": [
+        {"op":"cpu_write","addr":"0xF300","val":0},
+        {"op":"cpu_read","addr":"0xF94A","expect":177},
+        {"op":"cpu_read","addr":"0xF94B","expect":208},
+        {"op":"soft_reset"},
+        {"op":"cpu_write","addr":"0xF300","val":0},
+        {"op":"open_bus","val":249},
+        {"op":"cpu_read","addr":"0xF94A","expect":249},
+        {"op":"open_bus","val":56},
+        {"op":"cpu_read","addr":"0x813A","expect":56},
+        {"op":"cpu_write","addr":"0xF200","val":0},
+        {"op":"cpu_read","addr":"0xF94A","expect":177},
+        {"op":"soft_reset"},
+        {"op":"cpu_write","addr":"0xF300","val":0},
+        {"op":"cpu_read","addr":"0xF94A","expect":177}
+      ]
+    },
+    {
       "name": "m243_sachen_registers_custom_nametables",
       "mapper": 243,
-      "description": "4100 command / 4101 data registers split CHR bits across R2/R4/R6; R7 supports asymmetric nametable wiring.",
+      "description": "SA-020A register readback, CHR address bits from R2/R4/R6 and the four R7 nametable layouts. Only the lower-right table uses CIRAM page 1 in mode 0.",
       "rom": {"mapper":243,"prg_16k":64,"chr_8k":64,"mirroring":"V"},
       "steps": [
         {"op":"cpu_read16","addr":"0x8000","expect":0},
@@ -4972,15 +5156,17 @@
         {"op":"expect_mirror","val":"V"},
         {"op":"cpu_write","addr":"0x4100","val":7},
         {"op":"cpu_write","addr":"0x4101","val":6},
-        {"op":"expect_mirror","val":"0"},
+        {"op":"expect_mirror","val":"1"},
         {"op":"cpu_write","addr":"0x4100","val":7},
         {"op":"cpu_write","addr":"0x4101","val":0},
-        {"op":"nt_write","addr":8210,"val":53},
-        {"op":"nt_write","addr":9234,"val":166},
-        {"op":"nt_read","addr":8210,"expect":53},
-        {"op":"nt_read","addr":9234,"expect":166},
-        {"op":"nt_read","addr":10258,"expect":166},
-        {"op":"nt_read","addr":11282,"expect":166}
+        {"op":"nt_write","addr":"0x2012","val":53},
+        {"op":"nt_write","addr":"0x2C12","val":166},
+        {"op":"nt_read","addr":"0x2012","expect":53},
+        {"op":"nt_read","addr":"0x2412","expect":53},
+        {"op":"nt_read","addr":"0x2812","expect":53},
+        {"op":"nt_read","addr":"0x2C12","expect":166},
+        {"op":"open_bus","val":71},
+        {"op":"cpu_read","addr":"0x4101","expect":64}
       ]
     },
     {
@@ -6040,14 +6226,25 @@
       ]
     },
     {
-      "name": "m246_upper_wram_legacy_window",
+      "name": "m246_unmapped_reads_follow_the_cpu_bus",
       "mapper": 246,
-      "description": "Reference difference (also fbfc410): YukiNES provides separate RAM through 7FFF; fceumm only installs 6800-6FFF and 7FFF reads open bus (53 here).",
+      "description": "Only $6800-$6FFF selects 2 KiB SRAM. Reads of the write-only registers and the unpopulated upper window retain CPU bus data.",
       "rom": {"mapper":246,"prg_16k":64,"chr_8k":64,"mirroring":"V"},
       "steps": [
-        {"op":"cpu_write","addr":"0x7FFF","val":167},
         {"op":"cpu_write","addr":"0x6800","val":83},
-        {"op":"cpu_read","addr":"0x7FFF","expect":167}
+        {"op":"cpu_write","addr":"0x6FFF","val":167},
+        {"op":"cpu_write","addr":"0x7000","val":238},
+        {"op":"cpu_write","addr":"0x7FFF","val":19},
+        {"op":"open_bus","val":57},
+        {"op":"cpu_read","addr":"0x7FFF","expect":57},
+        {"op":"open_bus","val":106},
+        {"op":"cpu_read","addr":"0x7000","expect":106},
+        {"op":"open_bus","val":33},
+        {"op":"cpu_read","addr":"0x6000","expect":33},
+        {"op":"open_bus","val":170},
+        {"op":"cpu_read","addr":"0x67FF","expect":170},
+        {"op":"cpu_read","addr":"0x6800","expect":83},
+        {"op":"cpu_read","addr":"0x6FFF","expect":167}
       ]
     },
     {
@@ -6565,6 +6762,45 @@
       ]
     },
     {
+      "name": "m252_shared_chr_ram_banks_across_slots",
+      "mapper": 252,
+      "description": "The selected bank drives the 2 KiB CHR RAM. Swapped windows share data and banks 4C/4D alias 4E/4F after re-arming.",
+      "rom": {"mapper":252,"prg_16k":16,"chr_8k":32,"submapper":0,"chr_ram_kb":2,"prg_ram_kb":8,"mirroring":"V"},
+      "steps": [
+        {"op":"chr_write","addr":"0x1BFF","val":56},
+        {"op":"chr_write","addr":"0x1FFF","val":187},
+        {"op":"cpu_write","addr":"0xB000","val":7},
+        {"op":"cpu_write","addr":"0xB004","val":0},
+        {"op":"cpu_write","addr":"0xB008","val":6},
+        {"op":"cpu_write","addr":"0xB00C","val":0},
+        {"op":"chr_read","addr":"0x03FF","expect":187},
+        {"op":"chr_read","addr":"0x07FF","expect":56},
+        {"op":"chr_write","addr":"0x03FF","val":98},
+        {"op":"chr_read","addr":"0x1FFF","expect":98},
+        {"op":"cpu_write","addr":"0xB000","val":8},
+        {"op":"cpu_write","addr":"0xB004","val":8},
+        {"op":"cpu_write","addr":"0x2006","val":0},
+        {"op":"cpu_write","addr":"0x2006","val":64},
+        {"op":"cpu_write","addr":"0x2007","val":129},
+        {"op":"cpu_write","addr":"0xB000","val":14},
+        {"op":"cpu_write","addr":"0xB004","val":4},
+        {"op":"cpu_write","addr":"0xB008","val":15},
+        {"op":"cpu_write","addr":"0xB00C","val":4},
+        {"op":"chr_read","addr":"0x03FF","expect":56},
+        {"op":"chr_read","addr":"0x07FF","expect":98},
+        {"op":"cpu_write","addr":"0xC000","val":12},
+        {"op":"cpu_write","addr":"0xC004","val":4},
+        {"op":"cpu_write","addr":"0xC008","val":13},
+        {"op":"cpu_write","addr":"0xC00C","val":4},
+        {"op":"chr_write","addr":"0x0BFF","val":212},
+        {"op":"chr_write","addr":"0x0FFF","val":27},
+        {"op":"chr_read","addr":"0x03FF","expect":212},
+        {"op":"chr_read","addr":"0x07FF","expect":27},
+        {"op":"chr_read16","addr":"0x1800","expect":6},
+        {"op":"chr_read16","addr":"0x1C00","expect":7}
+      ]
+    },
+    {
       "name": "m253_magic_chr_ram_protection_rearm",
       "mapper": 253,
       "description": "PPUDATA writes to banks 88/C2/C8 re-arm the protected RAM selector as 4C/7C/04; banked RAM data remains readable.",
@@ -6603,6 +6839,45 @@
         {"op":"chr_read","addr":18,"expect":166},
         {"op":"chr_write","addr":18,"val":249},
         {"op":"chr_read","addr":18,"expect":249}
+      ]
+    },
+    {
+      "name": "m253_shared_chr_ram_banks_across_slots",
+      "mapper": 253,
+      "description": "The selected bank drives the 2 KiB CHR RAM. Swapped windows share data and banks 4C/4D alias 4E/4F after re-arming.",
+      "rom": {"mapper":253,"prg_16k":16,"chr_8k":32,"submapper":0,"chr_ram_kb":2,"prg_ram_kb":8,"mirroring":"V"},
+      "steps": [
+        {"op":"chr_write","addr":"0x13FF","val":56},
+        {"op":"chr_write","addr":"0x17FF","val":187},
+        {"op":"cpu_write","addr":"0xB000","val":5},
+        {"op":"cpu_write","addr":"0xB004","val":0},
+        {"op":"cpu_write","addr":"0xB008","val":4},
+        {"op":"cpu_write","addr":"0xB00C","val":0},
+        {"op":"chr_read","addr":"0x03FF","expect":187},
+        {"op":"chr_read","addr":"0x07FF","expect":56},
+        {"op":"chr_write","addr":"0x03FF","val":98},
+        {"op":"chr_read","addr":"0x17FF","expect":98},
+        {"op":"cpu_write","addr":"0xB000","val":8},
+        {"op":"cpu_write","addr":"0xB004","val":8},
+        {"op":"cpu_write","addr":"0x2006","val":0},
+        {"op":"cpu_write","addr":"0x2006","val":64},
+        {"op":"cpu_write","addr":"0x2007","val":129},
+        {"op":"cpu_write","addr":"0xB000","val":14},
+        {"op":"cpu_write","addr":"0xB004","val":4},
+        {"op":"cpu_write","addr":"0xB008","val":15},
+        {"op":"cpu_write","addr":"0xB00C","val":4},
+        {"op":"chr_read","addr":"0x03FF","expect":56},
+        {"op":"chr_read","addr":"0x07FF","expect":98},
+        {"op":"cpu_write","addr":"0xC000","val":12},
+        {"op":"cpu_write","addr":"0xC004","val":4},
+        {"op":"cpu_write","addr":"0xC008","val":13},
+        {"op":"cpu_write","addr":"0xC00C","val":4},
+        {"op":"chr_write","addr":"0x0BFF","val":212},
+        {"op":"chr_write","addr":"0x0FFF","val":27},
+        {"op":"chr_read","addr":"0x03FF","expect":212},
+        {"op":"chr_read","addr":"0x07FF","expect":27},
+        {"op":"chr_read16","addr":"0x1000","expect":4},
+        {"op":"chr_read16","addr":"0x1400","expect":5}
       ]
     }
   ]

@@ -283,7 +283,7 @@ fn mapper163_chr_latch_mirrors_one4k_bank_across_both_halves() {
     cart.mapper = registry::create_mapper(&mut cart.data).expect("mapper 163 registered");
     let mut bus = Bus::new(cart, None, Machine::Ntsc);
 
-    // setchr8(0) keeps the normal distinct lower/upper 4 KiB halves.
+    // The two halves are independent before enabling the automatic switch.
     let ctx = PpuBusCtx::default();
     {
         let yukines_core::rom::Cartridge { data, mapper } = &mut bus.cart;
@@ -291,18 +291,23 @@ fn mapper163_chr_latch_mirrors_one4k_bank_across_both_halves() {
         assert_eq!(0x22, mapper.ppu_read(data, 0x1000, &ctx));
     }
 
-    // Hblank of scanline 127 prepares bank 1 for scanline 128.
+    // Drive both A9 values on a single line via PPUADDR. Lower A13
+    // in between so each name address produces a fresh rising edge.
     bus.cpu_write(0x5000, 0x80, 0);
-    bus.ppu.write_register(1, 0x08, &mut bus.cart, None);
-    // `Ppu::tick` advances the dot first, so starting at 319 puts the mapper
-    // hook exactly on hblank dot 320.
-    bus.ppu.scanline = 127;
-    bus.ppu.dot = 319;
-    bus.tick_ppu();
-    assert_eq!(320, bus.ppu.dot);
-    let yukines_core::rom::Cartridge { data, mapper } = &mut bus.cart;
-    assert_eq!(0x22, mapper.ppu_read(data, 0x0000, &ctx));
-    assert_eq!(0x22, mapper.ppu_read(data, 0x1000, &ctx));
+    bus.ppu.scanline = 30;
+    bus.ppu.dot = 0;
+    for (high, expected) in [(0x22, 0x22), (0x20, 0x11)] {
+        for page in [0, high] {
+            bus.cpu_write(0x2006, page, 0);
+            bus.cpu_write(0x2006, 0, 0);
+            for _ in 0..6 {
+                bus.tick_ppu();
+            }
+        }
+        assert_eq!(bus.ppu.scanline, 30);
+        assert_eq!(bus.cart.ppu_read(0x0000, &ctx), expected);
+        assert_eq!(bus.cart.ppu_read(0x1000, &ctx), expected);
+    }
 }
 
 #[test]

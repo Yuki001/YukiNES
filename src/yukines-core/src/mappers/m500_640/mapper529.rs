@@ -1,7 +1,7 @@
-//! Mapper 529 — T-230 VRC4 derivative with a 93C6 EEPROM.
+//! Mapper 529 — T-230 and YY0807/J-2148 boards with an optional 93C56.
 
 use crate::error::EmuResult;
-use crate::mappers::common::eeprom::Eeprom93c6Vec;
+use crate::mappers::common::eeprom::Eeprom93c6;
 use crate::mappers::common::nes2_vrc24::Nes2Vrc24Core;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::rom::CartData;
@@ -9,12 +9,12 @@ use crate::savestate::{StateReader, StateWriter};
 
 pub struct Mapper529 {
     core: Nes2Vrc24Core,
-    eeprom: Option<Eeprom93c6Vec>,
+    eeprom: Option<Eeprom93c6>,
 }
 
 impl Mapper529 {
     pub fn new(cart: &mut CartData) -> Mapper529 {
-        let eeprom = (cart.prg_ram_save_size != 0).then(|| Eeprom93c6Vec::new(256, 16));
+        let eeprom = (cart.prg_ram_save_size != 0).then(Eeprom93c6::c56);
         let mut mapper = Mapper529 {
             core: Nes2Vrc24Core::new(true, true, 0x04, 0x08),
             eeprom,
@@ -65,8 +65,7 @@ impl Mapper for Mapper529 {
         self.core.clear();
         self.sync(cart);
         if let Some(eeprom) = self.eeprom.as_mut() {
-            let capacity = eeprom.storage.len();
-            eeprom.init(capacity, 16);
+            eeprom.power_on();
         }
     }
 
@@ -107,7 +106,7 @@ impl Mapper for Mapper529 {
 
     fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         match self.eeprom.as_ref() {
-            Some(eeprom) if (0x5000..0x6000).contains(&addr) => u8::from(eeprom.read() != 0),
+            Some(eeprom) if (0x5000..0x6000).contains(&addr) => u8::from(eeprom.read()),
             _ => ctx.open_bus,
         }
     }
@@ -126,15 +125,14 @@ impl Mapper for Mapper529 {
 
     fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
         match self.eeprom.as_ref() {
-            Some(eeprom) => vec![eeprom.storage.clone()],
+            Some(eeprom) => vec![eeprom.storage().to_vec()],
             None => Vec::new(),
         }
     }
 
     fn set_battery_blocks(&mut self, blocks: &[Vec<u8>]) {
         if let (Some(eeprom), Some(block)) = (self.eeprom.as_mut(), blocks.first()) {
-            let count = block.len().min(eeprom.storage.len());
-            eeprom.storage[..count].copy_from_slice(&block[..count]);
+            eeprom.set_storage(block);
         }
     }
 
@@ -142,7 +140,7 @@ impl Mapper for Mapper529 {
         self.core.save(w);
         w.write_bool(self.eeprom.is_some());
         if let Some(eeprom) = self.eeprom.as_ref() {
-            eeprom.save(w);
+            eeprom.save_529(w);
         }
     }
 
@@ -155,9 +153,9 @@ impl Mapper for Mapper529 {
         self.core.load(r)?;
         if r.read_bool()? {
             if let Some(eeprom) = self.eeprom.as_mut() {
-                eeprom.load(r)?;
+                eeprom.load_529(r)?;
             } else {
-                Eeprom93c6Vec::new(256, 16).load(r)?;
+                Eeprom93c6::c56().load_529(r)?;
             }
         }
         self.core.sync_mirror(cart);

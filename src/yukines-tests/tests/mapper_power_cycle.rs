@@ -57,6 +57,76 @@ fn machine(rom: &[u8]) -> Result<Emulator, EmuError> {
     Ok(e)
 }
 
+#[test]
+fn rare_registers_survive_soft_reset_but_not_power_loss() {
+    for (mapper, addr, value) in [
+        (43, 0x4022, 7),
+        (82, 0x7efa, 12),
+        (120, 0x41ff, 3),
+        (552, 0x7efa, 12),
+    ] {
+        let rom = build(Spec {
+            mapper,
+            prg_banks16k: if mapper == 43 { 5 } else { 16 },
+            chr_banks8k: 8,
+            ..Spec::default()
+        });
+        let mut e = machine(&rom).unwrap();
+        let initial = sample(&mut e);
+        let pc = e.cpu().pc;
+        e.bus_mut().cpu_write(addr, value, 0);
+        if mapper == 43 {
+            e.bus_mut().cpu_write(0x4120, 1, 0);
+            e.bus_mut().cpu_write(0x4122, 1, 0);
+            for _ in 0..4096 {
+                e.bus_mut().tick_cart();
+            }
+            assert!(e.cart().irq_line());
+        } else if matches!(mapper, 82 | 552) {
+            e.bus_mut().cpu_write(0x7ef6, 3, 0);
+            e.bus_mut().cpu_write(0x7ef0, 12, 0);
+        }
+        let programmed = sample(&mut e);
+        assert_ne!(programmed, initial);
+        let state = e.save_state().unwrap();
+        e.soft_reset();
+        assert_eq!(sample(&mut e), programmed);
+        e.reset();
+        assert_eq!(e.cpu().pc, pc);
+        assert_eq!(sample(&mut e), initial);
+        e.load_state(&state).unwrap();
+        assert_eq!(sample(&mut e), programmed);
+    }
+}
+
+#[test]
+fn tony_bank_switch_changes_the_next_opcode_fetch() {
+    let mut rom = build(Spec {
+        mapper: 43,
+        prg_banks16k: 5,
+        ..Spec::default()
+    });
+    // Enter bank 5, select bank 6 from within the switchable window, then
+    // observe the immediate operand of the very next instruction.
+    let prg = &mut rom[16..];
+    prg[0x13ffc..0x13ffe].copy_from_slice(&0xc000u16.to_le_bytes());
+    prg[5 * 8192..5 * 8192 + 5].copy_from_slice(&[0xa9, 7, 0x8d, 0x22, 0x40]);
+    prg[6 * 8192 + 5..6 * 8192 + 7].copy_from_slice(&[0xa9, 0x63]);
+    let mut e = machine(&rom).unwrap();
+    e.bus_mut().cpu_write(0x4022, 6, 0);
+    assert_eq!(e.cpu().pc, 0xc000);
+    e.step_cpu();
+    e.step_cpu();
+    let state = e.save_state().unwrap();
+    let mut fresh = machine(&rom).unwrap();
+    fresh.load_state(&state).unwrap();
+    for emu in [&mut e, &mut fresh] {
+        emu.step_cpu();
+        assert_eq!(emu.cpu().pc, 0xc007);
+        assert_eq!(emu.cpu().a, 0x63);
+    }
+}
+
 fn program(e: &mut Emulator, pass: u32) {
     match pass {
         0 => (), // Save before the first latch write.

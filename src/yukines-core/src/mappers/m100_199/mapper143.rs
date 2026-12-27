@@ -1,8 +1,7 @@
 //! Mapper 143 — TCA01.
 //!
-//! The board is
-//! fixed (16 KiB bank 0 at `$8000`, bank 1 at `$C000`) and only exposes a
-//! read-back register in `$4100-$5FFF`.
+//! PRG is fixed. When A8 is high in the expansion window the board drives
+//! the inverse of A0–A5 on D0–D5.
 
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::rom::CartData;
@@ -49,16 +48,12 @@ impl Mapper for Mapper143 {
 
     fn cpu_write(&mut self, _cart: &mut CartData, _addr: u16, _value: u8, _ctx: &CpuBusCtx) {}
 
-    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        // SetReadHandler(0x4100, 0x5FFF, TCA01Read); X.DB approximated with 0xFF
-        if addr < 0x4100 {
-            return 0xFF;
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if addr & 0xE100 == 0x4100 {
+            (ctx.open_bus & 0xC0) | (!addr as u8 & 0x3F)
+        } else {
+            ctx.open_bus
         }
-        if (addr & 0x4100) == 0x4100 {
-            // (X.DB & 0xC0) | ((~A) & 0x3F)
-            return 0xC0 | (!addr & 0x3F) as u8;
-        }
-        0xFF
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {

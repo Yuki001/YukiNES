@@ -1,7 +1,7 @@
-//! Mapper 82 — Taito X1-017 (battery-backed 8 KiB WRAM, CHR bank swap).
-//!
+//! Mapper 82 — Taito X1-017 with PRG bank numbers on D2–D7.
 
 use crate::error::EmuResult;
+use crate::mappers::families::taito_x1017::X1017Ports;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
 use crate::rom::CartData;
@@ -20,6 +20,7 @@ fn prg8(cart: &CartData, bank: i32, addr: u16) -> u8 {
 pub struct Mapper082 {
     regs: [u8; 9],
     ctrl: u8,
+    ports: X1017Ports,
 }
 
 impl Mapper082 {
@@ -28,12 +29,13 @@ impl Mapper082 {
         let board = Mapper082 {
             regs: [0; 9],
             ctrl: 0,
+            ports: X1017Ports::new(),
         };
         board.update_mirror(cart);
         board
     }
 
-    /// `setmirror(ctrl & 1)`: 0 = horizontal, 1 = vertical.
+    /// Control bit 0 selects horizontal or vertical mirroring.
     fn update_mirror(&self, cart: &mut CartData) {
         cart.mirroring = if (self.ctrl & 1) != 0 {
             Mirroring::Vertical
@@ -42,7 +44,6 @@ impl Mapper082 {
         };
     }
 
-    /// `prgBits(val)` with `is552 == 0`.
     fn prg_bits(value: u8) -> i32 {
         i32::from(value >> 2)
     }
@@ -68,40 +69,44 @@ impl Mapper082 {
 }
 
 impl Mapper for Mapper082 {
-    // X1-017 registers live inside the $6000-$7FFF WRAM window, so WRAM access
-    // is gated here instead of by the bus; battery .sav is `Cart.Wram`.
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
+    fn wants_cpu_tick(&self) -> bool {
+        true
+    }
+
+    fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {
+        self.ports.tick();
+    }
+
+    fn irq_line(&self) -> bool {
+        self.ports.irq_line()
+    }
+
     fn wram_enabled(&self) -> bool {
         false
     }
 
     fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        cart.wram[usize::from(addr & 0x1FFF)]
+        self.ports.peek(cart, addr)
+    }
+
+    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+        self.ports.read(cart, addr)
     }
 
     fn cpu_write_wram(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
-        if (0x7EF0..=0x7EFC).contains(&addr) {
-            // M82Write
-            if addr <= 0x7EF5 {
-                self.regs[usize::from(addr & 7)] = value;
-            } else {
-                // `$7EF7-$7EF9` are not X1-017 registers: the reference leaves
-                // them unwritten (converting them into bank registers breaks
-                // SD Keiji / any ROM that stores scratch bytes there).
-                match addr {
-                    0x7EF6 => {
-                        self.ctrl = value & 3;
-                        self.update_mirror(cart);
-                    }
-                    0x7EFA => self.regs[6] = value,
-                    0x7EFB => self.regs[7] = value,
-                    0x7EFC => self.regs[8] = value,
-                    _ => {}
-                }
+        match addr {
+            0x7EF0..=0x7EF5 => self.regs[usize::from(addr & 7)] = value,
+            0x7EF6 => {
+                self.ctrl = value & 3;
+                self.update_mirror(cart);
             }
-            return;
+            0x7EFA..=0x7EFC => self.regs[6 + usize::from(addr - 0x7EFA)] = value,
+            _ => self.ports.write(cart, addr, value),
         }
-        let index = usize::from(addr & 0x1FFF);
-        cart.wram[index] = value;
     }
 
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
@@ -151,6 +156,7 @@ impl Mapper for Mapper082 {
     fn save_state(&self, w: &mut StateWriter) {
         w.write_bytes(&self.regs);
         w.write_u8(self.ctrl);
+        self.ports.save(w);
     }
 
     fn load_state(
@@ -161,6 +167,7 @@ impl Mapper for Mapper082 {
     ) -> EmuResult<()> {
         r.read_into(&mut self.regs)?;
         self.ctrl = r.read_u8()?;
+        self.ports.load(cart, r)?;
         self.update_mirror(cart);
         Ok(())
     }

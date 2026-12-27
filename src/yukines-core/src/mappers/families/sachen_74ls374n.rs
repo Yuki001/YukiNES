@@ -1,7 +1,6 @@
 //! Sachen S74LS374N — mappers 150 (SA-015/SA-630) and 243 (SA-020A).
 //!
-//!
-//! The `setmirrorw(0,1,1,1)` mode is not representable by the standard
+//! The lower-right-only nametable layout is not representable by the standard
 //! [`Mirroring`] enum, so the family manages its own 2 KiB nametable RAM
 //! through [`Mapper::handles_nametables`].
 
@@ -10,18 +9,6 @@ use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
 use crate::rom::CartData;
 use crate::savestate::{StateReader, StateWriter};
-
-fn nt_mirroring(page: [i32; 4], cart: &mut CartData) {
-    cart.mirroring = if page == [0, 0, 1, 1] {
-        Mirroring::Horizontal
-    } else if page == [0, 1, 0, 1] {
-        Mirroring::Vertical
-    } else if page == [0, 0, 0, 0] {
-        Mirroring::SingleLow
-    } else {
-        Mirroring::SingleHigh
-    };
-}
 
 /// Mappers 150 and 243.
 pub struct Mapper74Ls374n {
@@ -65,14 +52,13 @@ impl Mapper74Ls374n {
 
         self.prg_bank32 = i32::from(self.latch[2] & 1) | i32::from(self.latch[5]);
 
-        let page = match (self.latch[7] >> 1) & 3 {
-            0 => [0, 1, 1, 1], // setmirrorw(0, 1, 1, 1)
-            1 => [0, 0, 1, 1], // MI_H
-            2 => [0, 1, 0, 1], // MI_V
-            _ => [0, 0, 0, 0], // MI_0
+        (self.nt_page, cart.mirroring) = match (self.latch[7] >> 1) & 3 {
+            // The mapper routes all four tables directly, including the L layout.
+            0 => ([0, 0, 0, 1], Mirroring::SingleHigh),
+            1 => ([0, 0, 1, 1], Mirroring::Horizontal),
+            2 => ([0, 1, 0, 1], Mirroring::Vertical),
+            _ => ([1, 1, 1, 1], Mirroring::SingleHigh),
         };
-        self.nt_page = page;
-        nt_mirroring(page, cart);
     }
 
     fn write_reg(&mut self, cart: &mut CartData, addr: u16, value: u8) {
@@ -94,21 +80,13 @@ impl Mapper74Ls374n {
         (self.nt_page[usize::from((addr >> 10) & 3)] as usize) << 10 | usize::from(addr & 0x3FF)
     }
 
-    fn read_reg(&self, addr: u16) -> u8 {
-        // mapper 150: SetReadHandler(0x4100, 0x7FFF, S74LS374NRead); 243 is write-only
-        if !self.is150 {
-            return 0xFF;
+    fn read_reg(&self, addr: u16, open_bus: u8) -> u8 {
+        if addr & 0xC101 != 0x4101 {
+            return open_bus;
         }
-        if (addr & 0xC101) == 0x4101 {
-            let latch = self.latch[usize::from(self.cmd)];
-            if (self.dip & 1) != 0 {
-                // (latch[cmd] & 3) | (X.DB & 0xFC), DB=0xFF
-                return (latch & 3) | 0xFC;
-            }
-            // (latch[cmd] & 7) | (X.DB & 0xF8)
-            return (latch & 7) | 0xF8;
-        }
-        0xFF
+        // The SA-015 solder pad can tie the ASIC's D2 input high, leaving CPU D2 floating.
+        let mask = if self.dip & 1 != 0 { 3 } else { 7 };
+        (self.latch[usize::from(self.cmd)] & mask) | (open_bus & !mask)
     }
 }
 
@@ -131,7 +109,9 @@ impl Mapper for Mapper74Ls374n {
 
     /// Console reset behaviour.
     fn reset(&mut self, cart: &mut CartData) {
-        self.dip ^= 1;
+        if self.is150 {
+            self.dip ^= 1;
+        }
         self.latch = [0; 8];
         self.sync(cart);
     }
@@ -162,13 +142,13 @@ impl Mapper for Mapper74Ls374n {
         self.write_reg(cart, addr, value);
     }
 
-    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        self.read_reg(addr)
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.read_reg(addr, ctx.open_bus)
     }
 
     // handler spans $4100-$7FFF
-    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        self.read_reg(addr)
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.read_reg(addr, ctx.open_bus)
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
@@ -217,7 +197,7 @@ impl Mapper for Mapper74Ls374n {
         _version: i32,
     ) -> EmuResult<()> {
         self.cmd = r.read_u8()?;
-        self.dip = r.read_u8()?;
+        self.dip = r.read_u8()? & u8::from(self.is150);
         r.read_into(&mut self.latch)?;
         r.read_into(&mut self.nt_ram)?;
         for p in &mut self.nt_page {

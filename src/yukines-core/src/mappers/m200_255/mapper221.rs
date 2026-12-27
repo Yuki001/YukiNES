@@ -1,12 +1,7 @@
 //! Mapper 221 — UNL-N625092.
 //!
-//! Both bank
-//! registers are the write ADDRESSES themselves (`$8000`/`$C000` banks); the
-//! outer bits select UNROM, NROM-256 or NROM-128 behaviour plus the CHR RAM write
-//! protect.
-//!
-//! `sync()` runs on construction, on every write and after a state load, because
-//! both mirroring and the CHR write-protect derive from the latched addresses.
+//! Writes in the two 16 KiB windows latch the outer and inner addresses.
+//! The menu reads its selection pads at `$6000-$7FFF`.
 
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
@@ -29,6 +24,7 @@ fn write_chr(cart: &mut CartData, index: usize, value: u8) {
 /// Mapper 221.
 pub struct Mapper221 {
     reg: [u16; 2],
+    pad: u8,
     sub: u8,
     chr_writable: bool,
 }
@@ -37,10 +33,10 @@ impl Mapper221 {
     /// Creates the board.
     pub fn new(cart: &mut CartData) -> Mapper221 {
         let sub = cart.submapper;
-        // sync() with regs 0
         cart.mirroring = Mirroring::Vertical;
         Mapper221 {
             reg: [0; 2],
+            pad: 0,
             sub,
             chr_writable: true,
         }
@@ -69,12 +65,13 @@ impl Mapper221 {
 
 impl Mapper for Mapper221 {
     fn power_on(&mut self, cart: &mut CartData) {
-        self.reg.fill(0);
-        self.sync(cart);
+        *self = Self::new(cart);
     }
 
     fn reset(&mut self, cart: &mut CartData) {
-        self.power_on(cart);
+        self.pad = self.pad.wrapping_add(1);
+        self.reg.fill(0);
+        self.sync(cart);
     }
 
     // no WRAM on this board
@@ -83,32 +80,17 @@ impl Mapper for Mapper221 {
     }
 
     fn peek_cpu_wram(&self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        0xFF // open bus
+        self.pad
     }
 
-    fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        let prg = self.prg_bank();
-        if (prg << 14) >= cart.prg.len() as i32 {
-            return 0xFF; // unpopulated bank: open bus
-        }
-        let unrom_bit = if self.sub == 1 { 0x200 } else { 0x100 };
-        if (self.reg[0] & unrom_bit) != 0 {
-            // UNROM
-            let bank = if addr < 0xC000 { prg } else { prg | 7 };
-            return prg_page(cart, bank, 16384, addr);
-        }
-        if (self.reg[0] & 0x0002) != 0 {
-            // NROM-256
-            return prg_page(cart, prg >> 1, 32768, addr);
-        }
-        // NROM-128
-        prg_page(cart, prg, 16384, addr)
+    fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_cpu(cart, addr, ctx)
     }
 
-    fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         let prg = self.prg_bank();
         if (prg << 14) >= cart.prg.len() as i32 {
-            return 0xFF;
+            return ctx.open_bus;
         }
         let unrom_bit = if self.sub == 1 { 0x200 } else { 0x100 };
         if (self.reg[0] & unrom_bit) != 0 {
@@ -145,6 +127,8 @@ impl Mapper for Mapper221 {
     fn save_state(&self, w: &mut StateWriter) {
         w.write_u16(self.reg[0]);
         w.write_u16(self.reg[1]);
+        w.write_bytes(b"P221");
+        w.write_u8(self.pad);
     }
 
     fn load_state(
@@ -155,6 +139,12 @@ impl Mapper for Mapper221 {
     ) -> EmuResult<()> {
         self.reg[0] = r.read_u16()?;
         self.reg[1] = r.read_u16()?;
+        // States without the pad returned $FF throughout the low window.
+        self.pad = if r.consume_prefix(b"P221") {
+            r.read_u8()?
+        } else {
+            0xFF
+        };
         self.sync(cart);
         Ok(())
     }

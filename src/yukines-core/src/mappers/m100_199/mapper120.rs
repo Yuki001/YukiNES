@@ -22,6 +22,10 @@ impl Mapper120 {
 }
 
 impl Mapper for Mapper120 {
+    fn power_on(&mut self, _cart: &mut CartData) {
+        self.reg = 0;
+    }
+
     fn wram_enabled(&self) -> bool {
         false
     }

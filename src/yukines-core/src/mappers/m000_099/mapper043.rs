@@ -1,8 +1,7 @@
-//! Mapper 43 — SMB2j YS-612 advanced version.
+//! Mapper 43 — TONY-I, YS-612 and multicart conversions.
 //!
-//! `$4022` selects the
-//! translated 8 KiB PRG page, `$4120` selects the swapped boot pair, and the 12-bit
-//! cycle counter fires a one-shot IRQ after 4096 CPU cycles.
+//! `$4022` selects the 8 KiB PRG page at `$C000`. The 12-bit counter
+//! fires a one-shot IRQ after 4096 CPU cycles.
 
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
@@ -11,13 +10,15 @@ use crate::savestate::{StateReader, StateWriter};
 
 fn prg_page(cart: &CartData, page: i32, size: usize, addr: u16) -> u8 {
     let banks = i32::max(1, cart.prg.len() as i32 / size as i32);
-    let index = (page.rem_euclid(banks) * size as i32) as usize | usize::from(addr & (size as u16 - 1));
+    let index =
+        (page.rem_euclid(banks) * size as i32) as usize | usize::from(addr & (size as u16 - 1));
     cart.prg.get(index).copied().unwrap_or(0)
 }
 
 fn chr_page(cart: &CartData, page: i32, size: usize, addr: u16) -> u8 {
     let banks = i32::max(1, cart.chr.len() as i32 / size as i32);
-    let index = (page.rem_euclid(banks) * size as i32) as usize | usize::from(addr & (size as u16 - 1));
+    let index =
+        (page.rem_euclid(banks) * size as i32) as usize | usize::from(addr & (size as u16 - 1));
     cart.chr.get(index).copied().unwrap_or(0)
 }
 
@@ -27,7 +28,9 @@ fn write_chr(cart: &mut CartData, index: usize, value: u8) {
     }
 }
 
-const M43_TRANSO: [u8; 8] = [4, 3, 5, 3, 6, 3, 7, 3];
+const SINGLE_CART_PRG: usize = 80 * 1024;
+const SINGLE_CART_BANKS: [u8; 8] = [4, 3, 4, 4, 4, 7, 5, 6];
+const MULTICART_BANKS: [u8; 8] = [4, 3, 5, 3, 6, 3, 7, 3];
 
 /// Mapper 43.
 pub struct Mapper043 {
@@ -40,9 +43,13 @@ pub struct Mapper043 {
 
 impl Mapper043 {
     /// Creates the board.
-    pub fn new(_cart: &mut CartData) -> Mapper043 {
+    pub fn new(cart: &mut CartData) -> Mapper043 {
         Mapper043 {
-            reg: 0,
+            reg: if cart.prg.len() == SINGLE_CART_PRG {
+                SINGLE_CART_BANKS[0]
+            } else {
+                0
+            },
             swap: 0,
             irq_enabled: false,
             irq_count: 0,
@@ -52,6 +59,10 @@ impl Mapper043 {
 }
 
 impl Mapper for Mapper043 {
+    fn power_on(&mut self, cart: &mut CartData) {
+        *self = Self::new(cart);
+    }
+
     fn irq_line(&self) -> bool {
         self.irq_asserted
     }
@@ -78,36 +89,25 @@ impl Mapper for Mapper043 {
         self.cpu_write(cart, addr, value, ctx);
     }
 
-    fn peek_cpu_exp(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        // $5000-$5FFF: fixed 4KB PRG page (setprg4(0x5000, 8 << 1))
-        prg_page(cart, 16, 4096, addr)
+    fn peek_cpu_exp(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if addr < 0x5000 {
+            return ctx.open_bus;
+        }
+        // A11 is unconnected on the 2 KiB chip. The dump repeats it four
+        // times to pad the interval between the 64 KiB and 8 KiB chips.
+        if cart.prg.len() == SINGLE_CART_PRG {
+            prg_page(cart, 32, 2048, addr)
+        } else {
+            prg_page(cart, 16, 4096, addr)
+        }
     }
 
     fn cpu_write_exp(&mut self, cart: &mut CartData, addr: u16, value: u8, ctx: &CpuBusCtx) {
         self.cpu_write(cart, addr, value, ctx);
     }
 
-    fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        let bank = match addr {
-            a if a < 0x8000 => {
-                if self.swap != 0 {
-                    0
-                } else {
-                    2
-                }
-            }
-            a if a < 0xA000 => 1,
-            a if a < 0xC000 => 0,
-            a if a < 0xE000 => i32::from(self.reg),
-            _ => {
-                if self.swap != 0 {
-                    8
-                } else {
-                    9
-                }
-            }
-        };
-        prg_page(cart, bank, 8192, addr)
+    fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_cpu(cart, addr, ctx)
     }
 
     fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
@@ -133,9 +133,16 @@ impl Mapper for Mapper043 {
         prg_page(cart, bank, 8192, addr)
     }
 
-    fn cpu_write(&mut self, _cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
+    fn cpu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
         match addr & 0xF1FF {
-            0x4022 => self.reg = M43_TRANSO[usize::from(value & 7)],
+            0x4022 => {
+                let banks = if cart.prg.len() == SINGLE_CART_PRG {
+                    SINGLE_CART_BANKS
+                } else {
+                    MULTICART_BANKS
+                };
+                self.reg = banks[usize::from(value & 7)];
+            }
             0x4120 => self.swap = value & 1,
             0x8122 | 0x4122 => {
                 self.irq_enabled = (value & 1) != 0;
@@ -147,8 +154,11 @@ impl Mapper for Mapper043 {
     }
 
     fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {
+        if !self.irq_enabled {
+            return;
+        }
         self.irq_count += 1;
-        if self.irq_enabled && self.irq_count >= 4096 {
+        if self.irq_count >= 4096 {
             self.irq_enabled = false;
             self.irq_asserted = true;
         }

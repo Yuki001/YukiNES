@@ -1,9 +1,6 @@
 //! TXC / Micro Genius board family — iNES 36, 132, 136, 147, 172, 173.
 //!
-//!
-//! The hardware `CheckHash()` legacy UNL22211 fallback for one mapper-132 ROM
-//! is not ported (the cartridge exposes no MD5), so every mapper-132 cart uses
-//! the modern TXC implementation.
+//! Reads select the chip with A8. Only writes use A0/A1 to select a command.
 
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
@@ -46,7 +43,7 @@ pub struct MapperTxc {
 
 impl MapperTxc {
     /// Creates the board.
-    pub fn new(kind: TxcKind, _cart: &mut CartData) -> MapperTxc {
+    pub fn new(kind: TxcKind, cart: &mut CartData) -> MapperTxc {
         let is_jv001 = matches!(kind, TxcKind::M136 | TxcKind::M147 | TxcKind::M172);
         let mut board = MapperTxc {
             kind,
@@ -62,7 +59,7 @@ impl MapperTxc {
             prg_bank32: 0,
             chr_bank8: 0,
         };
-        board.sync(None);
+        board.sync(Some(cart));
         board
     }
 
@@ -96,7 +93,6 @@ impl MapperTxc {
                 self.prg_bank32 = 0;
                 self.chr_bank8 = i32::from(self.output);
                 if let Some(cart) = cart {
-                    // hardware setmirror(txc.invert ? MI_V : MI_H)
                     cart.mirroring = if self.invert != 0 {
                         Mirroring::Vertical
                     } else {
@@ -106,27 +102,22 @@ impl MapperTxc {
             }
             TxcKind::M173 => {
                 self.prg_bank32 = 0;
-                // CHR banking only for >8KB CHR; mixes the Y flag
-                self.chr_bank8 = 0;
+                self.chr_bank8 = i32::from(
+                    (self.output & 1) | (u8::from(self.y_flag) << 1) | ((self.output & 2) << 1),
+                );
             }
         }
     }
 
-    fn sync_with_chr(&mut self, chr_len: usize) {
-        if self.kind == TxcKind::M173 && chr_len > 0x2000 {
-            self.chr_bank8 = i32::from(
-                (self.output & 0x01) | (u8::from(self.y_flag) << 1) | ((self.output & 0x02) << 1),
-            );
+    fn cmd_read(&self, addr: u16) -> Option<u8> {
+        if addr & 0xE100 != 0x4100 {
+            return None;
         }
-    }
-
-    /// `TXC_CMDRead()`.
-    fn cmd_read(&self) -> u8 {
         let mask = self.mask();
-        (self.accumulator & mask) | ((self.inverter ^ self.invert) & !mask)
+        Some((self.accumulator & mask) | ((self.inverter ^ self.invert) & !mask))
     }
 
-    /// `TXC_CMDWrite()`; `value` is the board-transformed data byte.
+    /// `value` is the board-transformed data byte.
     fn cmd_write(&mut self, addr: u16, value: u8) {
         if (addr & 0x8000) != 0 {
             self.output = if self.is_jv001 {
@@ -134,9 +125,9 @@ impl MapperTxc {
             } else {
                 (self.accumulator & 0x0F) | ((self.inverter << 1) & 0x10)
             };
-        } else {
-            match addr & 0x103 {
-                0x100 => {
+        } else if addr & 0x100 != 0 {
+            match addr & 3 {
+                0 => {
                     if self.increase {
                         self.accumulator = self.accumulator.wrapping_add(1);
                     } else {
@@ -145,10 +136,10 @@ impl MapperTxc {
                             (self.accumulator & !mask) | ((self.staging ^ self.invert) & mask);
                     }
                 }
-                0x101 => {
+                1 => {
                     self.invert = if (value & 0x01) != 0 { 0xFF } else { 0x00 };
                 }
-                0x102 => {
+                2 => {
                     let mask = self.mask();
                     self.staging = value & mask;
                     self.inverter = value & !mask;
@@ -159,7 +150,6 @@ impl MapperTxc {
             }
         }
         self.y_flag = self.invert == 0 || (value & 0x10) != 0;
-        self.sync(None);
     }
 
     /// Hardware `GetValue()` for mapper 172: reverses the low 6 bits
@@ -195,26 +185,15 @@ impl MapperTxc {
             TxcKind::M173 => self.cmd_write(addr, value & 0x0F),
         }
         self.sync(Some(cart));
-        self.sync_with_chr(cart.chr.len());
     }
 
-    /// Board read handler, addr in `$4100-$5FFF`.
-    fn tx_read(&self, addr: u16) -> u8 {
-        if (addr & 0x103) != 0x100 {
-            return 0xFF; // A8=1 and A0=A1=0
-        }
+    fn read_pins(&self, value: u8, open_bus: u8) -> u8 {
         match self.kind {
-            TxcKind::M36 => {
-                let v = self.cmd_read();
-                0xCF | ((v << 4) & 0x30)
-            }
-            TxcKind::M132 | TxcKind::M173 => 0xF0 | (self.cmd_read() & 0x0F),
-            TxcKind::M136 => 0xC0 | (self.cmd_read() & 0x3F),
-            TxcKind::M147 => {
-                let v = self.cmd_read();
-                ((v << 2) & 0xFC) | ((v >> 6) & 0x03)
-            }
-            TxcKind::M172 => 0xC0 | Self::get_value_172(self.cmd_read()),
+            TxcKind::M36 => (open_bus & 0xCF) | ((value << 4) & 0x30),
+            TxcKind::M132 | TxcKind::M173 => (open_bus & 0xF0) | (value & 0x0F),
+            TxcKind::M136 => (open_bus & 0xC0) | (value & 0x3F),
+            TxcKind::M147 => value.rotate_left(2),
+            TxcKind::M172 => (open_bus & 0xC0) | Self::get_value_172(value),
         }
     }
 }
@@ -224,7 +203,7 @@ impl Mapper for MapperTxc {
         *self = Self::new(self.kind, cart);
     }
 
-    // These boards carry no WRAM; the register handler spans $4100-$FFFF.
+    // These boards carry no WRAM. Writes reach the latch through $FFFF.
     fn wram_enabled(&self) -> bool {
         false
     }
@@ -268,28 +247,26 @@ impl Mapper for MapperTxc {
         self.tx_write(cart, addr, value);
     }
 
-    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        if addr >= 0x4100 {
-            self.tx_read(addr)
-        } else {
-            0xFF
-        }
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.cmd_read(addr)
+            .map_or(ctx.open_bus, |v| self.read_pins(v, ctx.open_bus))
     }
 
-    fn cpu_read_exp(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
-        let result = self.peek_cpu_exp(cart, addr, ctx);
-        if addr >= 0x4100 && addr & 0x103 == 0x100 {
-            self.y_flag = self.invert == 0 || self.cmd_read() & 0x10 != 0;
-            self.sync(None);
-        }
-        result
-    }
-
-    fn peek_cpu_wram(&self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        0xFF // open bus
+    fn cpu_read_exp(&mut self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        let Some(value) = self.cmd_read(addr) else {
+            return ctx.open_bus;
+        };
+        self.y_flag = self.invert == 0 || value & 0x10 != 0;
+        self.sync(None);
+        self.read_pins(value, ctx.open_bus)
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
+        // On the 8 KiB 2764 EPROM the Y pin drives /PGM instead of CHR A14.
+        if self.kind == TxcKind::M173 && !self.y_flag && !cart.chr_is_ram && cart.chr.len() == 8192
+        {
+            return addr as u8;
+        }
         let banks = i32::max(1, cart.chr.len() as i32 / 8192);
         let bank = self.chr_bank8.rem_euclid(banks);
         if cart.chr.is_empty() {
@@ -335,10 +312,7 @@ impl Mapper for MapperTxc {
         self.y_flag = r.read_bool()?;
         self.invert = r.read_u8()?;
         self.creg = r.read_u8()?;
-        // hardware StateRestore -> WSync()
-        self.sync(None);
         self.sync(Some(cart));
-        self.sync_with_chr(cart.chr.len());
         Ok(())
     }
 }

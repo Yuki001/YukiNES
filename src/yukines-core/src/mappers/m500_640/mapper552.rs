@@ -1,36 +1,33 @@
 //! NES 2.0 mapper 552: Taito X1-017.
 //!
-//! Eight CHR registers plus a swap bit and three PRG registers, all at
-//! `$7EF0-$7EFC`. The low six bits of each PRG bank register arrive bit
-//! reversed, and `$E000` is fixed to the last 8 KiB bank.
+//! The low six bits of each PRG bank register arrive bit reversed.
+//! The final 8 KiB bank is fixed at `$E000`.
 
 use crate::error::EmuResult;
 use crate::mappers::common::page_table::{pow2_ceil, ChrSrc, PageTable};
+use crate::mappers::families::taito_x1017::X1017Ports;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::rom::CartData;
 use crate::savestate::{StateReader, StateWriter};
 
 pub struct Mapper552 {
     pages: PageTable,
-    /// `regs[0..9]`: `reg[9]` holds `ctrl` (CHR swap in bit 1, mirroring in bit 0).
+    /// Six CHR and three PRG registers, followed by CHR swap and mirroring.
     reg: [u8; 10],
+    ports: X1017Ports,
 }
 
 impl Mapper552 {
     pub fn new(cart: &mut CartData) -> Mapper552 {
-        let mut mapper = Mapper552 {
-            pages: Self::new_pages(cart),
-            reg: [0; 10],
-        };
-        mapper.power_on(cart);
-        mapper
-    }
-
-    fn new_pages(cart: &CartData) -> PageTable {
         let mut pages = PageTable::new(cart);
-        pages.wram_size = pow2_ceil(cart.wram.len().max(8192));
         pages.chr_size = pow2_ceil(cart.chr.len().max(8192));
-        pages
+        let mut mapper = Mapper552 {
+            pages,
+            reg: [0; 10],
+            ports: X1017Ports::new(),
+        };
+        mapper.sync(cart);
+        mapper
     }
 
     /// `prgBits`: reverse the low six bits of a PRG bank register.
@@ -54,7 +51,6 @@ impl Mapper552 {
         self.pages.set_chr1(0x1400 ^ swap, i32::from(self.reg[3]));
         self.pages.set_chr1(0x1800 ^ swap, i32::from(self.reg[4]));
         self.pages.set_chr1(0x1C00 ^ swap, i32::from(self.reg[5]));
-        self.pages.set_prg_ram(0x6000, 0, 8192);
         self.pages.set_prg8(0x8000, Self::prg_bits(self.reg[6]));
         self.pages.set_prg8(0xA000, Self::prg_bits(self.reg[7]));
         self.pages.set_prg8(0xC000, Self::prg_bits(self.reg[8]));
@@ -63,7 +59,7 @@ impl Mapper552 {
         self.pages.apply_mirror(cart);
     }
 
-    /// `$7EF0-$7EFC` (`M82Write`).
+    /// CHR and mirroring at `$7EF0-$7EF6`, PRG at `$7EFA-$7EFC`.
     fn write_reg(&mut self, cart: &mut CartData, addr: u16, value: u8) {
         if addr <= 0x7EF5 {
             self.reg[usize::from(addr & 7)] = value;
@@ -102,51 +98,62 @@ impl Mapper552 {
 }
 
 impl Mapper for Mapper552 {
+    fn wants_cpu_tick(&self) -> bool {
+        true
+    }
+
+    fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {
+        self.ports.tick();
+    }
+
+    fn irq_line(&self) -> bool {
+        self.ports.irq_line()
+    }
+
     fn wram_enabled(&self) -> bool {
         false
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
-        self.pages = Self::new_pages(cart);
-        self.reg = [0; 10];
-        self.sync(cart);
+        *self = Self::new(cart);
     }
 
     fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
-        if addr >= 0x6000 {
-            self.pages.read_prg(cart, addr)
+        if (0x6000..0x8000).contains(&addr) {
+            self.ports.read(cart, addr)
         } else {
-            ctx.open_bus
+            self.peek_cpu(cart, addr, ctx)
         }
     }
 
     fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
-        if addr >= 0x6000 {
+        if addr >= 0x8000 {
             self.pages.read_prg(cart, addr)
+        } else if addr >= 0x6000 {
+            self.ports.peek(cart, addr)
         } else {
             ctx.open_bus
         }
     }
 
-    fn cpu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
+    fn cpu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, ctx: &CpuBusCtx) {
         if (0x6000..0x8000).contains(&addr) {
-            if (0x7EF0..=0x7EFC).contains(&addr) {
-                self.write_reg(cart, addr, value);
-            } else {
-                self.pages.write_prg_wram(cart, addr, value);
-            }
+            self.cpu_write_wram(cart, addr, value, ctx);
         }
     }
 
     fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        self.pages.read_prg(cart, addr)
+        self.ports.peek(cart, addr)
+    }
+
+    fn cpu_read_wram(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+        self.ports.read(cart, addr)
     }
 
     fn cpu_write_wram(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
-        if (0x7EF0..=0x7EFC).contains(&addr) {
-            self.write_reg(cart, addr, value);
-        } else {
-            self.pages.write_prg_wram(cart, addr, value);
+        match addr {
+            0x7EF0..=0x7EF6 | 0x7EFA..=0x7EFC => self.write_reg(cart, addr, value),
+            _ => self.ports.write(cart, addr, value),
         }
     }
 
@@ -161,6 +168,7 @@ impl Mapper for Mapper552 {
     fn save_state(&self, w: &mut StateWriter) {
         self.pages.save(w, false);
         w.write_bytes(&self.reg);
+        self.ports.save(w);
     }
 
     fn load_state(
@@ -170,6 +178,7 @@ impl Mapper for Mapper552 {
         _version: i32,
     ) -> EmuResult<()> {
         self.pages.load(cart, r, false)?;
-        r.read_into(&mut self.reg)
+        r.read_into(&mut self.reg)?;
+        self.ports.load(cart, r)
     }
 }

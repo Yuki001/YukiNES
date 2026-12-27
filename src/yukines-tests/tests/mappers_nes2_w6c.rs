@@ -1,4 +1,4 @@
-//! NES 2.0 mapper batch `W6C` — 38 cases across the third 32
+//! NES 2.0 mapper batch `W6C` — 40 cases across the third 32
 //! standalone/custom boards.
 //!
 //! The shared executor in `yukines_tests::nes2_spec` replays each declarative
@@ -12,7 +12,7 @@ use yukines_tests::nes2_spec;
 const CASES: &str = "w6c.json";
 
 /// Case names in `w6c.json`, in file order.
-const W6C_CASES: [&str; 38] = [
+const W6C_CASES: [&str; 40] = [
     "m476_four_expansion_registers_and_karaoke_pad",
     "m486_ks7009_direct_dxrom_registers_and_full_width",
     "m487_sub0_nina_and_color_dreams_modes",
@@ -36,6 +36,8 @@ const W6C_CASES: [&str; 38] = [
     "m558_bit_swap_prg_overrides_and_scanline_chr",
     "m558_93cxx_serial_eeprom_prg_64_units",
     "m558_93cxx_serial_eeprom_prg_128_units",
+    "m558_93c66_write_all_reaches_last_byte",
+    "m558_two_kib_ram_with_serial_storage",
     "m561_bung_1m_modes_4m_prg_dram_and_two_irqs",
     "m561_bung_sub3_prg_expansion_and_misc_trainer",
     "m562_venus_2m_4m_chr_ports_last_access_and_irq",
@@ -108,6 +110,8 @@ nes2_cases! {
     m558_bit_swap_prg_overrides_and_scanline_chr,
     m558_93cxx_serial_eeprom_prg_64_units,
     m558_93cxx_serial_eeprom_prg_128_units,
+    m558_93c66_write_all_reaches_last_byte,
+    m558_two_kib_ram_with_serial_storage,
     m561_bung_1m_modes_4m_prg_dram_and_two_irqs,
     m561_bung_sub3_prg_expansion_and_misc_trainer,
     m562_venus_2m_4m_chr_ports_last_access_and_irq,

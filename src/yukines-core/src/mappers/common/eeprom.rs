@@ -3,14 +3,8 @@
 use crate::error::EmuResult;
 use crate::savestate::{StateReader, StateWriter};
 
-// 93Cx6 serial EEPROM (`eeprom_93Cx6.c`) used by mapper 558.
-//
-// The chip is driven entirely from the board's `$5000-$57FF` register
-// writes: mapper 558 exposes register 2 as `/CS`, `CLK` and `DAT`. The state
-// machine below implements the serial EEPROM protocol, including the
-// dummy-zero readback and the `WRITEALL` wrap.
-
-/// `STATE_STANDBY`.
+// 93C56 (128 words on mapper 529) and 93C66 (512 bytes on 164 and 558).
+// These boards clock the serial input on the rising edge of CLK.
 const STATE_STANDBY: u8 = 0;
 /// `STATE_STARTBIT`.
 const STATE_STARTBIT: u8 = 1;
@@ -24,6 +18,7 @@ const STATE_DATA8: u8 = 20;
 const STATE_DATA16: u8 = 27;
 /// `STATE_FINISHED`.
 const STATE_FINISHED: u8 = 99;
+const STATE_OVERRUN: u8 = 100;
 
 const OPCODE_MISC: u8 = 0;
 const OPCODE_WRITE: u8 = 1;
@@ -51,11 +46,20 @@ pub(crate) struct Eeprom93c6 {
 }
 
 impl Eeprom93c6 {
-    /// `eeprom_93Cx6_init`.
-    pub(crate) fn new(capacity: usize, word_size: u8) -> Eeprom93c6 {
-        let mut chip = Eeprom93c6 {
+    pub(crate) fn c56() -> Self {
+        let mut chip = Self::new(256, 16);
+        chip.storage.fill(0xff);
+        chip
+    }
+
+    pub(crate) fn c66() -> Self {
+        Self::new(512, 8)
+    }
+
+    fn new(capacity: usize, word_size: u8) -> Self {
+        Self {
             storage: [0; 512],
-            capacity: capacity.min(512),
+            capacity,
             word_size,
             state: STATE_STANDBY,
             last_clk: false,
@@ -74,12 +78,7 @@ impl Eeprom93c6 {
             } else {
                 STATE_DATA8
             },
-        };
-        if capacity == 128 {
-            chip.address_state -= 2;
-            chip.data_state -= 2;
         }
-        chip
     }
 
     /// Power resets the serial interface and write-enable latch, not the cells.
@@ -90,157 +89,136 @@ impl Eeprom93c6 {
         };
     }
 
-    /// `eeprom_93Cx6_read`.
+    /// Current serial data-out pin.
     pub(crate) fn read(&self) -> bool {
         self.output
     }
 
-    fn store(&mut self, value: u16) {
-        if !self.write_enabled {
-            return;
-        }
+    /// Number of bytes per cell. A 93C56 in x16 mode has 128 words.
+    fn cell_size(&self) -> usize {
         if self.word_size == 16 {
-            let low = (self.address as usize) << 1;
-            if let Some(cell) = self.storage.get_mut(low) {
-                *cell = value as u8;
-            }
-            if let Some(cell) = self.storage.get_mut(low | 1) {
-                *cell = (value >> 8) as u8;
-            }
-        } else if let Some(cell) = self.storage.get_mut(self.address as usize) {
-            *cell = value as u8;
-        }
-    }
-
-    fn erase(&mut self) {
-        if !self.write_enabled {
-            return;
-        }
-        if self.word_size == 16 {
-            let low = (self.address as usize) << 1;
-            if let Some(cell) = self.storage.get_mut(low) {
-                *cell = 0xFF;
-            }
-            if let Some(cell) = self.storage.get_mut(low | 1) {
-                *cell = 0xFF;
-            }
-        } else if let Some(cell) = self.storage.get_mut(self.address as usize) {
-            *cell = 0xFF;
-        }
-    }
-
-    fn load(&mut self) {
-        if self.word_size == 16 {
-            let low = (self.address as usize) << 1;
-            self.data = u16::from(self.storage.get(low).copied().unwrap_or(0))
-                | u16::from(self.storage.get(low | 1).copied().unwrap_or(0)) << 8;
+            2
         } else {
-            self.data = u16::from(self.storage.get(self.address as usize).copied().unwrap_or(0));
+            1
         }
     }
 
-    /// `eeprom_93Cx6_write(CS, CLK, DAT)`.
+    fn cell_offset(&self) -> usize {
+        // The 93C56 accepts the same command length as the 93C66, but
+        // ignores the top address bit for READ, WRITE and ERASE.
+        (usize::from(self.address) * self.cell_size()) % self.capacity
+    }
+
+    fn fetch(&mut self) {
+        let offset = self.cell_offset();
+        self.data = if self.word_size == 16 {
+            u16::from_le_bytes([self.storage[offset], self.storage[offset + 1]])
+        } else {
+            u16::from(self.storage[offset])
+        };
+        let cells = self.capacity / self.cell_size();
+        self.address = ((usize::from(self.address) + 1) % cells) as u16;
+    }
+
+    fn finish(&mut self) {
+        match self.opcode {
+            OPCODE_WRITEDISABLE => self.write_enabled = false,
+            OPCODE_WRITEENABLE => self.write_enabled = true,
+            _ if !self.write_enabled => {}
+            OPCODE_ERASEALL => self.storage[..self.capacity].fill(0xff),
+            OPCODE_WRITEALL => {
+                let width = self.cell_size();
+                let data = self.data.to_le_bytes();
+                for cell in self.storage[..self.capacity].chunks_exact_mut(width) {
+                    cell.copy_from_slice(&data[..width]);
+                }
+            }
+            OPCODE_WRITE | OPCODE_ERASE => {
+                let start = self.cell_offset();
+                let width = self.cell_size();
+                let cell = &mut self.storage[start..start + width];
+                if self.opcode == OPCODE_ERASE {
+                    cell.fill(0xff);
+                } else {
+                    cell.copy_from_slice(&self.data.to_le_bytes()[..width]);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// One Microwire pin update. Programming begins when CS falls after
+    /// a complete command. Deselecting early discards the partial transfer.
     pub(crate) fn write(&mut self, cs: bool, clk: bool, dat: bool) {
-        if !cs && self.state <= self.address_state {
+        let rising = clk && !self.last_clk;
+        self.last_clk = clk;
+        if !cs {
+            if self.state == STATE_FINISHED {
+                self.finish();
+            }
             self.state = STATE_STANDBY;
-        } else if self.state == STATE_STANDBY && cs && clk && !self.last_clk {
+            return;
+        }
+        if !rising {
+            return;
+        }
+        if self.state == STATE_STANDBY {
+            self.output = true;
             if dat {
                 self.state = STATE_STARTBIT;
+                self.opcode = 0;
+                self.address = 0;
+                self.data = 0;
             }
-            self.opcode = 0;
-            self.address = 0;
-            self.output = true;
-        } else if clk && !self.last_clk && self.state >= STATE_STARTBIT {
-            let dat = u8::from(dat);
-            if (STATE_STARTBIT..STATE_OPCODE).contains(&self.state) {
-                self.opcode = (self.opcode << 1) | dat;
-            } else if (STATE_OPCODE..self.address_state).contains(&self.state) {
-                self.address = (self.address << 1) | u16::from(dat);
-            } else if (self.address_state..self.data_state).contains(&self.state) {
-                if self.opcode == OPCODE_WRITE || self.opcode == OPCODE_WRITEALL {
-                    self.data = (self.data << 1) | u16::from(dat);
-                } else if self.opcode == OPCODE_READ {
-                    self.output = if self.word_size == 16 {
-                        self.data & 0x8000 != 0
-                    } else {
-                        self.data & 0x80 != 0
-                    };
-                    self.data <<= 1;
-                }
+            return;
+        }
+        if self.state >= STATE_FINISHED {
+            // Extra clocks before deselect invalidate a programming command.
+            self.state = STATE_OVERRUN;
+            return;
+        }
+
+        if self.state < STATE_OPCODE {
+            self.opcode = (self.opcode << 1) | u8::from(dat);
+        } else if self.state < self.address_state {
+            self.address = (self.address << 1) | u16::from(dat);
+        } else if self.opcode == OPCODE_READ {
+            let top = if self.word_size == 16 { 0x8000 } else { 0x80 };
+            self.output = self.data & top != 0;
+            self.data <<= 1;
+        } else {
+            self.data = (self.data << 1) | u16::from(dat);
+        }
+        self.state = self.state.wrapping_add(1);
+
+        if self.state == self.address_state {
+            if self.opcode == OPCODE_MISC {
+                // The first two address bits select EWDS, WRAL, ERAL or EWEN.
+                let shift = self.address_state - STATE_OPCODE - 2;
+                self.opcode = OPCODE_WRITEDISABLE + ((self.address >> shift) & 3) as u8;
             }
-            self.state = self.state.wrapping_add(1);
-            if self.state == self.address_state {
-                match self.opcode {
-                    OPCODE_MISC => {
-                        let shift = if self.word_size == 16 { 6 } else { 7 };
-                        self.opcode = ((self.address >> shift) as u8) + 10;
-                        match self.opcode {
-                            OPCODE_WRITEDISABLE => {
-                                self.write_enabled = false;
-                                self.state = STATE_FINISHED;
-                            }
-                            OPCODE_WRITEENABLE => {
-                                self.write_enabled = true;
-                                self.state = STATE_FINISHED;
-                            }
-                            OPCODE_ERASEALL => {
-                                if self.write_enabled {
-                                    self.storage = [0xFF; 512];
-                                }
-                                self.state = STATE_FINISHED;
-                            }
-                            OPCODE_WRITEALL => {
-                                self.address = 0;
-                            }
-                            _ => {}
-                        }
-                    }
-                    OPCODE_ERASE => {
-                        self.erase();
-                        self.state = STATE_FINISHED;
-                    }
-                    OPCODE_READ => {
-                        self.load();
-                        self.address = self.address.wrapping_add(1);
-                    }
-                    _ => {}
+            match self.opcode {
+                OPCODE_READ => {
+                    self.output = false; // One dummy zero before the first cell.
+                    self.fetch();
                 }
-            } else if self.state == self.data_state {
-                if self.opcode == OPCODE_WRITE {
-                    let data = self.data;
-                    self.store(data);
-                    self.address = self.address.wrapping_add(1);
-                    self.state = STATE_FINISHED;
-                } else if self.opcode == OPCODE_WRITEALL {
-                    let data = self.data;
-                    self.store(data);
-                    self.address = self.address.wrapping_add(1);
-                    self.state = if cs && (self.address as usize) < self.capacity {
-                        self.address_state
-                    } else {
-                        STATE_FINISHED
-                    };
-                } else if self.opcode == OPCODE_READ {
-                    if (self.address as usize) < self.capacity {
-                        self.load();
-                    }
-                    self.address = self.address.wrapping_add(1);
-                    self.state = if cs && (self.address as usize) <= self.capacity {
-                        self.address_state
-                    } else {
-                        STATE_FINISHED
-                    };
-                }
+                OPCODE_WRITE | OPCODE_WRITEALL => {}
+                _ => self.state = STATE_FINISHED,
             }
-            if self.state == STATE_FINISHED {
-                self.output = false;
-                self.state = STATE_STANDBY;
+        } else if self.state == self.data_state {
+            if self.opcode == OPCODE_READ {
+                // Sequential reads have neither a gap nor a second dummy bit.
+                self.fetch();
+                self.state = self.address_state;
+            } else {
+                self.state = STATE_FINISHED;
             }
         }
-        if self.opcode == OPCODE_READ && self.state == self.address_state - 2 {
+        if self.state == STATE_FINISHED
+            || (self.opcode == OPCODE_READ && self.state == self.address_state - 2)
+        {
             self.output = false;
         }
-        self.last_clk = clk;
     }
 
     /// Storage bytes (battery payload).
@@ -254,8 +232,32 @@ impl Eeprom93c6 {
         self.storage[..len].copy_from_slice(&bytes[..len]);
     }
 
-    /// Serializes the chip state (storage excluded, it is the battery payload).
-    pub(crate) fn save(&self, w: &mut crate::savestate::StateWriter) {
+    // Mapper 164 snapshots use a fixed cell array and 32-bit pin values.
+    pub(crate) fn save_164(&self, w: &mut StateWriter) {
+        w.write_bytes(self.storage());
+        w.write_i32(i32::from(self.opcode));
+        w.write_i32(i32::from(self.data));
+        w.write_i32(i32::from(self.address));
+        w.write_i32(i32::from(self.state));
+        w.write_i32(i32::from(self.last_clk));
+        w.write_bool(self.write_enabled);
+        w.write_i32(i32::from(self.output));
+    }
+
+    pub(crate) fn load_164(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
+        r.read_into(&mut self.storage)?;
+        self.opcode = r.read_i32()? as u8;
+        self.data = r.read_i32()? as u16;
+        self.address = r.read_i32()? as u16;
+        self.state = r.read_i32()? as u8;
+        self.last_clk = r.read_i32()? != 0;
+        self.write_enabled = r.read_bool()?;
+        self.output = r.read_i32()? != 0;
+        Ok(())
+    }
+
+    /// Mapper 558 keeps the serial registers before the optional cell array.
+    pub(crate) fn save_558(&self, w: &mut StateWriter) {
         w.write_u8(self.word_size);
         w.write_u8(self.state);
         w.write_bool(self.last_clk);
@@ -268,12 +270,8 @@ impl Eeprom93c6 {
         w.write_u8(self.data_state);
     }
 
-    /// Restores the chip state.
-    pub(crate) fn load_state(
-        &mut self,
-        r: &mut crate::savestate::StateReader<'_>,
-    ) -> crate::error::EmuResult<()> {
-        self.word_size = r.read_u8()?;
+    pub(crate) fn load_558(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
+        let word_size = r.read_u8()?;
         self.state = r.read_u8()?;
         self.last_clk = r.read_bool()?;
         self.write_enabled = r.read_bool()?;
@@ -281,14 +279,48 @@ impl Eeprom93c6 {
         self.opcode = r.read_u8()?;
         self.data = r.read_u16()?;
         self.address = r.read_u16()?;
-        self.address_state = r.read_u8()?;
-        self.data_state = r.read_u8()?;
+        self.check_geometry(word_size, r)
+    }
+
+    // Mapper 529 snapshots put the cells first, followed by the serial
+    // registers in a different order from mapper 558.
+    pub(crate) fn save_529(&self, w: &mut StateWriter) {
+        w.write_sized_bytes(self.storage());
+        w.write_u8(self.opcode);
+        w.write_u16(self.data);
+        w.write_u16(self.address);
+        w.write_u8(self.state);
+        w.write_bool(self.last_clk);
+        w.write_bool(self.write_enabled);
+        w.write_bool(self.output);
+        w.write_u8(self.word_size);
+        w.write_u8(self.address_state);
+        w.write_u8(self.data_state);
+    }
+
+    pub(crate) fn load_529(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
+        self.set_storage(r.read_sized_bytes()?);
+        self.opcode = r.read_u8()?;
+        self.data = r.read_u16()?;
+        self.address = r.read_u16()?;
+        self.state = r.read_u8()?;
+        self.last_clk = r.read_bool()?;
+        self.write_enabled = r.read_bool()?;
+        self.output = r.read_bool()?;
+        let word_size = r.read_u8()?;
+        self.check_geometry(word_size, r)
+    }
+
+    fn check_geometry(&self, word_size: u8, r: &mut StateReader<'_>) -> EmuResult<()> {
+        let stored = (word_size, r.read_u8()?, r.read_u8()?);
+        if stored != (self.word_size, self.address_state, self.data_state) {
+            return Err(crate::error::EmuError::corrupt_state(
+                "93Cx6 geometry mismatch",
+            ));
+        }
         Ok(())
     }
 }
-
-
-
 
 /// 24C02 I2C EEPROM (`boards/eeprom_24C0x.c`, `x24c02_*`).
 #[derive(Clone, Debug)]
@@ -439,280 +471,6 @@ impl Eeprom24C02 {
         self.sda = r.read_u8()?;
         self.scl = r.read_u8()?;
         self.out = r.read_u8()?;
-        Ok(())
-    }
-}
-
-
-const EEPROM_STANDBY: u8 = 0;
-const EEPROM_STARTBIT: u8 = 1;
-const EEPROM_OPCODE: u8 = 3;
-const EEPROM_ADDRESS8: u8 = 12;
-const EEPROM_DATA8: u8 = 20;
-const EEPROM_ADDRESS16: u8 = 11;
-const EEPROM_DATA16: u8 = 27;
-const EEPROM_FINISHED: u8 = 99;
-
-// shared const OPCODE_MISC: u8 = 0;
-// shared const OPCODE_WRITE: u8 = 1;
-// shared const OPCODE_READ: u8 = 2;
-// shared const OPCODE_ERASE: u8 = 3;
-// shared const OPCODE_WRITEDISABLE: u8 = 10;
-// shared const OPCODE_WRITEALL: u8 = 11;
-// shared const OPCODE_ERASEALL: u8 = 12;
-// shared const OPCODE_WRITEENABLE: u8 = 13;
-
-/// `eeprom_93Cx6.c` state (mapper 529's battery-backed 16-bit port).
-#[derive(Clone, Debug)]
-pub(crate) struct Eeprom93c6Vec {
-    pub(crate) storage: Vec<u8>,
-    opcode: u8,
-    data: u16,
-    address: u16,
-    state: u8,
-    last_clk: u8,
-    write_enabled: bool,
-    output: u8,
-    word_size: u8,
-    state_address: u8,
-    state_data: u8,
-}
-
-impl Eeprom93c6Vec {
-    pub(crate) fn new(capacity: usize, word_size: u8) -> Eeprom93c6Vec {
-        let mut eeprom = Eeprom93c6Vec {
-            storage: vec![0xFF; capacity],
-            opcode: 0,
-            data: 0,
-            address: 0,
-            state: EEPROM_STANDBY,
-            last_clk: 0,
-            write_enabled: false,
-            output: 0,
-            word_size,
-            state_address: EEPROM_ADDRESS16,
-            state_data: EEPROM_DATA16,
-        };
-        eeprom.init(capacity, word_size);
-        eeprom
-    }
-
-    /// `eeprom_93Cx6_init`: resets the port but not the battery-backed cells.
-    pub(crate) fn init(&mut self, capacity: usize, word_size: u8) {
-        self.word_size = word_size;
-        self.address = 0;
-        self.state = EEPROM_STANDBY;
-        self.last_clk = 0;
-        self.write_enabled = false;
-        self.state_address = if word_size == 16 {
-            EEPROM_ADDRESS16
-        } else {
-            EEPROM_ADDRESS8
-        };
-        self.state_data = if word_size == 16 {
-            EEPROM_DATA16
-        } else {
-            EEPROM_DATA8
-        };
-        if capacity == 128 {
-            self.state_address -= 2;
-            self.state_data -= 2;
-        }
-    }
-
-    pub(crate) fn read(&self) -> u8 {
-        self.output
-    }
-
-    pub(crate) fn cell(&self, index: u16) -> u8 {
-        self.storage.get(usize::from(index)).copied().unwrap_or(0)
-    }
-
-    pub(crate) fn set_cell(&mut self, index: u16, value: u8) {
-        if let Some(cell) = self.storage.get_mut(usize::from(index)) {
-            *cell = value;
-        }
-    }
-
-    pub(crate) fn word(&self) -> u16 {
-        u16::from(self.cell(self.address << 1))
-            | u16::from(self.cell((self.address << 1) | 1)) << 8
-    }
-
-    pub(crate) fn set_word(&mut self, value: u16) {
-        let base = self.address << 1;
-        self.set_cell(base, value as u8);
-        self.set_cell(base | 1, (value >> 8) as u8);
-    }
-
-    /// `eeprom_93Cx6_write(CS, CLK, DAT)`.
-    pub(crate) fn write(&mut self, cs: bool, clk: bool, dat: bool) {
-        if !cs && self.state <= self.state_address {
-            self.state = EEPROM_STANDBY;
-        } else if self.state == EEPROM_STANDBY && cs && clk && self.last_clk == 0 {
-            if dat {
-                self.state = EEPROM_STARTBIT;
-            }
-            self.opcode = 0;
-            self.address = 0;
-            self.output = 1;
-        } else if clk && self.last_clk == 0 && self.state >= EEPROM_STARTBIT {
-            if self.state < EEPROM_OPCODE {
-                self.opcode = (self.opcode << 1) | u8::from(dat);
-            } else if self.state < self.state_address {
-                self.address = (self.address << 1) | u16::from(dat);
-            } else if self.state < self.state_data {
-                if self.opcode == OPCODE_WRITE || self.opcode == OPCODE_WRITEALL {
-                    self.data = (self.data << 1) | u16::from(dat);
-                } else if self.opcode == OPCODE_READ {
-                    self.output = if self.word_size == 16 {
-                        u8::from((self.data & 0x8000) != 0)
-                    } else {
-                        u8::from((self.data & 0x80) != 0)
-                    };
-                    self.data <<= 1;
-                }
-            }
-            self.state += 1;
-            if self.state == self.state_address {
-                self.reach_address();
-            } else if self.state == self.state_data {
-                self.reach_data(cs);
-            }
-            if self.state == EEPROM_FINISHED {
-                self.output = 0;
-                self.state = EEPROM_STANDBY;
-            }
-        }
-        if self.opcode == OPCODE_READ && self.state == self.state_address - 2 {
-            // Dummy zero the Microwire master clocks out before the first bit.
-            self.output = 0;
-        }
-        self.last_clk = u8::from(clk);
-    }
-
-    /// The `STATE_ADDRESS` branch of `eeprom_93Cx6_write`.
-    pub(crate) fn reach_address(&mut self) {
-        match self.opcode {
-            OPCODE_MISC => {
-                let shift = if self.word_size == 16 { 6 } else { 7 };
-                self.opcode = ((self.address >> shift) as u8).wrapping_add(10);
-                match self.opcode {
-                    OPCODE_WRITEDISABLE => {
-                        self.write_enabled = false;
-                        self.state = EEPROM_FINISHED;
-                    }
-                    OPCODE_WRITEENABLE => {
-                        self.write_enabled = true;
-                        self.state = EEPROM_FINISHED;
-                    }
-                    OPCODE_ERASEALL => {
-                        if self.write_enabled {
-                            self.storage.fill(0xFF);
-                        }
-                        self.state = EEPROM_FINISHED;
-                    }
-                    OPCODE_WRITEALL => self.address = 0,
-                    _ => {}
-                }
-            }
-            OPCODE_ERASE => {
-                if self.write_enabled {
-                    if self.word_size == 16 {
-                        self.set_word(0xFFFF);
-                    } else {
-                        self.set_cell(self.address, 0xFF);
-                    }
-                }
-                self.state = EEPROM_FINISHED;
-            }
-            OPCODE_READ => {
-                if self.word_size == 16 {
-                    self.data = self.word();
-                } else {
-                    self.data = u16::from(self.cell(self.address));
-                }
-                self.address = self.address.wrapping_add(1);
-            }
-            _ => {}
-        }
-    }
-
-    /// The `STATE_DATA` branch of `eeprom_93Cx6_write`.
-    pub(crate) fn reach_data(&mut self, cs: bool) {
-        let capacity = self.storage.len();
-        match self.opcode {
-            OPCODE_WRITE => {
-                if self.word_size == 16 {
-                    let word = self.data;
-                    self.set_word(word);
-                } else {
-                    let byte = self.data as u8;
-                    self.set_cell(self.address, byte);
-                }
-                self.address = self.address.wrapping_add(1);
-                self.state = EEPROM_FINISHED;
-            }
-            OPCODE_WRITEALL => {
-                if self.word_size == 16 {
-                    let word = self.data;
-                    self.set_word(word);
-                } else {
-                    let byte = self.data as u8;
-                    self.set_cell(self.address, byte);
-                }
-                self.address = self.address.wrapping_add(1);
-                self.state = if cs && usize::from(self.address) < capacity {
-                    EEPROM_ADDRESS16
-                } else {
-                    EEPROM_FINISHED
-                };
-            }
-            OPCODE_READ => {
-                if usize::from(self.address) < capacity {
-                    if self.word_size == 16 {
-                        self.data = self.word();
-                    } else {
-                        self.data = u16::from(self.cell(self.address));
-                    }
-                }
-                self.address = self.address.wrapping_add(1);
-                self.state = if cs && usize::from(self.address) <= capacity {
-                    self.state_address
-                } else {
-                    EEPROM_FINISHED
-                };
-            }
-            _ => {}
-        }
-    }
-
-    pub(crate) fn save(&self, w: &mut StateWriter) {
-        w.write_sized_bytes(&self.storage);
-        w.write_u8(self.opcode);
-        w.write_u16(self.data);
-        w.write_u16(self.address);
-        w.write_u8(self.state);
-        w.write_u8(self.last_clk);
-        w.write_bool(self.write_enabled);
-        w.write_u8(self.output);
-        w.write_u8(self.word_size);
-        w.write_u8(self.state_address);
-        w.write_u8(self.state_data);
-    }
-
-    pub(crate) fn load(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
-        self.storage = r.read_sized_bytes()?.to_vec();
-        self.opcode = r.read_u8()?;
-        self.data = r.read_u16()?;
-        self.address = r.read_u16()?;
-        self.state = r.read_u8()?;
-        self.last_clk = r.read_u8()?;
-        self.write_enabled = r.read_bool()?;
-        self.output = r.read_u8()?;
-        self.word_size = r.read_u8()?;
-        self.state_address = r.read_u8()?;
-        self.state_data = r.read_u8()?;
         Ok(())
     }
 }

@@ -1,5 +1,4 @@
-//! Mappers 252 / 253 — protected Waixing VRC2/VRC4 CHR-RAM/ROM hybrid.
-//!
+//! Mappers 252 / 253 — Waixing VRC4 with protected 2 KiB CHR RAM alongside ROM.
 
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
@@ -39,6 +38,7 @@ pub struct Mapper252 {
     chr: [u16; 8],
     mirroring: u8,
     misc: u8,
+    initial_compare: u8,
     mask: u8,
     compare: u8,
     chr_ram: Vec<u8>,
@@ -56,15 +56,16 @@ impl Mapper252 {
         for (i, c) in chr.iter_mut().enumerate() {
             *c = i as u16;
         }
+        let initial_compare = if mapper_253 { 0x04 } else { 0x06 };
         Mapper252 {
             prg: [0; 2],
             chr,
             mirroring: 0,
-            // VRC24_clear: starts with WRAM enabled
             misc: 1,
+            initial_compare,
             mask: 0xFE,
-            compare: if mapper_253 { 0x04 } else { 0x06 },
-            chr_ram: vec![0u8; 8192],
+            compare: initial_compare,
+            chr_ram: vec![0; 2048],
             irq_latch: 0,
             irq_mode: 0,
             irq_count: 0,
@@ -74,7 +75,7 @@ impl Mapper252 {
     }
 
     fn get_prg_bank(&self, slot: i32) -> i32 {
-        // VRC24_getPRGBank: misc bit 1 swaps the $8000/$C000 slots
+        // Misc bit 1 swaps the $8000/$C000 slots.
         let slot = if (slot & 1) == 0 && (self.misc & 2) != 0 {
             slot ^ 2
         } else {
@@ -101,14 +102,35 @@ impl Mapper252 {
         };
     }
 
-    fn is_chr_ram_slot(&self, slot: usize) -> bool {
-        (self.chr[slot] as u8 & self.mask) == self.compare
+    fn chr_ram_page(&self, slot: usize) -> Option<usize> {
+        // The comparator selects the chip. Only bank bit 0 reaches RAM A10.
+        let bank = self.chr[slot] as u8;
+        (bank & self.mask == self.compare).then_some(usize::from(bank & 1))
+    }
+
+    fn load_legacy_chr_ram(&mut self, windows: &[u8]) {
+        // Old snapshots stored each PPU window separately. Prefer a visible
+        // copy with data when two windows alias the same bank. Hidden pages
+        // were usually uploaded at the reset pair or through slots 0 and 1.
+        let window = |i: usize| &windows[i * 1024..][..1024];
+        let populated = |i| window(i).iter().any(|&byte| byte != 0);
+        for page in 0..2 {
+            let default = usize::from(self.initial_compare) + page;
+            let slot = (0..8)
+                .filter(|&i| self.chr_ram_page(i) == Some(page))
+                .max_by_key(|&i| (populated(i), i == default))
+                .unwrap_or_else(|| if populated(default) { default } else { page });
+            self.chr_ram[page * 1024..][..1024].copy_from_slice(window(slot));
+        }
     }
 }
 
 impl Mapper for Mapper252 {
+    crate::mappers::private_ram!(chr_ram);
+
     fn power_on(&mut self, cart: &mut CartData) {
-        *self = Self::new(self.compare == 0x04, cart);
+        *self = Self::new(self.initial_compare == 0x04, cart);
+        self.update_mirror(cart);
     }
 
     fn irq_line(&self) -> bool {
@@ -123,7 +145,7 @@ impl Mapper for Mapper252 {
         false
     }
 
-    // VRC24_readWRAM/writeWRAM: WRAM only while the misc bit 0 is set
+    // Misc bit 0 enables WRAM.
     fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if (self.misc & 1) != 0 {
             cart.wram
@@ -155,7 +177,7 @@ impl Mapper for Mapper252 {
     }
 
     fn cpu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
-        // VRC24_writeReg with A0 = 0x04, A1 = 0x08
+        // CPU A2 and A3 select the four register ports.
         let a = (addr & 0xF000)
             | (if (addr & 0x04) != 0 { 1 } else { 0 })
             | (if (addr & 0x08) != 0 { 2 } else { 0 });
@@ -181,7 +203,7 @@ impl Mapper for Mapper252 {
                     self.irq_asserted = false;
                 }
                 3 => {
-                    // useRepeatBit: copy the repeat bit back into enable
+                    // Acknowledging the interrupt copies the repeat bit into enable.
                     self.irq_mode = (self.irq_mode & !0x02) | ((self.irq_mode << 1) & 0x02);
                     self.irq_asserted = false;
                 }
@@ -222,15 +244,14 @@ impl Mapper for Mapper252 {
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
         let addr = addr & 0x1FFF;
         let slot = usize::from(addr >> 10);
-        if self.is_chr_ram_slot(slot) {
-            return self.chr_ram[usize::from(addr & 0x1FFF)];
+        if let Some(page) = self.chr_ram_page(slot) {
+            return self.chr_ram[page * 1024 + usize::from(addr & 0x3ff)];
         }
         chr_page(cart, i32::from(self.chr[slot]), 1024, addr)
     }
 
     fn ppu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &PpuBusCtx) {
-        // Mapper252_253_interceptPPUWrite: a write into the CHR region whose
-        // slot currently maps one of the magic banks re-arms the protection.
+        // Writes to specific CHR banks reprogram the RAM comparator.
         if (addr & 0x2000) == 0 {
             match self.chr[usize::from((addr >> 10) & 7)] {
                 0x88 => {
@@ -250,8 +271,8 @@ impl Mapper for Mapper252 {
         }
         let addr = addr & 0x1FFF;
         let slot = usize::from(addr >> 10);
-        if self.is_chr_ram_slot(slot) {
-            self.chr_ram[usize::from(addr & 0x1FFF)] = value;
+        if let Some(page) = self.chr_ram_page(slot) {
+            self.chr_ram[page * 1024 + usize::from(addr & 0x3ff)] = value;
         } else {
             write_chr_page(cart, 0, 8192, addr, value);
         }
@@ -264,6 +285,8 @@ impl Mapper for Mapper252 {
         }
         w.write_u8(self.mirroring);
         w.write_u8(self.misc);
+        // Legacy states have a mask ($FE or $FC) at this position.
+        w.write_bytes(b"25CR");
         w.write_u8(self.mask);
         w.write_u8(self.compare);
         w.write_bytes(&self.chr_ram);
@@ -286,9 +309,14 @@ impl Mapper for Mapper252 {
         }
         self.mirroring = r.read_u8()?;
         self.misc = r.read_u8()?;
+        let banked = r.consume_prefix(b"25CR");
         self.mask = r.read_u8()?;
         self.compare = r.read_u8()?;
-        r.read_into(&mut self.chr_ram)?;
+        if banked {
+            r.read_into(&mut self.chr_ram)?;
+        } else {
+            self.load_legacy_chr_ram(r.read_bytes(8192)?);
+        }
         self.irq_latch = r.read_u8()?;
         self.irq_mode = r.read_u8()?;
         self.irq_count = r.read_u8()?;

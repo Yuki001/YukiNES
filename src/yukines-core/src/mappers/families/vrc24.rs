@@ -51,6 +51,14 @@ impl MapperVrc24 {
 
     /// Mapper 23 (VRC4) variant selected by the NES 2.0 submapper.
     pub fn create23(cart: &mut CartData) -> MapperVrc24 {
+        // The English Parodius image omits the original 2 KiB work RAM
+        // despite using the same tables at $6200-$67FF.
+        if cart.submapper == 2
+            && cart.rom_crc32 == 0xA24C_6E22
+            && cart.prg_ram_size + cart.prg_ram_save_size == 0
+        {
+            cart.prg_ram_size = 2048;
+        }
         match cart.submapper {
             1 => MapperVrc24::new(cart, true, 0x01, 0x02, true, false),
             2 => MapperVrc24::new(cart, true, 0x04, 0x08, true, false),
@@ -165,54 +173,47 @@ impl MapperVrc24 {
         Self::prg_read(cart, bank, addr)
     }
 
-    fn wram_accessible(&self, cart: &CartData) -> bool {
-        // VRC4e boards with a separately decoded 8 KiB RAM chip keep it
-        // mapped even when the internal WRAM signal is disabled.
-        self.misc & 1 != 0
-            || (cart.mapper_number == 23 && cart.submapper == 2
-                && cart.prg_ram_size + cart.prg_ram_save_size >= 8192)
+    fn ram_index(&self, cart: &CartData, addr: u16) -> Option<usize> {
+        let size = cart.prg_ram_size + cart.prg_ram_save_size;
+        let offset = usize::from(addr & 0x1FFF);
+        // A full 8 KiB chip has its own decoder. Trainers and battery-backed
+        // iNES images also rely on this window independently of the swap bit.
+        if size >= 8192 || cart.trainer || (!cart.nes2 && cart.battery) {
+            return Some(offset);
+        }
+        if self.is_vrc4 && self.misc & 1 == 0 {
+            return None;
+        }
+        if size != 0 {
+            // Small RAM chips ignore the high address lines.
+            return Some(offset % size);
+        }
+        // Older images do not describe volatile RAM. They include VRC2/VRC4
+        // hybrids whose software uses this space for work RAM or pin readback.
+        (cart.battery || (!cart.nes2 && self.is_vrc4)).then_some(offset)
     }
 
-    fn wram_read(&self, cart: &CartData, addr: u16) -> u8 {
-        if self.is_vrc4 {
-            return if self.wram_accessible(cart) {
-                cart.wram
-                    .get((addr & 0x1FFF) as usize)
-                    .copied()
-                    .unwrap_or(0)
+    fn wram_read(&self, cart: &CartData, addr: u16, open_bus: u8) -> u8 {
+        if let Some(index) = self.ram_index(cart, addr) {
+            return cart.wram[index];
+        }
+        if !self.is_vrc4 && addr < 0x7000 {
+            // Only D0 is driven. The VRC2a data input is grounded on 351618.
+            let pin = if cart.mapper_number == 22 {
+                0
             } else {
-                (addr >> 8) as u8
+                self.microwire_pins & 1
             };
+            return (open_bus & 0xFE) | pin;
         }
-        if cart.battery {
-            return cart
-                .wram
-                .get((addr & 0x1FFF) as usize)
-                .copied()
-                .unwrap_or(0);
-        }
-        if addr < 0x7000 {
-            self.microwire_pins
-        } else {
-            (addr >> 8) as u8
-        }
+        open_bus
     }
 
     fn wram_write(&mut self, cart: &mut CartData, addr: u16, value: u8) {
-        if self.is_vrc4 {
-            if self.wram_accessible(cart) {
-                let index = (addr & 0x1FFF) as usize;
-                if index < cart.wram.len() {
-                    cart.wram[index] = value;
-                }
-            }
-        } else if cart.battery {
-            let index = (addr & 0x1FFF) as usize;
-            if index < cart.wram.len() {
-                cart.wram[index] = value;
-            }
-        } else if addr < 0x7000 {
-            self.microwire_pins = value;
+        if let Some(index) = self.ram_index(cart, addr) {
+            cart.wram[index] = value;
+        } else if !self.is_vrc4 && addr < 0x7000 {
+            self.microwire_pins = value & 1;
         }
     }
 
@@ -361,23 +362,18 @@ impl Mapper for MapperVrc24 {
         self.is_vrc4
     }
 
-    // All `$6000-$7FFF` traffic is routed manually: VRC4 gates WRAM by misc
-    // bit 0; VRC2 without on-board RAM exposes the microwire pin latch at
-    // `$6000-$6FFF` instead.
+    // RAM decoding and the VRC2 serial input share the low window.
     fn wram_enabled(&self) -> bool {
         false
     }
 
-    fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        if addr < 0x8000 {
-            return self.wram_read(cart, addr);
-        }
-        self.read_prg(cart, addr)
+    fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_cpu(cart, addr, ctx)
     }
 
-    fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if addr < 0x8000 {
-            return self.wram_read(cart, addr);
+            return self.wram_read(cart, addr, ctx.open_bus);
         }
         self.read_prg(cart, addr)
     }
@@ -390,8 +386,8 @@ impl Mapper for MapperVrc24 {
         self.write_prg(cart, addr, value);
     }
 
-    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        self.wram_read(cart, addr)
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.wram_read(cart, addr, ctx.open_bus)
     }
 
     fn cpu_write_wram(&mut self, cart: &mut CartData, addr: u16, val: u8, _ctx: &CpuBusCtx) {

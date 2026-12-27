@@ -1,7 +1,5 @@
-//! Mapper 183 — G-Spot Games VRC4 variant with a `$6000` PRG page.
-//!
-//! The board wraps
-//! the VRC2/VRC4 core from [`crate::mappers::families::vrc24`].
+//! Mapper 183 — VRC4e variant with address-latched PRG at `$6000`.
+//! CPU A2/A3 select the four IRQ ports at `$F000/$F004/$F008/$F00C`.
 
 use crate::error::EmuResult;
 use crate::mappers::families::vrc24::MapperVrc24;
@@ -32,11 +30,15 @@ impl Mapper for Mapper183 {
     }
 
     fn irq_line(&self) -> bool {
-        false
+        self.core.irq_line()
     }
 
     fn wants_cpu_tick(&self) -> bool {
-        false
+        self.core.wants_cpu_tick()
+    }
+
+    fn cpu_tick(&mut self, cart: &mut CartData, ctx: &CpuBusCtx) {
+        self.core.cpu_tick(cart, ctx);
     }
 
     fn wram_enabled(&self) -> bool {
@@ -50,9 +52,9 @@ impl Mapper for Mapper183 {
         self.core.read_prg(cart, addr)
     }
 
-    fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if addr < 0x8000 {
-            return self.peek_wram(cart, addr);
+            return self.peek_wram(cart, addr, ctx.open_bus);
         }
         self.core.read_prg(cart, addr)
     }
@@ -65,10 +67,9 @@ impl Mapper for Mapper183 {
         self.core.write_prg(cart, addr, value);
     }
 
-    // the $6000 PRG bank register is the WRAM slot, gated by
-    // misc bit 0 like VRC24 readWRAM/writeWRAM.
-    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        self.peek_wram(cart, addr)
+    // The WRAM enable signal selects the $6000 PRG latch.
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_wram(cart, addr, ctx.open_bus)
     }
 
     fn cpu_write_wram(&mut self, _cart: &mut CartData, addr: u16, _val: u8, _ctx: &CpuBusCtx) {
@@ -103,9 +104,9 @@ impl Mapper for Mapper183 {
 }
 
 impl Mapper183 {
-    fn peek_wram(&self, cart: &CartData, addr: u16) -> u8 {
+    fn peek_wram(&self, cart: &CartData, addr: u16, open_bus: u8) -> u8 {
         if (self.core.misc & 1) == 0 {
-            return (addr >> 8) as u8;
+            return open_bus;
         }
         let prg_banks = i32::max(1, cart.prg.len() as i32 / 8192);
         let bank = i32::from(self.prg6) % prg_banks;

@@ -1164,7 +1164,8 @@ impl Apu {
     }
 
     fn set_expansion_gains(&mut self, left: Option<bool>) {
-        for i in AudioChannel::Fds.index()..AudioChannel::COUNT {
+        // Cartridge speech and standalone DACs share the DMC mixer control.
+        for i in AudioChannel::Dmc.index()..AudioChannel::COUNT {
             let pan = match left {
                 Some(left) => pan_weight(self.channel_pans[i], left),
                 None => 1.0,

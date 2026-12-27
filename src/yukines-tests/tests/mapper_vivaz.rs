@@ -94,3 +94,25 @@ fn abm_speech_restores_partial_command_and_excitation() {
     assert!(audible);
     assert_eq!(other.bus().peek(0x5000), 0x8f);
 }
+
+#[test]
+fn vivaz_speech_reaches_the_apu_mixer() {
+    let mut e = machine();
+    let bus = e.bus_mut();
+    for _ in 0..45000 {
+        bus.tick_cart();
+    }
+    for byte in [0x4a, 0x30, 0xfc, 0x13, 0x80, 0x07] {
+        bus.cpu_write(0x5002, byte, 0);
+    }
+    bus.apu.clear_samples();
+    bus.apu.channel_enabled.fill(false);
+    bus.apu.channel_enabled[yukines_core::audio::AudioChannel::Dmc.index()] = true;
+    for _ in 0..46000 {
+        bus.tick_cart();
+        bus.apu.tick(&mut bus.input, &mut bus.cart, bus.machine);
+    }
+    let mut samples = vec![0; bus.apu.available()];
+    bus.apu.read_samples(&mut samples);
+    assert!(samples.iter().any(|&v| v != 0));
+}

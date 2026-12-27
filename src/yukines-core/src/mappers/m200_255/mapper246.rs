@@ -28,7 +28,6 @@ fn write_chr_page(cart: &mut CartData, page: i32, size: usize, addr: u16, value:
 /// Mapper 246.
 pub struct Mapper246 {
     regs: [u8; 8],
-    upper_ram: Vec<u8>,
 }
 
 impl Mapper246 {
@@ -36,7 +35,6 @@ impl Mapper246 {
     pub fn new(_cart: &mut CartData) -> Mapper246 {
         Mapper246 {
             regs: [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0],
-            upper_ram: vec![0u8; 4096],
         }
     }
 }
@@ -44,18 +42,16 @@ impl Mapper246 {
 impl Mapper for Mapper246 {
     fn power_on(&mut self, _cart: &mut CartData) {
         self.regs = [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0];
-        self.upper_ram.fill(0);
     }
 
     fn wram_enabled(&self) -> bool {
         false
     }
 
-    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         match addr {
             0x6800..=0x6FFF => cart.wram[usize::from(addr & 0x7FF)],
-            0x7000..=0x7FFF => self.upper_ram[usize::from(addr & 0xFFF)],
-            _ => 0xFF,
+            _ => ctx.open_bus,
         }
     }
 
@@ -64,8 +60,6 @@ impl Mapper for Mapper246 {
             self.regs[usize::from(addr & 7)] = value;
         } else if addr < 0x7000 {
             cart.wram[usize::from(addr & 0x7FF)] = value;
-        } else {
-            self.upper_ram[usize::from(addr & 0xFFF)] = value;
         }
     }
 
@@ -101,8 +95,8 @@ impl Mapper for Mapper246 {
 
     fn save_state(&self, w: &mut StateWriter) {
         w.write_bytes(&self.regs);
-        w.write_bytes(b"246W");
-        w.write_bytes(&self.upper_ram);
+        // The only RAM on the board is in the cartridge's shared battery block.
+        w.write_bytes(b"246R");
     }
 
     fn load_state(
@@ -112,12 +106,16 @@ impl Mapper for Mapper246 {
         _version: i32,
     ) -> EmuResult<()> {
         r.read_into(&mut self.regs)?;
+        if r.consume_prefix(b"246R") {
+            return Ok(());
+        }
         if !r.consume_prefix(b"246W") {
             // Older snapshots kept all of $6000-$7FFF in a private buffer.
             r.read_bytes(0x800)?;
             r.read_into(&mut cart.wram[..0x800])?;
         }
-        r.read_into(&mut self.upper_ram)?;
+        // Both legacy formats included an extra 4 KiB after $6FFF.
+        r.read_bytes(0x1000)?;
         Ok(())
     }
 }

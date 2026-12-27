@@ -3,6 +3,7 @@
 
 pub mod asic;
 pub(crate) mod ax5202p;
+pub(crate) mod chr_latch;
 pub mod eeprom;
 pub mod fds_regs;
 pub mod flash;

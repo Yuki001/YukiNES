@@ -61,9 +61,7 @@ impl Mapper235 {
     }
 
     fn sync(&mut self, cart: &mut CartData) {
-        if cart.submapper == 1 {
-            self.openbus = false;
-        }
+        self.openbus = false;
         let banks32 = i32::max(1, cart.prg.len() as i32 / 32768);
         if self.unrom {
             self.mapped16 = true;
@@ -83,10 +81,8 @@ impl Mapper235 {
             };
         }
 
-        if bank >= banks32 {
-            self.openbus = true;
-            return; // hardware leaves the previous PRG mapping in place
-        }
+        // An empty socket remains disconnected until the address latch changes.
+        self.openbus = bank >= banks32;
 
         self.mapped16 = (self.cmdreg & 0x800) != 0;
         self.mapped_bank = if self.mapped16 {
@@ -117,24 +113,16 @@ impl Mapper for Mapper235 {
     }
 
     fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
-        let result = self.peek_cpu(cart, addr, ctx);
-        if cart.submapper != 1 {
-            self.openbus = false;
-        }
-        result
+        self.peek_cpu(cart, addr, ctx)
     }
 
     fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if self.openbus {
+            return ctx.open_bus;
+        }
         if addr >= 0xC000 && self.fixed_upper(cart) {
             let bank = ((self.cmdreg >> 3) & 0x60) | (self.cmdreg & 0x1F);
             return prg_page(cart, i32::from((bank << 1) & !7), 16384, addr);
-        }
-        if self.openbus {
-            return if cart.submapper == 1 {
-                ctx.open_bus
-            } else {
-                0xFF
-            };
         }
         let banks16 = i32::max(1, cart.prg.len() as i32 / 16384);
         if self.unrom {

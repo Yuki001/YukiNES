@@ -37,6 +37,64 @@ fn assert_irq_after(emu: &mut Emulator, cycles: usize) {
 }
 
 #[test]
+fn m183_vrc4e_irq_preserves_the_scanline_prescaler_and_pending_line() {
+    let mut e = board(183, 0, 0);
+    // $C3 requires 61 prescaler clocks, or ceil(61 * 341 / 3) CPU cycles.
+    for (addr, value) in [(0xf000, 3), (0xf004, 12), (0xf008, 2)] {
+        e.bus_mut().cpu_write(addr, value, 0);
+    }
+    tick(&mut e, 337);
+    let partial = e.save_state().unwrap();
+    assert_irq_after(&mut e, 6934 - 337);
+    let pending = e.save_state().unwrap();
+    e.bus_mut().cpu_write(0xf00c, 0, 0);
+    tick(&mut e, 7000);
+    assert!(!e.cart().irq_line());
+
+    let mut restored = board(183, 0, 0);
+    restored.load_state(&partial).unwrap();
+    assert_irq_after(&mut restored, 6934 - 337);
+    restored.reset();
+    assert!(!restored.cart().irq_line());
+    restored.load_state(&pending).unwrap();
+    assert!(restored.cart().irq_line());
+    restored.bus_mut().cpu_write(0xf008, 0, 0);
+    assert!(!restored.cart().irq_line());
+}
+
+#[test]
+fn x1017_gates_irq_independently_and_reloads_on_acknowledge() {
+    for mapper in [82, 552] {
+        for (latch, stopped, ack) in [(0, 17, 1), (1, 48, 32), (255, 4112, 4096)] {
+            let mut e = board(mapper, 0, 0x70);
+            e.bus_mut().cpu_write(0x7efd, latch, 0);
+            e.bus_mut().cpu_write(0x7efe, 7, 0);
+            tick(&mut e, stopped * 2);
+            assert!(!e.cart().irq_line());
+            e.bus_mut().cpu_write(0x7efe, 3, 0);
+            tick(&mut e, stopped - 1);
+            let state = e.save_state().unwrap();
+            assert_irq_after(&mut e, 1);
+            e.bus_mut().cpu_write(0x7efe, 1, 0);
+            tick(&mut e, 10);
+            assert!(!e.cart().irq_line());
+            e.bus_mut().cpu_write(0x7efe, 3, 0);
+            assert!(e.cart().irq_line());
+            e.bus_mut().cpu_write(0x7eff, 0xff, 0);
+            assert_irq_after(&mut e, ack);
+            e.reset();
+            assert!(!e.cart().irq_line());
+            e.load_state(&state).unwrap();
+            assert_irq_after(&mut e, 1);
+            e.bus_mut().cpu_write(0x7efe, 0, 0);
+            tick(&mut e, 1);
+            e.bus_mut().cpu_write(0x7efe, 3, 0);
+            assert_irq_after(&mut e, stopped);
+        }
+    }
+}
+
+#[test]
 fn ss88006_selects_counter_width_and_acknowledges_reload() {
     let mut emu = board(18, 0, 0);
     for (addr, value) in [(0xE000, 4), (0xE001, 4), (0xE002, 2), (0xE003, 1)] {

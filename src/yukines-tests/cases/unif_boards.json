@@ -417,6 +417,7 @@
         {"op": "expect_irq", "val": false},
         {"op": "cpu_tick", "cycles": 1},
         {"op": "expect_irq", "val": true},
+        {"op": "soft_reset"},
         {"op": "cpu_read", "addr": "0x5000", "expect": 4},
         {"op": "cpu_read", "addr": "0x5001", "expect": 2},
         {"op": "cpu_read", "addr": "0x5002", "expect": 0},

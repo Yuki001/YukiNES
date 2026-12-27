@@ -1,10 +1,5 @@
-//! NES 2.0 mapper batch `W4` — 33 cases across the 25 VRC2/VRC4 derivative
-//! boards.
-//!
-//! Every case is the exact declarative case that passes on the real
-//! declarative mapper test suite,
-//! replayed through the shared executor in `yukines_tests::nes2_spec`, plus a
-//! save-state round trip at the end of each case.
+//! VRC2/VRC4 derivatives. The shared executor replays each register trace
+//! and checks a save-state round trip at the end of the case.
 //!
 //! One `#[test]` per case keeps `cargo test` parallel-friendly and pins a
 //! failure to a single mapper path.
@@ -14,8 +9,9 @@ use yukines_tests::nes2_spec;
 const CASES: &str = "w4.json";
 
 /// Case names in `w4.json`, in file order.
-const W4_CASES: [&str; 33] = [
+const W4_CASES: [&str; 35] = [
     "m266_address_scramble_external_prg_dac_and_irq",
+    "m266_city_fighter_board_port_aliases",
     "m273_vrc2_decode_and_custom_irq",
     "m298_vrc4_swapped_pins_and_no_repeat_ack",
     "m308_vrc2_and_custom_irq_low_phase",
@@ -34,6 +30,7 @@ const W4_CASES: [&str; 33] = [
     "m527_chr_derived_nametable_pages",
     "m529_prg16_and_irq_without_microwire",
     "m529_microwire_93c56",
+    "m529_93c56_write_disable_protects_last_word",
     "m530_cpu_a3_and_swapped_prg_chr_bits",
     "m542_fixed_6000_rom_and_ciram_overlay",
     "m544_ppu_write_selects_chr_ram_comparator",
@@ -71,6 +68,7 @@ macro_rules! nes2_cases {
 
 nes2_cases! {
     m266_address_scramble_external_prg_dac_and_irq,
+    m266_city_fighter_board_port_aliases,
     m273_vrc2_decode_and_custom_irq,
     m298_vrc4_swapped_pins_and_no_repeat_ack,
     m308_vrc2_and_custom_irq_low_phase,
@@ -89,6 +87,7 @@ nes2_cases! {
     m527_chr_derived_nametable_pages,
     m529_prg16_and_irq_without_microwire,
     m529_microwire_93c56,
+    m529_93c56_write_disable_protects_last_word,
     m530_cpu_a3_and_swapped_prg_chr_bits,
     m542_fixed_6000_rom_and_ciram_overlay,
     m544_ppu_write_selects_chr_ram_comparator,

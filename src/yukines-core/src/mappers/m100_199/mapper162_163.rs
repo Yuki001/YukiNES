@@ -1,14 +1,13 @@
 //! Mappers 162 (Waixing FS304) / 163 (Nanjing FC-001).
 //!
-//! And `boards/163.c`. A 32 KiB
-//! PRG bank is selected through `$5000-$57FF`, backed by 8 KiB WRAM; both
-//! variants switch the 4 KiB CHR half mid-frame from the `hblank` hook, which
-//! this port approximates by sampling the scanline at PPU dot 320.
+//! The automatic CHR switch routes the latched nametable A9 to CHR A12
+//! on reads. Scrolling therefore moves the boundary between the two pages.
 //!
 //! Mapper 163 additionally implements the Nanjing protection feedback bit and
 //! the "swap register bits" quirk that excludes register 2 for 1 MiB PRG ROMs.
 
 use crate::error::EmuResult;
+use crate::mappers::common::chr_latch::NametableLatch;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::rom::CartData;
 use crate::savestate::{StateReader, StateWriter};
@@ -27,7 +26,7 @@ pub enum WaixingKind {
 pub struct MapperWaixing {
     kind: WaixingKind,
     reg: [u8; 4],
-    scanline: i32,
+    latch: NametableLatch,
 }
 
 impl MapperWaixing {
@@ -36,7 +35,7 @@ impl MapperWaixing {
         MapperWaixing {
             kind,
             reg: [0; 4],
-            scanline: 0,
+            latch: NametableLatch::default(),
         }
     }
 
@@ -108,20 +107,6 @@ impl MapperWaixing {
             }
         }
     }
-
-    /// `hblank()`: when `reg[0].7` is set and `scanline < 239`, both
-    /// 4 KiB CHR halves show bank (scanline >= 127 ? 1 : 0).
-    fn chr_bank4(&self, addr: u16) -> i32 {
-        if (self.reg[0] & 0x80) != 0 && self.scanline < 239 {
-            if self.scanline >= 127 {
-                1
-            } else {
-                0
-            }
-        } else {
-            i32::from((addr >> 12) & 1)
-        }
-    }
 }
 
 impl Mapper for MapperWaixing {
@@ -131,10 +116,12 @@ impl Mapper for MapperWaixing {
 
     fn power_on(&mut self, _cart: &mut CartData) {
         self.reg = [0; 4];
+        self.latch = NametableLatch::default();
     }
 
     fn reset(&mut self, _cart: &mut CartData) {
         self.reg = [0; 4];
+        self.latch = NametableLatch::default();
     }
 
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
@@ -153,12 +140,11 @@ impl Mapper for MapperWaixing {
             .unwrap_or(0)
     }
 
-    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        // hardware read handler covers $5000-$57FF only
-        if (0x5000..=0x57FF).contains(&addr) {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if (0x5000..=0x57ff).contains(&addr) {
             self.read_reg()
         } else {
-            0xFF
+            ctx.open_bus
         }
     }
 
@@ -171,41 +157,32 @@ impl Mapper for MapperWaixing {
 
     fn cpu_write(&mut self, _cart: &mut CartData, _addr: u16, _value: u8, _ctx: &CpuBusCtx) {}
 
-    fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
-        let banks = i32::max(1, cart.chr.len() as i32 / 4096);
-        cart.chr
-            .get((self.chr_bank4(addr).rem_euclid(banks) * 4096) as usize | usize::from(addr & 0x0FFF))
-            .copied()
-            .unwrap_or(0)
+    fn ppu_clock(&mut self, _cart: &mut CartData, addr: u16, ctx: &PpuBusCtx) {
+        if !ctx.display_only {
+            self.latch.clock(addr);
+        }
+    }
+
+    fn ppu_read(&mut self, cart: &CartData, mut addr: u16, ctx: &PpuBusCtx) -> u8 {
+        if !ctx.display_only {
+            self.latch.clock(addr);
+        }
+        if self.reg[0] & 0x80 != 0 {
+            addr = self.latch.pattern(addr, 0x1000);
+        }
+        cart.read_chr_bank(0, 8192, usize::from(addr))
     }
 
     fn ppu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &PpuBusCtx) {
-        if cart.chr_is_ram {
-            let banks = i32::max(1, cart.chr.len() as i32 / 4096);
-            let index = (self.chr_bank4(addr).rem_euclid(banks) * 4096) as usize
-                | usize::from(addr & 0x0FFF);
-            if index < cart.chr.len() {
-                cart.chr[index] = value;
-            }
-        }
-    }
-
-    // calls hblank after rendering the current line and before
-    // advancing its scanline counter. Sample before dots 321-336 prefetch the
-    // first background tiles for the following line.
-    fn ppu_clock(&mut self, _cart: &mut CartData, _addr_bus: u16, ctx: &PpuBusCtx) {
-        if ctx.dot == 320 && ctx.render_enabled {
-            self.scanline = if ctx.is_pre_render_line {
-                0
-            } else {
-                ctx.scanline
-            };
-        }
+        self.latch.clock(addr);
+        cart.write_chr_bank(0, 8192, usize::from(addr), value);
     }
 
     fn save_state(&self, w: &mut StateWriter) {
         w.write_bytes(&self.reg);
-        w.write_i32(self.scanline);
+        // Keep the legacy scanline field as a hint for older readers.
+        w.write_i32(if self.latch.upper() { 127 } else { 0 });
+        self.latch.save(w);
     }
 
     fn load_state(
@@ -215,7 +192,7 @@ impl Mapper for MapperWaixing {
         _version: i32,
     ) -> EmuResult<()> {
         r.read_into(&mut self.reg)?;
-        self.scanline = r.read_i32()?;
-        Ok(())
+        let scanline = r.read_i32()?;
+        self.latch.load(r, (127..239).contains(&scanline))
     }
 }

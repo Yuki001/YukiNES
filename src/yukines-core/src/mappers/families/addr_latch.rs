@@ -119,6 +119,27 @@ impl MapperAddrLatch {
         self.core.read_prg(cart, addr)
     }
 
+    // These menus run from CPU RAM while testing the selection pads. Ordinary
+    // bank writes can also set A2/A3 and must leave opcode fetches alone.
+    fn read_menu(&self, cart: &CartData, addr: u16, open_bus: u8) -> u8 {
+        let select = self.core.latche & 0xFF0F;
+        let pad = self.core.dipswitch;
+        if cart.prg.len() <= 64 * 1024 {
+            if (select == 0xF004 && pad & 1 != 0) || (select == 0xF008 && pad & 2 != 0) {
+                return open_bus;
+            }
+        } else if select == 0xF008 {
+            if addr & 0x0F == 0 {
+                // Table reads substitute the five low address lines.
+                return self.read_prg(cart, (addr & !0x1F) | u16::from(pad & 0x1F));
+            }
+            if pad & 1 != 0 {
+                return open_bus;
+            }
+        }
+        self.read_prg(cart, addr)
+    }
+
     /// Applies the current latch value.
     fn sync(&mut self, cart: &mut CartData) {
         let latche = self.core.latche;
@@ -394,6 +415,11 @@ impl Mapper for MapperAddrLatch {
                 self.core.latche = 0;
                 self.sync(cart);
             }
+            AddrLatchKind::M200 | AddrLatchKind::M204 => {
+                self.core.dipswitch = self.core.dipswitch.wrapping_add(1) & 0x1F;
+                self.core.latche = self.kind.latch_init();
+                self.sync(cart);
+            }
             AddrLatchKind::M61 => {
                 self.core.latche = 0;
                 self.sync(cart);
@@ -409,7 +435,7 @@ impl Mapper for MapperAddrLatch {
         self.peek_cpu(cart, addr, ctx)
     }
 
-    fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         match self.kind {
             AddrLatchKind::M59 => {
                 if (self.core.latche & 0x100) != 0 {
@@ -418,13 +444,8 @@ impl Mapper for MapperAddrLatch {
                     self.read_prg(cart, addr)
                 }
             }
-            AddrLatchKind::M63 => {
-                if self.core.open_bus {
-                    0xFF
-                } else {
-                    self.read_prg(cart, addr)
-                }
-            }
+            AddrLatchKind::M63 if self.core.open_bus => ctx.open_bus,
+            AddrLatchKind::M200 | AddrLatchKind::M204 => self.read_menu(cart, addr, ctx.open_bus),
             AddrLatchKind::M227 => {
                 let mut addr = addr;
                 if (self.core.latche & 0x0400) != 0 && self.submapper == 1 {

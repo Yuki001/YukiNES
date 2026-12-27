@@ -1,9 +1,7 @@
 //! Mapper 170 — simple protection latch.
 //!
-//! `$6502`/`$7000` writes
-//! shift data bit 6 into the top bit of the protection register, while
-//! `$7001`/`$7777` reads return it ORed with the open bus; PRG stays fixed to
-//! the first and last 16 KiB.
+//! Writes to `$6502` and `$7000` latch D6. Reads at `$7001` and `$7777`
+//! return the latched bit on D7. PRG stays fixed to the first and last 16 KiB.
 
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
@@ -23,18 +21,21 @@ impl Mapper170 {
 }
 
 impl Mapper for Mapper170 {
+    fn power_on(&mut self, _cart: &mut CartData) {
+        self.reg = 0;
+    }
+
     fn wram_enabled(&self) -> bool {
         false // $6000-$7FFF holds protection regs
     }
 
     fn cpu_write(&mut self, _cart: &mut CartData, _addr: u16, _value: u8, _ctx: &CpuBusCtx) {}
 
-    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        // reg | (X.DB & 0x7F); X.DB approximated as 0xFF
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if addr == 0x7001 || addr == 0x7777 {
-            self.reg | 0x7F
+            self.reg | (ctx.open_bus & 0x7F)
         } else {
-            0xFF
+            ctx.open_bus
         }
     }
 
@@ -88,7 +89,7 @@ impl Mapper for Mapper170 {
         r: &mut StateReader<'_>,
         _version: i32,
     ) -> EmuResult<()> {
-        self.reg = r.read_u8()?;
+        self.reg = r.read_u8()? & 0x80;
         Ok(())
     }
 }

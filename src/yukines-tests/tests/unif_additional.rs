@@ -17,6 +17,38 @@ fn transformer_only_scancode_reads_count_as_input_polls() {
 }
 
 #[test]
+fn transformer_power_clears_scan_counter_scancode_and_pending_irq() {
+    use yukines_core::{mappers::unif::transformer::Transformer, rom::CartData, Cartridge};
+    let mut c = Cartridge::new(CartData::default(), Box::new(Transformer::new()));
+    c.mapper.set_keyboard_key(0x35, true);
+    for _ in 0..1999 {
+        c.mapper.cpu_tick(&mut c.data, &Default::default());
+    }
+    assert!(c.irq_line());
+    assert_eq!(
+        c.mapper.peek_cpu_exp(&c.data, 0x5000, &Default::default()),
+        5
+    );
+    c.power_on();
+    assert!(!c.irq_line());
+    assert_eq!(
+        c.mapper.peek_cpu_exp(&c.data, 0x5000, &Default::default()),
+        0
+    );
+    c.mapper.set_keyboard_key(0x41, true);
+    for _ in 0..999 {
+        c.mapper.cpu_tick(&mut c.data, &Default::default());
+    }
+    assert!(!c.irq_line());
+    c.mapper.cpu_tick(&mut c.data, &Default::default());
+    assert!(c.irq_line());
+    assert_eq!(
+        c.mapper.peek_cpu_exp(&c.data, 0x5001, &Default::default()),
+        4
+    );
+}
+
+#[test]
 fn board_names_select_the_expected_mapper_and_wiring() {
     let names = [
         ("UNL-LH09", 42, 0),

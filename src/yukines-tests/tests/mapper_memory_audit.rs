@@ -26,14 +26,913 @@ fn read(e: &mut Emulator, addr: u16) -> u8 {
     e.bus_mut().cpu_read(addr, 0)
 }
 
-fn microwire(e: &mut Emulator, command: u32, bits: usize) {
-    for i in (0..bits).rev() {
-        let data = ((command >> i) & 1) as u8;
-        for pins in [4 | data, 6 | data, 4 | data] {
-            write(e, 0x5200, pins);
+fn multicart(mapper: u16, submapper: u8, banks: usize) -> Emulator {
+    machine(Spec {
+        mapper,
+        submapper,
+        prg_banks16k: banks,
+        chr_banks8k: if matches!(mapper, 200 | 204) { 8 } else { 0 },
+        ..Spec::default()
+    })
+}
+
+#[test]
+fn empty_socket_follows_each_bus_value_across_peeks_reads_and_state_restore() {
+    for (mapper, sub, latch) in [
+        (63, 0, 0x8080),
+        (63, 1, 0x8080),
+        (221, 0, 0x8080),
+        (221, 1, 0x8080),
+        (235, 0, 0x81ff),
+        (235, 1, 0x8118),
+    ] {
+        let mut e = multicart(mapper, sub, 32);
+        let boot = e.bus().peek(0x8000);
+        write(&mut e, latch, 0x66);
+        let state = e.save_state().unwrap();
+        for pass in 0..2 {
+            if pass == 1 {
+                e.load_state(&state).unwrap();
+            }
+            for (addr, bus) in [(0xc002, 0xc0), (0x8010, 0x5a), (0xfffc, 0x27)] {
+                e.bus_mut().dma_drive_bus(bus);
+                assert_eq!(e.bus().peek(addr), bus, "peek {mapper}.{sub}");
+                assert_eq!(read(&mut e, addr), bus, "read {mapper}.{sub}");
+            }
+            write(&mut e, 0x8000, !boot);
+            assert_eq!(read(&mut e, 0x8000), boot);
         }
     }
-    write(e, 0x5200, 0);
+}
+
+#[test]
+fn empty_socket_releases_prg_on_reset_into_the_extra_unrom_chip() {
+    let mut e = multicart(235, 0, 72);
+    e.cart_mut().data.prg[64 * 0x4000] = 0x64;
+    e.cart_mut().data.prg[71 * 0x4000] = 0x71;
+    write(&mut e, 0x82ff, 0);
+    e.bus_mut().dma_drive_bus(0xa4);
+    assert_eq!(e.bus().peek(0x8000), 0xa4);
+    // No CPU read between selecting the empty socket and changing chips.
+    e.soft_reset();
+    assert_eq!(read(&mut e, 0x8000), 0x64);
+    assert_eq!(read(&mut e, 0xc000), 0x71);
+}
+
+#[test]
+fn menu_pads_do_not_replace_game_code_on_ordinary_bank_writes() {
+    for mapper in [200, 204] {
+        let mut e = multicart(mapper, 0, 8);
+        e.cart_mut().data.prg[0x1f250] = 0xa9;
+        e.cart_mut().data.prg[0x1f251] = 0x22;
+        e.cart_mut().data.prg[0xa3f] = 0x5a;
+        e.soft_reset();
+        write(&mut e, 0xf008, 0);
+        e.bus_mut().dma_drive_bus(0xca);
+        assert_eq!(read(&mut e, 0xca3f), 0xca);
+        let state = e.save_state().unwrap();
+        write(&mut e, 0x9f0f, 0);
+        assert_eq!(read(&mut e, 0xf250), 0xa9);
+        assert_eq!(read(&mut e, 0xf251), 0x22);
+        e.reset();
+        write(&mut e, 0xf008, 0);
+        assert_eq!(read(&mut e, 0xca3f), 0x5a);
+        e.load_state(&state).unwrap();
+        e.bus_mut().dma_drive_bus(0xec);
+        assert_eq!(read(&mut e, 0xca3f), 0xec);
+    }
+}
+
+#[test]
+fn menu_pad_tables_wrap_at_the_wired_width() {
+    for (mapper, sub, banks, latch, table, width) in [
+        (200, 0, 8, 0xf008, 0x700, 32),
+        (242, 0, 40, 0x80c0, 0x80b00, 16),
+        (242, 1, 40, 0x8800, 0x80b00, 16),
+        (242, 2, 32, 0xf100, 0xd00, 32),
+    ] {
+        let mut e = multicart(mapper, sub, banks);
+        for i in 0..32 {
+            e.cart_mut().data.prg[table + i] = (i + 0x80) as u8;
+        }
+        let addr = 0xc000 | (table as u16 & 0x3fff);
+        for step in 0..=32 {
+            write(&mut e, latch, 0);
+            let expected = 0x80 + step % width;
+            assert_eq!(e.bus().peek(addr), expected);
+            assert_eq!(read(&mut e, addr), expected);
+            if step == 11 {
+                let state = e.save_state().unwrap();
+                e.reset();
+                write(&mut e, latch, 0);
+                assert_eq!(read(&mut e, addr), 0x80);
+                e.load_state(&state).unwrap();
+                assert_eq!(read(&mut e, addr), expected);
+            }
+            e.soft_reset();
+        }
+    }
+}
+
+#[test]
+fn menu_pad_221_restores_both_address_latches_and_legacy_readback() {
+    for sub in [0, 1] {
+        let mut e = multicart(221, sub, 32);
+        e.cart_mut().data.prg[11 * 0x4000] = 0x6b;
+        for option in 0..4 {
+            assert_eq!(read(&mut e, 0x6000), option);
+            e.soft_reset();
+        }
+        write(&mut e, 0x8021, 0);
+        write(&mut e, 0xc003, 0);
+        assert_eq!(e.bus().peek(0x8000), 0x6b);
+        let state = e.save_state().unwrap();
+        e.reset();
+        assert_eq!(read(&mut e, 0x7fff), 0);
+        e.load_state(&state).unwrap();
+        assert_eq!(read(&mut e, 0x6000), 4);
+        assert_eq!(read(&mut e, 0x8000), 0x6b);
+        assert_eq!(e.cart().data.mirroring, Mirroring::Horizontal);
+
+        // Legacy records ended after the two addresses. Leave the next field intact.
+        let mut r = StateReader::new(&[0x21, 0x80, 3, 0xc0, 0x71]);
+        let c = e.cart_mut();
+        c.mapper
+            .load_state(&mut c.data, &mut r, CURRENT_STATE_VERSION)
+            .unwrap();
+        assert_eq!(r.read_u8().unwrap(), 0x71);
+        assert_eq!(read(&mut e, 0x6000), 0xff);
+        assert_eq!(read(&mut e, 0x8000), 0x6b);
+        e.soft_reset();
+        assert_eq!(read(&mut e, 0x6000), 0);
+    }
+}
+
+#[test]
+fn vrc2_floating_bits_and_serial_pin_survive_bus_changes_and_restore() {
+    let mut e = multicart(23, 3, 8);
+    write(&mut e, 0x6123, 0x85);
+    let state = e.save_state().unwrap();
+    write(&mut e, 0x6000, 0x44);
+    e.bus_mut().dma_drive_bus(0x37);
+    assert_eq!(read(&mut e, 0x6fff), 0x36);
+    e.load_state(&state).unwrap();
+    write(&mut e, 0x7000, 0x08);
+    for bus in 0..=255 {
+        e.bus_mut().dma_drive_bus(bus);
+        assert_eq!(e.bus().peek(0x7000), bus);
+        assert_eq!(e.bus().peek(0x60b1), bus | 1);
+        assert_eq!(read(&mut e, 0x7fff), bus);
+        assert_eq!(read(&mut e, 0x6000), bus | 1);
+    }
+    e.reset();
+    e.bus_mut().dma_drive_bus(0xba);
+    assert_eq!(read(&mut e, 0x6000), 0xba);
+}
+
+#[test]
+fn vrc4_small_ram_wraps_and_disabled_or_missing_ram_floats() {
+    for (mapper, sub, control) in [
+        (21, 1, 0x9004),
+        (21, 2, 0x9080),
+        (23, 1, 0x9002),
+        (23, 2, 0x9008),
+        (25, 1, 0x9001),
+        (25, 2, 0x9004),
+    ] {
+        let mut e = machine(Spec {
+            mapper,
+            submapper: sub,
+            prg_banks16k: 8,
+            chr_banks8k: 16,
+            prg_ram_byte10: 5,
+            ..Spec::default()
+        });
+        write(&mut e, control, 1);
+        write(&mut e, 0x67ff, 0x47);
+        for addr in [0x6fff, 0x77ff, 0x7fff] {
+            assert_eq!(read(&mut e, addr), 0x47);
+        }
+        write(&mut e, control, 2);
+        write(&mut e, 0x77ff, 0x91);
+        e.bus_mut().dma_drive_bus(0x35);
+        assert_eq!(e.bus().peek(0x67ff), 0x35);
+        assert_eq!(read(&mut e, 0x7fff), 0x35);
+        let state = e.save_state().unwrap();
+        e.reset();
+        e.load_state(&state).unwrap();
+        write(&mut e, control, 3);
+        assert_eq!(read(&mut e, 0x6fff), 0x47);
+
+        let mut empty = multicart(mapper, sub, 8);
+        write(&mut empty, control, 1);
+        write(&mut empty, 0x6281, 0xea);
+        empty.bus_mut().dma_drive_bus(0xb1);
+        assert_eq!(read(&mut empty, 0x6281), 0xb1);
+    }
+}
+
+#[test]
+fn vrc4_prg_swap_keeps_the_trainer_executable() {
+    let mut image = build(Spec {
+        mapper: 25,
+        submapper: 2,
+        prg_banks16k: 16,
+        chr_banks8k: 8,
+        prg_ram_byte10: 7,
+        ..Spec::default()
+    });
+    let prg = &mut image[16..16 + 16 * 16384];
+    let last = prg.len() - 8192;
+    // LDA #2 / STA $9004 / JMP $7030
+    prg[last..last + 8].copy_from_slice(&[0xa9, 2, 0x8d, 4, 0x90, 0x4c, 0x30, 0x70]);
+    prg[last + 0x1ffc..last + 0x1ffe].copy_from_slice(&0xe000u16.to_le_bytes());
+    let mut trainer = [0; 512];
+    trainer[0x30..0x34].copy_from_slice(&[0xa9, 0x5c, 0x85, 0x33]);
+    image[6] |= 4;
+    image.splice(16..16, trainer);
+    let mut e = load_image(&image, "vrc4-trainer.nes");
+    for _ in 0..3 {
+        e.step_cpu();
+    }
+    assert_eq!(e.cpu().pc, 0x7030);
+    let state = e.save_state().unwrap();
+    e.reset();
+    e.load_state(&state).unwrap();
+    e.step_cpu();
+    e.step_cpu();
+    assert_eq!(e.cpu().pc, 0x7034);
+    assert_eq!(e.bus().ram[0x33], 0x5c);
+}
+
+#[test]
+fn vrc4_legacy_battery_ram_and_parodius_missing_size() {
+    use yukines_core::mappers::registry;
+    use yukines_core::rom::CartData;
+
+    let mut rom = build(Spec {
+        mapper: 23,
+        prg_banks16k: 16,
+        chr_banks8k: 16,
+        battery: true,
+        ..Spec::default()
+    });
+    rom[7] &= !0x0c;
+    rom[8..16].fill(0);
+    let mut e = load_image(&rom, "vrc4-legacy.nes");
+    write(&mut e, 0x9008, 0);
+    write(&mut e, 0x6400, 0x49);
+    write(&mut e, 0x7400, 0xb1);
+    assert_eq!(read(&mut e, 0x6400), 0x49);
+    assert_eq!(read(&mut e, 0x7400), 0xb1);
+
+    for (crc, size, expected) in [(0xa24c_6e22, 0, 2048), (0xa24c_6e22, 8192, 8192), (0, 0, 0)] {
+        let mut data = CartData {
+            nes2: true,
+            mapper_number: 23,
+            submapper: 2,
+            rom_crc32: crc,
+            prg_ram_size: size,
+            ..CartData::default()
+        };
+        let _mapper = registry::create_mapper(&mut data).unwrap();
+        assert_eq!(data.prg_ram_size, expected);
+    }
+}
+
+fn waixing_vrc4(mapper: u16) -> Emulator {
+    let mut rom = build(Spec {
+        mapper,
+        prg_banks16k: 16,
+        chr_banks8k: 64,
+        prg_ram_byte10: 0x70,
+        battery: true,
+        ..Spec::default()
+    });
+    rom[11] = 5; // 2 KiB of volatile CHR RAM alongside CHR ROM.
+    load_image(&rom, "waixing.nes")
+}
+
+#[test]
+fn waixing_vrc4_power_restores_board_selector_after_protection_writes() {
+    for (mapper, initial, trigger, selected) in [(252, 6u8, 0xc8, 4), (253, 4u8, 0x88, 0x4c)] {
+        let mut e = waixing_vrc4(mapper);
+        let addr = u16::from(initial) << 10;
+        let ctx = Default::default();
+        e.cart_mut().ppu_write(addr, 0x36, &ctx);
+        write(&mut e, 0xb000, trigger & 15);
+        write(&mut e, 0xb004, trigger >> 4);
+        e.cart_mut().ppu_write(0, 0xa6, &ctx);
+        write(&mut e, 0xb000, selected & 15);
+        write(&mut e, 0xb004, selected >> 4);
+        assert_eq!(e.cart_mut().ppu_read(0, &ctx), 0x36);
+        assert_eq!(e.cart_mut().ppu_read(addr, &ctx), initial);
+        write(&mut e, 0x9000, 3);
+        let state = e.save_state().unwrap();
+        e.reset();
+        assert_eq!(e.cart().data.mirroring, Mirroring::Vertical);
+        assert_eq!(e.cart_mut().ppu_read(addr, &ctx), 0);
+        assert_eq!(e.cart_mut().ppu_read(addr ^ 0x800, &ctx), initial ^ 2);
+        e.load_state(&state).unwrap();
+        assert_eq!(e.cart().data.mirroring, Mirroring::SingleHigh);
+        assert_eq!(e.cart_mut().ppu_read(0, &ctx), 0x36);
+        assert_eq!(e.cart_mut().ppu_read(addr, &ctx), initial);
+        e.reset();
+        assert_eq!(e.cart_mut().ppu_read(addr, &ctx), 0);
+        assert_eq!(e.cart_mut().ppu_read(addr ^ 0x800, &ctx), initial ^ 2);
+    }
+}
+
+#[test]
+fn waixing_vrc4_legacy_chr_windows_follow_their_mapped_pages() {
+    for (mapper, initial) in [(252, 6u8), (253, 4u8)] {
+        for alternate in [false, true] {
+            let mut e = waixing_vrc4(mapper);
+            let mut w = StateWriter::new();
+            w.write_bytes(&[0; 2]);
+            // The even page is hidden. Two windows may show the odd page.
+            for slot in 0..8 {
+                w.write_u16(if slot == 2 || (alternate && slot == 1) {
+                    u16::from(initial + 1)
+                } else {
+                    0x33
+                });
+            }
+            w.write_bytes(&[0, 1, 0xfe, initial]);
+            for slot in 0..8 {
+                let value = if alternate && (slot == initial || slot == 1) {
+                    0
+                } else {
+                    0x50 + slot
+                };
+                w.write_bytes(&[value; 1024]);
+            }
+            w.write_bytes(&[0xa3, 0, 0x70, 0, 0, 1, 0x39]);
+            let bytes = w.into_bytes();
+            let mut r = StateReader::new(&bytes);
+            let cart = e.cart_mut();
+            cart.mapper
+                .load_state(&mut cart.data, &mut r, CURRENT_STATE_VERSION)
+                .unwrap();
+            assert_eq!(r.read_u8().unwrap(), 0x39);
+            assert!(cart.mapper.irq_line());
+            let ctx = Default::default();
+            assert_eq!(cart.ppu_read(0xbff, &ctx), 0x52);
+            write(&mut e, 0xb004, 0);
+            write(&mut e, 0xb000, initial);
+            assert_eq!(
+                e.cart_mut().ppu_read(0x3ff, &ctx),
+                if alternate { 0x50 } else { 0x50 + initial }
+            );
+            let state = e.save_state().unwrap();
+            e.reset();
+            e.load_state(&state).unwrap();
+            write(&mut e, 0xb000, initial + 1);
+            assert_eq!(e.cart_mut().ppu_read(0x3ff, &ctx), 0x52);
+        }
+    }
+}
+
+#[test]
+fn fong_shen_bang_consumes_both_legacy_ram_layouts_without_exposing_the_extra_page() {
+    for tagged in [false, true] {
+        let mut e = multicart(246, 0, 32);
+        let mut w = StateWriter::new();
+        w.write_bytes(&[0; 8]);
+        if tagged {
+            w.write_bytes(b"246W");
+            write(&mut e, 0x6800, 0x63);
+        } else {
+            w.write_bytes(&[0x22; 0x800]);
+            w.write_bytes(&[0x63; 0x800]);
+        }
+        w.write_bytes(&[0x91; 0x1000]);
+        w.write_u8(0x77);
+        let old = w.into_bytes();
+        let mut r = StateReader::new(&old);
+        let c = e.cart_mut();
+        c.mapper
+            .load_state(&mut c.data, &mut r, CURRENT_STATE_VERSION)
+            .unwrap();
+        assert_eq!(r.read_u8().unwrap(), 0x77);
+        assert_eq!(read(&mut e, 0x6800), 0x63);
+        write(&mut e, 0x7800, 0xb7);
+        let state = e.save_state().unwrap();
+        e.load_state(&state).unwrap();
+        e.bus_mut().dma_drive_bus(0x40);
+        assert_eq!(read(&mut e, 0x7800), 0x40);
+        assert_eq!(read(&mut e, 0x6800), 0x63);
+    }
+}
+
+fn x1017(mapper: u16) -> Emulator {
+    machine(Spec {
+        mapper,
+        prg_banks16k: 8,
+        chr_banks8k: 16,
+        battery: true,
+        prg_ram_byte10: 0x70,
+        ..Spec::default()
+    })
+}
+
+#[test]
+fn x1017_ram_keys_gate_distinct_banks_and_leave_the_register_area_unmapped() {
+    for mapper in [82, 552] {
+        let mut e = x1017(mapper);
+        let banks = [
+            (0x7ef7, 0xca, 0x6000, 0x67ff),
+            (0x7ef8, 0x69, 0x6800, 0x6fff),
+            (0x7ef9, 0x84, 0x7000, 0x73ff),
+        ];
+        for (reg, key, start, end) in banks {
+            write(&mut e, reg, key);
+            write(&mut e, start + 1, key);
+            write(&mut e, end, !key);
+            write(&mut e, reg, !key);
+            write(&mut e, start + 1, 0x18);
+            e.bus_mut().dma_drive_bus(0xab);
+            assert_eq!(read(&mut e, start + 1), 0);
+            for (r, _, _, other) in banks {
+                assert_eq!(read(&mut e, other), 0, "bank at ${r:04x}");
+            }
+        }
+        let locked = e.save_state().unwrap();
+        for (reg, key, start, end) in banks {
+            write(&mut e, reg, key);
+            assert_eq!(read(&mut e, start + 1), key);
+            assert_eq!(read(&mut e, end), !key);
+        }
+        for a in [0x7400, 0x7eef, 0x7ef0, 0x7efd, 0x7fff] {
+            write(&mut e, a, 0x38);
+            assert_eq!(read(&mut e, a), 0);
+            assert_eq!(e.bus().peek(a), 0);
+        }
+        let mut fresh = x1017(mapper);
+        fresh
+            .cart_mut()
+            .load_battery_bytes(&e.cart().battery_bytes())
+            .unwrap();
+        e.load_state(&locked).unwrap();
+        for target in [&mut e, &mut fresh] {
+            for (reg, key, start, end) in banks {
+                assert_eq!(read(target, start + 1), 0);
+                write(target, reg, key);
+                assert_eq!(read(target, start + 1), key);
+                assert_eq!(read(target, end), !key);
+            }
+        }
+    }
+}
+
+#[test]
+fn x1017_each_kib_has_a_data_latch_unaffected_by_debug_reads() {
+    for mapper in [82, 552] {
+        let mut e = x1017(mapper);
+        for (reg, value) in [(0x7ef7, 0xca), (0x7ef8, 0x69), (0x7ef9, 0x84)] {
+            write(&mut e, reg, value);
+        }
+        for i in 0..5u8 {
+            let page = 0x6000 + u16::from(i) * 1024;
+            write(&mut e, page + 1, 0x51 + i);
+            write(&mut e, page + 2, 0x91 + i);
+        }
+        let state = e.save_state().unwrap();
+        let mut fresh = x1017(mapper);
+        fresh.load_state(&state).unwrap();
+        for i in 0..5u8 {
+            let page = 0x6000 + u16::from(i) * 1024;
+            assert_eq!(fresh.bus().peek(page + 1), 0x51 + i);
+            assert_eq!(read(&mut fresh, page), 0x91 + i);
+            assert_eq!(read(&mut fresh, page + 1), 0x51 + i);
+            assert_eq!(read(&mut fresh, page), 0x51 + i);
+        }
+        fresh.reset();
+        assert_eq!(read(&mut fresh, 0x6001), 0);
+        write(&mut fresh, 0x7ef7, 0xca);
+        assert_eq!(read(&mut fresh, 0x6000), 0);
+        assert_eq!(read(&mut fresh, 0x6001), 0x51);
+    }
+}
+
+#[test]
+fn x1017_old_states_keep_access_to_saved_ram() {
+    for mapper in [82, 552] {
+        let mut e = x1017(mapper);
+        let mut w = StateWriter::new();
+        e.cart().mapper.save_state(&mut w);
+        let mut legacy = w.into_bytes();
+        let offset = legacy.windows(4).rposition(|s| s == b"X117").unwrap();
+        legacy.truncate(offset);
+        legacy.push(0x81);
+        let c = e.cart_mut();
+        c.data.wram[0] = 0xa4;
+        c.data.wram[0x13ff] = 0x73;
+        let mut r = StateReader::new(&legacy);
+        c.mapper
+            .load_state(&mut c.data, &mut r, CURRENT_STATE_VERSION)
+            .unwrap();
+        assert_eq!(r.read_u8().unwrap(), 0x81);
+        assert_eq!(read(&mut e, 0x6000), 0xa4);
+        assert_eq!(read(&mut e, 0x73ff), 0x73);
+        assert!(!e.cart().irq_line());
+    }
+}
+
+fn split_board(mapper: u16, memory: u8) -> Emulator {
+    machine(Spec {
+        mapper,
+        prg_banks16k: 32,
+        chr_banks8k: 0,
+        battery: memory & 0xf0 != 0,
+        prg_ram_byte10: memory,
+        ..Spec::default()
+    })
+}
+
+#[test]
+fn yancheng_serial_only_boards_leave_the_cpu_ram_window_open() {
+    for mapper in [164, 558] {
+        let mut e = split_board(mapper, 0x30);
+        for a in [0x6000, 0x67ff, 0x7000, 0x7fff] {
+            write(&mut e, a, 0x31);
+            e.bus_mut().open_bus = 0xcd;
+            assert_eq!(e.bus().peek(a), 0xcd);
+            assert_eq!(read(&mut e, a), 0xcd);
+            assert_eq!(e.cart().data.wram[usize::from(a & 0x1fff)], 0);
+        }
+        let state = e.save_state().unwrap();
+        e.load_state(&state).unwrap();
+        e.bus_mut().open_bus = 0x5b;
+        assert_eq!(read(&mut e, 0x6000), 0x5b);
+    }
+}
+
+#[test]
+fn yancheng_two_kib_ram_mirrors_and_eight_kib_ram_keeps_all_four_pages() {
+    for mapper in [164, 558] {
+        let mut small = split_board(mapper, 0x35);
+        let mut full = split_board(mapper, 0x37);
+        for page in 0..4 {
+            let addr = 0x67ff + page * 2048;
+            write(&mut small, addr, page as u8 + 1);
+            write(&mut full, addr, page as u8 + 1);
+        }
+        let state = small.save_state().unwrap();
+        small.reset();
+        assert_eq!(read(&mut small, 0x7fff), 0);
+        small.load_state(&state).unwrap();
+        for page in 0..4 {
+            let addr = 0x67ff + page * 2048;
+            assert_eq!(small.bus().peek(addr), 4);
+            assert_eq!(read(&mut small, addr), 4);
+            assert_eq!(read(&mut full, addr), page as u8 + 1);
+        }
+        small.cart_mut().load_trainer(&[0x57; 512]);
+        for addr in [0x6000, 0x69ff, 0x7000, 0x79ff] {
+            assert_eq!(read(&mut small, addr), 0x57);
+        }
+        assert_eq!(read(&mut small, 0x7200), 0);
+    }
+}
+
+#[test]
+fn yancheng_pec9588_without_serial_memory_reads_clock_and_floats_outside_port() {
+    let mut e = split_board(164, 0x07);
+    assert!(e.cart().mapper.get_battery_blocks().is_empty());
+    for data in [0x01, 0x04, 0x10, 0x15, 0x00] {
+        write(&mut e, 0x52ff, data);
+        for a in [0x5400, 0x5500, 0x57ff] {
+            assert_eq!(read(&mut e, a), data & 4);
+        }
+    }
+    for a in [0x4fff, 0x5000, 0x53ff, 0x5800, 0x5fff] {
+        e.bus_mut().open_bus = 0x2d;
+        assert_eq!(e.bus().peek(a), 0x2d);
+        assert_eq!(read(&mut e, a), 0x2d);
+    }
+}
+
+#[test]
+fn nametable_edge_controls_pattern_fetches_and_survives_mid_tile_saves() {
+    use yukines_core::mappers::PpuBusCtx;
+    let ctx = PpuBusCtx::default();
+    let display = PpuBusCtx {
+        display_only: true,
+        ..ctx
+    };
+
+    for mapper in [162, 163, 164, 558] {
+        let mut e = split_board(mapper, 7);
+        for (addr, value) in [(2, 0x19), (10, 0x39), (0x1002, 0x6f), (0x100a, 0x49)] {
+            e.cart_mut().ppu_write(addr, value, &ctx);
+        }
+        // Latch A9 and A0 on the name byte, before enabling the mode.
+        e.cart_mut().ppu_clock(0x2201, &ctx);
+        write(&mut e, 0x5000, 0x80);
+        let expected = if mapper == 164 { 0x49 } else { 0x6f };
+        let state = e.save_state().unwrap();
+        let mut copy = split_board(mapper, 7);
+        copy.load_state(&state).unwrap();
+        for board in [&mut e, &mut copy] {
+            let c = board.cart_mut();
+            // A display-only pattern read cannot arm another A13 edge.
+            c.ppu_read(2, &display);
+            c.ppu_clock(0x2000, &ctx);
+            assert_eq!(c.ppu_read(2, &ctx), expected, "mapper {mapper}");
+            assert_eq!(c.ppu_read(0x100a, &ctx), 0x49);
+
+            // A second nametable byte while A13 is high is an attribute fetch.
+            c.ppu_clock(0x2000, &ctx);
+            c.ppu_clock(0x23c1, &ctx);
+            assert_eq!(c.ppu_read(0x1002, &ctx), 0x19);
+            let second_plane = if mapper == 164 { 0x19 } else { 0x39 };
+            assert_eq!(c.ppu_read(0x100a, &ctx), second_plane);
+
+            // The auto-switch affects reads. Writes use the PPU address.
+            c.ppu_write(0x1002, 0x52, &ctx);
+            assert_eq!(c.ppu_read(2, &ctx), 0x19);
+            write(board, 0x5000, 0);
+            assert_eq!(board.cart_mut().ppu_read(0x1002, &ctx), 0x52);
+        }
+    }
+}
+
+#[test]
+fn nametable_latch_uses_scrolled_address_independently_of_the_scanline() {
+    use yukines_core::mappers::PpuBusCtx;
+    for mapper in [162, 163, 164, 558] {
+        let mut e = split_board(mapper, 7);
+        write(&mut e, 0x5000, 0x80);
+        let c = e.cart_mut();
+        c.data.chr[0] = 0x45;
+        c.data.chr[0x1000] = 0xb6;
+        for (scanline, nt, expected) in [(20, 0x2200, 0xb6), (190, 0x2000, 0x45)] {
+            let ctx = PpuBusCtx {
+                scanline,
+                dot: 320,
+                render_enabled: true,
+                ..PpuBusCtx::default()
+            };
+            c.ppu_clock(nt, &ctx);
+            c.ppu_clock(0, &ctx);
+            assert_eq!(c.ppu_read(0, &ctx), expected);
+            assert_eq!(c.ppu_read(0x1000, &ctx), expected);
+        }
+    }
+}
+
+#[test]
+fn nametable_latch_observes_blank_period_addresses_without_a_memory_read() {
+    use yukines_core::mappers::PpuBusCtx;
+    let ctx = PpuBusCtx::default();
+    for mapper in [162, 163, 164, 558] {
+        let mut e = split_board(mapper, 7);
+        write(&mut e, 0x5000, 0x80);
+        let c = e.cart_mut();
+        c.data.chr[0] = 0x2a;
+        c.data.chr[0x1000] = 0x55;
+        // With rendering off, PPUADDR still drives A13 even without PPUDATA.
+        for addr in [0x2000, 0x23ff, 0x0000, 0x3f00, 0x0000] {
+            c.ppu_clock(addr, &ctx);
+        }
+        assert_eq!(c.ppu_read(0, &ctx), 0x55);
+        c.ppu_clock(0x2000, &ctx);
+        assert_eq!(c.ppu_read(0x1000, &ctx), 0x2a);
+    }
+}
+
+#[test]
+fn nametable_latch_recovers_the_selected_half_from_legacy_scanline_saves() {
+    use yukines_core::mappers::PpuBusCtx;
+    let ctx = PpuBusCtx::default();
+    for mapper in [162, 163] {
+        let mut e = split_board(mapper, 7);
+        let c = e.cart_mut();
+        c.data.chr[0] = 0x11;
+        c.data.chr[0x1000] = 0x88;
+        for (line, expected) in [(126, 0x11), (127, 0x88), (238, 0x88), (239, 0x11)] {
+            let mut writer = StateWriter::new();
+            writer.write_bytes(&[0x80, 0, 0, 0]);
+            writer.write_i32(line);
+            writer.write_u8(0xbc);
+            let bytes = writer.into_bytes();
+            let mut reader = StateReader::new(&bytes);
+            c.mapper
+                .load_state(&mut c.data, &mut reader, CURRENT_STATE_VERSION)
+                .unwrap();
+            assert_eq!(reader.read_u8().unwrap(), 0xbc);
+            assert_eq!(c.ppu_read(0, &ctx), expected);
+            c.ppu_clock(0x2000, &ctx);
+            assert_eq!(c.ppu_read(0x1000, &ctx), 0x11);
+        }
+    }
+}
+
+#[test]
+fn nanjing_protection_port_releases_the_bus_outside_its_window() {
+    let mut e = split_board(163, 7);
+    for a in [0x4020, 0x4fff, 0x5800, 0x5fff] {
+        e.bus_mut().open_bus = 0x3c;
+        assert_eq!(e.bus().peek(a), 0x3c);
+        assert_eq!(read(&mut e, a), 0x3c);
+    }
+    assert_eq!(read(&mut e, 0x57ff), 4);
+}
+
+fn serial_board(mapper: u16) -> Emulator {
+    let mut e = machine(Spec {
+        mapper,
+        prg_banks16k: 32,
+        chr_banks8k: if mapper == 529 { 32 } else { 0 },
+        battery: true,
+        prg_ram_byte10: if mapper == 529 { 0x20 } else { 0x30 },
+        ..Spec::default()
+    });
+    if mapper == 558 {
+        write(&mut e, 0x5300, 1); // Present CLK and DI in their natural order.
+    }
+    e
+}
+
+fn serial_pins(e: &mut Emulator, pins: u8) {
+    match e.cart().data.mapper_number {
+        529 => write(e, 0xffe0 | u16::from(pins), 0),
+        164 => write(e, 0x5200, (pins & 4) << 2 | (pins & 2) << 1 | (pins & 1)),
+        _ => write(e, 0x5200, pins),
+    }
+}
+
+fn serial_shift(e: &mut Emulator, data: u32, width: usize) {
+    for bit in (0..width).rev() {
+        let pins = 4 | ((data >> bit) & 1) as u8;
+        serial_pins(e, pins);
+        serial_pins(e, pins | 2);
+    }
+}
+
+fn serial_command(e: &mut Emulator, command: u32, width: usize) {
+    serial_shift(e, command, width);
+    serial_pins(e, 0);
+}
+
+fn serial_output(e: &mut Emulator) -> u8 {
+    match e.cart().data.mapper_number {
+        529 => read(e, 0x5000),
+        164 => (read(e, 0x5500) >> 2) ^ 1,
+        _ => read(e, 0x5000) >> 2,
+    }
+}
+
+fn serial_read(e: &mut Emulator, width: usize) -> u32 {
+    let mut value = 0;
+    for _ in 0..width {
+        serial_shift(e, 0, 1);
+        value = value << 1 | u32::from(serial_output(e));
+    }
+    value
+}
+
+#[test]
+fn microwire_writes_require_enable_and_a_complete_selected_command() {
+    let mut e = serial_board(529);
+    let first = |e: &Emulator| e.cart().mapper.get_battery_blocks()[0][..2].to_vec();
+    serial_command(&mut e, 0x5001234, 27); // WRITE before EWEN
+    assert_eq!(first(&e), [0xff; 2]);
+    serial_command(&mut e, 0x4c0, 11);
+    serial_command(&mut e, 0x5001234 >> 1, 26); // Missing the last data bit.
+    serial_command(&mut e, 0x5001234 << 1, 28); // Extra clock before deselect.
+    serial_shift(&mut e, 0x5005678, 27);
+    assert_eq!(first(&e), [0xff; 2]);
+    let pending = e.save_state().unwrap();
+    serial_pins(&mut e, 0);
+    assert_eq!(first(&e), [0x78, 0x56]);
+    e.reset();
+    serial_command(&mut e, 0x500abcd, 27);
+    assert_eq!(first(&e), [0x78, 0x56]);
+    e.load_state(&pending).unwrap();
+    assert_eq!(first(&e), [0xff; 2]);
+    serial_pins(&mut e, 0);
+    serial_command(&mut e, 0x400, 11); // EWDS
+    serial_command(&mut e, 0x4401234, 27); // WRAL
+    serial_command(&mut e, 0x480, 11); // ERAL
+    serial_command(&mut e, 0x700, 11); // ERASE
+    assert_eq!(first(&e), [0x78, 0x56]);
+}
+
+#[test]
+fn microwire_write_all_and_sequential_reads_wrap_at_the_physical_capacity() {
+    for (mapper, width, enable, all, last, read_last) in [
+        (529, 16, 0x4c0, 0x440, 0x57f, 0x6ff),
+        (164, 8, 0x980, 0x880, 0xbff, 0xdff),
+        (558, 8, 0x980, 0x880, 0xbff, 0xdff),
+    ] {
+        let mut e = serial_board(mapper);
+        let bits = if mapper == 529 { 11 } else { 12 };
+        let mask = (1u32 << width) - 1;
+        let fill = 0x3519 & mask;
+        let tail = 0xa2fe & mask;
+        serial_command(&mut e, enable, bits);
+        serial_command(&mut e, all << width | fill, bits + width);
+        let bytes = e.cart().mapper.get_battery_blocks().remove(0);
+        assert_eq!(bytes.len(), if mapper == 529 { 256 } else { 512 });
+        assert!(bytes
+            .chunks_exact(width / 8)
+            .all(|cell| cell == &fill.to_le_bytes()[..width / 8]));
+        serial_command(&mut e, last << width | tail, bits + width);
+        // A7 of a 128-word 93C56 is unconnected. Read through its upper alias.
+        serial_shift(&mut e, read_last, bits);
+        assert_eq!(serial_output(&mut e), 0); // Dummy bit
+        assert_eq!(serial_read(&mut e, width), tail);
+        let snapshot = e.save_state().unwrap();
+        assert_eq!(serial_read(&mut e, width), fill);
+        let mut other = serial_board(mapper);
+        other.load_state(&snapshot).unwrap();
+        assert_eq!(serial_read(&mut other, width), fill);
+        serial_pins(&mut other, 0);
+        assert_eq!(other.cart().battery_bytes(), e.cart().battery_bytes());
+
+        // Dropping CS midway through a read must release the port immediately.
+        serial_shift(&mut other, read_last, bits);
+        serial_read(&mut other, 3);
+        serial_pins(&mut other, 0);
+        serial_shift(&mut other, if mapper == 529 { 0x600 } else { 0xc00 }, bits);
+        assert_eq!(serial_read(&mut other, width), fill);
+    }
+}
+
+#[test]
+fn microwire_battery_keeps_only_the_cells_and_reads_legacy_ram_prefixes() {
+    for (mapper, size) in [(529, 256), (558, 512), (164, 512)] {
+        let mut e = serial_board(mapper);
+        let cells: Vec<_> = (0..size).map(|i| (i ^ 0xa5) as u8).collect();
+        e.cart_mut().data.wram[..size].fill(0x55);
+        e.cart_mut().load_battery_bytes(&cells).unwrap();
+        let battery = e.cart().battery_bytes();
+        assert_eq!(battery.len(), 16 + size, "mapper {mapper}");
+        assert_eq!(&battery[8..12], &0u32.to_le_bytes());
+        assert_eq!(&battery[16..], cells);
+        let mut legacy = battery[..8].to_vec();
+        legacy.extend_from_slice(&(size as u32).to_le_bytes());
+        legacy.extend_from_slice(&vec![0x38; size]);
+        legacy.extend_from_slice(&battery[12..]);
+        let mut other = serial_board(mapper);
+        other.cart_mut().data.wram[..size].fill(0x66);
+        other.cart_mut().load_battery_bytes(&legacy).unwrap();
+        assert_eq!(other.cart().battery_bytes(), battery);
+        assert!(other.cart().data.wram[..size].iter().all(|&v| v == 0x66));
+    }
+}
+
+#[test]
+fn microwire_pec9588_inverts_d2_and_retains_the_latch_only_across_soft_reset() {
+    let mut e = serial_board(164);
+    serial_command(&mut e, 0xa0097, 20);
+    assert_eq!(e.cart().mapper.get_battery_blocks()[0][0], 0);
+    serial_command(&mut e, 0x980, 12);
+    e.soft_reset();
+    serial_shift(&mut e, 0xa00a6 >> 4, 16);
+    let pending = e.save_state().unwrap();
+    serial_pins(&mut e, 0);
+    assert_eq!(e.cart().mapper.get_battery_blocks()[0][0], 0);
+    e.load_state(&pending).unwrap();
+    serial_command(&mut e, 6, 4);
+    e.reset();
+    serial_command(&mut e, 0xa005a, 20);
+    serial_shift(&mut e, 0xc00, 12);
+    assert_eq!(read(&mut e, 0x5500), 4);
+    serial_shift(&mut e, 0, 1);
+    assert_eq!(read(&mut e, 0x5500), 0);
+    assert_eq!(serial_read(&mut e, 7), 0x26);
+}
+
+#[test]
+fn yancheng_snapshot_restores_cells_and_legacy_snapshot_preserves_current_battery() {
+    let mut e = serial_board(558);
+    serial_command(&mut e, 0x980, 12);
+    serial_command(&mut e, 0xa00a6, 20);
+    let state = e.save_state().unwrap();
+    let mut restored = serial_board(558);
+    restored.load_state(&state).unwrap();
+    assert_eq!(restored.cart().mapper.get_battery_blocks()[0][0], 0xa6);
+
+    let mut w = StateWriter::new();
+    e.cart().mapper.save_state(&mut w);
+    let mut legacy = w.into_bytes();
+    let offset = legacy.windows(4).position(|tag| tag == b"558E").unwrap();
+    assert_eq!(&legacy[offset..offset + 4], b"558E");
+    legacy.truncate(offset);
+    legacy.push(0xbf);
+    serial_command(&mut e, 0xa0053, 20);
+    let c = e.cart_mut();
+    let mut reader = StateReader::new(&legacy);
+    c.mapper
+        .load_state(&mut c.data, &mut reader, CURRENT_STATE_VERSION)
+        .unwrap();
+    assert_eq!(reader.read_u8().unwrap(), 0xbf);
+    assert_eq!(c.mapper.get_battery_blocks()[0][0], 0x53);
+    e.load_state(&state).unwrap();
+    assert_eq!(e.cart().mapper.get_battery_blocks()[0][0], 0xa6);
 }
 
 #[test]
@@ -50,22 +949,22 @@ fn yancheng_power_cycle_retains_cells_and_clears_write_enable() {
         };
         let mut e = board();
         write(&mut e, 0x5300, 7);
-        microwire(&mut e, 0x9ff, 12); // EWEN
-        microwire(&mut e, 0xa005a, 20); // WRITE address 0
+        serial_command(&mut e, 0x9ff, 12); // EWEN
+        serial_command(&mut e, 0xa005a, 20); // WRITE address 0
         assert_eq!(e.cart().mapper.get_battery_blocks()[0][0], 0x5a);
         let state = e.save_state().unwrap();
-        microwire(&mut e, 0x800, 12); // EWDS
-        microwire(&mut e, 0xbffa5, 20); // WRITE address 511
+        serial_command(&mut e, 0x800, 12); // EWDS
+        serial_command(&mut e, 0xbffa5, 20); // WRITE address 511
         assert_eq!(e.cart().mapper.get_battery_blocks()[0][511], 0);
         // Save states restore the serial interface, including EWEN.
         e.load_state(&state).unwrap();
-        microwire(&mut e, 0xbffa5, 20);
+        serial_command(&mut e, 0xbffa5, 20);
         assert_eq!(e.cart().mapper.get_battery_blocks()[0][511], 0xa5);
         e.soft_reset();
         assert_eq!(e.cart().mapper.get_battery_blocks()[0][0], 0x5a);
         e.reset();
         write(&mut e, 0x5300, 7);
-        microwire(&mut e, 0xa00fe, 20);
+        serial_command(&mut e, 0xa00fe, 20);
         assert_eq!(e.cart().mapper.get_battery_blocks()[0][0], 0x5a);
         let mut fresh = board();
         fresh
