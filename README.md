@@ -28,8 +28,7 @@ It is the **first NES Libretro core to support V.R. Technology VT (OneBus) ROMs*
 ## Compatibility
 
 - **Modern high-capacity multicarts** — CoolBoy, CoolGirl, BlazePro, Pixel Games and Yhc (mapper 500.0–500.7)
-- **Reset-select multicarts** — Press Reset to cycle through 4, 8 or 16 games on mapper 374
-- **Modern mappers** — Rainbow, plus automatic detection of MXM-1 and FlameCyclone on mapper 800.0 based on startup register writes and memory layout
+- **Modern mappers** — Rainbow, RC666 (mapper 666) for the Famicom port of *Castlevania: Symphony of the Night*, and automatic detection of MXM-1 and FlameCyclone on mapper 800.0 based on startup register writes and memory layout
 - **Educational computers** — Yuxing D, 98 and F models, PC-95, Bung MFC and Subor SB-2000
 - **Arcade systems** — VS. System and single-screen PlayChoice-10
 - **Keyboards and mice** — Subor, BBK and Yuxing keyboards and mice, plus Family BASIC, PEC-586 and Bit-79 keyboards
