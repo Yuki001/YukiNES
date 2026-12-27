@@ -414,12 +414,13 @@ impl LiveDisplay {
         self.slang.take_notice()
     }
 
-    /// Spectrum and time updates arrive with a new frame and don't require
+    /// Spectrum, channel levels and time arrive with a new frame and don't require
     /// invalidating a paused viewport.
     pub fn set_overlay(&mut self, overlay: Option<Overlay>) -> Result<bool, String> {
         if let (Some(Overlay::Nsf(old)), Some(Overlay::Nsf(new))) = (&mut self.overlay, &overlay) {
             if old.panel == new.panel {
                 old.spectrum = new.spectrum;
+                old.channel_levels = new.channel_levels;
                 old.elapsed_ms = new.elapsed_ms;
                 return Ok(false);
             }

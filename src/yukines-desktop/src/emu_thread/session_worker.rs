@@ -1095,6 +1095,7 @@ impl Engine {
                 self.app.refresh();
             }
             self.app.media.nsf_elapsed_ms = elapsed;
+            self.app.media.nsf_channel_levels = self.app.host.nsf_channel_levels();
         }
         self.app.media.tape_status = self.app.host.tape_status();
         self.app.media.playchoice_seconds = self.app.host.playchoice_seconds();

@@ -798,20 +798,43 @@ fn queued_avi_frames_keep_their_nsf_track_and_pcm_across_a_paused_song_change() 
     run_worker_steps(&worker, 2);
     worker
         .call(|engine| {
+            let mut live = engine.app.host.live_config().clone();
+            live.nsf_playback.shuffle = true;
+            live.nsf_playback.repeat = true;
+            live.nsf_playback.silence_ms = 45;
+            engine.app.host.set_live_config(live).map_err(|e| e.to_string())?;
             engine.app.host.nsf_select_song(2).map_err(|e| e.to_string())?;
             engine.app.refresh();
             engine.after_media_change()
         })
         .unwrap();
+    run_worker_steps(&worker, 3);
+    worker
+        .call(|engine| {
+            // Silence restarted the manually selected song with both modes on.
+            assert_eq!(engine.app.host.nsf_progress(), Some((2, 0)));
+            let mut live = engine.app.host.live_config().clone();
+            live.nsf_playback.repeat = false;
+            engine.app.host.set_live_config(live).map_err(|e| e.to_string())
+        })
+        .unwrap();
     run_worker_steps(&worker, 1);
-    assert_eq!(worker.call(|engine| Ok(engine.end_recording())).unwrap(), 3);
+    assert_eq!(worker.call(|engine| Ok(engine.end_recording())).unwrap(), 6);
 
-    // Only drain after switching tracks, so consulting the current UI would get this wrong.
-    for song in [1, 1, 2] {
+    // Drain after changing tracks and modes to catch any use of current UI state.
+    for (song, shuffle, repeat) in [
+        (1, false, false),
+        (1, false, false),
+        (2, true, true),
+        (2, true, true),
+        (2, true, true),
+        (2, true, false),
+    ] {
         let packet = worker.queue.pop_remaining_including_ninth().unwrap();
         assert!(!packet.pcm.is_empty());
         let panel = packet.nsf.unwrap().panel;
         assert_eq!((panel.state.song, panel.state.total_songs), (song, 2));
+        assert_eq!((panel.state.shuffle, panel.state.repeat), (shuffle, repeat));
         assert_eq!(panel.state.title, "Tracks");
         assert!(!panel.state.paused && panel.tip.is_none());
     }

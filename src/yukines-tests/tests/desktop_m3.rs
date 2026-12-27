@@ -1038,6 +1038,9 @@ fn nsf_screen_layout_and_hit_test_match_the_reference_geometry() {
         total_songs: 12,
         elapsed_secs: 125.0,
         paused: false,
+        shuffle: false,
+        repeat: false,
+        expansion_flags: 0,
     };
     let layout = nsf_screen::layout(&state);
     assert!(layout.fills.iter().any(|f| f.x == 16 && f.y == 194));
@@ -1057,7 +1060,7 @@ fn nsf_screen_layout_and_hit_test_match_the_reference_geometry() {
         );
     }
     let bars = nsf_screen::bars();
-    assert!(bars.max_height >= 80);
+    assert!(bars.max_height >= 72);
     assert!(layout.text.iter().all(|run| {
         run.y + run.height <= bars.y_base - bars.max_height || run.y >= bars.y_base
     }));
@@ -1066,10 +1069,13 @@ fn nsf_screen_layout_and_hit_test_match_the_reference_geometry() {
     assert!(layout.text.iter().any(|t| t.text == "02:05"));
     assert_eq!(layout.bars.count, nsf_screen::bar_count());
 
-    assert_eq!(nsf_screen::hit_test(20, 200, 12), NsfAction::Previous);
-    assert_eq!(nsf_screen::hit_test(80, 200, 12), NsfAction::PlayPause);
-    assert_eq!(nsf_screen::hit_test(150, 200, 12), NsfAction::Next);
-    assert_eq!(nsf_screen::hit_test(200, 200, 12), NsfAction::TrackList);
+    assert_eq!(nsf_screen::hit_test(30, 200, 12), NsfAction::Shuffle);
+    assert_eq!(nsf_screen::hit_test(62, 200, 12), NsfAction::Repeat);
+    assert_eq!(nsf_screen::hit_test(100, 200, 12), NsfAction::Previous);
+    assert_eq!(nsf_screen::hit_test(144, 200, 12), NsfAction::PlayPause);
+    assert_eq!(nsf_screen::hit_test(188, 200, 12), NsfAction::Next);
+    assert_eq!(nsf_screen::hit_test(226, 200, 12), NsfAction::TrackList);
+    assert_eq!(nsf_screen::hit_test(45, 200, 12), NsfAction::None);
     assert_eq!(nsf_screen::hit_test(5, 5, 12), NsfAction::None);
     assert_eq!(nsf_screen::hit_test(16, 183, 1), NsfAction::SelectTrack(1));
     assert_eq!(
@@ -1084,6 +1090,49 @@ fn nsf_screen_layout_and_hit_test_match_the_reference_geometry() {
 }
 
 #[test]
+fn nsf_meters_pack_five_rows_per_column_for_every_expansion_mask() {
+    use yukines_desktop::app_session::MediaStatus;
+    use nsf_screen::{MeterLayout, CHANNELS, GRAPH};
+
+    let mut media = MediaStatus::default();
+    media.song = Some((1, 3));
+    media.nsf_title = "夜空列车と長い曲名 · A long track title".into();
+    media.nsf_artist = "An artist name spanning the full header".into();
+    media.nsf_copyright = "很长的版权信息和专辑标题 2026".into();
+    for flags in 0u8..64 {
+        media.nsf_expansion_flags = flags;
+        let meters = MeterLayout::new(flags);
+        let frame = media.nsf_frame(&[0.0; nsf_screen::SPECTRUM_BAR_COUNT]).unwrap();
+        let layout = frame.panel.layout();
+        let mut slot = 0;
+        for (i, (name, _)) in CHANNELS.iter().enumerate() {
+            let label = layout.text.iter().find(|run| run.text == *name);
+            if i >= 5 && flags & (1 << (i - 5)) == 0 {
+                assert!(label.is_none());
+                continue;
+            }
+            let label = label.unwrap();
+            assert_eq!((label.x, label.y), meters.origin(slot));
+            assert_eq!(label.y, MeterLayout::TOP + slot % 5 * MeterLayout::HEIGHT);
+            assert!(label.y + label.height <= GRAPH.1 && label.x >= nsf_screen::TRACK_BAR.0);
+            if slot >= 5 {
+                assert!(label.x + meters.width < meters.origin(slot - 5).0);
+            }
+            for run in layout.text.iter().filter(|t| t.x < label.x && t.y < label.y + label.height
+                && t.y + t.height > label.y) {
+                let width: i32 = run.text.chars().map(|c| {
+                    if c.is_ascii() { (run.height * 3 + 2) / 5 } else { run.height }
+                }).sum();
+                assert!(run.x + width <= label.x, "{flags:#04x} {:?} overlaps {name}", run.text);
+            }
+            slot += 1;
+        }
+        assert_eq!(slot, 5 + flags.count_ones() as i32);
+        assert_eq!(layout.bars.max_height, nsf_screen::bars().max_height);
+    }
+}
+
+#[test]
 fn nsf_progress_uses_subsecond_audio_time_without_rerasterizing_the_clock() {
     use yukines_desktop::app_session::MediaStatus;
 
@@ -1095,8 +1144,11 @@ fn nsf_progress_uses_subsecond_audio_time_without_rerasterizing_the_clock() {
     let first = snapshot(&media);
     assert_eq!(first.playback_fraction(), Some(0.0));
     media.nsf_elapsed_ms = 600;
+    media.nsf_channel_levels[0] = 13;
     let fading = snapshot(&media);
     assert_eq!(fading.playback_fraction(), Some(0.75));
+    assert_eq!(first.channel_levels[0], 0);
+    assert_eq!(fading.channel_levels[0], 13);
     assert_eq!(first.panel, fading.panel);
     media.nsf_elapsed_ms = 900;
     assert_eq!(snapshot(&media).playback_fraction(), Some(1.0));
@@ -1130,7 +1182,8 @@ fn nsf_transport_hit_test_survives_rotation_and_flip_inverse_transform() {
     for rotation in 0..4u32 {
         for flip in [false, true] {
             let layout = VideoLayout::compute(256, 240, 256, 240, 1.0, rotation, flip, false);
-            let target = (38u16, 208u16);
+            let (x, y, w, h) = nsf_screen::PREVIOUS;
+            let target = ((x + w / 2) as u16, (y + h / 2) as u16);
             let mut mapped = None;
             'search: for cy in 0..240 {
                 for cx in 0..256 {

@@ -877,18 +877,46 @@ impl Probe<'_> {
         self.app.save_screenshot(&self.dir.join("nsf-transformed.png"), false)?;
         self.app.worker.pause.set_bits(pause_bits::USER);
         self.app.worker.call(|_| Ok(()))?;
+        let initial = self.app.media();
+        require(!initial.nsf_shuffle && !initial.nsf_repeat, "NSF playback modes did not default to off")?;
+        require(initial.nsf_elapsed_ms > 0, "NSF clock did not advance before pause")?;
         for (degrees, rotation) in [(90, 1), (180, 2), (270, 3)] {
             self.app.store.values.set("Rotation", degrees);
             self.app.apply_video();
             self.tick()?;
             self.check_input_size(NES_SIZE)?;
-            let (x, y) = self.client_point(&crop, (nsf_screen::NEXT.0 + 20, nsf_screen::NEXT.1 + 10), rotation);
-            let before = self.app.media().song;
-            self.app.event(UiEvent::GameMouseDown { button: MouseBtn::Left, x, y })?;
-            self.tick()?;
-            require(self.app.media().song != before, "NSF Next hit area missed after crop, flip and rotation")?;
+            for (button, shuffle, repeat) in [
+                (nsf_screen::SHUFFLE, true, false),
+                (nsf_screen::REPEAT, true, true),
+                (nsf_screen::NEXT, true, true),
+                (nsf_screen::SHUFFLE, false, true),
+                (nsf_screen::REPEAT, false, false),
+            ] {
+                let before = self.app.media();
+                let (left, top, w, h) = button;
+                let (x, y) = self.client_point(&crop, (left + w / 2, top + h / 2), rotation);
+                self.app.event(UiEvent::GameMouseDown { button: MouseBtn::Left, x, y })?;
+                self.app.event(UiEvent::GameMouseUp { button: MouseBtn::Left, x, y })?;
+                self.tick()?;
+                let after = self.app.media();
+                require(self.app.worker.pause.load() & pause_bits::USER != 0, "NSF controls cleared pause")?;
+                require((after.nsf_shuffle, after.nsf_repeat) == (shuffle, repeat),
+                    &format!("NSF mode mismatch after clicking {button:?} at {degrees} degrees"))?;
+                if button == nsf_screen::NEXT {
+                    let (song, total) = before.song.ok_or("Missing NSF track")?;
+                    let next = if song == total { 1 } else { song + 1 };
+                    require(after.song == Some((next, total)), "NSF Next did not advance with both modes on")?;
+                } else {
+                    require(after.song == before.song && after.nsf_elapsed_ms == before.nsf_elapsed_ms,
+                        "NSF mode change moved the paused track or clock")?;
+                    let saved = ConfigStore::open(self.dir.to_owned());
+                    require(saved.issue().is_none() && saved.values.flag("NsfShuffle", false) == shuffle
+                        && saved.values.flag("NsfRepeat", false) == repeat,
+                        "NSF playback modes were not persisted")?;
+                }
+            }
         }
-        report.push("Native VT369 size round-trip, Slang OriginalSize, rotated pointer and NSF transport passed.".into());
+        report.push("Native VT369 size round-trip, Slang OriginalSize, rotated pointer, paused NSF transport and playback mode persistence passed.".into());
         Ok(())
     }
 

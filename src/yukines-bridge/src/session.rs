@@ -885,6 +885,12 @@ impl HostSession {
         self.emu.nsf.as_ref().map(|nsf| (nsf.current_song, nsf.elapsed_ms))
     }
 
+    /// Last frame's 0–15 levels for pulse 1, pulse 2, triangle, noise, DMC,
+    /// VRC6, VRC7, FDS, MMC5, N163 and Sunsoft 5B. Zero outside music playback.
+    pub fn nsf_channel_levels(&self) -> [u8; 11] {
+        self.emu.nsf.as_ref().map_or([0; 11], |nsf| nsf.channel_levels(&self.emu.bus().apu))
+    }
+
     pub fn nsf_info(&self) -> Option<NsfInfo> {
         self.emu.nsf.as_ref().map(|nsf| NsfInfo {
             total_songs: nsf.header.total_songs,

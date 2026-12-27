@@ -474,6 +474,9 @@ fn rta_skin_fullscreen_and_nsf_are_unaffected() {
         total_songs: 3,
         elapsed_secs: 1.0,
         paused: false,
+        shuffle: false,
+        repeat: false,
+        expansion_flags: 0,
     };
     let off = yukines_desktop::nsf_screen::layout_with_tip(&nsf, None, 0, None);
     let mut cfg = Config::default();

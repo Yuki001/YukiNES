@@ -13,27 +13,105 @@ const FREQUENCY_EDGES: [f64; 9] = [
 ];
 const BAND_WEIGHTS: [f64; 8] = [0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.25, 1.25];
 
-pub const PREVIOUS: (i32, i32, i32, i32) = (16, 194, 44, 29);
-pub const PLAY: (i32, i32, i32, i32) = (66, 194, 68, 29);
-pub const NEXT: (i32, i32, i32, i32) = (140, 194, 44, 29);
-pub const LIST: (i32, i32, i32, i32) = (190, 194, 50, 29);
 pub const TRACK_BAR: (i32, i32, i32, i32) = (16, 179, 224, 10);
-pub const GRAPH: (i32, i32, i32, i32) = (15, 52, SPECTRUM_BAR_COUNT as i32 + 2, 96);
+pub const GRAPH: (i32, i32, i32, i32) = (15, 61, SPECTRUM_BAR_COUNT as i32 + 2, 87);
 
-const ACCENT: [u8; 4] = [119, 194, 255, 255];
-const MUTED: [u8; 4] = [167, 182, 200, 255];
-const PRIMARY: [u8; 4] = [244, 248, 255, 255];
-const DIM: [u8; 4] = [58, 70, 87, 255];
+pub const ACCENT: [u8; 4] = [85, 255, 112, 255];
+pub const MUTED: [u8; 4] = [91, 162, 99, 255];
+const PRIMARY: [u8; 4] = [184, 255, 190, 255];
+const DIM: [u8; 4] = [29, 70, 34, 255];
+
+/// The five APU voices, then one row per expansion in NSF header bit order.
+pub const CHANNELS: [(&str, [u8; 3]); 11] = [
+    ("SQ1", [255, 112, 97]),
+    ("SQ2", [79, 224, 145]),
+    ("TRI", [255, 188, 77]),
+    ("NOI", [255, 232, 142]),
+    ("DMC", [125, 196, 255]),
+    ("VRC6", [80, 217, 235]),
+    ("VRC7", [232, 154, 255]),
+    ("FDS", [96, 230, 177]),
+    ("MMC5", [255, 168, 93]),
+    ("N163", [184, 231, 102]),
+    ("S5B", [255, 153, 184]),
+];
+
+/// Align columns to the right edge of the track bar. Extra chips consume
+/// horizontal space only, leaving the full spectrum and timeline in place.
+pub struct MeterLayout {
+    flags: u8,
+    pub step: i32,
+    pub width: i32,
+}
+
+impl MeterLayout {
+    pub const ROWS: i32 = 5;
+    pub const TOP: i32 = 7;
+    pub const HEIGHT: i32 = 10;
+    pub const RIGHT: i32 = TRACK_BAR.0 + TRACK_BAR.2;
+    pub const GAP: i32 = 7;
+
+    pub fn new(flags: u8) -> Self {
+        let flags = flags & 0x3f;
+        let step = if flags == 0 { 3 } else { 2 };
+        let label = if flags == 0 { 20 } else { 24 };
+        let width = label + step * 15;
+        Self { flags, step, width }
+    }
+
+    pub fn channels(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..CHANNELS.len()).filter(|&i| i < 5 || self.flags & (1 << (i - 5)) != 0)
+    }
+
+    pub fn bar_x(&self, slot: i32) -> i32 {
+        self.origin(slot).0 + self.width - self.step * 15
+    }
+
+    pub fn origin(&self, slot: i32) -> (i32, i32) {
+        let column = slot / Self::ROWS;
+        let x = Self::RIGHT - self.width - column * (self.width + Self::GAP);
+        (x, Self::TOP + slot % Self::ROWS * Self::HEIGHT)
+    }
+
+    fn text_width(&self, y: i32, height: i32) -> i32 {
+        self.channels().enumerate()
+            .map(|(slot, _)| self.origin(slot as i32))
+            .filter(|&(_, top)| top < y + height && top + Self::HEIGHT > y)
+            .map(|(x, _)| x - Self::GAP - TRACK_BAR.0)
+            .min()
+            .unwrap_or(TRACK_BAR.2)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NsfAction {
     None,
+    Shuffle,
+    Repeat,
     Previous,
     PlayPause,
     Next,
     TrackList,
     SelectTrack(i32),
 }
+
+type Rect = (i32, i32, i32, i32);
+pub const SHUFFLE: Rect = (16, 194, 28, 29);
+pub const REPEAT: Rect = (48, 194, 28, 29);
+pub const PREVIOUS: Rect = (84, 194, 32, 29);
+pub const PLAY: Rect = (120, 194, 48, 29);
+pub const NEXT: Rect = (172, 194, 32, 29);
+pub const LIST: Rect = (212, 194, 28, 29);
+
+/// Use the same rectangles for mouse input, button backgrounds and scaled glyphs.
+pub const TRANSPORT: [(Rect, NsfAction); 6] = [
+    (SHUFFLE, NsfAction::Shuffle),
+    (REPEAT, NsfAction::Repeat),
+    (PREVIOUS, NsfAction::Previous),
+    (PLAY, NsfAction::PlayPause),
+    (NEXT, NsfAction::Next),
+    (LIST, NsfAction::TrackList),
+];
 
 #[derive(Debug, Clone)]
 pub struct SpectrumBars {
@@ -65,6 +143,31 @@ pub struct NsfScreenState {
     pub total_songs: i32,
     pub elapsed_secs: f64,
     pub paused: bool,
+    pub shuffle: bool,
+    pub repeat: bool,
+    pub expansion_flags: u8,
+}
+
+impl NsfScreenState {
+    pub fn active(&self, action: NsfAction) -> bool {
+        match action {
+            NsfAction::Shuffle => self.shuffle,
+            NsfAction::Repeat => self.repeat,
+            _ => false,
+        }
+    }
+
+    pub fn mode_hint(&self, x: u16, y: u16) -> Option<String> {
+        let action = hit_test(i32::from(x), i32::from(y), self.total_songs);
+        let key = match action {
+            NsfAction::Shuffle if self.shuffle => "nsf.shuffle_on",
+            NsfAction::Shuffle => "nsf.shuffle_off",
+            NsfAction::Repeat if self.repeat => "nsf.repeat_on",
+            NsfAction::Repeat => "nsf.repeat_off",
+            _ => return None,
+        };
+        Some(crate::i18n::t(key))
+    }
 }
 
 /// All inputs to the cached text and controls. The clock changes only once a second.
@@ -82,6 +185,7 @@ pub struct NsfPanel {
 pub struct NsfFrame {
     pub panel: NsfPanel,
     pub spectrum: [f32; SPECTRUM_BAR_COUNT],
+    pub channel_levels: [u8; CHANNELS.len()],
     pub elapsed_ms: u64,
 }
 
@@ -295,17 +399,10 @@ fn includes(rect: (i32, i32, i32, i32), x: i32, y: i32) -> bool {
 /// Hit test in 256x240 player coordinates (callers apply the unified `VideoLayout` inverse
 /// transform first, including rotation and horizontal flip).
 pub fn hit_test(x: i32, y: i32, total_songs: i32) -> NsfAction {
-    if includes(PREVIOUS, x, y) {
-        return NsfAction::Previous;
-    }
-    if includes(PLAY, x, y) {
-        return NsfAction::PlayPause;
-    }
-    if includes(NEXT, x, y) {
-        return NsfAction::Next;
-    }
-    if includes(LIST, x, y) {
-        return NsfAction::TrackList;
+    for (rect, action) in TRANSPORT {
+        if includes(rect, x, y) {
+            return action;
+        }
     }
     if includes(TRACK_BAR, x, y) && total_songs > 0 {
         let fraction = f64::from(x - TRACK_BAR.0) * f64::from(total_songs - 1)
@@ -345,12 +442,16 @@ fn fit_text(value: &str, height: i32, width: i32) -> String {
     let mut remaining = width;
     let mut result = String::new();
     for ch in value.chars() {
-        remaining -= char_width(ch, height);
-        if remaining < 0 {
-            result.pop();
+        let advance = char_width(ch, height);
+        if remaining < advance {
+            while remaining < char_width('…', height) {
+                let Some(last) = result.pop() else { return result };
+                remaining += char_width(last, height);
+            }
             result.push('…');
             break;
         }
+        remaining -= advance;
         result.push(if ch.is_control() { ' ' } else { ch });
     }
     result
@@ -379,51 +480,56 @@ pub fn layout_with_tip(
     let mut lines = Vec::new();
     let mut runs = Vec::new();
 
-    // Leave the top right for the file format and playback indicator.
-    let title = if state.title.trim().is_empty() {
-        t("nsf.untitled")
-    } else {
-        fit_text(&state.title, 15, width - 40)
-    };
-    let artist = if state.artist.trim().is_empty() {
-        t("nsf.artist_unknown")
-    } else {
-        fit_text(&state.artist, 11, width)
-    };
+    let meters = MeterLayout::new(state.expansion_flags);
+    for (slot, channel) in meters.channels().enumerate() {
+        let (x, y) = meters.origin(slot as i32);
+        let (name, [r, g, b]) = CHANNELS[channel];
+        runs.push(text(name, x, y, 9, true, [r, g, b, 255]));
+    }
+
+    // Only the top row can have a third meter column. Reclaim its space below
+    // for the title, artist and credits, measuring each line independently.
+    let status = if state.paused { MUTED } else { ACCENT };
+    let tag_y = MeterLayout::TOP;
+    let heights = if state.paused { [8, 0, 8] } else { [4, 8, 6] };
+    for (i, height) in heights.into_iter().enumerate() {
+        if height > 0 {
+            fill(left + i as i32 * 4, tag_y + 8 - height, 2, height, status);
+        }
+    }
+    runs.push(text("NSF", left + 13, tag_y, 9, true, status));
     let has_credit = !state.copyright.trim().is_empty();
-    let heading_y = if has_credit { 6 } else { 11 };
-    runs.push(text(&title, left, heading_y, 15, true, PRIMARY));
-    runs.push(text(
-        &artist,
-        left,
-        heading_y + 18,
-        11,
+    let title_y = tag_y + MeterLayout::HEIGHT + if has_credit { 0 } else { 5 };
+    let header_line = |value: &str, y, max_height, min_height, bold, color| {
+        let available = meters.text_width(y, max_height);
+        let height = (min_height..=max_height)
+            .rev()
+            .find(|&h| {
+                let mut remaining = available;
+                value.chars().all(|ch| {
+                    remaining -= char_width(ch, h);
+                    remaining >= 0
+                })
+            })
+            .unwrap_or(min_height);
+        let value = fit_text(value, height, available);
+        text(&value, left, y + (max_height - height) / 2, height, bold, color)
+    };
+    let untitled = state.title.trim().is_empty().then(|| t("nsf.untitled"));
+    let unknown = state.artist.trim().is_empty().then(|| t("nsf.artist_unknown"));
+    let title = header_line(untitled.as_deref().unwrap_or(&state.title), title_y, 15, 11, true, PRIMARY);
+    let artist_height = (title.height - 1).min(11);
+    runs.push(title);
+    runs.push(header_line(
+        unknown.as_deref().unwrap_or(&state.artist),
+        title_y + 16,
+        artist_height,
+        9,
         false,
-        [203, 216, 231, 255],
+        [135, 211, 145, 255],
     ));
     if has_credit {
-        runs.push(text(
-            &fit_text(&state.copyright, 9, width),
-            left,
-            37,
-            9,
-            false,
-            MUTED,
-        ));
-    }
-    let status = if state.paused { MUTED } else { ACCENT };
-    runs.push(text("NSF", right - 17, heading_y + 4, 10, true, status));
-    let heights = if state.paused { [9, 0, 9] } else { [5, 10, 7] };
-    for (index, height) in heights.into_iter().enumerate() {
-        if height > 0 {
-            fill(
-                right - 31 + index as i32 * 4,
-                heading_y + 13 - height,
-                2,
-                height,
-                status,
-            );
-        }
+        runs.push(header_line(&state.copyright, title_y + 29, 9, 9, false, MUTED));
     }
 
     // The graph spans eight frequency bands. Keep its legend outside the active bars.
@@ -491,13 +597,17 @@ pub fn layout_with_tip(
     }
     fill(track_x(song) - 1, track_y, 3, track_h, ACCENT);
 
-    for rect in [PREVIOUS, PLAY, NEXT, LIST] {
-        let color = if rect == PLAY {
-            ACCENT
-        } else {
-            [39, 49, 63, 255]
+    for ((x, y, w, h), action) in TRANSPORT {
+        let (border, face) = match action {
+            NsfAction::PlayPause => (ACCENT, [10, 43, 15, 255]),
+            _ if state.active(action) => ([58, 186, 74, 255], [13, 54, 21, 255]),
+            _ => ([37, 111, 45, 255], [6, 22, 9, 255]),
         };
-        fill(rect.0, rect.1, rect.2, rect.3, color);
+        fill(x, y, w, h, border);
+        fill(x + 1, y + 1, w - 2, h - 2, face);
+        if state.active(action) {
+            fill(x + w / 2 - 4, y + h - 4, 8, 2, ACCENT);
+        }
     }
 
     let (hint, color) = match tip {

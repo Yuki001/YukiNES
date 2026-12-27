@@ -6,11 +6,12 @@ use super::readback::FrameGpu;
 use super::shader_lib::{compile_wgsl_validated, read_shader};
 use super::wgpu_renderer::frame_texture;
 use yukines_desktop::nsf_screen::{
-    bars, NsfFrame, NsfPanel, GRAPH, HEIGHT, SPECTRUM_BAR_COUNT, WIDTH,
+    bars, MeterLayout, NsfFrame, NsfPanel, CHANNELS, GRAPH, HEIGHT, SPECTRUM_BAR_COUNT, WIDTH,
 };
 
 const HEADER_BYTES: usize = 32;
-const DYNAMIC_BYTES: usize = SPECTRUM_BAR_COUNT * 4 + 16;
+// Spectrum, progress, two layout vectors and one RGB + level vector per channel.
+const DYNAMIC_BYTES: usize = SPECTRUM_BAR_COUNT * 4 + (3 + CHANNELS.len()) * 16;
 
 #[derive(Default)]
 pub(super) struct NsfRenderer {
@@ -122,16 +123,29 @@ impl NsfRenderer {
             layers.panel = Some(frame.panel.clone());
         }
 
-        let progress = [
+        let meters = MeterLayout::new(frame.panel.state.expansion_flags);
+        let params = [
             frame.playback_fraction().unwrap_or(-1.0),
             (GRAPH.1 + GRAPH.3 + 3) as f32,
             2.0,
             0.0,
+            MeterLayout::RIGHT as f32,
+            MeterLayout::TOP as f32,
+            MeterLayout::HEIGHT as f32,
+            MeterLayout::ROWS as f32,
+            (meters.width + MeterLayout::GAP) as f32,
+            meters.width as f32,
+            meters.step as f32,
+            meters.channels().count() as f32,
         ];
+        let channels = meters.channels().flat_map(|i| {
+            let [r, g, b] = CHANNELS[i].1;
+            [r, g, b, frame.channel_levels[i]].map(f32::from)
+        });
         let mut levels = [0u8; DYNAMIC_BYTES];
         for (slot, value) in levels
             .chunks_exact_mut(4)
-            .zip(frame.spectrum.iter().chain(&progress))
+            .zip(frame.spectrum.iter().copied().chain(params).chain(channels))
         {
             slot.copy_from_slice(&value.to_le_bytes());
         }

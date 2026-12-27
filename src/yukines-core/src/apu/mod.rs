@@ -1037,10 +1037,10 @@ impl Apu {
         }
     }
 
-    fn mix_sample<const VT: bool, const VT32: bool, const VT369: bool>(
-        &mut self,
-        cart: &mut Cartridge,
-    ) {
+    /// The five DAC inputs before volume, pan and nonlinear mixing. NSF meters
+    /// sample these same signals without advancing a timer or reading a register.
+    #[inline(always)]
+    pub(crate) fn dac_outputs<const VT: bool>(&self) -> (i32, i32, i32, i32, f64) {
         let p0v = if self.enable_pulse1 && self.channel_enabled[0] {
             self.pulse_output(&self.p0)
         } else {
@@ -1082,6 +1082,14 @@ impl Apu {
         } else {
             f64::from(dv)
         };
+        (p0v, p1v, tv, nv, dv)
+    }
+
+    fn mix_sample<const VT: bool, const VT32: bool, const VT369: bool>(
+        &mut self,
+        cart: &mut Cartridge,
+    ) {
+        let (p0v, p1v, tv, nv, dv) = self.dac_outputs::<VT>();
         let p = p0v as f64 * self.channel_volumes[0] as f64 / 100.0
             + p1v as f64 * self.channel_volumes[1] as f64 / 100.0;
         let t = tv as f64 * self.channel_volumes[2] as f64 / 100.0;

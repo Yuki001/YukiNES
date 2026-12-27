@@ -1,8 +1,20 @@
 //! Instruction-boundary playback scheduling and track transitions.
 use super::{format, nsf2, EmuResult, Machine, NsfHeader, NsfTrack};
+use crate::apu::Apu;
+use crate::audio::{calibration, AudioChannel};
 use crate::MachineCore;
 
-/// Fallback settings used only when the corresponding per-song field is absent.
+// NSF chip flag order differs from the mixer's gain table.
+const EXPANSIONS: [AudioChannel; 6] = [
+    AudioChannel::Vrc6,
+    AudioChannel::Vrc7,
+    AudioChannel::Fds,
+    AudioChannel::Mmc5,
+    AudioChannel::Namco163,
+    AudioChannel::Sunsoft5B,
+];
+
+/// Per-song timing defaults and automatic track selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NsfPlayback {
     /// Zero disables the time limit for untimed tracks.
@@ -10,6 +22,10 @@ pub struct NsfPlayback {
     pub fade_ms: u32,
     /// Zero disables automatic advancement on silence.
     pub silence_ms: u32,
+    /// Pick a different playlist position when the track ends.
+    pub shuffle: bool,
+    /// Restart the current track instead of advancing, even when shuffle is enabled.
+    pub repeat: bool,
 }
 
 impl Default for NsfPlayback {
@@ -18,6 +34,8 @@ impl Default for NsfPlayback {
             duration_ms: 180_000,
             fade_ms: 5_000,
             silence_ms: 5_000,
+            shuffle: false,
+            repeat: false,
         }
     }
 }
@@ -30,6 +48,7 @@ pub struct NsfPlayer {
     pub initialized: bool,
     pub playback: NsfPlayback,
     pub elapsed_ms: u64,
+    channel_swing: [f32; 11],
     start_cycle: i64,
     next_play: f64,
     last_sound: i64,
@@ -46,6 +65,7 @@ impl NsfPlayer {
             initialized: false,
             playback: NsfPlayback::default(),
             elapsed_ms: 0,
+            channel_swing: [0.0; 11],
             start_cycle: 0,
             last_sound: 0,
             next_play: 0.0,
@@ -73,7 +93,24 @@ impl NsfPlayer {
             self.current_song = song;
             self.initialized = false;
             self.elapsed_ms = 0;
+            self.channel_swing.fill(0.0);
         }
+    }
+
+    fn next_song(&self) -> i32 {
+        let total = self.header.total_songs;
+        if self.playback.repeat || total == 1 {
+            return self.current_song;
+        }
+        if self.playback.shuffle {
+            // Sample the playlist, including repeated NSFe entries. Skip the current
+            // position without retrying or sharing state with the emulated hardware.
+            use std::hash::{BuildHasher, RandomState};
+            let draw = RandomState::new().hash_one(self.current_song);
+            let song = 1 + (draw % (total - 1) as u64) as i32;
+            return song + i32::from(song >= self.current_song);
+        }
+        self.current_song % total + 1
     }
 
     pub fn current_track(&self) -> &NsfTrack {
@@ -91,6 +128,46 @@ impl NsfPlayer {
                 .or((defaults.duration_ms != 0).then_some(defaults.duration_ms)),
             track.fade_ms.unwrap_or(defaults.fade_ms),
         )
+    }
+
+    fn sample_channels(&self, core: &MachineCore) -> [f32; 11] {
+        let apu = &core.bus.apu;
+        let (p1, p2, t, n, d) = apu.dac_outputs::<false>();
+        let mut sample = [0.0; 11];
+        sample[..5].copy_from_slice(&[p1 as f32, p2 as f32, t as f32, n as f32, d as f32]);
+        if self.header.chips != 0 && apu.enable_expansion {
+            // Isolate each active chip through the mapper's read-only mix. This
+            // preserves its DAC calibration and the selected N163 output mode.
+            let mut solo = [0.0; AudioChannel::COUNT];
+            for (bit, chip) in EXPANSIONS.iter().enumerate() {
+                if self.header.chips & (1 << bit) != 0 && apu.channel_enabled[chip.index()] {
+                    solo[chip.index()] = 1.0;
+                    sample[5 + bit] = core.bus.cart.mix_expansion_audio(&solo);
+                    solo[chip.index()] = 0.0;
+                }
+            }
+        }
+        sample
+    }
+
+    /// Peak-to-peak activity on a 0–15 scale, in APU order then NSF chip order.
+    /// Apply the current mixer settings even if playback is paused.
+    pub fn channel_levels(&self, apu: &Apu) -> [u8; 11] {
+        let enabled = [
+            apu.enable_pulse1, apu.enable_pulse2, apu.enable_triangle, apu.enable_noise, apu.enable_dmc,
+        ];
+        std::array::from_fn(|i| {
+            let (channel, scale) = match i {
+                0..=3 => (i, 1.0),
+                4 => (i, 15.0 / 127.0),
+                _ => (EXPANSIONS[i - 5].index(), apu.expansion_gain as f32 / calibration::PULSE_STEP),
+            };
+            if !enabled.get(i).copied().unwrap_or(apu.enable_expansion) || !apu.channel_enabled[channel] {
+                return 0;
+            }
+            let level = self.channel_swing[i] * scale * apu.channel_volumes[channel] as f32 / 100.0;
+            level.round().clamp(0.0, 15.0) as u8
+        })
     }
 
     fn interval(&self, machine: Machine) -> f64 {
@@ -165,6 +242,7 @@ impl NsfPlayer {
             self.next_play += self.interval(core.bus.machine);
         }
         self.elapsed_ms = 0;
+        self.channel_swing.fill(0.0);
         self.in_nmi = false;
         self.initialized = true;
     }
@@ -177,6 +255,12 @@ impl NsfPlayer {
         }
         let previous = core.bus.apu.begin_music_frame();
         let start = core.cpu.cycle;
+        // A prime interval avoids repeatedly sampling the same pulse phase.
+        // Measuring the swing removes held triangle and DMC DAC offsets.
+        const METER_PERIOD: i64 = 97;
+        let mut next_sample = start + METER_PERIOD;
+        let mut low = self.sample_channels(core);
+        let mut high = low;
         let interval = self.interval(core.bus.machine);
         let continuous = self.header.features & nsf2::NON_RETURNING != 0;
         let enabled = self.header.features & nsf2::NO_PLAY == 0;
@@ -199,10 +283,18 @@ impl NsfPlayer {
             }
             let returning = self.in_nmi && core.cpu.pc == nsf2::NMI_RETURN;
             core.step_cpu();
+            if core.cpu.cycle >= next_sample {
+                for (i, value) in self.sample_channels(core).into_iter().enumerate() {
+                    low[i] = low[i].min(value);
+                    high[i] = high[i].max(value);
+                }
+                next_sample += METER_PERIOD;
+            }
             if returning {
                 self.in_nmi = false;
             }
         }
+        self.channel_swing = std::array::from_fn(|i| high[i] - low[i]);
         self.finish_frame(core, start, previous);
     }
 
@@ -238,7 +330,13 @@ impl NsfPlayer {
             && (core.cpu.cycle - self.last_sound) as f64 * 1000.0
                 >= f64::from(self.playback.silence_ms) * hz;
         if timed_out || silent {
-            self.select_song(self.current_song % self.header.total_songs + 1);
+            self.select_song(self.next_song());
+        } else if let Some(limit) = time.filter(|&ms| end_ms > f64::from(ms)) {
+            // A zero-length fade would already have ended the track above.
+            let gain = 1.0 - (end_ms - f64::from(limit)) / f64::from(fade);
+            for swing in &mut self.channel_swing {
+                *swing *= gain as f32;
+            }
         }
     }
 }

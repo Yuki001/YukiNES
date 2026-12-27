@@ -480,6 +480,20 @@ fn probe_nsf_recording(dir: &Path, factor: u32) -> Result<(), String> {
     // Look for red and green rising together after FFT warm-up. Static labels
     // and a monochrome green spectrum cannot satisfy this check.
     let column = |x: i32| (x as u32 * factor * 3) as usize;
+    // The fixture only drives SQ1. Verify individual voice meters independently
+    // of the FFT, including the inactive second pulse and triangle DAC.
+    let meters = nsf_screen::MeterLayout::new(0);
+    for slot in 0..5 {
+        let y = meters.origin(slot).1 + nsf_screen::MeterLayout::HEIGHT / 2;
+        for segment in 0..15 {
+            let x = meters.bar_x(slot) + segment * meters.step;
+            let offset = row(y) + column(x);
+            let lit = video[15][offset..offset + 3].iter().any(|&v| v > 145);
+            if lit != (slot == 0) {
+                return Err(format!("NSF {factor}x AVI meter {slot} segment {segment} mismatch"));
+            }
+        }
+    }
     let colored = graph.clone().step_by(stride).any(|offset| {
         let span = offset + column(left)..offset + column(left + width);
         let silent = video[0][span.clone()].chunks_exact(3);

@@ -99,6 +99,10 @@ pub struct MediaStatus {
     pub nsf_elapsed_ms: u64,
     pub nsf_duration_ms: Option<u32>,
     pub nsf_fade_ms: u32,
+    pub nsf_shuffle: bool,
+    pub nsf_repeat: bool,
+    pub nsf_expansion_flags: u8,
+    pub nsf_channel_levels: [u8; 11],
 }
 
 impl MediaStatus {
@@ -114,6 +118,9 @@ impl MediaStatus {
                     total_songs,
                     elapsed_secs: (self.nsf_elapsed_ms / 1000) as f64,
                     paused: false,
+                    shuffle: self.nsf_shuffle,
+                    repeat: self.nsf_repeat,
+                    expansion_flags: self.nsf_expansion_flags,
                 },
                 duration_ms: self.nsf_duration_ms,
                 fade_ms: self.nsf_fade_ms,
@@ -121,6 +128,7 @@ impl MediaStatus {
                 tip: None,
             },
             spectrum: *spectrum,
+            channel_levels: self.nsf_channel_levels,
             elapsed_ms: self.nsf_elapsed_ms,
         }))
     }
@@ -567,6 +575,10 @@ impl AppSession {
         self.media.nsf_elapsed_ms = nsf.as_ref().map_or(0, |i| i.elapsed_ms);
         self.media.nsf_duration_ms = nsf.as_ref().and_then(|i| i.duration_ms);
         self.media.nsf_fade_ms = nsf.as_ref().map_or(0, |i| i.fade_ms);
+        self.media.nsf_shuffle = nsf.as_ref().is_some_and(|i| i.playback.shuffle);
+        self.media.nsf_repeat = nsf.as_ref().is_some_and(|i| i.playback.repeat);
+        self.media.nsf_expansion_flags = nsf.as_ref().map_or(0, |i| i.expansion_flags);
+        self.media.nsf_channel_levels = self.host.nsf_channel_levels();
     }
 
     pub fn play_tape(&mut self, path: &Path, format: TapeFormat) -> Result<(), String> {

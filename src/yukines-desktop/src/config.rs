@@ -713,6 +713,8 @@ impl Config {
                 duration_ms: self.int("NsfDurationSecs", 180).clamp(0, 3600) as u32 * 1000,
                 fade_ms: self.int("NsfFadeSecs", 5).clamp(0, 60) as u32 * 1000,
                 silence_ms: self.int("NsfSilenceSecs", 5).clamp(0, 60) as u32 * 1000,
+                shuffle: self.flag("NsfShuffle", false),
+                repeat: self.flag("NsfRepeat", false),
             },
             channel_volumes: self.array("ChannelVolumes", [100; 12]),
             channel_enabled: self.array("ChannelEnabled", [true; 12]),

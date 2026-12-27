@@ -3973,43 +3973,47 @@ impl Desktop {
     }
 
     fn handle_nsf_click(&mut self, mapped: Option<(u16, u16)>) -> Result<bool, String> {
+        use yukines_desktop::nsf_screen::{hit_test, NsfAction};
+
         let Some((x, y)) = mapped else {
             return Ok(false);
         };
         let total = self.media().song.map_or(0, |(_, total)| total);
-        let action = yukines_desktop::nsf_screen::hit_test(i32::from(x), i32::from(y), total);
-        match action {
-            yukines_desktop::nsf_screen::NsfAction::None => Ok(false),
-            yukines_desktop::nsf_screen::NsfAction::Previous => {
-                self.step_nsf_song(-1)?;
-                Ok(true)
-            }
-            yukines_desktop::nsf_screen::NsfAction::Next => {
-                self.step_nsf_song(1)?;
-                Ok(true)
-            }
-            yukines_desktop::nsf_screen::NsfAction::PlayPause => {
-                self.toggle_pause();
-                Ok(true)
-            }
-            yukines_desktop::nsf_screen::NsfAction::TrackList => {
-                self.open_nsf_list()?;
-                Ok(true)
-            }
-            yukines_desktop::nsf_screen::NsfAction::SelectTrack(song) => {
-                self.select_nsf_song(song)?;
-                Ok(true)
+        match hit_test(i32::from(x), i32::from(y), total) {
+            NsfAction::None => return Ok(false),
+            NsfAction::Previous => self.step_nsf_song(-1)?,
+            NsfAction::Next => self.step_nsf_song(1)?,
+            NsfAction::PlayPause => self.toggle_pause(),
+            NsfAction::TrackList => self.open_nsf_list()?,
+            NsfAction::SelectTrack(song) => self.select_nsf_song(song)?,
+            action @ (NsfAction::Shuffle | NsfAction::Repeat) => {
+                let (key, enabled) = self.worker.call(move |engine| {
+                    let host = &mut engine.app.host;
+                    let mut live = host.live_config().clone();
+                    let (key, flag) = if action == NsfAction::Shuffle {
+                        ("NsfShuffle", &mut live.nsf_playback.shuffle)
+                    } else {
+                        ("NsfRepeat", &mut live.nsf_playback.repeat)
+                    };
+                    *flag = !*flag;
+                    let enabled = *flag;
+                    host.set_live_config(live).map_err(|e| e.to_string())?;
+                    Ok((key, enabled))
+                })?;
+                self.store.values.set(key, enabled);
+                self.save_preferences();
+                self.router.pointer = mapped;
             }
         }
+        Ok(true)
     }
 
     fn step_nsf_song(&mut self, delta: i32) -> Result<(), String> {
-        let current = self.media().song.map_or(1, |(song, _)| song);
         let err_msg = t("status.err_open_nsf");
         self.worker.call(move |engine| {
             let nsf = engine.app.host.nsf_info().ok_or(err_msg)?;
             let total = nsf.total_songs.max(1);
-            let next = (current + delta - 1).rem_euclid(total) + 1;
+            let next = (nsf.current_song + delta - 1).rem_euclid(total) + 1;
             engine
                 .app
                 .host
@@ -4195,7 +4199,12 @@ impl Desktop {
                 }
             }
             nsf.panel.state.paused = self.worker.pause.is_paused();
-            nsf.panel.tip = self.tips.current(now).map(|(message, error)| (message.to_owned(), error));
+            nsf.panel.tip = self.tips.current(now)
+                .map(|(message, error)| (message.to_owned(), error))
+                .or_else(|| {
+                    let (x, y) = self.router.pointer?;
+                    nsf.panel.state.mode_hint(x, y).map(|hint| (hint, false))
+                });
             self.overlay_key = None;
             return self.view.set_overlay(Some(Overlay::Nsf(nsf)));
         }

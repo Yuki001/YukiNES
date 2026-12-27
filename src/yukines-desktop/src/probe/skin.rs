@@ -171,6 +171,9 @@ fn nsf_preview_frame() -> Box<yukines_desktop::nsf_screen::NsfFrame> {
         total_songs: 12,
         elapsed_secs: 83.0,
         paused: false,
+        shuffle: false,
+        repeat: false,
+        expansion_flags: 0,
     };
     Box::new(NsfFrame {
         panel: NsfPanel {
@@ -181,6 +184,7 @@ fn nsf_preview_frame() -> Box<yukines_desktop::nsf_screen::NsfFrame> {
             tip: None,
         },
         elapsed_ms: 83_000,
+        channel_levels: [13, 9, 15, 5, 0, 0, 0, 0, 0, 0, 0],
         spectrum: std::array::from_fn(|i| {
             // Uneven peaks exercise the full meter palette and its low-level detail.
             let x = i as f32;
@@ -1043,29 +1047,23 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
     view.present_frame(Some(&black))?;
     let (nw, nh, nsf_rgba) = view.capture()?;
     save_rgba_png(&out_dir.join("nsf_player_screen.png"), nw, nh, &nsf_rgba)?;
-    let px = |x: usize, y: usize| -> [u8; 4] {
-        let index = (y * nw as usize + x) * 4;
-        [
-            nsf_rgba[index],
-            nsf_rgba[index + 1],
-            nsf_rgba[index + 2],
-            nsf_rgba[index + 3],
-        ]
-    };
     let rect = view.layout.output_rect;
-    let sample_at = |nes_x: i32, nes_y: i32| -> [u8; 4] {
-        let x = rect.x + nes_x * rect.w / 256;
-        let y = rect.y + nes_y * rect.h / 240;
-        px(
-            x.clamp(0, nw as i32 - 1) as usize,
-            y.clamp(0, nh as i32 - 1) as usize,
-        )
+    let sample = |pixels: &[u8], w: u32, h: u32, x: i32, y: i32| -> [u8; 4] {
+        let px = (rect.x + x * rect.w / 256).clamp(0, w as i32 - 1);
+        let py = (rect.y + y * rect.h / 240).clamp(0, h as i32 - 1);
+        let index = (py as usize * w as usize + px as usize) * 4;
+        pixels[index..index + 4].try_into().unwrap()
     };
+    let sample_at = |x, y| sample(&nsf_rgba, nw, nh, x, y);
+    let accent = |[r, g, b, _]: [u8; 4]| g > 180 && r < 130 && b < 150;
     let transport = sample_at(20, 210);
+    let (x, y, w, h) = yukines_desktop::nsf_screen::PLAY;
     report.check(
-        nw > 0 && nh > 0 && transport.iter().take(3).any(|c| *c > 10),
+        transport[1] > 10 && transport[1] > transport[0].max(transport[2])
+            && accent(sample_at(x + w / 2 + 3, y + h / 2))
+            && sample_at(x + w / 2, y + h / 2)[1] < 100,
         format!(
-            "GPU NSF player screen renders transport controls ({nw}x{nh}, sample {transport:?})"
+            "NSF player renders green pause bars on dark controls ({nw}x{nh}, sample {transport:?})"
         ),
     );
     let bars = yukines_desktop::nsf_screen::bars();
@@ -1098,7 +1096,7 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
     let elapsed = sample_at(bars.x0 + bars.count / 3, time_y);
     let remaining = sample_at(bars.x0 + bars.count / 2, time_y);
     report.check(
-        elapsed[2] > 200 && remaining[2] < 130,
+        accent(elapsed) && remaining[1] < 130,
         "NSF elapsed time includes the fade and is independent of the track selector",
     );
 
@@ -1107,7 +1105,8 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
     for rotation in 0..4u32 {
         for flip in [false, true] {
             let layout = VideoLayout::compute(256, 240, 256, 240, 1.0, rotation, flip, false);
-            let target = (38i32, 208i32); // centre of the "previous" button
+            let (x, y, w, h) = yukines_desktop::nsf_screen::PREVIOUS;
+            let target = (x + w / 2, y + h / 2);
             let mut found = None;
             for cy in 0..240 {
                 for cx in 0..256 {
@@ -1165,22 +1164,51 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
     paused.panel.state.artist = "音频测试".into();
     paused.panel.state.copyright.clear();
     paused.panel.state.paused = true;
+    paused.panel.state.shuffle = true;
+    paused.panel.state.repeat = true;
     paused.panel.duration_ms = None;
     view.set_overlay(Some(Overlay::Nsf(paused)))?;
     view.present_frame(None)?;
     let (pw, ph, paused_pixels) = view.capture()?;
     yukines_desktop::i18n::set_language(&language)?;
     save_rgba_png(&out_dir.join("nsf_paused.png"), pw, ph, &paused_pixels)?;
-    let at = |x: i32, y: i32| {
-        let px = rect.x + x * rect.w / 256;
-        let py = rect.y + y * rect.h / 240;
-        paused_pixels[((py as u32 * pw + px as u32) * 4 + 2) as usize]
-    };
+    let at = |x, y| sample(&paused_pixels, pw, ph, x, y);
     let (x, y, w, h) = yukines_desktop::nsf_screen::PLAY;
     report.check(
-        at(bars.x0 + bars.count / 3, time_y) < 100 && at(x + w / 2, y + h / 2) < 100,
+        at(bars.x0 + bars.count / 3, time_y)[1] < 100 && accent(at(x + w / 2, y + h / 2)),
         "NSF pause shows a play icon and hides progress for an untimed song",
     );
+    for (x, y, w, h) in [yukines_desktop::nsf_screen::SHUFFLE, yukines_desktop::nsf_screen::REPEAT] {
+        let marker = (x + w / 2, y + h - 3);
+        report.check(
+            sample_at(marker.0, marker.1)[1] < 100 && accent(at(marker.0, marker.1)),
+            format!("NSF mode indicator at {marker:?} lights up while paused"),
+        );
+    }
+    // Keep five APU voices on the right while sparse and full expansion sets
+    // grow to the left. Switching chip sets must invalidate the cached labels.
+    for flags in [0x20, 0x1f, 0x3f] {
+        use yukines_desktop::nsf_screen::MeterLayout;
+        let mut frame = nsf_preview_frame();
+        frame.panel.state.expansion_flags = flags;
+        frame.channel_levels[5..].copy_from_slice(&[8, 13, 7, 5, 12, 10]);
+        let meters = MeterLayout::new(flags);
+        let count = meters.channels().count() as i32;
+        view.set_overlay(Some(Overlay::Nsf(frame)))?;
+        view.present_frame(None)?;
+        let (w, h, pixels) = view.capture()?;
+        save_rgba_png(&out_dir.join(format!("nsf_{count}_channels.png")), w, h, &pixels)?;
+        let lit = |slot| {
+            let x = rect.x + meters.bar_x(slot) * rect.w / 256;
+            let y = rect.y + (meters.origin(slot).1 + MeterLayout::HEIGHT / 2) * rect.h / 240;
+            let start = (y as usize * w as usize + x as usize) * 4;
+            pixels[start..start + 16].chunks_exact(4).any(|p| p[..3].iter().any(|&v| v > 145))
+        };
+        report.check(
+            (0..count).all(|slot| lit(slot) == (slot != 4)),
+            format!("NSF shows {count} meters in columns of five, including an inactive DMC"),
+        );
+    }
     view.set_overlay(None)?;
 
     report.section(cases, "skin.nsf");

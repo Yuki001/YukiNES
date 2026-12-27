@@ -255,6 +255,7 @@ fn untimed_silence_advances_loops_and_respects_disable() {
         duration_ms: 0,
         fade_ms: 0,
         silence_ms: 45,
+        ..Default::default()
     };
     for song in [1, 2, 1] {
         emu.step_frame();
@@ -274,6 +275,66 @@ fn untimed_silence_advances_loops_and_respects_disable() {
 }
 
 #[test]
+fn shuffle_on_silence_uses_playlist_positions_even_with_duplicate_tracks() {
+    for playlist in [&[2][..], &[2, 2], &[2, 0, 2, 1]] {
+        let mut emu = loaded(&nsfe(&[(b"plst", playlist)]));
+        emu.nsf.as_mut().unwrap().playback = NsfPlayback {
+            duration_ms: 0,
+            silence_ms: 1,
+            shuffle: true,
+            ..Default::default()
+        };
+        let count = playlist.len() as i32;
+        emu.nsf_select_song(count);
+        for _ in 0..8 {
+            let before = emu.nsf.as_ref().unwrap().current_song;
+            emu.step_frame();
+            // INIT received the physical index for the just-finished position.
+            assert_eq!(emu.bus().ram[0x10], playlist[(before - 1) as usize]);
+            let player = emu.nsf.as_ref().unwrap();
+            assert_eq!(player.elapsed_ms, 0);
+            assert!((1..=count).contains(&player.current_song));
+            assert_eq!(player.current_song == before, count == 1);
+        }
+    }
+}
+
+#[test]
+fn repeat_takes_priority_after_fade_without_blocking_manual_selection() {
+    let timing = [20, 0, 0, 0, 0, 0, 0, 0, 20, 0, 0, 0];
+    let file = nsfe(&[(b"plst", &[2, 0]), (b"time", &timing), (b"fade", &timing)]);
+    let mut host = HostSession::new();
+    let mut live = host.live_config().clone();
+    assert!(!live.nsf_playback.shuffle && !live.nsf_playback.repeat);
+    live.nsf_playback.repeat = true;
+    host.set_live_config(live.clone()).unwrap();
+    host.load_bytes(&file, "repeat.nsfe").unwrap();
+    for song in [1, 2] {
+        host.nsf_select_song(song).unwrap();
+        host.step_frame().unwrap();
+        host.step_frame().unwrap();
+        let (current, elapsed) = host.nsf_progress().unwrap();
+        assert_eq!(current, song);
+        assert!((20..40).contains(&elapsed));
+        if song == 2 {
+            // Enabling shuffle during a fade must not interrupt it or cancel repeat.
+            live.nsf_playback.shuffle = true;
+            host.set_live_config(live.clone()).unwrap();
+            assert_eq!(host.nsf_progress(), Some((current, elapsed)));
+        }
+        host.step_frame().unwrap();
+        assert_eq!(host.nsf_progress(), Some((song, 0)));
+    }
+    // Two positions leave exactly one valid shuffle destination.
+    live.nsf_playback.repeat = false;
+    host.set_live_config(live).unwrap();
+    for _ in 0..3 {
+        host.step_frame().unwrap();
+    }
+    assert_eq!(host.nsf_progress(), Some((1, 0)));
+}
+
+#[test]
 fn explicit_time_and_fade_override_all_fallbacks_and_update_the_track_list() {
     let file = nsfe(&[
         (b"plst", &[2, 0, 2]),
@@ -288,6 +349,7 @@ fn explicit_time_and_fade_override_all_fallbacks_and_update_the_track_list() {
         duration_ms: 20,
         fade_ms: 0,
         silence_ms: 1,
+        ..Default::default()
     };
     host.set_live_config(live).unwrap();
     host.load_bytes(&file, "test.nsfe").unwrap();
@@ -317,6 +379,63 @@ fn explicit_time_and_fade_override_all_fallbacks_and_update_the_track_list() {
     assert!(host.nsf_select_song(4).is_err());
     host.nsf_select_song(1).unwrap();
     assert_eq!(host.nsf_progress(), Some((1, 0)));
+}
+
+#[test]
+fn channel_levels_follow_mixer_controls_ignore_dc_and_clear_on_selection() {
+    use yukines_core::audio::AudioChannel;
+
+    let mut file = nsf2(
+        0,
+        &[
+            0xc9, 0, 0xf0, 1, 0x60, // Song 2 returns without enabling any channels.
+            0xa9, 1, 0x8d, 0x15, 0x40, // Enable SQ1.
+            0xa9, 0xbf, 0x8d, 0, 0x40, // 50% duty, constant volume 15.
+            0xa9, 0x80, 0x8d, 2, 0x40, 0xa9, 0xf8, 0x8d, 3, 0x40,
+            0xa9, 0x7f, 0x8d, 0x11, 0x40, // Hold the DMC DAC at 127.
+            0x8d, 0, 0x90, // VRC6 pulse, 50% duty, volume 15.
+            0xa9, 0x40, 0x8d, 1, 0x90, 0xa9, 0x80, 0x8d, 2, 0x90, 0x60,
+        ],
+    );
+    file[123] = 1; // VRC6
+    let mut host = HostSession::new();
+    assert_eq!(host.nsf_channel_levels(), [0; 11]);
+    host.load_bytes(&file, "meters.nsf").unwrap();
+    host.step_frame().unwrap();
+    for (pulse, vrc6) in [(false, true), (true, false), (true, true)] {
+        let mut live = host.live_config().clone();
+        live.enable_pulse1 = pulse;
+        live.channel_volumes[AudioChannel::Vrc6.index()] = if vrc6 { 100 } else { 0 };
+        host.set_live_config(live).unwrap();
+        host.step_frame().unwrap();
+        let levels = host.nsf_channel_levels();
+        assert!(levels.iter().all(|&level| level <= 15));
+        let mut active = [false; 11];
+        active[0] = pulse;
+        active[5] = vrc6;
+        assert_eq!(levels.map(|level| level > 0), active, "{levels:?}");
+    }
+    host.nsf_select_song(2).unwrap();
+    assert_eq!(host.nsf_channel_levels(), [0; 11]);
+    host.step_frame().unwrap();
+    assert_eq!(host.nsf_channel_levels(), [0; 11]);
+}
+
+#[test]
+fn channel_levels_attenuate_during_the_track_fade() {
+    let mut host = HostSession::new();
+    let mut live = host.live_config().clone();
+    live.nsf_playback.duration_ms = 32;
+    live.nsf_playback.fade_ms = 80;
+    host.set_live_config(live).unwrap();
+    host.load_bytes(&nsf_bytes(0, 0, None), "fade.nsf").unwrap();
+    host.step_frame().unwrap();
+    let full = host.nsf_channel_levels()[0];
+    for _ in 0..4 {
+        host.step_frame().unwrap();
+    }
+    let faded = host.nsf_channel_levels()[0];
+    assert!((1..full).contains(&faded), "SQ1 {full} -> {faded}");
 }
 
 #[test]
