@@ -129,7 +129,10 @@ impl Mapper for Mapper252 {
     crate::mappers::private_ram!(chr_ram);
 
     fn power_on(&mut self, cart: &mut CartData) {
-        *self = Self::new(self.initial_compare == 0x04, cart);
+        *self = Self {
+            chr_ram: std::mem::take(&mut self.chr_ram),
+            ..Self::new(self.initial_compare == 0x04, cart)
+        };
         self.update_mirror(cart);
     }
 

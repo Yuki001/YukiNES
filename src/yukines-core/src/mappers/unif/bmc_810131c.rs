@@ -15,6 +15,7 @@
 //! `cwrap` can only re-target the mirroring of the slot it just programmed.
 
 use super::{cart_mirroring_from_a000, chr_byte, pages_from_mirroring, BankMap};
+use crate::mappers::common::jy_core::mirroring_from_pages;
 use crate::mappers::common::mmc3::{Mmc3Core, Mmc3Variant};
 use crate::mappers::PpuBusCtx;
 use crate::ppu::Mirroring;
@@ -255,6 +256,9 @@ impl Mmc3Variant for Bmc810131c {
     }
 
     fn on_power_on(&mut self, core: &mut Mmc3Core, cart: &mut CartData) {
+        self.nt_ram.fill(0);
+        self.chr_ram.fill(0);
+        self.ppu_chr_bus = 0;
         core.exp[0] = 0;
         self.tks = false;
         self.set_mirroring(cart, Mirroring::Vertical);
@@ -269,6 +273,9 @@ impl Mmc3Variant for Bmc810131c {
     }
 
     fn on_state_loaded(&mut self, core: &mut Mmc3Core, cart: &mut CartData) {
+        // Leaving TKS mode can keep a single-screen page latched until
+        // the next $A000 write. The MMC3 mirror bit cannot encode it.
+        cart.mirroring = mirroring_from_pages(self.nt_page);
         self.fix(core, cart);
     }
 

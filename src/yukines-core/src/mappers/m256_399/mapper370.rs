@@ -164,6 +164,7 @@ impl Mapper for Mapper370 {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
+        self.nt_ram.fill(0);
         self.core.reset_regs();
         self.core.a000b = 0;
         self.core.a001b = 0;

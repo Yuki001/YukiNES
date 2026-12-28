@@ -4,8 +4,7 @@
 //! selected by the two outer registers written through `$5000-$5FFF`:
 //! `EXPREGS[2]` bits 3-5 pick the latch overlays, `EXPREGS[3]` bit 4 the VRC4
 //! and its address-line wiring, everything else stays on the MMC3. The board's
-//! WRAM chip is not populated, so `$6000-$7FFF` only returns the open-bus
-//! latch value that the personality decoder produces.
+//! WRAM chip is not populated, so `$6000-$7FFF` floats in every mode.
 
 use crate::error::EmuResult;
 use crate::mappers::common::asic::{Asic, AsicMmC3, Latch, Vrc24};
@@ -70,14 +69,17 @@ impl Mapper445 {
         self.vrc24.irq_asserted = false;
     }
 
-    /// `445.c` `applyMode`: picks the personality from `EXPREGS[2]`/`[3]`.
-    fn apply_mode(&mut self, cart: &mut CartData, clear: bool) {
+    // The CNROM latch shares writes with the selected ASIC. It does not
+    // replace that ASIC's timer or interrupt output.
+    fn vrc4_mode(&self) -> bool {
+        self.exp[3] & 0x10 != 0
+    }
+
+    fn apply_mode(&mut self, cart: &mut CartData) {
         if ((self.exp[2] >> 3) & 7) >= 5 {
             self.active = Asic::Latch;
-            if clear {
-                self.latch.clear();
-            }
-        } else if (self.exp[3] & 0x10) != 0 {
+            self.latch.clear();
+        } else if self.vrc4_mode() {
             self.active = Asic::Vrc4;
             let (a0, a1) = if (self.exp[3] & 0x01) != 0 {
                 (0x0A, 0x05)
@@ -85,14 +87,10 @@ impl Mapper445 {
                 (0x05, 0x0A)
             };
             self.vrc24.configure(true, a0, a1, true);
-            if clear {
-                self.vrc24.clear();
-            }
+            self.vrc24.clear();
         } else {
             self.active = Asic::Mmc3Asic;
-            if clear {
-                self.mmc3.clear();
-            }
+            self.mmc3.clear();
         }
         self.sync(cart);
     }
@@ -191,22 +189,6 @@ impl Mapper445 {
         cart.write_chr_bank(self.chr1k[slot], 1024, usize::from(addr & 0x3FF), value);
     }
 
-    /// `$6000-$7FFF` of the active personality. The board WRAM chip is absent,
-    /// so every branch resolves to the (empty) WRAM window.
-    fn read_low(&self, addr: u16) -> u8 {
-        match self.active {
-            Asic::Mmc3Asic => {
-                if (self.mmc3.wram & 0x80) != 0 {
-                    0
-                } else {
-                    (addr >> 8) as u8
-                }
-            }
-            Asic::Vrc4 => (addr >> 8) as u8,
-            _ => 0,
-        }
-    }
-
     /// `$8000-$FFFF` read of the active personality.
     fn read_rom(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if (self.exp[0] & 0xC0) != 0 && (self.exp[0] & 0xC0) == self.pad {
@@ -266,22 +248,30 @@ impl Mapper445 {
     /// personality and `EXPREGS[3]` bit 5 locking the register file.
     fn write_exp(&mut self, cart: &mut CartData, addr: u16, value: u8) {
         if (0x5000..0x6000).contains(&addr) && (self.exp[3] & 0x20) == 0 {
+            if addr & 3 == 3 && (self.exp[3] ^ value) & 0x10 != 0 {
+                self.clear_irqs();
+            }
             self.exp[(addr & 3) as usize] = value;
             if (addr & 3) == 3 {
-                self.apply_mode(cart, true);
+                self.apply_mode(cart);
+            } else {
+                self.sync(cart);
             }
-            self.sync(cart);
         }
     }
 }
 
 impl Mapper for Mapper445 {
     fn irq_line(&self) -> bool {
-        self.mmc3.irq_asserted || self.vrc24.irq_asserted
+        if self.vrc4_mode() {
+            self.vrc24.irq_asserted
+        } else {
+            self.mmc3.irq_asserted
+        }
     }
 
     fn wants_cpu_tick(&self) -> bool {
-        true
+        self.vrc4_mode()
     }
 
     fn wram_enabled(&self) -> bool {
@@ -296,7 +286,7 @@ impl Mapper for Mapper445 {
         self.clear_irqs();
         self.exp = [0; 8];
         self.pad = self.pad.wrapping_add(0x40);
-        self.apply_mode(cart, true);
+        self.apply_mode(cart);
     }
 
     fn set_dip_switch(&mut self, cart: &mut CartData, value: u8) -> bool {
@@ -310,21 +300,12 @@ impl Mapper for Mapper445 {
     }
 
     fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
-        if addr < 0x6000 {
-            return ctx.open_bus;
-        }
-        if addr < 0x8000 {
-            return self.read_low(addr);
-        }
-        self.read_rom(cart, addr, ctx)
+        self.peek_cpu(cart, addr, ctx)
     }
 
     fn peek_cpu(&self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
-        if addr < 0x6000 {
-            return ctx.open_bus;
-        }
         if addr < 0x8000 {
-            return self.read_low(addr);
+            return ctx.open_bus;
         }
         self.read_rom(cart, addr, ctx)
     }
@@ -343,14 +324,8 @@ impl Mapper for Mapper445 {
         self.write_exp(cart, addr, val);
     }
 
-    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        self.read_low(addr)
-    }
-
-    fn cpu_write_wram(&mut self, _cart: &mut CartData, _addr: u16, _val: u8, _ctx: &CpuBusCtx) {}
-
     fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {
-        if self.active == Asic::Vrc4 {
+        if self.vrc4_mode() {
             self.vrc24.tick();
         }
     }
@@ -364,10 +339,7 @@ impl Mapper for Mapper445 {
     }
 
     fn ppu_clock(&mut self, _cart: &mut CartData, _addr_bus: u16, ctx: &PpuBusCtx) {
-        if !ctx.rendered_hblank() {
-            return;
-        }
-        if self.active == Asic::Mmc3Asic {
+        if !self.vrc4_mode() && ctx.rendered_hblank() {
             self.mmc3.clock(true);
         }
     }

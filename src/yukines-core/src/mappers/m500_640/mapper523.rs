@@ -382,9 +382,8 @@ impl Mapper for Mapper523 {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
-        if !cart.keeps_work_ram() {
-            self.wram.fill(0);
-        }
+        let saved = self.nvram_len.min(self.wram.len());
+        self.wram[saved..].fill(0);
         self.power(cart);
     }
 

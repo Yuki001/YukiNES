@@ -378,6 +378,10 @@ impl Mapper for Mapper666 {
             .background_tile(cart, ciram, v, pattern_base, ctx)
     }
 
+    fn private_chr_ram_is_auxiliary(&self) -> bool {
+        true
+    }
+
     fn private_chr_ram(&self) -> Option<&[u8]> {
         (!self.video.chr_ram.is_empty()).then_some(self.video.chr_ram.as_slice())
     }

@@ -643,6 +643,11 @@ pub trait Mapper: Send {
     fn private_chr_ram_mut(&mut self) -> Option<&mut [u8]> {
         None
     }
+    /// On mixed ROM/RAM boards the extra chip only carries the declared
+    /// CHR battery when the main pattern chip is ROM.
+    fn private_chr_ram_is_auxiliary(&self) -> bool {
+        false
+    }
     /// Mapper-private battery regions appended to the `.sav` file after WRAM.
     fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
         Vec::new()
@@ -673,11 +678,20 @@ macro_rules! private_ram {
         }
     };
     (chr_ram) => {
+        $crate::mappers::private_ram!(chr_ram, chr_ram);
+    };
+    (chr_ram, $field:ident) => {
         fn private_chr_ram(&self) -> Option<&[u8]> {
-            (!self.chr_ram.is_empty()).then_some(self.chr_ram.as_slice())
+            (!self.$field.is_empty()).then_some(self.$field.as_slice())
         }
         fn private_chr_ram_mut(&mut self) -> Option<&mut [u8]> {
-            (!self.chr_ram.is_empty()).then_some(self.chr_ram.as_mut_slice())
+            (!self.$field.is_empty()).then_some(self.$field.as_mut_slice())
+        }
+    };
+    (aux_chr_ram) => {
+        $crate::mappers::private_ram!(chr_ram);
+        fn private_chr_ram_is_auxiliary(&self) -> bool {
+            true
         }
     };
 }

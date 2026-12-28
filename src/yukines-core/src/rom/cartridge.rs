@@ -83,6 +83,7 @@ pub struct CartData {
     pub wram: Vec<u8>,
     pub chr_is_ram: bool,
     pub chr_rom_size: usize,
+    /// Total CHR RAM, including the battery-backed tail.
     pub chr_ram_size: usize,
     /// Battery-backed tail of CHR RAM (NES 2.0 byte 11, high nibble).
     pub chr_ram_save_size: usize,
@@ -293,13 +294,26 @@ impl CartData {
         }
     }
 
+    fn chr_nvram_on_main_chip(&self, mapper: &dyn Mapper) -> bool {
+        self.chr_is_ram
+            && (mapper.private_chr_ram_is_auxiliary() || mapper.private_chr_ram().is_none())
+    }
+
     fn chr_nvram<'a>(&'a self, mapper: &'a dyn Mapper) -> &'a [u8] {
-        let ram = mapper.private_chr_ram().unwrap_or(if self.chr_is_ram { &self.chr } else { &[] });
+        let ram = if self.chr_nvram_on_main_chip(mapper) {
+            &self.chr[..]
+        } else {
+            mapper.private_chr_ram().unwrap_or_default()
+        };
         &ram[ram.len().saturating_sub(self.chr_ram_save_size)..]
     }
 
     fn load_chr_nvram(&mut self, mapper: &mut dyn Mapper, data: &[u8]) {
-        let ram = mapper.private_chr_ram_mut().unwrap_or(if self.chr_is_ram { &mut self.chr } else { &mut [] });
+        let ram = if self.chr_nvram_on_main_chip(mapper) {
+            &mut self.chr[..]
+        } else {
+            mapper.private_chr_ram_mut().unwrap_or_default()
+        };
         let start = ram.len().saturating_sub(self.chr_ram_save_size);
         let size = data.len().min(ram.len() - start);
         ram[start..start + size].copy_from_slice(&data[..size]);
@@ -525,13 +539,17 @@ impl Cartridge {
             let keep = self.data.saved_work_ram_len(ram.len());
             ram[keep..].fill(0);
         }
-        let keep = self.data.chr_ram_save_size;
+        let (main_keep, private_keep) = if self.data.chr_nvram_on_main_chip(self.mapper.as_ref()) {
+            (self.data.chr_ram_save_size, 0)
+        } else {
+            (0, self.data.chr_ram_save_size)
+        };
         if self.data.chr_is_ram && self.data.chr_rom_size == 0 {
-            let n = self.data.chr.len().saturating_sub(keep);
+            let n = self.data.chr.len().saturating_sub(main_keep);
             self.data.chr[..n].fill(0);
         }
         if let Some(ram) = self.mapper.private_chr_ram_mut() {
-            let n = ram.len().saturating_sub(keep);
+            let n = ram.len().saturating_sub(private_keep);
             ram[..n].fill(0);
         }
     }

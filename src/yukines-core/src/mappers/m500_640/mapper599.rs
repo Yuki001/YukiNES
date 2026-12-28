@@ -102,6 +102,8 @@ impl Mapper599 {
 }
 
 impl Mapper for Mapper599 {
+    crate::mappers::private_ram!(chr_ram, extra_chr);
+
     fn wram_enabled(&self) -> bool {
         false
     }

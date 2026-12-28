@@ -99,6 +99,8 @@ impl MapperW2Tc3294 {
 }
 
 impl Mapper for MapperW2Tc3294 {
+    crate::mappers::private_ram!(chr_ram);
+
     fn irq_line(&self) -> bool {
         self.mmc3.asserted
     }
@@ -119,7 +121,6 @@ impl Mapper for MapperW2Tc3294 {
         self.mmc3.reset();
         self.ext = [0, 0, 0x0F, 0];
         self.ext_index = 0;
-        self.chr_ram = vec![0u8; 8192];
         self.sync(cart);
     }
 

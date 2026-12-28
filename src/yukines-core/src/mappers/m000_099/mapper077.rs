@@ -35,8 +35,10 @@ impl Mapper077 {
 }
 
 impl Mapper for Mapper077 {
-    fn power_on(&mut self, cart: &mut CartData) {
-        *self = Self::new(cart);
+    crate::mappers::private_ram!(chr_ram);
+
+    fn power_on(&mut self, _cart: &mut CartData) {
+        self.latche = 0;
     }
 
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {

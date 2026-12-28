@@ -3666,7 +3666,12 @@
         {"op":"cpu_read16","addr":"0xA000","expect":56},
         {"op":"cpu_read16","addr":"0xC000","expect":40},
         {"op":"cpu_read16","addr":"0xE000","expect":504},
-        {"op":"cpu_write","addr":"0xA000","val":0}
+        {"op":"cpu_write","addr":"0xA000","val":0},
+        {"op":"soft_reset"},
+        {"op":"nt_read","addr":"0x2000","expect":66},
+        {"op":"cpu_write","addr":"0x8000","val":0},
+        {"op":"cpu_write","addr":"0x8001","val":128},
+        {"op":"nt_read","addr":"0x2000","expect":33}
       ]
     },
     {

@@ -76,6 +76,7 @@ impl Mmc3Variant for M118 {
     }
 
     fn on_power_on(&mut self, core: &mut Mmc3Core, _cart: &mut CartData) {
+        self.nt_ram.fill(0);
         self.sync(core);
     }
 

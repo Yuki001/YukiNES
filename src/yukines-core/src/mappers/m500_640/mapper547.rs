@@ -144,8 +144,19 @@ impl Mapper547 {
 }
 
 impl Mapper for Mapper547 {
+    fn private_chr_ram(&self) -> Option<&[u8]> {
+        Some(&self.chr_ram)
+    }
+
+    fn private_chr_ram_mut(&mut self) -> Option<&mut [u8]> {
+        Some(&mut self.chr_ram)
+    }
+
     fn power_on(&mut self, cart: &mut CartData) {
-        *self = Self::new(cart);
+        *self = Self {
+            chr_ram: self.chr_ram,
+            ..Self::new(cart)
+        };
     }
 
     fn wram_enabled(&self) -> bool {

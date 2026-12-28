@@ -223,7 +223,32 @@ impl Latch {
     }
 }
 
-/// `boards/asic_vrc2and4.c`.
+/// VRC4/6/7 use the same IRQ timer. Cycle mode bypasses the scanline
+/// prescaler, including when the counter runs for many frames without an ACK.
+pub(crate) fn tick_vrc_irq(mode: u8, latch: u8, cycles: &mut i16, count: &mut u8) -> bool {
+    if mode & 2 == 0 {
+        return false;
+    }
+    if mode & 4 == 0 {
+        // Older cycle-mode saves could leave the divider outside its range.
+        if *cycles < 0 || *cycles > 341 {
+            *cycles = 341;
+        }
+        *cycles -= 3;
+        if *cycles > 0 {
+            return false;
+        }
+        *cycles += 341;
+    }
+    *count = count.wrapping_add(1);
+    if *count != 0 {
+        return false;
+    }
+    *count = latch;
+    true
+}
+
+/// VRC2/VRC4 register file.
 #[derive(Clone, Copy, Debug)]
 pub struct Vrc24 {
     pub prg: [u8; 2],
@@ -340,7 +365,8 @@ impl Vrc24 {
                 }
             }
             _ => {
-                let index = ((effective.wrapping_sub(0xB000)) >> 11 | (effective >> 1) & 1) as usize;
+                let index =
+                    ((effective.wrapping_sub(0xB000)) >> 11 | (effective >> 1) & 1) as usize;
                 let index = index & 7;
                 if (effective & 1) != 0 {
                     self.chr[index] = (self.chr[index] & 0x0F) | (u16::from(value) << 4);
@@ -351,21 +377,8 @@ impl Vrc24 {
         }
     }
 
-    /// `VRC4_cpuCycle`.
     pub fn tick(&mut self) {
-        if (self.mode & 0x02) != 0 {
-            self.cycles -= 3;
-            if (self.mode & 0x04) != 0 || self.cycles <= 0 {
-                if (self.mode & 0x04) == 0 {
-                    self.cycles += 341;
-                }
-                self.count = self.count.wrapping_add(1);
-                if self.count == 0 {
-                    self.count = self.latch;
-                    self.irq_asserted = true;
-                }
-            }
-        }
+        self.irq_asserted |= tick_vrc_irq(self.mode, self.latch, &mut self.cycles, &mut self.count);
     }
 
     pub fn mirroring_code(&self) -> u8 {
@@ -494,21 +507,8 @@ impl Vrc6 {
         }
     }
 
-    /// `VRC6_cpuCycle`.
     pub fn tick(&mut self) {
-        if (self.mode & 0x02) != 0 {
-            self.cycles -= 3;
-            if (self.mode & 0x04) != 0 || self.cycles <= 0 {
-                if (self.mode & 0x04) == 0 {
-                    self.cycles += 341;
-                }
-                self.count = self.count.wrapping_add(1);
-                if self.count == 0 {
-                    self.count = self.latch;
-                    self.irq_asserted = true;
-                }
-            }
-        }
+        self.irq_asserted |= tick_vrc_irq(self.mode, self.latch, &mut self.cycles, &mut self.count);
     }
 }
 
@@ -605,19 +605,7 @@ impl Vrc7 {
     }
 
     pub fn tick(&mut self) {
-        if (self.mode & 0x02) != 0 {
-            self.cycles -= 3;
-            if (self.mode & 0x04) != 0 || self.cycles <= 0 {
-                if (self.mode & 0x04) == 0 {
-                    self.cycles += 341;
-                }
-                self.count = self.count.wrapping_add(1);
-                if self.count == 0 {
-                    self.count = self.latch;
-                    self.irq_asserted = true;
-                }
-            }
-        }
+        self.irq_asserted |= tick_vrc_irq(self.mode, self.latch, &mut self.cycles, &mut self.count);
     }
 }
 
@@ -956,4 +944,3 @@ impl Default for Tc3294 {
         Self::new()
     }
 }
-

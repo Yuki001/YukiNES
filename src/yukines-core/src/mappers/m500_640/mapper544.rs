@@ -154,6 +154,8 @@ impl Mapper544 {
 }
 
 impl Mapper for Mapper544 {
+    crate::mappers::private_ram!(aux_chr_ram);
+
     fn irq_line(&self) -> bool {
         self.core.irq_asserted
     }
@@ -171,6 +173,7 @@ impl Mapper for Mapper544 {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
+        self.nt_ram.fill(0);
         self.ext_prg = 0xFE;
         self.nt = [0xE0, 0xE0, 0xE1, 0xE1];
         self.cmp_mask = 0xFC;

@@ -102,7 +102,8 @@ impl Mapper561 {
 
     fn copier_power(&mut self, cart: &mut CartData) {
         if cart.chr_rom_size == 0 {
-            cart.chr.fill(0xFF);
+            let volatile = cart.chr.len().saturating_sub(cart.chr_ram_save_size);
+            cart.chr[..volatile].fill(0xFF);
         }
         let vertical = matches!(cart.mirroring, Mirroring::Vertical);
         self.mc1_mode = (self.submapper << 5) | if vertical { 0x01 } else { 0x11 } | 0x02;

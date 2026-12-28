@@ -38,6 +38,44 @@ fn check_read(e: &mut Emulator, addr: u16, bus: u8, expected: u8) {
 }
 
 #[test]
+fn techline_dip_drives_only_d0_to_d2_in_the_5000_window() {
+    let mut e = board(351, 8);
+    assert!(e.set_dip_switch(0xdd));
+    let state = e.save_state().unwrap();
+    let mut e = board(351, 8);
+    e.load_state(&state).unwrap();
+    for bus in [0, 0x41, 0x8a, 0xff] {
+        for addr in [0x4020, 0x4025, 0x4fff, 0x6000, 0x7fff] {
+            check_read(&mut e, addr, bus, bus);
+        }
+        for addr in [0x5000, 0x5432, 0x5fff] {
+            check_read(&mut e, addr, bus, (bus & 0xf8) | 5);
+        }
+    }
+}
+
+#[test]
+fn multicart_empty_ram_sockets_float_in_each_mode() {
+    for id in [445, 556] {
+        let mut e = board(id, 8);
+        for vrc in [false, true] {
+            if id == 445 {
+                write(&mut e, 0x5003, if vrc { 0x10 } else { 0 });
+            } else {
+                for byte in [0, 0, if vrc { 0x8f } else { 15 }, 0] {
+                    write(&mut e, 0x5000, byte);
+                }
+            }
+            for addr in [0x6000, 0x67ab, 0x7fff] {
+                write(&mut e, addr, 0x64);
+                check_read(&mut e, addr, 0x25, 0x25);
+                check_read(&mut e, addr, 0xbc, 0xbc);
+            }
+        }
+    }
+}
+
+#[test]
 fn txc_reads_ignore_command_select_and_preserve_unconnected_pins() {
     for (mapper, mask, data) in [
         (36, 0x30, 0x20),

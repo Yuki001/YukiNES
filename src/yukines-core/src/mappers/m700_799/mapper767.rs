@@ -11,7 +11,7 @@ pub(crate) fn create(cart: &mut CartData) -> Box<dyn Mapper> {
     // and no extra pattern RAM. The computer needs both for its BIOS.
     if cart.prg.len() == 32768
         && cart.prg_ram_size + cart.prg_ram_save_size == 0
-        && cart.chr_ram_size + cart.chr_ram_save_size <= 8192
+        && cart.chr_ram_size <= 8192
         && !cart.battery
     {
         return Box::new(FdsConversion);
@@ -23,12 +23,11 @@ pub(crate) fn create(cart: &mut CartData) -> Box<dyn Mapper> {
         cart.prg_ram_size = cart.wram.len().saturating_sub(cart.prg_ram_save_size);
     }
     if !cart.chr_is_ram || cart.chr.len() < 32768 {
-        cart.chr
-            .resize((cart.chr_ram_size + cart.chr_ram_save_size).max(32768), 0);
+        cart.chr.resize(cart.chr_ram_size.max(32768), 0);
         cart.chr.fill(0);
         cart.chr_is_ram = true;
         cart.chr_rom_size = 0;
-        cart.chr_ram_size = cart.chr.len().saturating_sub(cart.chr_ram_save_size);
+        cart.chr_ram_size = cart.chr.len();
     }
     Box::new(LingTong::default())
 }

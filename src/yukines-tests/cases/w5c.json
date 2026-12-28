@@ -2820,7 +2820,7 @@
     {
       "name": "m556_sequential_lock_vrc4_pin_swap_and_dual_irq",
       "mapper": 556,
-      "description": "The third expansion write switches ASICs and the fourth can lock the sequence. A11 permutes VRC4 address pins. Both IRQ hooks can remain installed across a mode transition.",
+      "description": "The third expansion write switches ASICs and the fourth can lock the sequence. A11 permutes VRC4 address pins. The MMC3 menu does not clock the VRC4 CPU timer after reset.",
       "rom": {"mapper":556,"prg_16k":512,"chr_8k":512,"prg_ram_kb":8},
       "steps": [
         {"op": "cpu_read16", "addr": "0x8000", "expect": 0},
@@ -3084,8 +3084,13 @@
         {"op": "cpu_tick", "cycles": 1},
         {"op": "expect_irq", "val": false},
         {"op": "cpu_tick", "cycles": 1},
+        {"op": "expect_irq", "val": false},
+        {"op": "cpu_write", "addr": "0x5000", "val": 0},
+        {"op": "cpu_write", "addr": "0x5000", "val": 0},
+        {"op": "cpu_write", "addr": "0x5000", "val": 143},
+        {"op": "cpu_tick", "cycles": 2},
         {"op": "expect_irq", "val": true},
-        {"op": "cpu_write", "addr": "0xE000", "val": 0},
+        {"op": "cpu_write", "addr": "0xF00C", "val": 0},
         {"op": "expect_irq", "val": false}
       ]
     },

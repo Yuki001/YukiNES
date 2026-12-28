@@ -102,7 +102,7 @@ impl Mapper327 {
 
 impl Mapper for Mapper327 {
     crate::mappers::private_ram!(wram);
-    crate::mappers::private_ram!(chr_ram);
+    crate::mappers::private_ram!(aux_chr_ram);
 
     fn irq_line(&self) -> bool {
         self.core.irq_asserted

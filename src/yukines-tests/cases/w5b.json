@@ -579,7 +579,9 @@
         {"op": "chr_read16", "addr": "0x1400", "expect": 5},
         {"op": "chr_read16", "addr": "0x1800", "expect": 6},
         {"op": "chr_read16", "addr": "0x1C00", "expect": 7},
-        {"op": "expect_mirror", "val": "V"}
+        {"op": "expect_mirror", "val": "V"},
+        {"op": "cpu_write", "addr": "0x6008", "val": 0},
+        {"op": "chr_read", "addr": "0x1007", "expect": 123}
       ]
     },
     {
@@ -6782,7 +6784,9 @@
         {"op": "chr_read16", "addr": "0x1400", "expect": 5},
         {"op": "chr_read16", "addr": "0x1800", "expect": 6},
         {"op": "chr_read16", "addr": "0x1C00", "expect": 7},
-        {"op": "expect_mirror", "val": "V"}
+        {"op": "expect_mirror", "val": "V"},
+        {"op": "cpu_write", "addr": "0x6020", "val": 0},
+        {"op": "chr_read", "addr": "0x1005", "expect": 117}
       ]
     },
     {

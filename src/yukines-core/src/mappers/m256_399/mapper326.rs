@@ -77,6 +77,7 @@ impl Mapper for Mapper326 {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
+        self.pages.nt_ram.fill(0);
         self.prg_latch = [0; 3];
         self.chr_latch = [0; 8];
         self.pages.set_mirror_pages([0; 4]);

@@ -22,6 +22,394 @@ fn write(e: &mut Emulator, addr: u16, value: u8) {
     e.bus_mut().cpu_write(addr, value, 10);
 }
 
+const MIXED_CHR_BOARDS: [u16; 10] = [262, 351, 372, 393, 410, 460, 480, 544, 599, 616];
+
+fn select_pattern_ram(e: &mut Emulator) {
+    match e.cart().data.mapper_number {
+        id @ (74 | 119 | 191 | 192) => {
+            let base = match id {
+                119 => 0x40,
+                191 => 0x80,
+                _ => 8,
+            };
+            for (reg, page) in [0, 2, 4, 5, 6, 7].into_iter().enumerate() {
+                write(e, 0x8000, reg as u8);
+                write(e, 0x8001, base | page);
+            }
+        }
+        262 => write(e, 0x4100, 0x40),
+        351 => write(e, 0x5002, 1),
+        id @ (372 | 410) => {
+            for value in [0, 0, if id == 372 { 0x20 } else { 0x40 }, 0] {
+                write(e, 0x6000, value);
+            }
+        }
+        393 => write(e, 0x6008, 0),
+        480 => write(e, 0x6020, 0),
+        544 => {
+            for (addr, value) in [(0xb400, 2), (0xb000, 8), (0xbc00, 2), (0xb800, 9)] {
+                write(e, addr, value);
+            }
+        }
+        616 => {
+            write(e, 0xa001, 0x80);
+            write(e, 0x6004, 0);
+        }
+        _ => {} // RAM is already mapped at reset.
+    }
+}
+
+#[test]
+fn mixed_chr_boards_clear_volatile_pages_and_save_only_the_nvram_tail() {
+    for id in MIXED_CHR_BOARDS.into_iter().chain([
+        74, 77, 119, 165, 191, 192, 194, 195, 199, 223, 252, 253, 356, 547,
+    ]) {
+        let mut rom = build(Spec {
+            mapper: id,
+            submapper: u8::from(id == 480),
+            prg_banks16k: 32,
+            chr_banks8k: 32,
+            battery: true,
+            ..Spec::default()
+        });
+        // The two probes fall on different sides of
+        // the volatile / battery boundary. Some boards map only a few slots.
+        let (header, lo, hi) = match id {
+            74 | 191 | 194 | 544 => (0x44, 0x0027, 0x07ff),
+            165 | 192 | 195 => (0x55, 0x0027, 0x0fff),
+            77 => (0x56, 0x0827, 0x1fff),
+            252 => (0x44, 0x1827, 0x1fff),
+            253 => (0x44, 0x1027, 0x17ff),
+            _ => (0x66, 0x0027, 0x1fff),
+        };
+        rom[11] = header;
+        let pattern =
+            |e: &mut Emulator| [lo, hi].map(|a| e.cart_mut().ppu_read(a, &Default::default()));
+        let mut e = load_image(&rom, "mixed.nes");
+        select_pattern_ram(&mut e);
+        for (addr, value) in [(lo, 0x35), (hi, 0xe1)] {
+            e.cart_mut().ppu_write(addr, value, &Default::default());
+        }
+        assert_eq!(pattern(&mut e), [0x35, 0xe1], "mapper {id} write");
+        let state = e.save_state().unwrap();
+        let battery = e.cart().battery_bytes();
+        e.soft_reset();
+        select_pattern_ram(&mut e);
+        assert_eq!(pattern(&mut e), [0x35, 0xe1], "mapper {id} soft reset");
+        e.reset();
+        select_pattern_ram(&mut e);
+        assert_eq!(pattern(&mut e), [0, 0xe1], "mapper {id} power");
+        let mut fresh = load_image(&rom, "mixed.nes");
+        fresh.cart_mut().load_battery_bytes(&battery).unwrap();
+        select_pattern_ram(&mut fresh);
+        assert_eq!(pattern(&mut fresh), [0, 0xe1], "mapper {id} import");
+        let raw = vec![0x69; 64 << (header >> 4)];
+        fresh.cart_mut().load_battery_bytes(&raw).unwrap();
+        assert_eq!(pattern(&mut fresh), [0, 0x69], "mapper {id} raw");
+        fresh.load_state(&state).unwrap();
+        assert_eq!(pattern(&mut fresh), [0x35, 0xe1], "mapper {id} state");
+    }
+}
+
+#[test]
+fn mixed_chr_boards_keep_the_main_chip_battery_when_there_is_no_rom() {
+    for id in MIXED_CHR_BOARDS
+        .into_iter()
+        .chain([74, 119, 165, 191, 192, 194, 195, 327, 353, 555, 666])
+    {
+        let mut rom = build(Spec {
+            mapper: id,
+            submapper: u8::from(id == 480),
+            prg_banks16k: 32,
+            chr_banks8k: 0,
+            battery: true,
+            ..Spec::default()
+        });
+        rom[11] = 0x70;
+        let mut e = load_image(&rom, "pattern-ram.nes");
+        // MMC3 boards with RAM in low slots still use the main chip at $1400.
+        let addr = if matches!(id, 165 | 194 | 195) {
+            0x1427
+        } else {
+            0x27
+        };
+        e.cart_mut().ppu_write(addr, 0x53, &Default::default());
+        assert_eq!(
+            e.cart_mut().ppu_read(addr, &Default::default()),
+            0x53,
+            "mapper {id} write"
+        );
+        let mut fresh = load_image(&rom, "pattern-ram.nes");
+        fresh
+            .cart_mut()
+            .load_battery_bytes(&e.cart().battery_bytes())
+            .unwrap();
+        assert_eq!(
+            fresh.cart_mut().ppu_read(addr, &Default::default()),
+            0x53,
+            "mapper {id} import"
+        );
+    }
+}
+
+#[test]
+fn copier_chr_power_pattern_preserves_the_nvram_tail() {
+    for id in [561, 562] {
+        let mut rom = build(Spec {
+            mapper: id,
+            prg_banks16k: 32,
+            chr_banks8k: 0,
+            battery: true,
+            ..Spec::default()
+        });
+        rom[11] = 0x66;
+        let mut e = load_image(&rom, "copier.nes");
+        let sample = |e: &mut Emulator| {
+            [0x0fff, 0x1000].map(|a| e.cart_mut().ppu_read(a, &Default::default()))
+        };
+        e.cart_mut().ppu_write(0x0fff, 0x12, &Default::default());
+        e.cart_mut().ppu_write(0x1000, 0x34, &Default::default());
+        let state = e.save_state().unwrap();
+        let battery = e.cart().battery_bytes();
+        e.soft_reset();
+        assert_eq!(sample(&mut e), [0x12, 0x34], "mapper {id} soft reset");
+        let mut fresh = load_image(&rom, "copier.nes");
+        fresh.cart_mut().load_battery_bytes(&battery).unwrap();
+        assert_eq!(sample(&mut fresh), [0xff, 0x34], "mapper {id} import");
+        e.reset();
+        assert_eq!(sample(&mut e), [0xff, 0x34], "mapper {id} power");
+        fresh.load_state(&state).unwrap();
+        assert_eq!(sample(&mut fresh), [0x12, 0x34], "mapper {id} state");
+    }
+}
+
+#[test]
+fn ling_tong_counts_each_chr_ram_page_once_when_expanding_the_bios_window() {
+    let mut rom = build(Spec {
+        mapper: 767,
+        prg_banks16k: 32,
+        chr_banks8k: 0,
+        battery: true,
+        ..Spec::default()
+    });
+    // 8 KiB volatile + 16 KiB backed, rounded up to the four BIOS pages.
+    rom[11] = 0x87;
+    let mut e = load_image(&rom, "ling-tong.nes");
+    assert_eq!(e.cart().data.chr.len(), 32768);
+    assert_eq!(e.cart().data.chr_ram_size, 32768);
+    let sample = |e: &mut Emulator| {
+        [0, 1, 2, 3, 4].map(|page| {
+            write(e, 0x5388, page);
+            e.cart_mut().ppu_read(0x321, &Default::default())
+        })
+    };
+    for page in 0..4 {
+        write(&mut e, 0x5388, page);
+        e.cart_mut()
+            .ppu_write(0x321, 0x40 + page, &Default::default());
+    }
+    let state = e.save_state().unwrap();
+    let battery = e.cart().battery_bytes();
+    e.soft_reset();
+    assert_eq!(sample(&mut e), [0x40, 0x41, 0x42, 0x43, 0x40]);
+    e.reset();
+    assert_eq!(sample(&mut e), [0, 0, 0x42, 0x43, 0]);
+    let mut fresh = load_image(&rom, "ling-tong.nes");
+    fresh.cart_mut().load_battery_bytes(&battery).unwrap();
+    assert_eq!(sample(&mut fresh), [0, 0, 0x42, 0x43, 0]);
+    fresh.load_state(&state).unwrap();
+    assert_eq!(sample(&mut fresh), [0x40, 0x41, 0x42, 0x43, 0x40]);
+}
+
+#[test]
+fn private_nametables_survive_reset_and_state_but_lose_power() {
+    for id in [118, 326, 330, 342, 353, 370, 489, 527, 542, 544, 559] {
+        let mut e = machine(Spec {
+            mapper: id,
+            prg_banks16k: 32,
+            chr_banks8k: 32,
+            ..Spec::default()
+        });
+        let addrs = [0x2001, 0x2432, 0x2863, 0x2ff4];
+        let read = |e: &Emulator| addrs.map(|a| e.bus().peek_nametable(a));
+        let initial = read(&e);
+        let bus = e.bus_mut();
+        for (addr, value) in addrs.into_iter().zip([1, 2, 3, 4]) {
+            bus.ppu.poke_nametable(&mut bus.cart, None, addr, value);
+        }
+        assert_eq!(read(&e), [1, 2, 3, 4], "mapper {id} write");
+        let state = e.save_state().unwrap();
+        e.soft_reset();
+        assert_eq!(read(&e), [1, 2, 3, 4], "mapper {id} soft reset");
+        e.reset();
+        assert_eq!(read(&e), initial, "mapper {id} power");
+        e.load_state(&state).unwrap();
+        assert_eq!(read(&e), [1, 2, 3, 4], "mapper {id} restore");
+    }
+}
+
+#[test]
+fn multicart_373_preserves_only_the_battery_backed_prefix_on_power() {
+    let spec = Spec {
+        mapper: 373,
+        prg_banks16k: 32,
+        chr_banks8k: 32,
+        battery: true,
+        prg_ram_byte10: 0x66,
+        ..Spec::default()
+    };
+    let mut e = machine(spec);
+    for byte in [0, 0, 0x0f, 0x40] {
+        write(&mut e, 0x6000, byte);
+    }
+    write(&mut e, 0x6fff, 0x54);
+    write(&mut e, 0x7000, 0x98);
+    let state = e.save_state().unwrap();
+    let mut fresh = machine(spec);
+    fresh
+        .cart_mut()
+        .load_battery_bytes(&e.cart().battery_bytes())
+        .unwrap();
+    assert_eq!(read(&mut fresh, 0x6fff), 0x54);
+    assert_eq!(read(&mut fresh, 0x7000), 0);
+    e.soft_reset();
+    assert_eq!(read(&mut e, 0x7000), 0x98);
+    e.reset();
+    assert_eq!(read(&mut e, 0x6fff), 0x54);
+    assert_eq!(read(&mut e, 0x7000), 0);
+    e.load_state(&state).unwrap();
+    assert_eq!(read(&mut e, 0x7000), 0x98);
+}
+
+#[test]
+fn private_work_ram_obeys_the_battery_boundary_on_power() {
+    for (id, enable, value) in [
+        (342, 0x5007, 1),
+        (392, 0x6000, 0x10),
+        (446, 0x5000, 0x88),
+        (523, 0xa001, 0x80),
+    ] {
+        for header in [0x07, 0x66, 0x70] {
+            // CoolGirl saves its SRAM as a single block alongside the flash.
+            if id == 342 && header == 0x66 {
+                continue;
+            }
+            let spec = Spec {
+                mapper: id,
+                prg_banks16k: 32,
+                chr_banks8k: 32,
+                battery: header != 0x07,
+                prg_ram_byte10: header,
+                ..Spec::default()
+            };
+            let sample = |e: &mut Emulator| [0x6fff, 0x7000].map(|a| read(e, a));
+            let expected = match header {
+                0x07 => [0, 0],
+                0x66 => [0x54, 0],
+                _ => [0x54, 0x98],
+            };
+            let mut e = machine(spec);
+            write(&mut e, enable, value);
+            write(&mut e, 0x6fff, 0x54);
+            write(&mut e, 0x7000, 0x98);
+            let state = e.save_state().unwrap();
+            e.soft_reset();
+            write(&mut e, enable, value);
+            assert_eq!(sample(&mut e), [0x54, 0x98], "mapper {id} soft reset");
+            if spec.battery {
+                let mut fresh = machine(spec);
+                fresh
+                    .cart_mut()
+                    .load_battery_bytes(&e.cart().battery_bytes())
+                    .unwrap();
+                write(&mut fresh, enable, value);
+                assert_eq!(sample(&mut fresh), expected, "mapper {id} import");
+                if header == 0x66 {
+                    fresh.cart_mut().load_battery_bytes(&[0x69; 4096]).unwrap();
+                    assert_eq!(sample(&mut fresh), [0x69, 0], "mapper {id} raw");
+                }
+            }
+            e.reset();
+            write(&mut e, enable, value);
+            assert_eq!(sample(&mut e), expected, "mapper {id} power {header:02x}");
+            e.load_state(&state).unwrap();
+            assert_eq!(sample(&mut e), [0x54, 0x98], "mapper {id} state");
+        }
+    }
+}
+
+#[test]
+fn unif_famicombox_loses_all_four_expansion_ram_windows_on_power() {
+    let mut e = load_image(&super::mappers_unif::unif_image("SSS-NROM-256"), "box.unf");
+    let addrs = [0x0821, 0x1021, 0x1821, 0x6021, 0x7fff];
+    let sample = |e: &mut Emulator| addrs.map(|a| read(e, a));
+    for (a, v) in addrs.into_iter().zip(1..=5) {
+        write(&mut e, a, v);
+    }
+    let state = e.save_state().unwrap();
+    e.soft_reset();
+    assert_eq!(sample(&mut e), [1, 2, 3, 4, 5]);
+    e.reset();
+    assert_eq!(sample(&mut e), [0; 5]);
+    e.load_state(&state).unwrap();
+    assert_eq!(sample(&mut e), [1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn unif_810131c_restores_latched_mirroring_and_powers_up_on_the_first_ppu_slot() {
+    let mut e = load_image(
+        &super::mappers_unif::unif_image("BMC-81-01-31-C"),
+        "bmc.unf",
+    );
+    for _ in 0..2 {
+        write(&mut e, 0xa001, 0x80);
+        write(&mut e, 0x8000, 2);
+        write(&mut e, 0x8001, 0x80);
+        write(&mut e, 0x6008, 0);
+        assert_eq!(e.cart().data.mirroring, Mirroring::SingleLow);
+        e.cart_mut().ppu_clock(0x1000, &Default::default());
+        assert_eq!(e.cart().data.mirroring, Mirroring::SingleHigh);
+        e.soft_reset();
+        assert_eq!(e.cart().data.mirroring, Mirroring::SingleHigh);
+        let state = e.save_state().unwrap();
+        write(&mut e, 0xa000, 1);
+        e.load_state(&state).unwrap();
+        assert_eq!(e.cart().data.mirroring, Mirroring::SingleHigh);
+        e.reset();
+    }
+}
+
+#[test]
+fn unif_810131c_loses_both_pattern_and_nametable_ram_on_power() {
+    let mut e = load_image(
+        &super::mappers_unif::unif_image("BMC-81-01-31-C"),
+        "bmc.unf",
+    );
+    let select = |e: &mut Emulator| {
+        write(e, 0xa001, 0x80);
+        write(e, 0x6010, 0);
+    };
+    let sample = |e: &mut Emulator| {
+        [
+            e.cart_mut().ppu_read(0x123, &Default::default()),
+            e.bus().peek_nametable(0x2321),
+        ]
+    };
+    select(&mut e);
+    e.cart_mut().ppu_write(0x123, 0x36, &Default::default());
+    let bus = e.bus_mut();
+    bus.ppu.poke_nametable(&mut bus.cart, None, 0x2321, 0xe3);
+    let state = e.save_state().unwrap();
+    e.soft_reset();
+    select(&mut e);
+    assert_eq!(sample(&mut e), [0x36, 0xe3]);
+    e.reset();
+    select(&mut e);
+    assert_eq!(sample(&mut e), [0; 2]);
+    e.load_state(&state).unwrap();
+    assert_eq!(sample(&mut e), [0x36, 0xe3]);
+}
+
 fn read(e: &mut Emulator, addr: u16) -> u8 {
     e.bus_mut().cpu_read(addr, 0)
 }

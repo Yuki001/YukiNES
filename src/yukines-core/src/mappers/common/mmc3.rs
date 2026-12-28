@@ -275,9 +275,14 @@ pub trait Mmc3Variant: Send {
         v & core.chr_and
     }
 
-    /// `UsesChrRam`: whether this slot reads the board's CHR RAM instead of ROM.
-    fn uses_chr_ram(&mut self, _core: &Mmc3Core, _bank: i32) -> bool {
+    /// Some boards connect all pattern slots to their own RAM.
+    fn fixed_chr_ram(&self) -> bool {
         false
+    }
+
+    /// Whether this slot reads the board's CHR RAM instead of ROM.
+    fn uses_chr_ram(&mut self, _core: &Mmc3Core, _bank: i32) -> bool {
+        self.fixed_chr_ram()
     }
 
     /// `MapChr` override: `(bank, uses_chr_ram)` for the given pattern address.
@@ -564,6 +569,18 @@ impl<V: Mmc3Variant> Mmc3Board<V> {
 }
 
 impl<V: Mmc3Variant> Mapper for Mmc3Board<V> {
+    fn private_chr_ram(&self) -> Option<&[u8]> {
+        self.core.chr_ram.as_deref()
+    }
+
+    fn private_chr_ram_mut(&mut self) -> Option<&mut [u8]> {
+        self.core.chr_ram.as_deref_mut()
+    }
+
+    fn private_chr_ram_is_auxiliary(&self) -> bool {
+        !self.variant.fixed_chr_ram()
+    }
+
     fn irq_line(&self) -> bool {
         self.core.irq_line()
     }
@@ -620,10 +637,6 @@ impl<V: Mmc3Variant> Mapper for Mmc3Board<V> {
         self.core.exp.fill(0);
         if self.variant.dip_at_5000() {
             self.core.exp[7] = cart.dip_switch;
-        }
-        if let Some(ram) = &mut self.core.chr_ram {
-            let n = ram.len().saturating_sub(cart.chr_ram_save_size);
-            ram[..n].fill(0);
         }
         self.variant.on_power_on(&mut self.core, cart);
     }

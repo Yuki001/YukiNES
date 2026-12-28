@@ -1,7 +1,7 @@
-//! Mapper 556 — JY-215 MMC3/VRC4 hybrid (`556.c`).
+//! Mapper 556 — JY-215 MMC3/VRC4 hybrid.
 //!
 //! The two personalities share the outer register file and external IRQ latch.
-//! The VRC4 register file deliberately retains its zeroed static power-on state.
+//! The third byte in every unlocked four-byte sequence selects the CPU timer.
 
 use crate::error::EmuResult;
 use crate::mappers::common::asic::Vrc24;
@@ -17,7 +17,6 @@ pub struct Mapper556 {
     wram: Vec<u8>,
     core: Nes2Mmc3Core,
     vrc24: Vrc24,
-    vrc4_cycle_hook: bool,
     kick_master: bool,
 }
 
@@ -33,30 +32,14 @@ impl Mapper556 {
             wram: vec![0; wram_bytes],
             core: Nes2Mmc3Core::new(MMC3_TYPE_AX5202P, cart.mirroring),
             vrc24: Vrc24::new(),
-            vrc4_cycle_hook: false,
             kick_master: false,
         };
         Mapper::power_on(&mut board, cart);
-        // `556` enters VRC4 mode with `clear = 0`; the C statics start zeroed.
-        board.vrc24.chr = [0; 8];
-        board.vrc24.misc = 0;
         board
     }
 
-    fn apply_mode(&mut self, cart: &mut CartData, clear: bool) {
-        if self.exp[2] & 0x80 != 0 {
-            self.vrc24.configure(true, 0x05, 0x0A, true);
-            self.vrc4_cycle_hook = true;
-            if clear {
-                self.vrc24.clear();
-            }
-            self.sync(cart);
-        } else {
-            if clear {
-                self.core.reset_regs();
-            }
-            self.sync(cart);
-        }
+    fn vrc4_mode(&self) -> bool {
+        self.exp[2] & 0x80 != 0
     }
 
     fn write_sequence(&mut self, cart: &mut CartData, value: u8) {
@@ -65,12 +48,8 @@ impl Mapper556 {
         }
         let index = usize::from(self.exp[4] & 3);
         self.exp[index] = value;
-        self.exp[4] = self.exp[4].wrapping_add(1);
-        if self.exp[4] == 3 {
-            self.apply_mode(cart, false);
-        } else {
-            self.sync(cart);
-        }
+        self.exp[4] = (self.exp[4] + 1) & 3;
+        self.sync(cart);
     }
 
     fn sync_prg(&mut self, cart: &CartData, and: i32, or: i32) {
@@ -99,10 +78,7 @@ impl Mapper556 {
             | ((i32::from(reg[1]) << 3) & 0x400)
             | ((i32::from(reg[2]) << 5) & 0x800))
             & !chr_and;
-        if reg[2] & 0x80 != 0 {
-            if !self.wram.is_empty() {
-                self.core.low = LowMap::Wram(0);
-            }
+        if self.vrc4_mode() {
             for slot in 0..4u8 {
                 let bank = (self.vrc24.prg_bank(slot) & prg_and) | prg_or;
                 self.core
@@ -115,56 +91,36 @@ impl Mapper556 {
             let mirror = mirror_from_code(self.vrc24.mirroring_code());
             self.core.set_mirror(cart, mirror);
         } else {
-            self.map_wram();
             self.sync_prg(cart, prg_and, prg_or);
             self.core.sync_chr(chr_and, chr_or);
             self.core.sync_mirror(cart);
         }
     }
 
-    fn map_wram(&mut self) {
-        if !self.wram.is_empty() {
-            self.core.low = LowMap::Wram(0);
+    fn read_low(&self, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if self.wram.is_empty() {
+            ctx.open_bus
+        } else {
+            self.wram[usize::from(addr & 0x1fff) % self.wram.len()]
         }
     }
 
-    fn read_low(&self, cart: &CartData, addr: u16) -> u8 {
-        if !self.core.asic_wram_readable() {
-            return (addr >> 8) as u8;
+    fn write_low(&mut self, addr: u16, value: u8) {
+        // $A001 write protection only belongs to the MMC3 side.
+        let size = self.wram.len();
+        if size != 0 && (self.vrc4_mode() || self.core.asic_wram_writable()) {
+            self.wram[usize::from(addr & 0x1fff) % size] = value;
         }
-        match self.core.low {
-            LowMap::Prg(bank) => cart.read_prg_bank(bank, 8192, usize::from(addr & 0x1FFF)),
-            LowMap::Wram(page) => {
-                let banks = (self.wram.len() / 8192).max(1) as i32;
-                let index = (page & (banks - 1)) as usize * 8192 + usize::from(addr & 0x1FFF);
-                self.wram.get(index).copied().unwrap_or(0)
-            }
-            LowMap::Nothing => 0,
-        }
-    }
-
-    fn write_low(&mut self, cart: &mut CartData, addr: u16, value: u8) {
-        if !self.core.asic_wram_writable() {
-            return;
-        }
-        if let LowMap::Wram(page) = self.core.low {
-            let banks = (self.wram.len() / 8192).max(1) as i32;
-            let index = (page & (banks - 1)) as usize * 8192 + usize::from(addr & 0x1FFF);
-            if let Some(cell) = self.wram.get_mut(index) {
-                *cell = value;
-            }
-        }
-        let _ = cart;
     }
 
     fn write_rom(&mut self, cart: &mut CartData, addr: u16, value: u8) {
-        if self.exp[2] & 0x80 != 0 {
+        if self.vrc4_mode() {
             let mut effective = addr;
             if addr & 0x800 != 0 {
                 effective = (addr & !0xF) | ((addr >> 1) & 0x5) | ((addr << 1) & 0xA);
             }
             self.vrc24.write(effective, value);
-            if effective & 0xF000 == 0xF000 && effective & 3 >= 2 {
+            if effective & 0xF000 == 0xF000 && effective & self.vrc24.pin_a1 != 0 {
                 self.core.irq_asserted = false;
             }
             self.sync(cart);
@@ -232,7 +188,7 @@ impl Mapper for Mapper556 {
     }
 
     fn wants_cpu_tick(&self) -> bool {
-        self.vrc4_cycle_hook
+        self.vrc4_mode()
     }
 
     fn wram_enabled(&self) -> bool {
@@ -240,13 +196,22 @@ impl Mapper for Mapper556 {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
-        self.exp = [0, 0, 0x0F, 0, 0];
-        self.apply_mode(cart, true);
+        self.vrc24 = Vrc24::new();
+        self.vrc24.chr = [0; 8];
+        self.vrc24.misc = 0;
+        self.reset(cart);
     }
 
     fn reset(&mut self, cart: &mut CartData) {
         self.exp = [0, 0, 0x0F, 0, 0];
-        self.apply_mode(cart, true);
+        self.vrc24.irq_asserted = false;
+        self.core.reset_regs();
+        self.core.low = if self.wram.is_empty() {
+            LowMap::Nothing
+        } else {
+            LowMap::Wram(0)
+        };
+        self.sync(cart);
     }
 
     fn clear_irq_line(&mut self) {
@@ -262,7 +227,7 @@ impl Mapper for Mapper556 {
         if addr < 0x6000 {
             ctx.open_bus
         } else if addr < 0x8000 {
-            self.read_low(cart, addr)
+            self.read_low(addr, ctx)
         } else {
             self.core.read_prg(cart, addr)
         }
@@ -272,7 +237,7 @@ impl Mapper for Mapper556 {
         if addr < 0x6000 {
             self.write_exp(cart, addr, value);
         } else if addr < 0x8000 {
-            self.write_low(cart, addr, value);
+            self.write_low(addr, value);
         } else {
             self.write_rom(cart, addr, value);
         }
@@ -282,16 +247,16 @@ impl Mapper for Mapper556 {
         self.write_exp(cart, addr, value);
     }
 
-    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        self.read_low(cart, addr)
+    fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.read_low(addr, ctx)
     }
 
-    fn cpu_write_wram(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
-        self.write_low(cart, addr, value);
+    fn cpu_write_wram(&mut self, _cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
+        self.write_low(addr, value);
     }
 
     fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {
-        if self.vrc4_cycle_hook {
+        if self.vrc4_mode() {
             self.vrc24.tick();
         }
     }
@@ -317,7 +282,7 @@ impl Mapper for Mapper556 {
         self.core.save(w);
         w.write_bytes(&self.exp);
         self.save_vrc24(w);
-        w.write_bool(self.vrc4_cycle_hook);
+        w.write_bool(self.vrc4_mode());
         w.write_bool(self.kick_master);
         w.write_sized_bytes(&self.wram);
     }
@@ -330,8 +295,10 @@ impl Mapper for Mapper556 {
     ) -> EmuResult<()> {
         self.core.load(cart, r)?;
         r.read_into(&mut self.exp)?;
+        self.exp[4] &= 3;
         self.load_vrc24(r)?;
-        self.vrc4_cycle_hook = r.read_bool()?;
+        // Older states cached the CPU hook independently of the selected mode.
+        let _old_hook = r.read_bool()?;
         self.kick_master = r.read_bool()?;
         self.wram = r.read_sized_bytes()?.to_vec();
         Ok(())

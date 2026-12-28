@@ -8,6 +8,11 @@ fn m767_ling_tong() {
 }
 
 #[test]
+fn m767_ling_tong_mixed_chr() {
+    assert_case_passes("extended/mapper_767.json", "m767_ling_tong_mixed_chr");
+}
+
+#[test]
 fn m767_fds_test() {
     assert_case_passes("extended/mapper_767.json", "m767_fds_test");
 }

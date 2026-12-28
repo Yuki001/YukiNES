@@ -282,6 +282,264 @@
         {"op": "cpu_write", "addr": "0x8000", "val": 0},
         {"op": "chr_read16", "addr": "0x400", "expect": 137}
       ]
+    },
+    {
+      "name": "m351_mmc3_timer_pauses_in_mmc1_mode",
+      "mapper": 351,
+      "description": "Only the MMC3 modes receive scanline clocks.",
+      "rom": {"mapper": 351, "prg_16k": 32, "chr_8k": 64, "chr_ram_kb": 8},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x2001", "val": 24},
+        {"op": "cpu_write", "addr": "0xC000", "val": 1},
+        {"op": "cpu_write", "addr": "0xC001", "val": 0},
+        {"op": "cpu_write", "addr": "0xE001", "val": 0},
+        {"op": "ppu_scanline", "count": 1},
+        {"op": "cpu_write", "addr": "0x5000", "val": 2},
+        {"op": "ppu_scanline", "count": 3},
+        {"op": "expect_irq", "val": false},
+        {"op": "cpu_write", "addr": "0x5000", "val": 1},
+        {"op": "ppu_scanline", "count": 1},
+        {"op": "expect_irq", "val": true}
+      ]
+    },
+    {
+      "name": "m445_chr_latch_keeps_mmc3_irq",
+      "mapper": 445,
+      "description": "CNROM writes also reach the selected MMC3.",
+      "rom": {"mapper": 445, "prg_16k": 32, "chr_8k": 32},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x5002", "val": 40},
+        {"op": "cpu_write", "addr": "0x5003", "val": 0},
+        {"op": "cpu_write", "addr": "0x2001", "val": 24},
+        {"op": "cpu_write", "addr": "0xC000", "val": 1},
+        {"op": "cpu_write", "addr": "0xC001", "val": 0},
+        {"op": "cpu_write", "addr": "0xE001", "val": 0},
+        {"op": "ppu_scanline", "count": 1},
+        {"op": "expect_irq", "val": false},
+        {"op": "ppu_scanline", "count": 1},
+        {"op": "expect_irq", "val": true},
+        {"op": "cpu_write", "addr": "0xE000", "val": 0},
+        {"op": "expect_irq", "val": false}
+      ]
+    },
+    {
+      "name": "m446_vrc6_cycle_bypass",
+      "mapper": 446,
+      "description": "Cycle mode leaves the VRC6 scanline divider at its reload phase.",
+      "rom": {"mapper": 446, "prg_16k": 32, "chr_8k": 0, "chr_ram_kb": 8},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x5000", "val": 137},
+        {"op": "cpu_write", "addr": "0xF000", "val": 253},
+        {"op": "cpu_write", "addr": "0xF001", "val": 7},
+        {"op": "cpu_tick", "cycles": 30000},
+        {"op": "expect_irq", "val": true},
+        {"op": "cpu_write", "addr": "0xF001", "val": 1},
+        {"op": "cpu_write", "addr": "0xF002", "val": 0},
+        {"op": "cpu_tick", "cycles": 340},
+        {"op": "expect_irq", "val": false},
+        {"op": "cpu_tick", "cycles": 1},
+        {"op": "expect_irq", "val": true}
+      ]
+    },
+    {
+      "name": "m468_vrc7_cycle_bypass",
+      "mapper": 468,
+      "description": "VRC7 continues counting while its IRQ output is asserted.",
+      "rom": {"mapper": 468, "submapper": 4, "prg_16k": 32, "chr_8k": 0, "chr_ram_kb": 8},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x5700", "val": 16},
+        {"op": "cpu_write", "addr": "0xE010", "val": 253},
+        {"op": "cpu_write", "addr": "0xF000", "val": 7},
+        {"op": "cpu_tick", "cycles": 30001},
+        {"op": "expect_irq", "val": true},
+        {"op": "cpu_write", "addr": "0xF010", "val": 0},
+        {"op": "cpu_tick", "cycles": 1},
+        {"op": "expect_irq", "val": false},
+        {"op": "cpu_tick", "cycles": 1},
+        {"op": "expect_irq", "val": true}
+      ]
+    },
+    {
+      "name": "m556_second_programming_sequence_selects_vrc4",
+      "mapper": 556,
+      "description": "The third byte selects the VRC4 timer on every pass through the unlocked registers.",
+      "rom": {"mapper": 556, "prg_16k": 32, "chr_8k": 32},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x5000", "val": 0},
+        {"op": "cpu_write", "addr": "0x5000", "val": 0},
+        {"op": "cpu_write", "addr": "0x5000", "val": 15},
+        {"op": "cpu_write", "addr": "0x5000", "val": 0},
+        {"op": "cpu_write", "addr": "0x5000", "val": 0},
+        {"op": "cpu_write", "addr": "0x5000", "val": 0},
+        {"op": "cpu_write", "addr": "0x5000", "val": 143},
+        {"op": "cpu_write", "addr": "0xF000", "val": 14},
+        {"op": "cpu_write", "addr": "0xF004", "val": 15},
+        {"op": "cpu_write", "addr": "0xF008", "val": 6},
+        {"op": "cpu_tick", "cycles": 1},
+        {"op": "expect_irq", "val": false},
+        {"op": "cpu_tick", "cycles": 1},
+        {"op": "expect_irq", "val": true}
+      ]
+    },
+    {
+      "name": "m74_mixed_chr_reselect_after_reset",
+      "mapper": 74,
+      "description": "Both ends of the mixed CHR RAM chip remain readable when the MMC3 banks are selected again after a soft reset.",
+      "rom": {"mapper": 74, "prg_16k": 32, "chr_8k": 32, "chr_ram_kb": 1, "chr_nvram_kb": 1, "battery": true},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_write", "addr": "0x8001", "val": 8},
+        {"op": "chr_write", "addr": "0x0027", "val": 53},
+        {"op": "chr_write", "addr": "0x07FF", "val": 225},
+        {"op": "soft_reset"},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_write", "addr": "0x8001", "val": 8},
+        {"op": "chr_read", "addr": "0x0027", "expect": 53},
+        {"op": "chr_read", "addr": "0x07FF", "expect": 225}
+      ]
+    },
+    {
+      "name": "m119_mixed_chr_reselect_after_reset",
+      "mapper": 119,
+      "description": "Both ends of the mixed CHR RAM chip remain readable when the MMC3 banks are selected again after a soft reset.",
+      "rom": {"mapper": 119, "prg_16k": 32, "chr_8k": 32, "chr_ram_kb": 4, "chr_nvram_kb": 4, "battery": true},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_write", "addr": "0x8001", "val": 64},
+        {"op": "cpu_write", "addr": "0x8000", "val": 5},
+        {"op": "cpu_write", "addr": "0x8001", "val": 71},
+        {"op": "chr_write", "addr": "0x0027", "val": 53},
+        {"op": "chr_write", "addr": "0x1FFF", "val": 225},
+        {"op": "soft_reset"},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_write", "addr": "0x8001", "val": 64},
+        {"op": "cpu_write", "addr": "0x8000", "val": 5},
+        {"op": "cpu_write", "addr": "0x8001", "val": 71},
+        {"op": "chr_read", "addr": "0x0027", "expect": 53},
+        {"op": "chr_read", "addr": "0x1FFF", "expect": 225}
+      ]
+    },
+    {
+      "name": "m252_mixed_chr_pair_survives_reset",
+      "mapper": 252,
+      "description": "The two RAM pages selected by the initial comparator retain their contents on soft reset.",
+      "rom": {"mapper": 252, "prg_16k": 32, "chr_8k": 32, "chr_ram_kb": 1, "chr_nvram_kb": 1, "battery": true},
+      "steps": [
+        {"op": "chr_write", "addr": "0x1827", "val": 53},
+        {"op": "chr_write", "addr": "0x1FFF", "val": 225},
+        {"op": "soft_reset"},
+        {"op": "chr_read", "addr": "0x1827", "expect": 53},
+        {"op": "chr_read", "addr": "0x1FFF", "expect": 225}
+      ]
+    },
+    {
+      "name": "m253_mixed_chr_pair_survives_reset",
+      "mapper": 253,
+      "description": "The two RAM pages selected by the initial comparator retain their contents on soft reset.",
+      "rom": {"mapper": 253, "prg_16k": 32, "chr_8k": 32, "chr_ram_kb": 1, "chr_nvram_kb": 1, "battery": true},
+      "steps": [
+        {"op": "chr_write", "addr": "0x1027", "val": 53},
+        {"op": "chr_write", "addr": "0x17FF", "val": 225},
+        {"op": "soft_reset"},
+        {"op": "chr_read", "addr": "0x1027", "expect": 53},
+        {"op": "chr_read", "addr": "0x17FF", "expect": 225}
+      ]
+    },
+    {
+      "name": "m561_chr_fill_stays_off_on_soft_reset",
+      "mapper": 561,
+      "description": "The copier keeps both sides of the CHR RAM boundary across a soft reset.",
+      "rom": {"mapper": 561, "prg_16k": 32, "chr_8k": 0, "chr_ram_kb": 4, "chr_nvram_kb": 4, "battery": true},
+      "steps": [
+        {"op": "chr_write", "addr": "0x0FFF", "val": 18},
+        {"op": "chr_write", "addr": "0x1000", "val": 52},
+        {"op": "soft_reset"},
+        {"op": "chr_read", "addr": "0x0FFF", "expect": 18},
+        {"op": "chr_read", "addr": "0x1000", "expect": 52}
+      ]
+    },
+    {
+      "name": "m562_chr_fill_stays_off_on_soft_reset",
+      "mapper": 562,
+      "description": "The copier keeps both sides of the CHR RAM boundary across a soft reset.",
+      "rom": {"mapper": 562, "prg_16k": 32, "chr_8k": 0, "chr_ram_kb": 4, "chr_nvram_kb": 4, "battery": true},
+      "steps": [
+        {"op": "chr_write", "addr": "0x0FFF", "val": 18},
+        {"op": "chr_write", "addr": "0x1000", "val": 52},
+        {"op": "soft_reset"},
+        {"op": "chr_read", "addr": "0x0FFF", "expect": 18},
+        {"op": "chr_read", "addr": "0x1000", "expect": 52}
+      ]
+    },
+    {
+      "name": "m342_wram_soft_reset_boundary",
+      "mapper": 342,
+      "description": "Both halves of the work RAM remain accessible after reset and re-enabling the window.",
+      "rom": {"mapper": 342, "prg_16k": 32, "chr_8k": 0, "chr_ram_kb": 256, "prg_ram_kb": 32},
+      "steps": [
+        {"op": "cpu_tick", "cycles": 4},
+        {"op": "cpu_write", "addr": "0x5007", "val": 1},
+        {"op": "cpu_write", "addr": "0x6FFF", "val": 84},
+        {"op": "cpu_write", "addr": "0x7000", "val": 152},
+        {"op": "cpu_read", "addr": "0x6FFF", "expect": 84},
+        {"op": "cpu_read", "addr": "0x7000", "expect": 152},
+        {"op": "soft_reset"},
+        {"op": "cpu_tick", "cycles": 4},
+        {"op": "cpu_write", "addr": "0x5007", "val": 1},
+        {"op": "cpu_read", "addr": "0x6FFF", "expect": 84},
+        {"op": "cpu_read", "addr": "0x7000", "expect": 152}
+      ]
+    },
+    {
+      "name": "m392_wram_soft_reset_boundary",
+      "mapper": 392,
+      "description": "Both halves of the work RAM remain accessible after reset and re-enabling the window.",
+      "rom": {"mapper": 392, "prg_16k": 32, "chr_8k": 32, "prg_ram_kb": 4, "prg_nvram_kb": 4, "battery": true},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x6000", "val": 16},
+        {"op": "cpu_write", "addr": "0x6FFF", "val": 84},
+        {"op": "cpu_write", "addr": "0x7000", "val": 152},
+        {"op": "cpu_read", "addr": "0x6FFF", "expect": 84},
+        {"op": "cpu_read", "addr": "0x7000", "expect": 152},
+        {"op": "soft_reset"},
+        {"op": "cpu_write", "addr": "0x6000", "val": 16},
+        {"op": "cpu_read", "addr": "0x6FFF", "expect": 84},
+        {"op": "cpu_read", "addr": "0x7000", "expect": 152}
+      ]
+    },
+    {
+      "name": "m446_wram_soft_reset_boundary",
+      "mapper": 446,
+      "description": "Both halves of the work RAM remain accessible after reset and re-enabling the window.",
+      "rom": {"mapper": 446, "prg_16k": 32, "chr_8k": 0, "chr_ram_kb": 8, "prg_ram_kb": 4, "prg_nvram_kb": 4, "battery": true},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x5000", "val": 136},
+        {"op": "cpu_write", "addr": "0x6FFF", "val": 84},
+        {"op": "cpu_write", "addr": "0x7000", "val": 152},
+        {"op": "cpu_read", "addr": "0x6FFF", "expect": 84},
+        {"op": "cpu_read", "addr": "0x7000", "expect": 152},
+        {"op": "soft_reset"},
+        {"op": "cpu_write", "addr": "0x5000", "val": 136},
+        {"op": "cpu_read", "addr": "0x6FFF", "expect": 84},
+        {"op": "cpu_read", "addr": "0x7000", "expect": 152}
+      ]
+    },
+    {
+      "name": "m523_wram_soft_reset_boundary",
+      "mapper": 523,
+      "description": "Both halves of the work RAM remain accessible after reset and re-enabling the window.",
+      "rom": {"mapper": 523, "prg_16k": 32, "chr_8k": 32, "prg_ram_kb": 4, "prg_nvram_kb": 4, "battery": true},
+      "steps": [
+        {"op": "cpu_write", "addr": "0xA001", "val": 128},
+        {"op": "cpu_write", "addr": "0x6FFF", "val": 84},
+        {"op": "cpu_write", "addr": "0x7000", "val": 152},
+        {"op": "cpu_read", "addr": "0x6FFF", "expect": 84},
+        {"op": "cpu_read", "addr": "0x7000", "expect": 152},
+        {"op": "soft_reset"},
+        {"op": "cpu_write", "addr": "0xA001", "val": 128},
+        {"op": "cpu_read", "addr": "0x6FFF", "expect": 84},
+        {"op": "cpu_read", "addr": "0x7000", "expect": 152}
+      ]
     }
   ]
 }

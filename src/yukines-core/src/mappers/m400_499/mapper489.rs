@@ -132,6 +132,7 @@ impl Mapper for Mapper489 {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
+        self.nt_ram.fill(0);
         self.data = 0;
         self.sync(cart);
     }

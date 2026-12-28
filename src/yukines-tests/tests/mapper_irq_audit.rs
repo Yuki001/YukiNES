@@ -37,6 +37,207 @@ fn assert_irq_after(emu: &mut Emulator, cycles: usize) {
 }
 
 #[test]
+fn multicart_vrc_timers_bypass_the_prescaler_for_long_cpu_runs() {
+    // Each row selects an ASIC through its host board, then programs a
+    // three-cycle timer. VRC4 has a split latch, VRC6 and VRC7 a full byte.
+    for (id, sub, selector, value, control, ack) in [
+        (445, 0, 0x5003, 0x10, 0xf002, 0xf003),
+        (446, 0, 0x5000, 0x88, 0xf002, 0xf003),
+        (446, 0, 0x5000, 0x89, 0xf001, 0xf002),
+        (446, 0, 0x5000, 0x8d, 0xf000, 0xf010),
+        (468, 2, 0x5700, 0x10, 0xf002, 0xf003),
+        (468, 3, 0x5700, 0x00, 0xf001, 0xf002),
+        (468, 4, 0x5700, 0x10, 0xf000, 0xf010),
+        (556, 0, 0x5000, 0x8f, 0xf002, 0xf003),
+    ] {
+        let mut e = board(id, sub, 0);
+        if id == 556 {
+            e.bus_mut().cpu_write(selector, 0, 0);
+            e.bus_mut().cpu_write(selector, 0, 0);
+        }
+        e.bus_mut().cpu_write(selector, value, 0);
+        match control {
+            0xf002 => {
+                e.bus_mut().cpu_write(0xf000, 13, 0);
+                e.bus_mut().cpu_write(0xf001, 15, 0);
+            }
+            0xf001 => e.bus_mut().cpu_write(0xf000, 0xfd, 0),
+            _ => e.bus_mut().cpu_write(0xe010, 0xfd, 0),
+        }
+        e.bus_mut().cpu_write(control, 7, 0);
+        tick(&mut e, 11_036);
+        assert!(e.cart().irq_line(), "{id}.{sub} selector {value:#x}");
+        e.bus_mut().cpu_write(ack, 0, 0);
+        let state = e.save_state().unwrap();
+        assert_irq_after(&mut e, 1);
+        e.load_state(&state).unwrap();
+        assert_irq_after(&mut e, 1);
+        tick(&mut e, 30_000);
+        e.bus_mut().cpu_write(ack, 0, 0);
+        assert_irq_after(&mut e, 3);
+        // Enable through acknowledge without resetting the prescaler.
+        e.bus_mut().cpu_write(control, 1, 0);
+        e.bus_mut().cpu_write(ack, 0, 0);
+        assert_irq_after(&mut e, 341);
+    }
+}
+
+fn hblank(e: &mut Emulator) {
+    e.cart_mut().ppu_clock(
+        0,
+        &PpuBusCtx {
+            scanline: 10,
+            dot: 260,
+            render_enabled: true,
+            ..Default::default()
+        },
+    );
+}
+
+#[test]
+fn techline_switches_irq_sources_and_keeps_the_inactive_counter_still() {
+    for mode in [2, 3] {
+        let mut e = board(351, 0, 0);
+        for (addr, value) in [(0xc000, 1), (0xc001, 0), (0xe001, 0)] {
+            e.bus_mut().cpu_write(addr, value, 0);
+        }
+        hblank(&mut e);
+        e.bus_mut().cpu_write(0x5000, mode, 0);
+        let state = e.save_state().unwrap();
+        hblank(&mut e);
+        assert!(!e.cart().irq_line());
+        e.load_state(&state).unwrap();
+        hblank(&mut e);
+        assert!(!e.cart().irq_line());
+        e.bus_mut().cpu_write(0x5000, 1, 0);
+        hblank(&mut e);
+        assert!(e.cart().irq_line());
+        e.bus_mut().cpu_write(0x5000, mode, 0);
+        assert!(!e.cart().irq_line());
+    }
+}
+
+#[test]
+fn dg574b_latch_overlays_keep_the_selected_irq_source() {
+    let mut e = board(445, 0, 0);
+    // A small CHR region adds a CNROM latch in parallel with the ASIC.
+    for (addr, value) in [
+        (0x5002, 0x28),
+        (0x5003, 0),
+        (0xc000, 0),
+        (0xc001, 0),
+        (0xe001, 0),
+    ] {
+        e.bus_mut().cpu_write(addr, value, 0);
+    }
+    hblank(&mut e);
+    assert!(e.cart().irq_line());
+    e.bus_mut().cpu_write(0x5003, 0x10, 0);
+    assert!(!e.cart().irq_line());
+    for (addr, value) in [(0xf000, 14), (0xf001, 15), (0xf002, 6)] {
+        e.bus_mut().cpu_write(addr, value, 0);
+    }
+    let state = e.save_state().unwrap();
+    hblank(&mut e);
+    assert_irq_after(&mut e, 2);
+    e.load_state(&state).unwrap();
+    assert_irq_after(&mut e, 2);
+    e.bus_mut().cpu_write(0x5002, 0, 0);
+    e.bus_mut().cpu_write(0x5003, 0, 0);
+    tick(&mut e, 5);
+    assert!(!e.cart().irq_line());
+}
+
+#[test]
+fn jy215_switches_cpu_timer_and_ram_write_protection_with_the_asic() {
+    let mut e = board(556, 0, 7);
+    let select = |e: &mut Emulator, mode| {
+        for value in [0, 0, mode, 0] {
+            e.bus_mut().cpu_write(0x5000, value, 0);
+        }
+    };
+    e.bus_mut().cpu_write(0xa001, 0x40, 0);
+    select(&mut e, 0x8f);
+    for (addr, value) in [(0x6042, 0x51), (0xf000, 14), (0xf004, 15), (0xf008, 6)] {
+        e.bus_mut().cpu_write(addr, value, 0);
+    }
+    tick(&mut e, 1);
+    select(&mut e, 15);
+    e.bus_mut().cpu_write(0x6042, 0x7c, 0);
+    assert_eq!(e.bus().peek(0x6042), 0x51);
+    let state = e.save_state().unwrap();
+    for _ in 0..2 {
+        tick(&mut e, 256);
+        assert!(!e.cart().irq_line());
+        select(&mut e, 0x8f);
+        assert_irq_after(&mut e, 1);
+        e.load_state(&state).unwrap();
+    }
+}
+
+#[test]
+fn jy215_reselects_vrc4_after_the_outer_sequence_wraps() {
+    let mut e = board(556, 0, 0);
+    for value in [0, 0, 15, 0, 0, 0] {
+        e.bus_mut().cpu_write(0x5000, value, 0);
+    }
+    let state = e.save_state().unwrap();
+    for _ in 0..2 {
+        for (addr, value) in [(0x5000, 0x8f), (0xf000, 14), (0xf004, 15), (0xf008, 6)] {
+            e.bus_mut().cpu_write(addr, value, 0);
+        }
+        assert_irq_after(&mut e, 2);
+        e.load_state(&state).unwrap();
+    }
+    // A2/A3 aliases must also acknowledge the shared line, including
+    // when A11 reverses their order.
+    for ack in [0xf008, 0xf00c, 0xf804, 0xf80c] {
+        for addr in [0xc000, 0xc001, 0xe001] {
+            e.bus_mut().cpu_write(addr, 0, 0);
+        }
+        hblank(&mut e);
+        assert!(e.cart().irq_line());
+        e.bus_mut().cpu_write(0x5000, 0x8f, 0);
+        e.bus_mut().cpu_write(ack, 0, 0);
+        assert!(!e.cart().irq_line(), "acknowledge at ${ack:04x}");
+        e.load_state(&state).unwrap();
+    }
+}
+
+#[test]
+fn multicart_power_cycle_drops_pending_vrc4_timers_and_bank_registers() {
+    for id in [351, 556] {
+        let mut e = board(id, 0, 0);
+        let select = |e: &mut Emulator| {
+            let values: &[u8] = if id == 351 { &[3] } else { &[0, 0, 0x8f] };
+            for &value in values {
+                e.bus_mut().cpu_write(0x5000, value, 0);
+            }
+        };
+        select(&mut e);
+        let bank = e.bus().peek(0x8000);
+        let pin = if id == 351 { 2 } else { 4 };
+        for (addr, value) in [
+            (0x8000, 5),
+            (0xf000, 15),
+            (0xf000 | pin, 15),
+            (0xf000 | (pin * 2), 6),
+        ] {
+            e.bus_mut().cpu_write(addr, value, 0);
+        }
+        assert_ne!(e.bus().peek(0x8000), bank);
+        assert_irq_after(&mut e, 1);
+        e.reset();
+        tick(&mut e, 256);
+        assert!(!e.cart().irq_line(), "{id} in menu");
+        select(&mut e);
+        assert_eq!(e.bus().peek(0x8000), bank);
+        tick(&mut e, 256);
+        assert!(!e.cart().irq_line(), "{id} after reselect");
+    }
+}
+
+#[test]
 fn m183_vrc4e_irq_preserves_the_scanline_prescaler_and_pending_line() {
     let mut e = board(183, 0, 0);
     // $C3 requires 61 prescaler clocks, or ceil(61 * 341 / 3) CPU cycles.

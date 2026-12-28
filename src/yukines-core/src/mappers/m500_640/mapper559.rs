@@ -98,6 +98,7 @@ impl Mapper for Mapper559 {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
+        self.nt_ram.fill(0);
         self.ext_prg = 0xFE;
         self.nt = [0xE0, 0xE0, 0xE1, 0xE1];
         self.core.clear();

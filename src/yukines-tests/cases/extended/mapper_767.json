@@ -90,6 +90,22 @@
         {"op":"cpu_write","addr":"0x5388","val":3},
         {"op":"chr_read","addr":"0x0015","expect":63}
       ]
+    },
+    {
+      "name": "m767_ling_tong_mixed_chr",
+      "mapper": 767,
+      "description": "An 8 KiB RAM and 16 KiB NVRAM header still exposes four 8 KiB BIOS pages. Page four wraps to zero.",
+      "rom": {"mapper": 767, "prg_16k": 32, "chr_8k": 0, "chr_ram_kb": 8, "chr_nvram_kb": 16, "battery": true},
+      "steps": [
+        {"op": "chr_write", "addr": "0x0321", "val": 64},
+        {"op": "cpu_write", "addr": "0x5388", "val": 3},
+        {"op": "chr_write", "addr": "0x0321", "val": 67},
+        {"op": "cpu_write", "addr": "0x5388", "val": 4},
+        {"op": "chr_read", "addr": "0x0321", "expect": 64},
+        {"op": "soft_reset"},
+        {"op": "cpu_write", "addr": "0x5388", "val": 3},
+        {"op": "chr_read", "addr": "0x0321", "expect": 67}
+      ]
     }
   ]
 }

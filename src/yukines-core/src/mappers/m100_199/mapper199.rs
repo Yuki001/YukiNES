@@ -67,7 +67,7 @@ impl Mmc3Variant for M199 {
         phys >> 10
     }
 
-    fn uses_chr_ram(&mut self, _core: &Mmc3Core, _bank: i32) -> bool {
+    fn fixed_chr_ram(&self) -> bool {
         true
     }
 

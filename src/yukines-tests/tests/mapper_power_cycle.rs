@@ -10,6 +10,7 @@ struct Mapping {
     prg: [u8; 8],
     low: [u8; 8],
     chr: [u8; 8],
+    nametables: [u8; 4],
     mirroring: Mirroring,
     irq: bool,
 }
@@ -19,6 +20,7 @@ fn sample(e: &mut Emulator) -> Mapping {
         prg: std::array::from_fn(|i| e.bus_mut().cpu_read(0x8000 + 4096 * i as u16, 0)),
         low: std::array::from_fn(|i| e.bus_mut().cpu_read(0x6000 + 1024 * i as u16, 0)),
         chr: std::array::from_fn(|i| e.cart_mut().ppu_read(1024 * i as u16, &Default::default())),
+        nametables: std::array::from_fn(|i| e.bus().peek_nametable(0x2027 + 0x411 * i as u16)),
         mirroring: e.cart().data.mirroring,
         irq: e.cart().irq_line(),
     }
@@ -155,6 +157,15 @@ fn program(e: &mut Emulator, pass: u32) {
 }
 
 fn exercise_ram(e: &mut Emulator) {
+    let bus = e.bus_mut();
+    for page in 0..4 {
+        bus.ppu.poke_nametable(
+            &mut bus.cart,
+            None,
+            0x2027 + 0x411 * page,
+            (0x30 + page) as u8,
+        );
+    }
     let cart = e.cart_mut();
     for page in 0..8 {
         let addr = page * 1024;
@@ -247,7 +258,13 @@ fn exercise_board(rom: &[u8], mut e: Emulator) {
     }
 }
 
-fn check_boards(vertical: bool, ram: bool, sub: u8) {
+fn visit_boards(
+    vertical: bool,
+    ram: bool,
+    sub: u8,
+    prepare: fn(&mut [u8]),
+    exercise: fn(&[u8], Emulator),
+) {
     let mut rom = build(Spec {
         prg_banks16k: 32,
         chr_banks8k: if ram { 0 } else { 32 },
@@ -271,7 +288,7 @@ fn check_boards(vertical: bool, ram: bool, sub: u8) {
         }
         // These boards only decode a specific submapper and CHR ROM layout.
         if matches!(id, 220 | 800 | 801 | 3927) {
-            let image = build(Spec {
+            let mut image = build(Spec {
                 mapper: id,
                 submapper: u8::from(id == 220),
                 prg_banks16k: if id == 3927 { 32 } else { 2 },
@@ -279,25 +296,60 @@ fn check_boards(vertical: bool, ram: bool, sub: u8) {
                 vertical,
                 ..Spec::default()
             });
-            exercise_board(&image, machine(&image).unwrap());
+            prepare(&mut image);
+            exercise(&image, machine(&image).unwrap());
             count += 1;
             continue;
         }
         rom[6] = ((id as u8) << 4) | u8::from(vertical);
         rom[7] = (id as u8 & 0xF0) | 8;
         rom[8] = ((id >> 8) as u8) | (sub << 4);
+        prepare(&mut rom);
         let e = match machine(&rom) {
             Ok(e) => e,
             Err(EmuError::UnsupportedMapper(n)) if n == id => continue,
             Err(err) => panic!("mapper {id} failed to load: {err}"),
         };
         count += 1;
-        exercise_board(&rom, e);
+        exercise(&rom, e);
     }
     assert_eq!(
         count + 1,
         yukines_core::mappers::registry::registered_count()
     );
+}
+
+fn check_boards(vertical: bool, ram: bool, sub: u8) {
+    visit_boards(vertical, ram, sub, |_| {}, exercise_board);
+}
+
+#[test]
+fn pattern_batteries_have_the_same_contents_after_power_and_fresh_import() {
+    fn prepare(rom: &mut [u8]) {
+        rom[6] |= 2;
+        rom[11] = 0x66; // 4 KiB volatile and 4 KiB of CHR NVRAM.
+    }
+    fn check(rom: &[u8], mut e: Emulator) {
+        let id = e.cart().data.mapper_number;
+        let addrs = std::array::from_fn::<_, 8, _>(|i| i as u16 * 1024 + 0x21);
+        let sample =
+            |e: &mut Emulator| addrs.map(|a| e.cart_mut().ppu_read(a, &Default::default()));
+        // Some slots hold ROM or are aliases. Power and a fresh import
+        // must agree even when the header describes an unpopulated socket.
+        for (addr, value) in addrs.into_iter().zip(0xe1..) {
+            e.cart_mut().ppu_write(addr, value, &Default::default());
+        }
+        let bytes = e.cart().battery_bytes();
+        e.reset();
+        let mut fresh = machine(rom).unwrap();
+        fresh.cart_mut().load_battery_bytes(&bytes).unwrap();
+        assert!(e.cart().battery_bytes() == bytes, "mapper {id} power");
+        assert!(fresh.cart().battery_bytes() == bytes, "mapper {id} import");
+        assert_eq!(sample(&mut e), sample(&mut fresh), "mapper {id} CHR");
+    }
+    for ram in [false, true] {
+        visit_boards(false, ram, 0, prepare, check);
+    }
 }
 
 #[test]

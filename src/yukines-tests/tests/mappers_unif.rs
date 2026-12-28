@@ -69,7 +69,7 @@ fn unif_suite_declares_every_case() {
 }
 
 /// One deterministic UNIF image for a board name (32 KiB PRG / 8 KiB CHR).
-fn unif_image(board: &str) -> Vec<u8> {
+pub(super) fn unif_image(board: &str) -> Vec<u8> {
     let mut data = vec![0u8; 32];
     data[..4].copy_from_slice(b"UNIF");
     let mut name = board.as_bytes().to_vec();

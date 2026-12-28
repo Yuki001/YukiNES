@@ -98,6 +98,7 @@ impl Mapper for Mapper330 {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
+        self.pages.nt_ram.fill(0);
         self.prg_latch = [0; 3];
         for (slot, value) in self.chr_latch.iter_mut().enumerate() {
             *value = slot as u8;

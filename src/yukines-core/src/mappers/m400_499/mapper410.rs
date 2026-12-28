@@ -149,6 +149,8 @@ impl Mapper410 {
 }
 
 impl Mapper for Mapper410 {
+    crate::mappers::private_ram!(aux_chr_ram);
+
     fn irq_line(&self) -> bool {
         self.mmc3.irq_asserted
     }

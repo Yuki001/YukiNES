@@ -625,6 +625,11 @@ impl Mapper for Mapper342 {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
+        // Battery-equipped boards store the entire SRAM alongside the flash.
+        if !cart.battery && cart.prg_ram_save_size == 0 {
+            self.wram.fill(0);
+        }
+        self.nt_ram.fill(0);
         self.core.reset_regs();
         self.core.a000b = 0;
         self.core.a001b = 0;

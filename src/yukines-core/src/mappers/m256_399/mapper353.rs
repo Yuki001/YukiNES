@@ -169,7 +169,7 @@ impl Mapper353 {
 
 impl Mapper for Mapper353 {
     crate::mappers::private_ram!(wram);
-    crate::mappers::private_ram!(chr_ram);
+    crate::mappers::private_ram!(aux_chr_ram);
 
     crate::mappers::common::fds_regs::fds_audio!();
 
@@ -190,6 +190,7 @@ impl Mapper for Mapper353 {
     }
 
     fn power_on(&mut self, cart: &mut CartData) {
+        self.nt_ram.fill(0);
         self.core.reset_regs();
         self.core.a000b = 0;
         self.core.a001b = 0;

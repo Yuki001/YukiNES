@@ -1737,7 +1737,10 @@
         {"op": "cpu_read16", "addr": "0xC000", "expect": 240},
         {"op": "cpu_read16", "addr": "0xE000", "expect": 248},
         {"op": "chr_read16", "addr": "0x0400", "expect": 7},
-        {"op": "expect_mirror", "val": "0"}
+        {"op": "expect_mirror", "val": "0"},
+        {"op": "nt_write", "addr": "0x2027", "val": 93},
+        {"op": "soft_reset"},
+        {"op": "nt_read", "addr": "0x2027", "expect": 93}
       ]
     },
     {
@@ -3221,7 +3224,10 @@
         {"op": "cpu_read16", "addr": "0xA000", "expect": 56},
         {"op": "cpu_read16", "addr": "0xC000", "expect": 176},
         {"op": "cpu_read16", "addr": "0xE000", "expect": 248},
-        {"op": "chr_read16", "addr": "0x0000", "expect": 1}
+        {"op": "chr_read16", "addr": "0x0000", "expect": 1},
+        {"op": "nt_write", "addr": "0x2027", "val": 93},
+        {"op": "soft_reset"},
+        {"op": "nt_read", "addr": "0x2027", "expect": 93}
       ]
     },
     {

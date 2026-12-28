@@ -543,7 +543,10 @@
         {"op": "cpu_write", "addr": "0x8000", "val": 2},
         {"op": "cpu_write", "addr": "0x8001", "val": 146},
         {"op": "chr_read", "addr": "0x1009", "expect": 189},
-        {"op": "expect_irq", "val": false}
+        {"op": "expect_irq", "val": false},
+        {"op": "nt_write", "addr": "0x2027", "val": 93},
+        {"op": "soft_reset"},
+        {"op": "nt_read", "addr": "0x2027", "expect": 93}
       ]
     },
     {

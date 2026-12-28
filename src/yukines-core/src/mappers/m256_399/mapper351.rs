@@ -1,12 +1,12 @@
-//! Mapper 351 — Techline XB (`351.c`), an MMC3/MMC1/VRC4 personality switch.
+//! Mapper 351 — Techline XB, an MMC3/MMC1/VRC4 multicart.
 //!
-//! Split out of `mappers/nes2_w5a.rs`. `$5000-$5003` selects the active core:
+//! `$5000-$5003` selects the active core:
 //! `reg[0]` bit 1 picks MMC3 versus the VRC4/MMC1 pair, bit 0 picks VRC4
-//! (`1`) versus MMC1 (`0`). While the cartridge declares CHR RAM the board
-//! concatenates PRG + CHR into `prg_image` so the VRC4/MMC1 personalities can
-//! address the CHR RAM through the PRG window.
+//! (`1`) versus MMC1 (`0`). Selecting CHR RAM makes the CHR ROM accessible
+//! through the PRG window.
 
 use crate::error::EmuResult;
+use crate::mappers::common::asic::tick_vrc_irq;
 use crate::mappers::common::nes2_mmc3::{mirror_from_a000, ChrSrc, Nes2Mmc3Core, MMC3_TYPE_SHARP};
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
@@ -18,11 +18,8 @@ pub struct Mapper351 {
     core: Nes2Mmc3Core,
     /// `reg[0..4]`: `$5000-$5003`.
     exp: [u8; 4],
-    /// DIP-switch latch (`regRead` returns it over `$4020-$5FFF`).
+    /// Only D0-D2 are driven by the DIP switches at $5000-$5FFF.
     pad: u8,
-    /// True once the `$4020-$5FFF` DIP read path is installed (the reference
-    /// driver switches it on at power-on and never removes it).
-    pad_read: bool,
     /// Board-private CHR RAM (`setchr1r(0x10, ...)`); sized from the header.
     chr_ram: Vec<u8>,
     /// PRG + CHR concatenation used while CHR RAM is enabled.
@@ -37,8 +34,6 @@ pub struct Mapper351 {
     vrc_chr: [u16; 8],
     vrc_mirroring: u8,
     vrc_misc: u8,
-    vrc_a0: u16,
-    vrc_a1: u16,
     vrc_irq_latch: u8,
     vrc_irq_mode: u8,
     vrc_irq_count: u8,
@@ -59,7 +54,6 @@ impl Mapper351 {
             core: Nes2Mmc3Core::new(MMC3_TYPE_SHARP, cart.mirroring),
             exp: [0; 4],
             pad: 0,
-            pad_read: false,
             chr_ram: vec![0u8; cart.chr_ram_size],
             prg_image,
             mmc1: [0; 4],
@@ -70,8 +64,6 @@ impl Mapper351 {
             vrc_chr: [0; 8],
             vrc_mirroring: 0,
             vrc_misc: 0,
-            vrc_a0: 0x05,
-            vrc_a1: 0x0A,
             vrc_irq_latch: 0,
             vrc_irq_mode: 0,
             vrc_irq_count: 0,
@@ -213,10 +205,24 @@ impl Mapper351 {
 
     // ---- VRC4 personality ----
 
+    fn vrc_pins(&self) -> (u16, u16) {
+        if self.exp[2] & 5 == 0 {
+            (2, 4)
+        } else {
+            (4, 8)
+        }
+    }
+
     fn vrc_write_reg(&mut self, cart: &mut CartData, addr: u16, value: u8) {
-        let decoded = (addr & 0xF000)
-            | (if (addr & self.vrc_a0) != 0 { 1 } else { 0 })
-            | (if (addr & self.vrc_a1) != 0 { 2 } else { 0 });
+        // A11 swaps the selected pair, after the A1/A2 versus A2/A3 mux.
+        let (a0, a1) = self.vrc_pins();
+        let (a0, a1) = if addr & 0x800 != 0 {
+            (a1, a0)
+        } else {
+            (a0, a1)
+        };
+        let decoded =
+            (addr & 0xF000) | u16::from(addr & a0 != 0) | (u16::from(addr & a1 != 0) << 1);
         match decoded & 0xF000 {
             0x8000 | 0xA000 => {
                 self.vrc_prg[((decoded >> 13) & 1) as usize] = value;
@@ -305,24 +311,6 @@ impl Mapper351 {
         }
     }
 
-    fn vrc_tick(&mut self) {
-        if (self.vrc_irq_mode & 0x02) == 0 {
-            return;
-        }
-        if (self.vrc_irq_mode & 0x04) == 0 {
-            self.vrc_irq_cycles -= 3;
-            if self.vrc_irq_cycles > 0 {
-                return;
-            }
-            self.vrc_irq_cycles += 341;
-        }
-        self.vrc_irq_count = self.vrc_irq_count.wrapping_add(1);
-        if self.vrc_irq_count == 0 {
-            self.vrc_irq_count = self.vrc_irq_latch;
-            self.core.irq_asserted = true;
-        }
-    }
-
     // ---- MMC1 personality ----
 
     fn mmc1_prg_bank(&self, slot: u8) -> i32 {
@@ -398,9 +386,9 @@ impl Mapper351 {
     // Bus decode
     // ------------------------------------------------------------------
 
-    fn read_exp(&self, _addr: u16, ctx: &CpuBusCtx) -> u8 {
-        if self.pad_read {
-            self.pad
+    fn read_exp(&self, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        if (0x5000..0x6000).contains(&addr) {
+            (ctx.open_bus & 0xf8) | (self.pad & 7)
         } else {
             ctx.open_bus
         }
@@ -412,16 +400,10 @@ impl Mapper351 {
             self.core.a000b = (value >> 3) & 1;
             self.sync(cart);
         } else if (0x5000..0x6000).contains(&addr) {
-            self.exp[usize::from(addr & 3)] = value;
-            // `applyMode` re-configures the VRC4 address decode from
-            // `reg[2] & 0x05`.
-            if (self.exp[2] & 0x05) != 0 {
-                self.vrc_a0 = 0x05;
-                self.vrc_a1 = 0x0A;
-            } else {
-                self.vrc_a0 = 0x02;
-                self.vrc_a1 = 0x04;
+            if addr & 3 == 0 {
+                self.core.irq_asserted = false;
             }
+            self.exp[usize::from(addr & 3)] = value;
             self.sync(cart);
         }
     }
@@ -436,11 +418,7 @@ impl Mapper351 {
                 self.core.write_irq(addr, value);
             }
         } else if (reg[0] & 0x01) != 0 {
-            let mut target = addr;
-            if (addr & 0x800) != 0 {
-                target = (addr & !0xF) | ((addr >> 1) & 0x5) | ((addr << 1) & 0xA);
-            }
-            self.vrc_write_reg(cart, target, value);
+            self.vrc_write_reg(cart, addr, value);
         } else {
             self.mmc1_write(cart, addr, value);
         }
@@ -448,6 +426,8 @@ impl Mapper351 {
 }
 
 impl Mapper for Mapper351 {
+    crate::mappers::private_ram!(aux_chr_ram);
+
     fn irq_line(&self) -> bool {
         self.core.irq_asserted
     }
@@ -470,7 +450,6 @@ impl Mapper for Mapper351 {
         self.core.a001b = 0;
         self.exp = [0; 4];
         self.pad = 0;
-        self.pad_read = true;
         self.mmc1 = [0; 4];
         self.mmc1_bits = 0;
         self.mmc1_shift = 0;
@@ -479,6 +458,10 @@ impl Mapper for Mapper351 {
         self.vrc_chr = [0; 8];
         self.vrc_mirroring = 0;
         self.vrc_misc = 0;
+        self.vrc_irq_latch = 0;
+        self.vrc_irq_mode = 0;
+        self.vrc_irq_count = 0;
+        self.vrc_irq_cycles = 0;
         self.sync(cart);
     }
 
@@ -548,8 +531,13 @@ impl Mapper for Mapper351 {
         if self.mmc1_filter > 0 {
             self.mmc1_filter -= 1;
         }
-        if (self.exp[0] & 0x02) != 0 && (self.exp[0] & 0x01) != 0 {
-            self.vrc_tick();
+        if self.exp[0] & 3 == 3 {
+            self.core.irq_asserted |= tick_vrc_irq(
+                self.vrc_irq_mode,
+                self.vrc_irq_latch,
+                &mut self.vrc_irq_cycles,
+                &mut self.vrc_irq_count,
+            );
         }
     }
 
@@ -562,7 +550,7 @@ impl Mapper for Mapper351 {
     }
 
     fn ppu_clock(&mut self, _cart: &mut CartData, _addr_bus: u16, ctx: &PpuBusCtx) {
-        if ctx.rendered_hblank() {
+        if self.exp[0] & 2 == 0 && ctx.rendered_hblank() {
             self.core.clock_irq_counter();
         }
     }
@@ -571,7 +559,7 @@ impl Mapper for Mapper351 {
         self.core.save(w);
         w.write_bytes(&self.exp);
         w.write_u8(self.pad);
-        w.write_bool(self.pad_read);
+        w.write_bool(true); // Legacy DIP read flag.
         w.write_sized_bytes(&self.chr_ram);
         w.write_bytes(&self.mmc1);
         w.write_u8(self.mmc1_bits);
@@ -583,8 +571,9 @@ impl Mapper for Mapper351 {
         }
         w.write_u8(self.vrc_mirroring);
         w.write_u8(self.vrc_misc);
-        w.write_u16(self.vrc_a0);
-        w.write_u16(self.vrc_a1);
+        let (a0, a1) = self.vrc_pins();
+        w.write_u16(a0);
+        w.write_u16(a1);
         w.write_u8(self.vrc_irq_latch);
         w.write_u8(self.vrc_irq_mode);
         w.write_u8(self.vrc_irq_count);
@@ -600,7 +589,7 @@ impl Mapper for Mapper351 {
         self.core.load(cart, r)?;
         r.read_into(&mut self.exp)?;
         self.pad = r.read_u8()?;
-        self.pad_read = r.read_bool()?;
+        let _pad_read = r.read_bool()?;
         let chr_ram = r.read_sized_bytes()?.to_vec();
         if !self.chr_ram.is_empty() {
             self.chr_ram = chr_ram;
@@ -615,8 +604,8 @@ impl Mapper for Mapper351 {
         }
         self.vrc_mirroring = r.read_u8()?;
         self.vrc_misc = r.read_u8()?;
-        self.vrc_a0 = r.read_u16()?;
-        self.vrc_a1 = r.read_u16()?;
+        // The saved pin masks are derived from $5002, including for older states.
+        let _pins = (r.read_u16()?, r.read_u16()?);
         self.vrc_irq_latch = r.read_u8()?;
         self.vrc_irq_mode = r.read_u8()?;
         self.vrc_irq_count = r.read_u8()?;

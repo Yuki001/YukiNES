@@ -65,6 +65,8 @@ impl SssNrom256 {
 }
 
 impl Mapper for SssNrom256 {
+    crate::mappers::private_ram!(wram);
+
     fn handles_cpu_ram_window_2k(&self) -> bool {
         true
     }
