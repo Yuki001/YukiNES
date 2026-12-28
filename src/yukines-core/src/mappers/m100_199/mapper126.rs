@@ -1,16 +1,12 @@
 //! Mapper 126 — 12-in-1 multicart (TEC9719).
 //!
-//! Board captured by
-//! MMC3 variant board expressed as an
-//! [`Mmc3Variant`] over the shared [`Mmc3Core`].
-//!
-//! This module also owns the legacy-dump CHR fix used by the board's
-//! constructor ([`apply_old_dump_chr_fix`], [`compute_rom_crc`]).
+//! MMC3 variant over the shared [`Mmc3Core`]. Legacy dumps can have
+//! inverted CHR A18 within each 512 KiB half.
 
 use crate::error::EmuResult;
 use crate::mappers::common::mmc3::{Mmc3Core, Mmc3Variant, positive_modulo};
 use crate::ppu::Mirroring;
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 fn prg_bank(cart: &CartData, bank: i32, size: usize, addr: u16) -> u8 {
@@ -22,28 +18,15 @@ fn prg_bank(cart: &CartData, bank: i32, size: usize, addr: u16) -> u8 {
 
 /// CRC-32 (reflected, init `0xFFFF_FFFF`, final xor) over PRG then CHR.
 pub fn compute_rom_crc(prg: &[u8], chr: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &value in prg.iter().chain(chr.iter()) {
-        crc ^= u32::from(value);
-        for _ in 0..8 {
-            crc = if (crc & 1) != 0 {
-                0xEDB8_8320 ^ (crc >> 1)
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
+    crate::rom::patcher::crc32(&[prg, chr])
 }
 
-/// Early mapper 126 dumps have CHR A18 inverted in each 512 KiB half. Their
-/// CRCs and byte swaps for legacy Mapper 126 dump compatibility.
+/// Correct a standalone CHR image given the checksum of the original chips.
 pub fn apply_old_dump_chr_fix(chr: &mut [u8], rom_crc: u32) -> bool {
-    if !matches!(rom_crc, 0xEAD8_0031 | 0x6FCB_C309) || chr.len() < 0x100000 {
+    if !crate::rom::quirks::inverted_chr_a18(rom_crc, chr.len()) {
         return false;
     }
-    swap_blocks(chr, 0x00000, 0x40000, 0x40000);
-    swap_blocks(chr, 0x80000, 0xC0000, 0x40000);
+    invert_chr_a18(chr);
     true
 }
 
@@ -56,11 +39,12 @@ pub fn apply_old_dump_chr_fix_cart(cart: &mut CartData) -> bool {
     apply_old_dump_chr_fix(&mut cart.chr, crc)
 }
 
-fn swap_blocks(chr: &mut [u8], a: usize, b: usize, size: usize) {
-    for i in 0..size {
-        chr.swap(a + i, b + i);
+fn invert_chr_a18(chr: &mut [u8]) {
+    for half in chr.chunks_exact_mut(0x80000).take(2) {
+        half.rotate_left(0x40000);
     }
 }
+
 /// Mapper 126.
 #[derive(Clone, Debug)]
 pub struct M126 {
@@ -69,10 +53,11 @@ pub struct M126 {
 }
 
 impl M126 {
-    /// Creates the board (applying the legacy old-dump CHR fix when needed
-    /// constructor does).
+    /// Normalize the physical chips before constructing the MMC3 windows.
     pub fn new(cart: &mut CartData) -> M126 {
-        apply_old_dump_chr_fix_cart(cart);
+        if cart.quirk == RomQuirk::InvertChrA18 {
+            invert_chr_a18(&mut cart.chr);
+        }
         M126 {
             submapper: cart.submapper,
             sl0: 0,

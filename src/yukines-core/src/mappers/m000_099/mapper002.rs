@@ -6,7 +6,7 @@
 
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 #[inline]
@@ -56,7 +56,7 @@ impl Mapper for MapperUxrom {
     fn reset(&mut self, cart: &mut CartData) {
         // Wolfling 1.1 copies code from $898D into zero page before
         // selecting a bank. Other UxROM latches survive the reset button.
-        if cart.rom_crc32 == 0x6D61_8DDD {
+        if cart.quirk == RomQuirk::ResetToFirstPrg {
             self.bank = 0;
         }
     }

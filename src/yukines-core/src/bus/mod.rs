@@ -13,7 +13,7 @@ use crate::machine::Machine;
 use crate::mappers::{BusTransfer, CpuBusCtx, PpuBusCtx, TransferSource};
 use crate::ppu::Ppu;
 use crate::rom::cheats::CheatPatcher;
-use crate::rom::{Cartridge, ConsoleKind, GameGenieBios};
+use crate::rom::{Cartridge, ConsoleKind, GameGenieBios, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 use crate::vt::{ppu_ext, VtCapabilities, VtRegFile};
 
@@ -173,17 +173,9 @@ impl Bus {
         // A few conversions enable CPU interrupts before touching $4017
         // and acknowledge only the cartridge IRQ. Limit the bootstrap
         // setting to those exact images so ordinary consoles keep frame IRQs.
-        let data = &bus.cart.data;
-        let needs_inhibit = matches!(
-            (data.mapper_number, data.rom_crc32),
-            (3, 0x189A_CA12)
-                | (4, 0xFFB3_E74A | 0x08F3_544B | 0x2CC4_08D8)
-                | (45, 0x1C8E_23CE)
-                | (134, 0x12E6_C142)
-                | (176, 0x1CA0_423E)
-                | (256, 0x100F_2760 | 0x0688_6D00)
-        );
-        if needs_inhibit || bus.cart.mapper.inhibit_frame_irq_on_boot() {
+        if bus.cart.data.quirk == RomQuirk::InhibitBootFrameIrq
+            || bus.cart.mapper.inhibit_frame_irq_on_boot()
+        {
             bus.apu.write_register(0x4017, 0x40);
         }
         bus.reset_vt(true);
@@ -830,8 +822,7 @@ impl Bus {
                     // a handler that acknowledges only the cartridge IRQ.
                     if addr == 0x4017
                         && value <= 1
-                        && self.cart.data.mapper_number == 4
-                        && self.cart.data.rom_crc32 == 0x75FA_C84A
+                        && self.cart.data.quirk == RomQuirk::InhibitFrameIrqOnStrobe
                     {
                         value |= 0x40;
                     }

@@ -33,7 +33,12 @@ impl M191 {
     }
 
     fn fix_slot(&self, fixed_bank: i32) -> i32 {
-        (fixed_bank & !6) | ((i32::from(self.reg) << 1) & 6)
+        if self.reg & 3 == 3 {
+            // The normal mode fixes the final 16 KiB even on 160 KiB images.
+            fixed_bank
+        } else {
+            (fixed_bank & !6) | ((i32::from(self.reg) << 1) & 6)
+        }
     }
 }
 

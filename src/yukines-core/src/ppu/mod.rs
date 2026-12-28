@@ -71,7 +71,7 @@ impl Mirroring {
 use crate::error::EmuResult;
 use crate::machine::Machine;
 use crate::mappers::PpuBusCtx;
-use crate::rom::{Cartridge, GameGenieBios};
+use crate::rom::{Cartridge, GameGenieBios, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 /// Framebuffer width in pixels.
@@ -2275,8 +2275,7 @@ impl Ppu {
         // 2C02 still holds its control registers in reset. Only this dump
         // opts into the power-up write inhibit on the first visible field.
         if self.frame_count == 0
-            && cart.data.mapper_number == 3
-            && cart.data.rom_crc32 == 0x5550_42B3
+            && cart.data.quirk == RomQuirk::InhibitFirstFieldPpuWrites
             && matches!(reg, 0 | 1 | 5 | 6)
         {
             return;

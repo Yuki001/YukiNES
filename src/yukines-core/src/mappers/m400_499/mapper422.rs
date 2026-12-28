@@ -12,7 +12,7 @@ use crate::error::EmuResult;
 use crate::mappers::common::nes2_mmc3::{mirror_from_a000, ChrSrc, Nes2Mmc3Core, MMC3_TYPE_SHARP};
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 /// Mapper 422.
@@ -155,13 +155,7 @@ impl Mapper422 {
         chr_or &= !chr_and;
         // Early dumps place the two 512 KiB halves of CHR in reverse
         // order. Some games also read code tables through the PPU.
-        if cart.chr.len() == 0x100000
-            && matches!(
-                cart.rom_crc32,
-                0x6D61_FE21 | 0x3FF4_6175 | 0xA3FF_9D9B | 0x2BDD_0FC2
-                    | 0x5789_017D | 0x46A0_1871 | 0x2466_B80A
-            )
-        {
+        if cart.quirk == RomQuirk::InvertChrA19 {
             chr_or ^= 0x200;
         }
         if self.submapper == 3 && (exp0 & 0x04) != 0 {

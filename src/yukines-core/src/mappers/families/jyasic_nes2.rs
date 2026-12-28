@@ -22,7 +22,7 @@
 use crate::error::EmuResult;
 use crate::mappers::common::jy_core::{JyCore, JyKind};
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 /// Mapper 281/282/295/358/386/387/388/397/421 — a J.Y. ASIC cartridge.
@@ -89,7 +89,7 @@ impl Mapper for MapperW2Jy {
         self.core.reset();
         // JY-088 runs its menu from RAM with the last 8 KiB window
         // pointing at an empty page. Expose the menu's $FF00 vector again.
-        if cart.mapper_number == 281 && cart.rom_crc32 == 0xE7D7_FA3C {
+        if cart.quirk == RomQuirk::RestoreJyMenu {
             self.core.mode[0] = 0;
             self.core.mode[3] = 0;
         }

@@ -4,7 +4,7 @@ use crate::error::EmuResult;
 use crate::mappers::common::fds_regs::FdsRegs;
 use crate::mappers::common::page_table::PageTable;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 pub struct Mapper347 {
@@ -31,7 +31,7 @@ impl Mapper347 {
         // $7000 selects an upper 4 KiB page. A lower page is split between
         // $C000 (first 3 KiB) and $6C00 (last 1 KiB). Early dumps rotated
         // those fragments and stored the $7000 banks first.
-        let legacy = cart.rom_crc32 == 0xFA4D_AC91;
+        let legacy = cart.quirk == RomQuirk::RotatedPrgFragments;
         let upper = if legacy { 0 } else { 16 };
         let lower = if legacy { 8 } else { 0 };
         self.pages.set_prg4(0x7000, upper + i32::from(self.reg[0] & 7));
@@ -58,7 +58,7 @@ impl Mapper347 {
         if (0x6000..=0x6BFF).contains(&addr) {
             self.read_wram(cart, usize::from(addr - 0x6000))
         } else if (0x6C00..=0x6FFF).contains(&addr) {
-            let base = if cart.rom_crc32 == 0xFA4D_AC91 { 0xC000 } else { 0xCC00 };
+            let base = if cart.quirk == RomQuirk::RotatedPrgFragments { 0xC000 } else { 0xCC00 };
             self.pages.read_prg(cart, base + (addr - 0x6C00))
         } else if (0x7000..=0x7FFF).contains(&addr) {
             self.pages.read_prg(cart, addr)
@@ -71,7 +71,7 @@ impl Mapper347 {
         if (0xB800..=0xBFFF).contains(&addr) {
             self.read_wram(cart, 0x0C00 + usize::from(addr - 0xB800))
         } else if (0xC000..=0xCBFF).contains(&addr) {
-            let offset = if cart.rom_crc32 == 0xFA4D_AC91 { 0x400 } else { 0 };
+            let offset = if cart.quirk == RomQuirk::RotatedPrgFragments { 0x400 } else { 0 };
             self.pages.read_prg(cart, addr + offset)
         } else if (0xCC00..=0xD7FF).contains(&addr) {
             self.read_wram(cart, 0x1400 + usize::from(addr - 0xCC00))

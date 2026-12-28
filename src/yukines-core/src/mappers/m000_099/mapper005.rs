@@ -9,7 +9,7 @@ use crate::error::EmuResult;
 use crate::mappers::m500_640::mapper500::selection::Selector;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 use crate::Machine;
 
@@ -135,7 +135,9 @@ impl Mapper005 {
             });
         self.wram_index = match (cart.nes2 || self.selector.is_some(), size) {
             (_, 0) if self.selector.is_some() => [255; 8],
-            (true, 0) if !cart.battery => [255; 8],
+            // Ice Challenge omits the RAM size but switches PRG through
+            // the bank number stored at $606B in the first socket.
+            (true, 0) if !cart.battery && cart.quirk != RomQuirk::Mmc5FirstRamSocket => [255; 8],
             (true, 0..=8192) => [0, 0, 0, 0, 255, 255, 255, 255],
             (true, 16384) => [0, 0, 0, 0, 1, 1, 1, 1],
             (true, 32768) => [0, 1, 2, 3, 255, 255, 255, 255],

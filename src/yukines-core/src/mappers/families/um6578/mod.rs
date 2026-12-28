@@ -1,6 +1,6 @@
 //! UM6578 cartridge banking, parallel input, PCM and interval timer.
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 use crate::mappers::common::lpc10::Speech;
@@ -230,8 +230,7 @@ impl Mapper for Um6578Board {
             return false;
         }
         let bandai = cart.mapper_number == 405
-            && (matches!(cart.input_device, 0 | 0x38)
-                || (cart.input_device == 1 && cart.rom_crc32 == 0xe2fb_b532));
+            && (matches!(cart.input_device, 0 | 0x38) || cart.quirk == RomQuirk::BandaiGpio);
         (bandai && self.port == 0xff && matches!(self.out, 0xf9 | 0xfe))
             || (cart.mapper_number == 405 && cart.submapper == 2)
     }
@@ -240,8 +239,7 @@ impl Mapper for Um6578Board {
         let pad = ctx.pad1;
         // Older ZR1313 dumps advertise standard pads despite using GPIO.
         let bandai = cart.mapper_number == 405
-            && (matches!(cart.input_device, 0 | 0x38)
-                || (cart.input_device == 1 && cart.rom_crc32 == 0xe2fb_b532));
+            && (matches!(cart.input_device, 0 | 0x38) || cart.quirk == RomQuirk::BandaiGpio);
         match addr {
             0x4026 if self.port & 128 == 0 && self.eeprom.is_some() => {
                 self.eeprom.as_ref().unwrap().out & 1

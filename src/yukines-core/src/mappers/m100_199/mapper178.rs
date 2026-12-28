@@ -8,7 +8,7 @@
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 const STEP_SIZE: [i32; 49] = [
@@ -32,6 +32,7 @@ pub struct Mapper178 {
     dec_step: i32,
     submapper: u8,
     s18: bool,
+    swapped_prg_groups: bool,
 }
 
 impl Mapper178 {
@@ -57,7 +58,8 @@ impl Mapper178 {
             acc: 0,
             dec_step: 0,
             submapper,
-            s18: submapper == 0 && cart.rom_crc32 == 0x0EBB_AE77,
+            s18: cart.quirk == RomQuirk::SeedFrameReady,
+            swapped_prg_groups: cart.quirk == RomQuirk::SwappedPrgGroups,
         }
     }
 
@@ -185,7 +187,12 @@ impl Mapper for Mapper178 {
             }
         }
         let banks16 = i32::max(1, cart.prg.len() as i32 / 16384);
-        let b = (if addr < 0xC000 { bank_lo } else { bank_hi }).rem_euclid(banks16);
+        let mut b = (if addr < 0xC000 { bank_lo } else { bank_hi }).rem_euclid(banks16);
+        if self.swapped_prg_groups {
+            // Two Coolboy dumps store the 32 KiB pages in A16:A15,A19:A17
+            // order. Keep A14 intact when selecting individual 16 KiB banks.
+            b = ((b & 6) << 3) | ((b & 0x38) >> 2) | (b & 1);
+        }
         cart.prg
             .get((b * 16384) as usize | usize::from(addr & 0x3FFF))
             .copied()

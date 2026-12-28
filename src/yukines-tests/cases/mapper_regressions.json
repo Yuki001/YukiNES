@@ -540,6 +540,264 @@
         {"op": "cpu_read", "addr": "0x6FFF", "expect": 84},
         {"op": "cpu_read", "addr": "0x7000", "expect": 152}
       ]
+    },
+    {
+      "name": "m191_160k_fixed_boot_banks",
+      "mapper": 191,
+      "description": "Keep both fixed PRG banks on the last 16 KiB of a 160 KiB game when R6 swaps slots.",
+      "rom": {"mapper": 191, "prg_16k": 10, "chr_8k": 16, "chr_ram_kb": 2},
+      "steps": [
+        {"op": "cpu_read16", "addr": "0xC000", "expect": 144},
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 152},
+        {"op": "cpu_write", "addr": "0x8000", "val": 70},
+        {"op": "cpu_write", "addr": "0x8001", "val": 16},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 144},
+        {"op": "cpu_read16", "addr": "0xC000", "expect": 128},
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 152},
+        {"op": "soft_reset"},
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 152}
+      ]
+    },
+    {
+      "name": "m198_tenchi_boot_ram_and_prg_a19",
+      "mapper": 198,
+      "description": "Tenchi boot code at $5200 and $5462 survives switching to an expanded PRG bank.",
+      "rom": {"mapper": 198, "prg_16k": 40, "chr_8k": 0, "battery": true, "prg_ram_kb": 4, "prg_nvram_kb": 8, "chr_ram_kb": 8},
+      "steps": [
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 632},
+        {"op": "cpu_write", "addr": "0x5200", "val": 169},
+        {"op": "cpu_write", "addr": "0x5462", "val": 76},
+        {"op": "cpu_write", "addr": "0x7200", "val": 23},
+        {"op": "cpu_write", "addr": "0x8000", "val": 6},
+        {"op": "cpu_write", "addr": "0x8001", "val": 64},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 512},
+        {"op": "cpu_read", "addr": "0x5200", "expect": 169},
+        {"op": "cpu_read", "addr": "0x5462", "expect": 76},
+        {"op": "cpu_read", "addr": "0x7200", "expect": 23}
+      ]
+    },
+    {
+      "name": "m199_tenchi_boot_ram_and_prg_a19",
+      "mapper": 199,
+      "description": "Tenchi boot code at $5200 and $5462 survives switching to an expanded PRG bank.",
+      "rom": {"mapper": 199, "prg_16k": 64, "chr_8k": 0, "battery": true, "prg_ram_kb": 4, "prg_nvram_kb": 8, "chr_ram_kb": 8},
+      "steps": [
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 1016},
+        {"op": "cpu_write", "addr": "0x5200", "val": 169},
+        {"op": "cpu_write", "addr": "0x5462", "val": 76},
+        {"op": "cpu_write", "addr": "0x7200", "val": 23},
+        {"op": "cpu_write", "addr": "0x8000", "val": 6},
+        {"op": "cpu_write", "addr": "0x8001", "val": 64},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 512},
+        {"op": "cpu_read", "addr": "0x5200", "expect": 169},
+        {"op": "cpu_read", "addr": "0x5462", "expect": 76},
+        {"op": "cpu_read", "addr": "0x7200", "expect": 23}
+      ]
+    },
+    {
+      "name": "m178_linear_1m_prg_map",
+      "mapper": 178,
+      "description": "Coolboy boot and map transitions on a linear 1 MiB image.",
+      "rom": {"mapper": 178, "prg_16k": 64, "chr_8k": 0, "prg_nvram_kb": 8, "battery": true, "chr_ram_kb": 8},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x4800", "val": 1},
+        {"op": "cpu_write", "addr": "0x4802", "val": 0},
+        {"op": "cpu_write", "addr": "0x4801", "val": 6},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 96},
+        {"op": "cpu_read16", "addr": "0xC000", "expect": 112},
+        {"op": "cpu_write", "addr": "0x4802", "val": 5},
+        {"op": "cpu_write", "addr": "0x4801", "val": 3},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 672},
+        {"op": "cpu_read16", "addr": "0xC000", "expect": 688}
+      ]
+    },
+    {
+      "name": "m176_fs005_banked_game_data",
+      "mapper": 176,
+      "description": "FS005 preserves game data while switching between the first and third WRAM pages.",
+      "rom": {"mapper": 176, "prg_16k": 64, "chr_8k": 0, "submapper": 2, "prg_nvram_kb": 32, "battery": true, "chr_ram_kb": 8},
+      "steps": [
+        {"op": "cpu_write", "addr": "0xA001", "val": 160},
+        {"op": "cpu_write", "addr": "0x6431", "val": 71},
+        {"op": "cpu_write", "addr": "0xA001", "val": 162},
+        {"op": "cpu_write", "addr": "0x6431", "val": 156},
+        {"op": "cpu_read", "addr": "0x6431", "expect": 156},
+        {"op": "cpu_write", "addr": "0xA001", "val": 160},
+        {"op": "cpu_read", "addr": "0x6431", "expect": 71}
+      ]
+    },
+    {
+      "name": "m5_ice_challenge_bank_index",
+      "mapper": 5,
+      "description": "The game keeps its bank index at $606B while switching the lower PRG window.",
+      "rom": {"mapper": 5, "prg_16k": 16, "chr_8k": 32, "prg_ram_kb": 8},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x5102", "val": 2},
+        {"op": "cpu_write", "addr": "0x5103", "val": 1},
+        {"op": "cpu_write", "addr": "0x5113", "val": 0},
+        {"op": "cpu_write", "addr": "0x606B", "val": 19},
+        {"op": "cpu_read", "addr": "0x606B", "expect": 19},
+        {"op": "cpu_write", "addr": "0x5115", "val": 136},
+        {"op": "cpu_read", "addr": "0x606B", "expect": 19}
+      ]
+    },
+    {
+      "name": "m176_fs005_mixed_character_upload",
+      "mapper": 176,
+      "description": "FS005 switches CHR pages 0-7 between ROM and pattern RAM while leaving page 8 in ROM.",
+      "rom": {"mapper": 176, "prg_16k": 32, "chr_8k": 32, "submapper": 2, "prg_nvram_kb": 32, "battery": true, "chr_ram_kb": 8},
+      "steps": [
+        {"op": "chr_read16", "addr": "0x0800", "expect": 2},
+        {"op": "cpu_write", "addr": "0xA001", "val": 165},
+        {"op": "chr_write", "addr": "0x0800", "val": 90},
+        {"op": "chr_read16", "addr": "0x0800", "expect": 90},
+        {"op": "cpu_write", "addr": "0x8000", "val": 1},
+        {"op": "cpu_write", "addr": "0x8001", "val": 8},
+        {"op": "chr_write", "addr": "0x0800", "val": 80},
+        {"op": "chr_read16", "addr": "0x0800", "expect": 8},
+        {"op": "cpu_write", "addr": "0x8001", "val": 2},
+        {"op": "cpu_write", "addr": "0xA001", "val": 161},
+        {"op": "chr_read16", "addr": "0x0800", "expect": 2},
+        {"op": "cpu_write", "addr": "0xA001", "val": 236},
+        {"op": "chr_read16", "addr": "0x0800", "expect": 90}
+      ]
+    },
+    {
+      "name": "m45_yg_640k_menu_vectors",
+      "mapper": 45,
+      "description": "The YG menu vectors occupy inner pages 62 and 63 before a game selects the second PRG group.",
+      "rom": {"mapper": 45, "prg_16k": 40, "chr_8k": 80},
+      "steps": [
+        {"op": "cpu_read16", "addr": "0xC000", "expect": 496},
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 504},
+        {"op": "cpu_write", "addr": "0x8000", "val": 70},
+        {"op": "cpu_write", "addr": "0x8001", "val": 7},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 496},
+        {"op": "cpu_read16", "addr": "0xC000", "expect": 56},
+        {"op": "cpu_write", "addr": "0x6000", "val": 0},
+        {"op": "cpu_write", "addr": "0x6000", "val": 64},
+        {"op": "cpu_write", "addr": "0x6000", "val": 15},
+        {"op": "cpu_write", "addr": "0x6000", "val": 112},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 624},
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 632},
+        {"op": "soft_reset"},
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 504}
+      ]
+    },
+    {
+      "name": "m45_yg_768k_menu_vectors",
+      "mapper": 45,
+      "description": "The YG menu vectors occupy inner pages 62 and 63 before a game selects the second PRG group.",
+      "rom": {"mapper": 45, "prg_16k": 48, "chr_8k": 96},
+      "steps": [
+        {"op": "cpu_read16", "addr": "0xC000", "expect": 496},
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 504},
+        {"op": "cpu_write", "addr": "0x8000", "val": 70},
+        {"op": "cpu_write", "addr": "0x8001", "val": 7},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 496},
+        {"op": "cpu_read16", "addr": "0xC000", "expect": 56},
+        {"op": "cpu_write", "addr": "0x6000", "val": 0},
+        {"op": "cpu_write", "addr": "0x6000", "val": 64},
+        {"op": "cpu_write", "addr": "0x6000", "val": 15},
+        {"op": "cpu_write", "addr": "0x6000", "val": 112},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 624},
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 632},
+        {"op": "soft_reset"},
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 504}
+      ]
+    },
+    {
+      "name": "m176_fk23_floating_menu_port",
+      "mapper": 176,
+      "description": "The YH-4112 menu samples the previous bus byte at the write-only FK23 port.",
+      "rom": {"mapper": 176, "prg_16k": 32, "chr_8k": 64},
+      "steps": [
+        {"op": "open_bus", "val": 80},
+        {"op": "cpu_read", "addr": "0x5000", "expect": 80},
+        {"op": "cpu_write", "addr": "0x5FF0", "val": 1},
+        {"op": "open_bus", "val": 106},
+        {"op": "cpu_read", "addr": "0x5000", "expect": 106}
+      ]
+    },
+    {
+      "name": "m91_hk_sf3_low_registers",
+      "mapper": 91,
+      "description": "HK-SF3 decodes PRG writes throughout the trainer window.",
+      "rom": {"mapper": 91, "prg_16k": 8, "chr_8k": 64},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x7000", "val": 7},
+        {"op": "cpu_write", "addr": "0x7001", "val": 9},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 56},
+        {"op": "cpu_read16", "addr": "0xA000", "expect": 72},
+        {"op": "cpu_write", "addr": "0x7010", "val": 4},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 32}
+      ]
+    },
+    {
+      "name": "m4_fixed_wram_trainer_counters",
+      "mapper": 4,
+      "description": "The permanently wired MMC3 RAM variant retains writable trainer counters when $A001 is zero.",
+      "rom": {"mapper": 4, "prg_16k": 8, "chr_8k": 16, "submapper": 6, "prg_ram_kb": 8},
+      "steps": [
+        {"op": "cpu_write", "addr": "0xA001", "val": 0},
+        {"op": "cpu_write", "addr": "0x71FF", "val": 87},
+        {"op": "cpu_read", "addr": "0x71FF", "expect": 87}
+      ]
+    },
+    {
+      "name": "m45_standard_prg_a18_mask",
+      "mapper": 45,
+      "description": "The standard board keeps A18 on the inner bank until the fourth register masks D5.",
+      "rom": {"mapper": 45, "prg_16k": 128, "chr_8k": 255},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x6000", "val": 0},
+        {"op": "cpu_write", "addr": "0x6000", "val": 32},
+        {"op": "cpu_write", "addr": "0x6000", "val": 31},
+        {"op": "cpu_write", "addr": "0x6000", "val": 0},
+        {"op": "cpu_write", "addr": "0x8000", "val": 6},
+        {"op": "cpu_write", "addr": "0x8001", "val": 11},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 88},
+        {"op": "cpu_write", "addr": "0x6000", "val": 0},
+        {"op": "cpu_write", "addr": "0x6000", "val": 32},
+        {"op": "cpu_write", "addr": "0x6000", "val": 31},
+        {"op": "cpu_write", "addr": "0x6000", "val": 32},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 344}
+      ]
+    },
+    {
+      "name": "m52_ordinary_image_lock",
+      "mapper": 52,
+      "description": "An ordinary 52.2 image retains the one-register latch and the lock until soft reset.",
+      "rom": {"mapper": 52, "prg_16k": 128, "chr_8k": 256, "submapper": 2},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x6000", "val": 56},
+        {"op": "cpu_write", "addr": "0x6010", "val": 249},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 128},
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 248},
+        {"op": "cpu_write", "addr": "0x6000", "val": 0},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 128},
+        {"op": "soft_reset"},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 0}
+      ]
+    },
+    {
+      "name": "m395_super_card_upper_prg_chip",
+      "mapper": 395,
+      "description": "The A4-selected Super Card latches address both PRG chips and release the lock on reset.",
+      "rom": {"mapper": 395, "prg_16k": 128, "chr_8k": 256},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x6000", "val": 8},
+        {"op": "cpu_write", "addr": "0x6010", "val": 128},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 1024},
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 1272},
+        {"op": "cpu_write", "addr": "0x6000", "val": 0},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 1024},
+        {"op": "soft_reset"},
+        {"op": "cpu_write", "addr": "0x6000", "val": 56},
+        {"op": "cpu_write", "addr": "0x6010", "val": 249},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 1920},
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 2040}
+      ]
     }
   ]
 }

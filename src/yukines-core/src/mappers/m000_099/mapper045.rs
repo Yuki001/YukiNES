@@ -5,13 +5,14 @@
 //! [`Mmc3Variant`] over the shared [`Mmc3Core`].
 
 use crate::mappers::common::mmc3::{Mmc3Core, Mmc3Variant};
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 
 /// Mapper 45.
 #[derive(Clone, Debug)]
 pub struct M45 {
     prg_len: usize,
     chr_len: usize,
+    outer_prg_a18: bool,
 }
 
 impl M45 {
@@ -20,6 +21,7 @@ impl M45 {
         M45 {
             prg_len: cart.prg.len(),
             chr_len: cart.chr.len(),
+            outer_prg_a18: cart.quirk == RomQuirk::OuterPrgA18,
         }
     }
 
@@ -52,8 +54,17 @@ impl Mmc3Variant for M45 {
         }
     }
 
+    fn inner_prg_banks(&self, physical_banks: i32) -> i32 {
+        // The inner chip drives six page bits. A partial second 512 KiB
+        // group cannot move the menu vectors out of pages $3E and $3F.
+        physical_banks.min(64)
+    }
+
     fn p_wrap(&self, core: &Mmc3Core, v: i32) -> i32 {
-        let prg_and = !i32::from(core.exp[3]) & 0x3F;
+        // On the wired-OR variant, outer D5 can assert A18 even while
+        // the inner MMC3 still controls the full six-bit page number.
+        let forced = if self.outer_prg_a18 { core.exp[1] & 0x20 } else { 0 };
+        let prg_and = !i32::from(core.exp[3] | forced) & 0x3F;
         let prg_or = i32::from(core.exp[1]) | ((i32::from(core.exp[2]) << 2) & 0x300);
         (v & prg_and) | (prg_or & !prg_and)
     }

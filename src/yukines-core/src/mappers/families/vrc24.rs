@@ -6,7 +6,7 @@
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 /// VRC2/VRC4 board (mappers 21/22/23/25).
@@ -53,10 +53,7 @@ impl MapperVrc24 {
     pub fn create23(cart: &mut CartData) -> MapperVrc24 {
         // The English Parodius image omits the original 2 KiB work RAM
         // despite using the same tables at $6200-$67FF.
-        if cart.submapper == 2
-            && cart.rom_crc32 == 0xA24C_6E22
-            && cart.prg_ram_size + cart.prg_ram_save_size == 0
-        {
+        if cart.quirk == RomQuirk::Vrc4WorkRam2K {
             cart.prg_ram_size = 2048;
         }
         match cart.submapper {

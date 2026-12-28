@@ -3,7 +3,7 @@
 use crate::error::EmuResult;
 use crate::mappers::common::mmc3::{Mmc3Core, Mmc3Variant};
 use crate::mappers::PpuBusCtx;
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 /// Stock MMC3/MMC6 (iNES mapper 4).
@@ -21,6 +21,11 @@ impl StockMmc3 {
             mmc6_hardware: mmc6,
             mmc6_wram: if mmc6 { vec![0u8; 1024] } else { Vec::new() },
         }
+    }
+
+    fn always_mapped(core: &Mmc3Core, cart: &CartData, addr: u16) -> bool {
+        core.submapper == 6
+            || (cart.quirk == RomQuirk::WritableTrainer && (0x7000..=0x71FF).contains(&addr))
     }
 
     /// Whether this is MMC6 hardware.
@@ -98,10 +103,7 @@ impl Mmc3Variant for StockMmc3 {
     }
 
     fn peek_prg_override(&self, _core: &Mmc3Core, cart: &CartData, addr: u16) -> Option<u8> {
-        // Mini Mix replaces the first INX in a four-byte stride with a
-        // host opcode. This site lives in the permanently wired last page.
-        (addr == 0xFEC9 && cart.rom_crc32 == 0xA55F_66D7 && cart.prg.get(0x1FEC9) == Some(&0xFC))
-            .then_some(0xE8)
+        cart.quirk.mmc3_prg_override(addr, &cart.prg)
     }
 
     fn set_mmc6_mode(&mut self, core: &mut Mmc3Core, on: bool) {
@@ -110,7 +112,7 @@ impl Mmc3Variant for StockMmc3 {
 
     fn read_wram(&self, core: &Mmc3Core, cart: &CartData, addr: u16, open_bus: u8) -> u8 {
         if !self.mmc6_hardware {
-            if core.submapper != 6 && core.a001b & 0x80 == 0 {
+            if core.a001b & 0x80 == 0 && !Self::always_mapped(core, cart, addr) {
                 return open_bus;
             }
             return cart
@@ -142,7 +144,7 @@ impl Mmc3Variant for StockMmc3 {
 
     fn write_wram(&mut self, core: &mut Mmc3Core, cart: &mut CartData, addr: u16, value: u8) {
         if !self.mmc6_hardware {
-            if core.submapper != 6 && core.a001b & 0xC0 != 0x80 {
+            if core.a001b & 0xC0 != 0x80 && !Self::always_mapped(core, cart, addr) {
                 return;
             }
             let index = usize::from(addr & 0x1FFF);

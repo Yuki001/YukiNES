@@ -6,7 +6,7 @@
 
 use crate::error::EmuResult;
 use crate::mappers::common::mmc3::{Mmc3Core, Mmc3Variant, positive_modulo};
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 fn prg_bank(cart: &CartData, bank: i32, size: usize, addr: u16) -> u8 {
@@ -29,12 +29,8 @@ pub struct M114 {
 impl M114 {
     /// Creates the board.
     pub fn new(cart: &CartData) -> M114 {
-        let boogerman = if cart.nes2 {
-            cart.submapper == 1
-        } else {
-            // Boogerman fallback for iNES 1.0 dumps
-            matches!(cart.rom_crc32, 0x80EB_1839 | 0x071E_4EE8)
-        };
+        let boogerman = (cart.nes2 && cart.submapper == 1)
+            || cart.quirk == RomQuirk::BoogermanWiring;
         M114 {
             boogerman,
             cmdin: false,

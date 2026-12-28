@@ -15,10 +15,10 @@ pub(crate) fn matches(cart: &CartData) -> bool {
 pub(crate) fn new(cart: &mut CartData) -> Mapper483 {
     // Keep the original payload identity for battery files and save states.
     // Never shuffle an unknown cartridge, or install just half of a match.
-    if cart.rom_crc32 == 0xED2E_AE53 {
+    if let Some((prg_crc, chr_crc)) = cart.quirk.ordered_chip_crcs() {
         if let (Some(prg), Some(chr)) = (
-            ordered_chip(&cart.prg, 0xAB21_B5EA),
-            ordered_chip(&cart.chr, 0xB49C_3951),
+            ordered_chip(&cart.prg, prg_crc),
+            ordered_chip(&cart.chr, chr_crc),
         ) {
             cart.prg = prg;
             cart.chr = chr;

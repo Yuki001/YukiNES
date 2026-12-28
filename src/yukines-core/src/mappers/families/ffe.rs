@@ -8,7 +8,7 @@
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 /// Embedded 4 KiB FFE bootstrap ROM payload.
@@ -390,7 +390,7 @@ impl Mapper for MapperFfe {
         }
         // F4067 checks $8000 immediately after writing $42FF. Return
         // from its 8 KiB mapping without discarding the copied program.
-        if self.kind == FfeKind::M6 && cart.rom_crc32 == 0xA140_09AF {
+        if self.kind == FfeKind::M6 && cart.quirk == RomQuirk::FfeResetMapping {
             self.mc2_mode = self.mc2_mode_initial();
             self.latch = 0;
         }

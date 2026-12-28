@@ -251,6 +251,29 @@ fn unif_mmc3_board_loads_natively() {
 }
 
 #[test]
+fn legacy_revisions_select_the_matching_board_and_region() {
+    use yukines_core::rom::header_db::lookup_header;
+
+    for (crc, canonical) in [
+        (0x9259_26BC, 0x5F03_249F),
+        (0xBE88_D80E, 0xEABB_B630),
+        (0x22BD_BBA0, 0x62DD_E924),
+        (0x45BC_0480, 0x62DD_E924),
+        (0x51E9_CD33, 0xE4A2_91CE),
+        (0x9F1D_65B8, 0xD786_38EC),
+        (0x2611_F21F, 0xD786_38EC),
+    ] {
+        assert_eq!(
+            lookup_header(crc).unwrap(),
+            lookup_header(canonical).unwrap()
+        );
+    }
+    let hero = lookup_header(0xC943_11BE).unwrap();
+    assert_eq!(hero[4..8], [16, 0, 0x40, 8]);
+    assert_eq!(hero[10..13], [7, 7, 3]);
+}
+
+#[test]
 fn nes20db_lookup_and_bad_dump_nrom_chr_ram() {
     use yukines_core::ppu::Mirroring;
     use yukines_core::rom::header_db;

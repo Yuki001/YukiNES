@@ -41,6 +41,18 @@ pub struct Mmc3Core {
 impl Mmc3Core {
     /// Creates the core for the given cartridge image.
     pub fn new(cart: &CartData) -> Mmc3Core {
+        // Expanded iNES games use PRG A19 on the fixed pair and registers
+        // 6/7. The usual six bank bits would read vectors from the first
+        // 512 KiB of those images.
+        let prg_mask = if !cart.nes2
+            && matches!(cart.mapper_number, 74 | 165 | 195)
+            && cart.prg.len() > 512 * 1024
+            && cart.prg.len() <= 1024 * 1024
+        {
+            0x7F
+        } else {
+            0x3F
+        };
         let mut core = Mmc3Core {
             bank_select: 0,
             regs: [0; 8],
@@ -55,7 +67,7 @@ impl Mmc3Core {
             irq_asserted: false,
             ppu_cycle: 0,
             last_a12_high_cycle: -16,
-            prg_and: i32::min(0x3F, bank_mask(i32::max(1, cart.prg.len() as i32 / 8192))),
+            prg_and: prg_mask.min(bank_mask(i32::max(1, cart.prg.len() as i32 / 8192))),
             chr_and: i32::min(0xFF, bank_mask(i32::max(1, cart.chr.len() as i32 / 1024))),
             chr_ram: None,
             is_rev_b: !(cart.mapper_number == 4 && cart.nes2 && matches!(cart.submapper, 1 | 4)),
@@ -265,6 +277,11 @@ impl Mmc3Core {
 
 /// Board-specific hooks for MMC3 variant mappers.
 pub trait Mmc3Variant: Send {
+    /// Number of pages seen by the fixed MMC3 slots before the outer latch.
+    fn inner_prg_banks(&self, physical_banks: i32) -> i32 {
+        physical_banks
+    }
+
     /// PRG bank wrapper (`PWrap`).
     fn p_wrap(&self, core: &Mmc3Core, v: i32) -> i32 {
         v & core.prg_and
@@ -505,7 +522,8 @@ impl<V: Mmc3Variant> Mmc3Board<V> {
 
     fn resolve_prg(&self, cart: &CartData, addr: u16) -> u8 {
         let banks = self.core.prg_banks8(cart);
-        let bank = self.variant.p_wrap(&self.core, self.core.prg_bank(addr, banks));
+        let inner = self.core.prg_bank(addr, self.variant.inner_prg_banks(banks));
+        let bank = self.variant.p_wrap(&self.core, inner);
         let bank = positive_modulo(bank, banks);
         prg_at(cart, (bank * 8192) as usize | usize::from(addr & 0x1FFF))
     }

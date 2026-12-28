@@ -11,7 +11,7 @@ use crate::audio::n163::N163Audio;
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,7 +73,7 @@ impl MapperNamco163 {
             cart.battery
         };
         let chip = match cart.submapper {
-            1 if cart.rom_crc32 != 0xbd52_3011 => Chip::N175,
+            1 if cart.quirk != RomQuirk::Namco340 => Chip::N175,
             0 if has_wram => Chip::N175,
             _ => Chip::N340,
         };

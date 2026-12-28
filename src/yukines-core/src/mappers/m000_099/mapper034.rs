@@ -6,7 +6,7 @@
 
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 #[inline]
@@ -59,7 +59,7 @@ impl Mapper for Mapper034 {
     fn reset(&mut self, cart: &mut CartData) {
         // The two-game educational menu installs its RAM trampoline from
         // bank zero. The other banks' reset vectors assume it is installed.
-        if cart.rom_crc32 == 0xAE1A_88A9 {
+        if cart.quirk == RomQuirk::ResetToFirstPrg {
             self.regs[0] = 0;
         }
     }

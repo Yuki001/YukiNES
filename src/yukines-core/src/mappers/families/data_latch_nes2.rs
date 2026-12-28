@@ -25,7 +25,7 @@ use crate::error::EmuResult;
 use crate::machine::Machine;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 /// Map page selector for `$6000-$FFFF`, one entry per 8 KiB page.
@@ -310,7 +310,7 @@ impl MapperDataLatch2 {
                 self.set_chr8(cart, 0);
             }
             DataLatch2Kind::M538 => {
-                if cart.rom_crc32 == 0xA8C6_D77D {
+                if cart.quirk == RomQuirk::SoccerPrgOrder {
                     self.pages.set8(cart, 0x6000, i32::from((latche >> 1) | 8));
                     self.pages.set8(cart, 0x8000, M538_BANKS[(latche & 15) as usize]);
                     self.pages.set8(cart, 0xA000, 14);

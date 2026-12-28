@@ -5,7 +5,7 @@
 //! [`Mmc3Variant`] over the shared [`Mmc3Core`].
 
 use crate::mappers::common::mmc3::{Mmc3Core, Mmc3Variant, positive_modulo};
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 
 fn prg_bank(cart: &CartData, bank: i32, size: usize, addr: u16) -> u8 {
     let banks = i32::max(1, cart.prg.len() as i32 / size as i32);
@@ -17,8 +17,7 @@ fn prg_bank(cart: &CartData, bank: i32, size: usize, addr: u16) -> u8 {
 /// Mapper 115.
 #[derive(Clone, Debug, Default)]
 pub struct M115 {
-    /// Whether the last reset already advanced the protection value.
-    pub primed: bool,
+    direct_prg: bool,
 }
 
 impl M115 {
@@ -45,7 +44,11 @@ impl Mmc3Variant for M115 {
     }
 
     fn p_wrap(&self, core: &Mmc3Core, v: i32) -> i32 {
-        (v & 0x1F) | ((Self::prg_or(core) << 1) & !0x1F)
+        if self.direct_prg {
+            v & core.prg_and
+        } else {
+            (v & 0x1F) | ((Self::prg_or(core) << 1) & !0x1F)
+        }
     }
 
     fn c_wrap(&mut self, core: &Mmc3Core, _phys: i32, v: i32) -> i32 {
@@ -64,7 +67,10 @@ impl Mmc3Variant for M115 {
         }
     }
 
-    fn on_power_on(&mut self, core: &mut Mmc3Core, _cart: &mut CartData) {
+    fn on_power_on(&mut self, core: &mut Mmc3Core, cart: &mut CartData) {
+        // The bilingual Rockman 5 expansion uses direct six-bit PRG
+        // selection in MMC3 mode. Its low 256 KiB has no reset vector.
+        self.direct_prg = cart.quirk == RomQuirk::DirectMmc3Prg;
         core.exp[2] = 0;
     }
 

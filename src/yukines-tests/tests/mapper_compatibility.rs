@@ -751,9 +751,15 @@ fn bootstrap_irq_mask_is_limited_to_the_affected_boards_and_images() {
         (45, 0x12e6_c142, false),
         (134, 0x1c8e_23ce, false),
         (176, 0x1ca0_423e, true),
+        (176, 0x7acd_65d3, true),
+        (176, 0x7cc9_5a3e, true),
+        (176, 0x40ed_9c3b, true),
         (176, 0x1ca0_423f, false),
         (4, 0x75fa_c84a, false),
         (4, 0x75fa_c84b, false),
+        (4, 0x32ad_f32f, false),
+        (4, 0x32ad_f32e, false),
+        (3, 0x32ad_f32f, false),
         (256, 0x100f_2760, true),
         (256, 0x0688_6d00, true),
         (256, 0x100f_2761, false),
@@ -775,7 +781,9 @@ fn bootstrap_irq_mask_is_limited_to_the_affected_boards_and_images() {
         for value in [1, 0, 0x80] {
             bus.cpu_write(0x4017, value, 0);
             bus.apu.frame_irq = true;
-            let strobe = rom_crc32 == 0x75fa_c84a && value <= 1;
+            let strobe = mapper_number == 4
+                && matches!(rom_crc32, 0x75fa_c84a | 0x32ad_f32f)
+                && value <= 1;
             assert_eq!(bus.apu.irq_line(), !strobe);
         }
     }
@@ -1258,14 +1266,14 @@ fn cnrom_power_up_inhibit_expires_and_does_not_rearm_on_soft_reset() {
         let mut rom = image(mapper, 2, 2, 4);
         rom[16..19].copy_from_slice(&[0x4c, 0, 0x80]);
         rom[16 + 32764..16 + 32766].copy_from_slice(&0x8000u16.to_le_bytes());
-        let mut e = load(&rom);
-        e.cart_mut().data.rom_crc32 = crc;
+        let mut e = board_with_crc(&rom, crc);
         write(&mut e, 0x2000, 0xa0);
         assert_eq!(e.bus().ppu.sprite_16, !inhibited);
         e.step_frame();
         e.soft_reset();
-        let mut e = restored(&e, &rom);
-        e.cart_mut().data.rom_crc32 = crc;
+        let state = e.save_state().unwrap();
+        let mut e = board_with_crc(&rom, crc);
+        e.load_state(&state).unwrap();
         write(&mut e, 0x2000, 0xa0);
         assert!(e.bus().ppu.sprite_16);
         e.reset();
@@ -1276,11 +1284,331 @@ fn cnrom_power_up_inhibit_expires_and_does_not_rearm_on_soft_reset() {
 
 fn board_with_crc(rom: &[u8], crc: u32) -> Emulator {
     let mut e = load(rom);
+    rebuild_board(&mut e, crc);
+    e
+}
+
+fn rebuild_board(e: &mut Emulator, crc: u32) {
     let cart = e.cart_mut();
     cart.data.rom_crc32 = crc;
     cart.mapper = yukines_core::mappers::registry::create_mapper(&mut cart.data).unwrap();
     e.reset();
-    e
+}
+
+#[test]
+fn rebuilding_the_board_replaces_the_previous_image_profile() {
+    use yukines_core::rom::RomQuirk;
+    for mapper in [115, 248] {
+        let mut rom = image(mapper, 0, 32, 64);
+        rom[7] &= !8;
+        let mut e = load(&rom);
+        for (crc, last, profile) in [
+            (0x81EB_D060, 63, RomQuirk::DirectMmc3Prg),
+            (0x81EB_D061, 31, RomQuirk::None),
+            (0x81EB_D060, 63, RomQuirk::DirectMmc3Prg),
+        ] {
+            rebuild_board(&mut e, crc);
+            assert_eq!(e.cart().data.quirk, profile);
+            assert_eq!(read(&mut e, 0xE000), last);
+            e.soft_reset();
+            let mut other = board_with_crc(&rom, crc);
+            other.load_state(&e.save_state().unwrap()).unwrap();
+            assert_eq!(read(&mut other, 0xE000), last);
+            other.reset();
+            assert_eq!(read(&mut other, 0xE000), last);
+            assert_eq!(other.cart().data.rom_crc32, crc);
+        }
+    }
+}
+
+#[test]
+fn rom_profiles_respect_header_format_submapper_and_chip_size() {
+    use yukines_core::rom::RomQuirk;
+    for (mapper, sub, nes2, prg, chr, crc, expected) in [
+        (114, 0, false, 8, 16, 0x80EB_1839, RomQuirk::BoogermanWiring),
+        (114, 0, true, 8, 16, 0x80EB_1839, RomQuirk::None),
+        (176, 0, false, 32, 0, 0x7113_6457, RomQuirk::None),
+        (176, 1, true, 32, 0, 0x7113_6457, RomQuirk::None),
+        (178, 0, true, 64, 0, 0x9259_26BC, RomQuirk::SwappedPrgGroups),
+        (178, 1, true, 64, 0, 0x9259_26BC, RomQuirk::None),
+        (178, 0, true, 32, 0, 0x9259_26BC, RomQuirk::None),
+        (195, 0, true, 32, 32, 0x396A_5F92, RomQuirk::FixedChrRamPages),
+        (4, 0, true, 32, 32, 0x396A_5F92, RomQuirk::None),
+        (422, 0, true, 64, 64, 0x5789_017D, RomQuirk::None),
+        (534, 0, true, 128, 128, 0xB272_4618, RomQuirk::None),
+    ] {
+        let mut rom = image(mapper, sub, prg, chr);
+        if !nes2 {
+            rom[7] &= !8;
+        }
+        let e = board_with_crc(&rom, crc);
+        assert_eq!(e.cart().data.quirk, expected, "{mapper}.{sub} {crc:08X}");
+    }
+}
+
+#[test]
+fn mmc3_trainer_can_run_and_update_counters_after_a001_disables_ram() {
+    let mut rom = with_trainer(image(4, 0, 8, 16), &[0xA5, 0x4A, 0x60]);
+    rom[7] &= !8;
+    for (crc, active) in [(0x0142_6D34, true), (0x0142_6D35, false)] {
+        let mut e = board_with_crc(&rom, crc);
+        write(&mut e, 0xA001, 0);
+        write(&mut e, 0x71FF, 0x57);
+        let mut other = board_with_crc(&rom, crc);
+        other.load_state(&e.save_state().unwrap()).unwrap();
+        for m in [&mut e, &mut other] {
+            for (addr, value) in [(0x6FFF, 0x93), (0x7000, 0xA5), (0x71FF, 0x57), (0x7200, 0x93)] {
+                m.bus_mut().dma_drive_bus(0x93);
+                assert_eq!(read(m, addr), if active { value } else { 0x93 });
+            }
+            m.soft_reset();
+            write(m, 0xA001, 0x80);
+            assert_eq!(read(m, 0x71FF), if active { 0x57 } else { 0 });
+            m.reset();
+            assert_eq!(read(m, 0x71FF), 0);
+            assert_eq!(read(m, 0x7000), 0xA5);
+        }
+    }
+
+    let mut bare = image(4, 0, 8, 16);
+    bare[7] &= !8;
+    let mut e = board_with_crc(&bare, 0x0142_6D34);
+    write(&mut e, 0xA001, 0);
+    e.bus_mut().dma_drive_bus(0x93);
+    assert_eq!(read(&mut e, 0x7000), 0x93);
+}
+
+#[test]
+fn hk_sf3_trainer_is_readable_without_intercepting_prg_and_irq_writes() {
+    let mut bare = image(91, 0, 8, 64);
+    bare[7] &= !8;
+    let mut bytes = [0; 512];
+    bytes[0] = 0xA5;
+    bytes[0x10] = 0x60;
+    bytes[511] = 0x36;
+    let rom = with_trainer(bare.clone(), &bytes);
+    let mut e = load(&rom);
+    write(&mut e, 0x7000, 7);
+    write(&mut e, 0x7001, 9);
+    write(&mut e, 0x7003, 0);
+    let mut other = restored(&e, &rom);
+    for m in [&mut e, &mut other] {
+        assert_eq!((read(m, 0x8000), read(m, 0xA000)), (7, 9));
+        assert_eq!(read(m, 0x6FFF), 0xFF);
+        assert_eq!(read(m, 0x7000), 0xA5);
+        assert_eq!(m.bus().peek(0x7010), 0x60);
+        assert_eq!(read(m, 0x71FF), 0x36);
+        assert_eq!(read(m, 0x7200), 0xFF);
+        for scanline in 0..8 {
+            m.cart_mut().ppu_clock(
+                0,
+                &yukines_core::mappers::PpuBusCtx {
+                    scanline,
+                    dot: 320,
+                    render_enabled: true,
+                    ..Default::default()
+                },
+            );
+        }
+        assert!(m.cart().irq_line());
+        write(m, 0x7002, 0);
+        assert!(!m.cart().irq_line());
+        m.soft_reset();
+        assert_eq!(read(m, 0x7010), 0x60);
+        m.reset();
+        assert_eq!(read(m, 0x7010), 0x60);
+    }
+    assert_eq!(read(&mut load(&bare), 0x7000), 0xFF);
+}
+
+#[test]
+fn yg_multicart_menu_uses_the_last_two_pages_of_the_first_mmc3_window() {
+    for banks in [40, 48] {
+        let rom = image(45, 0, banks, banks * 2);
+        let mut e = load(&rom);
+        assert_eq!(read(&mut e, 0xC000), 62);
+        assert_eq!(read(&mut e, 0xE000), 63);
+        write(&mut e, 0x8000, 0x46);
+        write(&mut e, 0x8001, 7);
+        let mut other = restored(&e, &rom);
+        for m in [&mut e, &mut other] {
+            assert_eq!(read(m, 0x8000), 62);
+            assert_eq!(read(m, 0xC000), 7);
+            for value in [0, 0x40, 0x0F, 0x70] {
+                write(m, 0x6000, value);
+            }
+            assert_eq!(read(m, 0x8000), 78);
+            assert_eq!(read(m, 0xE000), 79);
+            m.soft_reset();
+            assert_eq!(read(m, 0xE000), 63);
+            m.reset();
+            assert_eq!(read(m, 0xE000), 63);
+        }
+    }
+}
+
+#[test]
+fn fk23_menu_reads_the_floating_bus_and_enters_the_correct_reset_bank() {
+    let mut rom = image(176, 0, 64, 128);
+    rom[7] &= !8;
+    for (crc, first) in [(0xD4C4_7179, 63), (0xD4C4_7178, 127)] {
+        let mut e = board_with_crc(&rom, crc);
+        assert_eq!(read(&mut e, 0xE000), first);
+        write(&mut e, 0x5FF0, 0x44);
+        write(&mut e, 0x5FF1, 0x3E);
+        write(&mut e, 0x5FF2, 0x7F);
+        for (index, value) in [(6, 0xFD), (7, 0xFE)] {
+            write(&mut e, 0x8000, index);
+            write(&mut e, 0x8001, value);
+        }
+        let mut other = board_with_crc(&rom, crc);
+        other.load_state(&e.save_state().unwrap()).unwrap();
+        for m in [&mut e, &mut other] {
+            assert_eq!(read(m, 0xE000), 127);
+            write(m, 0x5FF3, 0);
+            write(m, 0x5FF0, 0x12);
+            write(m, 0x5FF1, 0x20);
+            write(m, 0x5FF2, 0x30);
+            let pages = if first == 63 { (64, 65) } else { (77, 78) };
+            assert_eq!((read(m, 0x8000), read(m, 0xA000)), pages);
+            write(m, 0x8000, 7);
+            write(m, 0x8001, 5);
+            assert_eq!(read(m, 0xA000), 69);
+            m.soft_reset();
+            assert_eq!(read(m, 0xE000), first);
+            m.reset();
+            assert_eq!(read(m, 0xE000), first);
+        }
+    }
+    let mut declared = board_with_crc(&image(176, 1, 64, 128), 0xD4C4_7179);
+    assert_eq!(read(&mut declared, 0xE000), 127);
+    let mut e = load(&image(176, 0, 32, 64));
+    for value in [0x50, 0x6A] {
+        e.bus_mut().dma_drive_bus(value);
+        assert_eq!(e.bus().peek(0x5000), value);
+        assert_eq!(read(&mut e, 0x5000), value);
+    }
+}
+
+#[test]
+fn classic_games_music_c_uses_outer_prg_a18_for_the_menu_driver() {
+    let mut rom = image(45, 0, 128, 255);
+    rom[7] &= !8;
+    for (crc, page) in [(0xD468_F1B5, 0x2B), (0xD468_F1B6, 0x0B)] {
+        let mut e = board_with_crc(&rom, crc);
+        for value in [0, 0x20, 0x1F, 0] {
+            write(&mut e, 0x6000, value);
+        }
+        write(&mut e, 0x8000, 6);
+        write(&mut e, 0x8001, 11);
+        let mut other = board_with_crc(&rom, crc);
+        other.load_state(&e.save_state().unwrap()).unwrap();
+        for m in [&mut e, &mut other] {
+            assert_eq!(read(m, 0x8000), page);
+            assert_eq!(read(m, 0xC000), 62);
+            for value in [0, 0x40, 0x0F, 0x70] {
+                write(m, 0x6000, value);
+            }
+            assert_eq!(read(m, 0x8000), 75);
+            m.soft_reset();
+            assert_eq!(read(m, 0x8000), 0);
+            m.reset();
+            assert_eq!(read(m, 0x8000), 0);
+        }
+    }
+}
+
+#[test]
+fn expanded_mmc1_translation_banks_fonts_below_a_fixed_program_page() {
+    let mut rom = image(1, 0, 18, 0);
+    let mut declared = board_with_crc(&rom, 0x74FC_4122);
+    assert_eq!(read(&mut declared, 0xC000), 30);
+    rom[7] &= !8;
+    for (crc, fixed) in [(0x74FC_4122, 34), (0x74FC_4123, 30)] {
+        let mut e = board_with_crc(&rom, crc);
+        assert_eq!(read(&mut e, 0xC000), fixed);
+        serial(&mut e, 0xE000, 15);
+        assert_eq!(read(&mut e, 0x8000), 30);
+        serial(&mut e, 0xE000, 16);
+        write(&mut e, 0x6700, 0x56);
+        let mut other = board_with_crc(&rom, crc);
+        other.load_state(&e.save_state().unwrap()).unwrap();
+        for m in [&mut e, &mut other] {
+            assert_eq!(read(m, 0x8000), if fixed == 34 { 32 } else { 0 });
+            assert_eq!(read(m, 0xC000), fixed);
+            serial(m, 0xE000, 1);
+            assert_eq!(read(m, 0x6700), if fixed == 34 { 0x56 } else { 0 });
+            m.soft_reset();
+            assert_eq!(read(m, 0xC000), fixed);
+            m.reset();
+            assert_eq!(read(m, 0xC000), fixed);
+            assert_eq!(read(m, 0x8000), 0);
+        }
+    }
+}
+
+#[test]
+fn legacy_super_card_selects_both_latches_and_locks_them_together() {
+    let legacy_image = |sub| {
+        let mut rom = image(52, sub, 128, 256);
+        rom[6] &= !1; // Legacy headers specify horizontal mirroring.
+        rom[9] = 0x10;
+        for page in 0..2048 {
+            rom[16 + 0x200000 + page * 1024 + 1] = (page >> 8) as u8;
+        }
+        rom
+    };
+    let rom = legacy_image(2);
+    for crc in [0xF66F_31C1, 0x2BE2_EE59, 0x4B7B_E1BF, 0xD367_038B] {
+        let mut e = board_with_crc(&rom, crc);
+        assert_eq!(e.cart().data.mirroring, Mirroring::Vertical);
+        write(&mut e, 0xA000, 1);
+        write(&mut e, 0x6000, 0x38);
+        write(&mut e, 0x6010, 0xF9);
+        let mut other = board_with_crc(&rom, crc);
+        other.load_state(&e.save_state().unwrap()).unwrap();
+        for m in [&mut e, &mut other] {
+            write(m, 0x6000, 0);
+            write(m, 0x6010, 0);
+            assert_eq!(read(m, 0x8000), 240);
+            assert_eq!(read(m, 0xE000), 255);
+            assert_eq!((chr(m, 0), chr(m, 1)), (128, 7));
+            assert_eq!(m.cart().data.mirroring, Mirroring::Horizontal);
+            // A12 alone must not trigger the 8210's scanline IRQ.
+            write(m, 0xC000, 0);
+            write(m, 0xC001, 0);
+            write(m, 0xE001, 0);
+            m.cart_mut().ppu_clock(0x1000, &Default::default());
+            assert!(!m.cart().irq_line());
+            m.cart_mut().ppu_clock(
+                0,
+                &yukines_core::mappers::PpuBusCtx {
+                    scanline: 0,
+                    dot: 260,
+                    render_enabled: true,
+                    ..Default::default()
+                },
+            );
+            assert!(m.cart().irq_line());
+            m.soft_reset();
+            assert!(!m.cart().irq_line());
+            assert_eq!(read(m, 0x8000), 0);
+            assert_eq!(read(m, 0xE000), 31);
+            write(m, 0x7FE0, 0x08);
+            write(m, 0x7FF0, 0x80);
+            assert_eq!(read(m, 0x8000), 32);
+            m.reset();
+            assert_eq!(m.cart().data.mirroring, Mirroring::Vertical);
+            assert_eq!(read(m, 0x8000), 0);
+        }
+    }
+    for (sub, crc) in [(2, 0x4B7B_E1C0), (0, 0x4B7B_E1BF), (14, 0x4B7B_E1BF)] {
+        let mut e = board_with_crc(&legacy_image(sub), crc);
+        assert_eq!(e.cart().data.mirroring, Mirroring::Horizontal);
+        write(&mut e, 0x6000, 0x38);
+        write(&mut e, 0x6010, 0xF9);
+        assert_eq!(read(&mut e, 0x8000), 16);
+    }
 }
 
 #[test]
@@ -1748,7 +2076,7 @@ fn old_bs400_dumps_invert_only_the_reversed_outer_line() {
 #[test]
 fn waixing_fixed_and_switchable_chr_ram_preserve_readback_across_80_and_82() {
     let rom = image(195, 0, 32, 32);
-    for crc in [0x396A_5F92, 0x9277_7B79, 0xDAEA_DE5B] {
+    for crc in [0x396A_5F92, 0x9277_7B79, 0x6595_D2D1, 0xDAEA_DE5B] {
         let mut e = board_with_crc(&rom, crc);
         let fixed = crc != 0xDAEA_DE5B;
         let select = |e: &mut Emulator, bank| {
@@ -1786,6 +2114,117 @@ fn jy_low_prg_window_ignores_outer_bits_above_the_rom_size() {
                 let mask = if id == 295 { 15 } else { 31 };
                 assert_eq!(page, expected & mask);
             }
+        }
+    }
+}
+
+#[test]
+fn legacy_dump_signatures_recover_the_low_mapper_and_original_tv_mode() {
+    for signature in [b"DiskDude!", b"demiforce", b"\xFF\xFF\xFFNi0330"] {
+        let mut rom = image(4, 0, 16, 16);
+        rom[6] |= 3;
+        rom[7..16].copy_from_slice(signature);
+        let mut e = load(&rom);
+        assert_eq!(e.cart().data.mapper_number, 4);
+        assert!(!e.cart().data.nes2);
+        assert_eq!(e.cart().data.tv_system, 0);
+        assert_eq!(e.cart().data.mirroring, Mirroring::Vertical);
+        write(&mut e, 0x8000, 6);
+        write(&mut e, 0x8001, 12);
+        let mut e = restored(&e, &rom);
+        assert_eq!(read(&mut e, 0x8000), 12);
+        assert_eq!(read(&mut e, 0xE000), 31);
+    }
+
+    let mut rom = image(68, 0, 16, 16);
+    rom[7] = 0x40;
+    rom[9] = 1;
+    let e = load(&rom);
+    assert_eq!(e.cart().data.mapper_number, 68);
+    assert_eq!(e.cart().data.tv_system, 1);
+}
+
+#[test]
+fn expanded_ines_mmc3_games_boot_and_execute_code_above_the_old_prg_limit() {
+    for (mapper, prg, chr) in [
+        (74, 33, 32),
+        (74, 64, 32),
+        (165, 64, 17),
+        (195, 64, 0),
+        (191, 10, 16),
+    ] {
+        let mut rom = image(mapper, 0, prg, chr);
+        rom[7] &= !8;
+        let end = 16 + prg * 16384;
+        let bank = if mapper == 191 { 16 } else { 64 };
+        let code = [
+            0xA9, 6, 0x8D, 0, 0x80, // select R6
+            0xA9, bank, 0x8D, 1, 0x80, // select an upper bank
+            0xAD, 0, 0x80, 0x85, 0, // copy its marker to zero page
+        ];
+        rom[end - 4..end - 2].copy_from_slice(&0xE100u16.to_le_bytes());
+        rom[end - 0x1F00..][..code.len()].copy_from_slice(&code);
+        let mut e = load(&rom);
+        assert_eq!(e.cpu().pc, 0xE100, "mapper {mapper}, {prg} banks");
+        for _ in 0..4 {
+            e.step_cpu();
+        }
+        let mut e = restored(&e, &rom);
+        e.step_cpu();
+        e.step_cpu();
+        assert_eq!(read(&mut e, 0), bank);
+        write(&mut e, 0x8000, 0x47);
+        write(&mut e, 0x8001, bank + 1);
+        assert_eq!(read(&mut e, 0x8000), (prg * 2 - 2) as u8);
+        assert_eq!(read(&mut e, 0xA000), bank + 1);
+        assert_eq!(read(&mut e, 0xC000), bank);
+        assert_eq!(read(&mut e, 0xE000), (prg * 2 - 1) as u8);
+        e.soft_reset();
+        assert_eq!(e.cpu().pc, 0xE100);
+        e.reset();
+        assert_eq!(e.cpu().pc, 0xE100);
+    }
+}
+
+#[test]
+fn rockman5_bilingual_uses_direct_prg_only_in_mmc3_mode() {
+    for (nes2, crc, last) in [
+        (false, 0x81EB_D060, 63),
+        (true, 0x81EB_D060, 31),
+        (false, 0, 31),
+    ] {
+        let mut rom = image(115, 0, 32, 64);
+        if !nes2 {
+            rom[7] &= !8;
+        }
+        let start = || board_with_crc(&rom, crc);
+        let mut e = start();
+        assert_eq!(read(&mut e, 0xE000), last);
+        write(&mut e, 0x8000, 6);
+        write(&mut e, 0x8001, 34);
+        write(&mut e, 0x6000, 0x83);
+        assert_eq!(read(&mut e, 0x8000), 6);
+        assert_eq!(read(&mut e, 0xE000), 7);
+        let mut other = start();
+        other.load_state(&e.save_state().unwrap()).unwrap();
+        write(&mut other, 0x6000, 0);
+        assert_eq!(read(&mut other, 0x8000), 34 & last);
+        assert_eq!(read(&mut other, 0xE000), last);
+    }
+}
+
+#[test]
+fn tenchi_reset_vectors_alone_do_not_change_the_board() {
+    for prg in [40, 64] {
+        let mut rom = image(4, 0, prg, 0);
+        rom[6] = 0x43;
+        let end = rom.len();
+        rom[end - 4..].copy_from_slice(&[0xD8, 0xFF, 0xD6, 0xF0]);
+        for flag in [0, 8] {
+            rom[7] = flag;
+            let e = load(&rom);
+            assert_eq!(e.cart().data.mapper_number, 4);
+            assert_eq!(e.cart().data.nes2, flag == 8);
         }
     }
 }
@@ -1970,6 +2409,7 @@ fn fk23_yh_fixed_ram_remains_live_while_standard_fk23_can_disable_it() {
         0x5b17_fb27,
         0x0881_169e,
         0x05e4_3745,
+        0x31ca_def3,
         0,
     ] {
         let mut e = board_with_crc(&rom, crc);
@@ -2184,6 +2624,113 @@ fn ines_unrom512_defaults_to_32k_and_imports_the_legacy_single_page() {
     assert_eq!(chr(&mut e, 0x301), 0);
     write(&mut e, 0xc100, 0);
     assert_eq!(chr(&mut e, 0x301), 11);
+}
+
+#[test]
+fn coolboy_reordered_pages_match_all_banks_of_the_linear_release() {
+    let rom = image(178, 0, 64, 0);
+    for (crc, linear) in [(0x9259_26BC, 0x5F03_249F), (0xB0B1_3DBD, 0x7C31_61F0)] {
+        let mut reordered = rom.clone();
+        // The dump stores four groups of eight pages. The board alternates
+        // between the groups before moving to their next page.
+        for group in 0..4 {
+            for page in 0..8 {
+                let src = 16 + (page * 4 + group) * 32768;
+                let dst = 16 + (group * 8 + page) * 32768;
+                reordered[dst..dst + 32768].copy_from_slice(&rom[src..src + 32768]);
+            }
+        }
+        let mut e = board_with_crc(&reordered, crc);
+        let mut reference = board_with_crc(&rom, linear);
+        for mode in [1, 3, 5, 7] {
+            for bank in 0..64 {
+                for m in [&mut e, &mut reference] {
+                    write(m, 0x4800, mode);
+                    write(m, 0x4802, bank >> 3);
+                    write(m, 0x4801, bank & 7);
+                }
+                for addr in [0x8000, 0xA000, 0xC000, 0xE000] {
+                    assert_eq!(read(&mut e, addr), read(&mut reference, addr));
+                }
+            }
+        }
+        write(&mut e, 0x4800, 1);
+        write(&mut e, 0x4802, 0);
+        write(&mut e, 0x4801, 6);
+        let mut other = board_with_crc(&reordered, crc);
+        other.load_state(&e.save_state().unwrap()).unwrap();
+        assert_eq!(read(&mut other, 0x8000), 12);
+        assert_eq!(read(&mut other, 0xC000), 14);
+    }
+}
+
+#[test]
+fn fs005_pattern_uploads_survive_font_and_background_bank_switches() {
+    let mut rom = image(176, 2, 32, 32);
+    rom[6] |= 2;
+    rom[10] = 0x90;
+    rom[11] = 7;
+    let mut e = load(&rom);
+    write(&mut e, 0xA001, 0xA5);
+    for bank in 0..8 {
+        let addr = bank * 1024;
+        set_chr(&mut e, addr, 0x40 + bank as u8);
+    }
+    write(&mut e, 0x8000, 1);
+    write(&mut e, 0x8001, 8);
+    set_chr(&mut e, 0x800, 0xBA);
+    assert_eq!(chr(&mut e, 0x800), 8);
+    let mut e = restored(&e, &rom);
+    write(&mut e, 0x8001, 2);
+    write(&mut e, 0xA001, 0xA1);
+    for bank in 0..8 {
+        assert_eq!(chr(&mut e, bank * 1024), bank as u8);
+    }
+    e.soft_reset();
+    write(&mut e, 0xA001, 0xEC);
+    for bank in 0..8 {
+        assert_eq!(chr(&mut e, bank * 1024), 0x40 + bank as u8);
+    }
+    e.reset();
+    write(&mut e, 0xA001, 0xEC);
+    assert_eq!(chr(&mut e, 0x800), 0);
+    write(&mut e, 0xA001, 0x80);
+    assert_eq!(chr(&mut e, 0x800), 2);
+}
+
+#[test]
+fn double_moon_restores_the_fs005_work_ram_bank_despite_missing_submapper() {
+    let mut rom = image(176, 0, 64, 0);
+    rom[6] |= 2;
+    rom[10] = 0x90;
+    for (crc, fs005) in [(0x7113_6457, true), (0x7113_6458, false)] {
+        let mut e = board_with_crc(&rom, crc);
+        write(&mut e, 0xA001, 0xA0);
+        write(&mut e, 0x6431, 0x47);
+        write(&mut e, 0xA001, 0xA2);
+        write(&mut e, 0x6431, 0x9C);
+        let mut other = board_with_crc(&rom, crc);
+        other.load_state(&e.save_state().unwrap()).unwrap();
+        assert_eq!(read(&mut other, 0x6431), 0x9C);
+        write(&mut other, 0xA001, 0xA0);
+        assert_eq!(read(&mut other, 0x6431), if fs005 { 0x47 } else { 0x9C });
+    }
+}
+
+#[test]
+fn ice_challenge_retains_its_mmc5_bank_index_in_undeclared_work_ram() {
+    let rom = image(5, 0, 16, 32);
+    for (crc, ram) in [(0xE6A5_AF64, true), (0xE6A5_AF65, false)] {
+        let mut e = board_with_crc(&rom, crc);
+        write(&mut e, 0x5102, 2);
+        write(&mut e, 0x5103, 1);
+        write(&mut e, 0x5113, 0);
+        write(&mut e, 0x606B, 0x13);
+        let mut other = board_with_crc(&rom, crc);
+        other.load_state(&e.save_state().unwrap()).unwrap();
+        write(&mut other, 0x5113, 0);
+        assert_eq!(read(&mut other, 0x606B) == 0x13, ram);
+    }
 }
 
 #[test]

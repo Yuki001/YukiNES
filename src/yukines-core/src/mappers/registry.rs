@@ -6,7 +6,7 @@ use crate::mappers::{
     common, families, m000_099, m100_199, m200_255, m256_399, m400_499, m500_640, m700_799,
     m800_899, private, unif, Mapper,
 };
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 
 /// Builds an MMC3 board, allocating its board-private CHR RAM and/or selecting
 /// the MMC3-rev-A IRQ revision where the board requires it.
@@ -28,6 +28,7 @@ fn mmc3_board<V: Mmc3Variant + 'static>(
 
 /// Creates the mapper implementation for a cartridge.
 pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
+    cart.quirk = RomQuirk::resolve(cart);
     if let Some(board) = cart.unif_board {
         return Ok(unif::create(board, cart));
     }
@@ -349,7 +350,7 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         299 => Box::new(families::data_latch_nes2::MapperDataLatch2::new(families::data_latch_nes2::DataLatch2Kind::M299, cart)),
         300 => Box::new(families::addr_latch_nes2::MapperAddrLatch2::new(families::addr_latch_nes2::AddrLatch2Kind::M300, cart)),
         // Early CK-001/CK-002 images predate the 242.3 assignment.
-        301 if cart.rom_crc32 == 0x4AE9_EE7D => {
+        301 if cart.quirk == RomQuirk::Mapper242Sub3 => {
             Box::new(m200_255::mapper242::Mapper242::with_submapper(cart, 3))
         }
         301 => Box::new(m256_399::mapper301::Mapper301::new(cart)),
@@ -460,7 +461,7 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         409 => Box::new(families::addr_latch_nes2::MapperAddrLatch2::new(families::addr_latch_nes2::AddrLatch2Kind::M409, cart)),
         410 => Box::new(m400_499::mapper410::Mapper410::new(cart)),
         // The JY-212 multicart uses a serial 45 latch under an old 411 header.
-        411 if cart.rom_crc32 == 0xC1A0_E1F2 => {
+        411 if cart.quirk == RomQuirk::Mapper45Latch => {
             mmc3_board(cart, m000_099::mapper045::M45::new(cart), 0, false)
         }
         411 => Box::new(m400_499::mapper411::Mapper411::new(cart)),
@@ -522,7 +523,7 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         452 => Box::new(m400_499::mapper452::Mapper452::new(cart)),
         453 => Box::new(m400_499::mapper453::Mapper453::new(cart)),
         // Early K-3017 dumps carry the 454 header but use the 280 latch.
-        454 if cart.rom_crc32 == 0x45FA_B9D7 => Box::new(m256_399::mapper280::Mapper280::new(cart)),
+        454 if cart.quirk == RomQuirk::Mapper280Latch => Box::new(m256_399::mapper280::Mapper280::new(cart)),
         454 => Box::new(m400_499::mapper454::Mapper454::new(cart)),
         455 => Box::new(m400_499::mapper455::Mapper455::new(cart)),
         456 => Box::new(m400_499::mapper456::Mapper456::new(cart)),

@@ -3,7 +3,7 @@
 use crate::error::EmuResult;
 use crate::mappers::common::page_table::PageTable;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 pub struct Mapper264 {
@@ -136,7 +136,7 @@ impl Mapper for Mapper264 {
         self.reg = [0; 16];
         self.scratch = [0; 4];
         self.flags = 0;
-        self.pad = if cart.rom_crc32 == 0xC5FA_FE2C {
+        self.pad = if cart.quirk == RomQuirk::RegionSolderPad {
             u8::from(cart.tv_system != 1)
         } else {
             0
@@ -147,7 +147,7 @@ impl Mapper for Mapper264 {
 
     fn reset(&mut self, cart: &mut CartData) {
         self.reg = [0; 16];
-        if cart.rom_crc32 == 0xC5FA_FE2C {
+        if cart.quirk == RomQuirk::RegionSolderPad {
             self.pad = u8::from(cart.tv_system != 1);
         } else {
             self.pad = self.pad.wrapping_add(1);

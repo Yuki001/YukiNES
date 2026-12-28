@@ -115,6 +115,7 @@ pub fn parse_ines(data: &[u8], path: &str) -> EmuResult<CartData> {
         None
     } else {
         header_db::lookup_header(patcher::crc32(&[payload]))
+            .or_else(|| legacy_board_header(header, payload))
     };
     let mut cart = parse_ines_parts(corrected.as_ref().unwrap_or(header), payload, path)?;
     let (mut prg, chr) = rom_sizes(header, nes2, payload.len())?;
@@ -143,6 +144,38 @@ pub fn parse_ines(data: &[u8], path: &str) -> EmuResult<CartData> {
         (graphics, vrom - graphics.len()),
     ]));
     Ok(cart)
+}
+
+// Only used for unrecognized iNES images. Keep an explicit NES 2.0 header
+// and a full database match authoritative over any board-family signature.
+fn legacy_board_header(header: &[u8; 16], payload: &[u8]) -> Option<[u8; 16]> {
+    // Old dump tools wrote their names over the upper mapper bits and TV byte.
+    if header[7..].starts_with(b"DiskDude")
+        || header[7..] == *b"demiforce"
+        || header[7..].starts_with(b"\xff\xff\xffNi03")
+    {
+        let mut clean = *header;
+        clean[7..].fill(0);
+        return Some(clean);
+    }
+    // Expanded Tenchi o Kurau II revisions labeled as MMC3 still run code
+    // from $5000-$5FFF. The fixed interrupt routines at $EF69-$F0D5 identify
+    // the matching 198/199 board and distinguish the PAL and NTSC releases.
+    if !matches!(header[4], 40 | 64) || header[5..8] != [0, 0x43, 0] {
+        return None;
+    }
+    let prg = payload.get(..usize::from(header[4]) * 16384)?;
+    if !prg.ends_with(&[0xD8, 0xFF, 0xD6, 0xF0]) {
+        return None;
+    }
+    let fixed = prg.last_chunk::<16384>()?;
+    let reference = match (header[4], patcher::crc32(&[&fixed[0x2F69..0x30D6]])) {
+        (40, 0x2E81_525D) => 0xE9F8_E01C,
+        (40, 0x4179_19B7) => 0xAD73_0AF3,
+        (64, 0xBADF_DC13) => 0x19B9_E732,
+        _ => return None,
+    };
+    header_db::lookup_header(reference)
 }
 
 fn mapper_id(header: &[u8; 16], nes2: bool) -> (u16, u8) {

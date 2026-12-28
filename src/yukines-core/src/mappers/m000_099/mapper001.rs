@@ -4,7 +4,7 @@
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 /// Mapper 1: MMC1 (SLROM and friends).
@@ -17,6 +17,7 @@ pub struct MapperMmc1 {
     chr_bank1: i32,
     prg_bank: i32,
     banked_wram: bool,
+    five_bit_prg: bool,
     /// False for UNIF PCBs without a `$6000-$7FFF` WRAM chip.
     has_wram: bool,
 }
@@ -30,13 +31,14 @@ impl MapperMmc1 {
     pub fn new(cart: &CartData) -> Self {
         MapperMmc1 {
             banked_wram: cart.wram.len() > 8192,
+            five_bit_prg: cart.quirk == RomQuirk::Mmc1FiveBitPrg,
             has_wram: !cart.from_unif || cart.prg_ram_size > 0,
             ..Self::default()
         }
     }
 
     fn ram_accessible(&self) -> bool {
-        self.has_wram && self.prg_bank & 0x10 == 0
+        self.has_wram && (self.five_bit_prg || self.prg_bank & 0x10 == 0)
     }
 
     fn wram_bank(&self, cart: &CartData) -> usize {
@@ -65,19 +67,7 @@ impl MapperMmc1 {
             0
         } else {
             let offset = index % cart.prg.len();
-            let value = cart.prg[offset];
-            // The Mini Mix dumps encode fast paths for the handheld host
-            // in place of an MMC1 serial write, a wait and a delay loop.
-            // Decode only in the affected physical pages, including peeks.
-            match (cart.rom_crc32, offset, value) {
-                (0xF540_474E, 0x3DCAA, 0xFB) | (0x5EC8_86A4, 0x3C130, 0xFB) => 0x8D, // STA abs
-                (0xF540_474E, 0x3C123, 0xFF) | (0x5EC8_86A4, 0x3C161, 0xFF) => 0xA5, // LDA zp
-                (0xF540_474E, 0x3C7BA..=0x3C7BF, 0xFA | 0xEA) => {
-                    // DEY/BNE then DEX/BNE, counting down Y for each X.
-                    [0x88, 0xD0, 0xFD, 0xCA, 0xD0, 0xFA][offset - 0x3C7BA]
-                }
-                _ => value,
-            }
+            cart.quirk.mmc1_prg_byte(offset, cart.prg[offset])
         }
     }
 
@@ -116,6 +106,7 @@ impl Default for MapperMmc1 {
             chr_bank1: 0,
             prg_bank: 0,
             banked_wram: false,
+            five_bit_prg: false,
             has_wram: true,
         }
     }
@@ -125,7 +116,7 @@ impl Mapper for MapperMmc1 {
     fn reset(&mut self, cart: &mut CartData) {
         // Both Nm vs. Ji builds vector straight to $8000. Only bank 0
         // contains the entry point, before any serial writes can run.
-        if matches!(cart.rom_crc32, 0xD73F_6974 | 0x63EE_59F8) {
+        if cart.quirk == RomQuirk::Mmc1ResetToBankZero {
             self.prg_bank = 0;
             self.control |= 0x0C;
             self.shift = 0;
@@ -185,9 +176,14 @@ impl Mapper for MapperMmc1 {
             return self.prg_at(cart, usize::from(addr & 0x7FFF));
         }
         let prg_banks = (cart.prg.len() / 16384).max(1) as i32;
-        // SUROM/SXROM: CHR reg 0 bit 4 supplies PRG A18
-        let offs = if prg_banks > 16 { self.chr_bank0 & 0x10 } else { 0 };
-        let prg = self.prg_bank & 0x0F;
+        // SUROM/SXROM drive the outer address from CHR0. On the expanded
+        // five-bit board, $E000 directly selects the entire lower window.
+        let offs = if self.five_bit_prg || prg_banks <= 16 {
+            0
+        } else {
+            self.chr_bank0 & 0x10
+        };
+        let prg = self.prg_bank & if self.five_bit_prg { 0x1F } else { 0x0F };
         match self.prg_mode() {
             0 | 1 => {
                 let bank = ((prg & !1) + offs).rem_euclid(prg_banks);
@@ -207,7 +203,11 @@ impl Mapper for MapperMmc1 {
                     let bank = (prg + offs).rem_euclid(prg_banks);
                     self.prg_at(cart, (addr & 0x3FFF) as usize + bank as usize * 16384)
                 } else {
-                    let bank = (0xF + offs).rem_euclid(prg_banks);
+                    let bank = if self.five_bit_prg {
+                        prg_banks - 1
+                    } else {
+                        (0xF + offs).rem_euclid(prg_banks)
+                    };
                     self.prg_at(cart, (addr & 0x3FFF) as usize + bank as usize * 16384)
                 }
             }
@@ -227,7 +227,7 @@ impl Mapper for MapperMmc1 {
         // ASL $FFF8, STA $E000 and needs both writes of each RMW.
         if value & 0x80 == 0
             && last.is_some_and(|t| ctx.cpu_cycle.wrapping_sub(t) == 1)
-            && cart.rom_crc32 != 0x9A4B_D541
+            && cart.quirk != RomQuirk::Mmc1ClockBothRmwWrites
         {
             return;
         }

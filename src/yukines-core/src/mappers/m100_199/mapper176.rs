@@ -8,7 +8,7 @@
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 /// Mapper 176.
@@ -49,7 +49,13 @@ impl Mapper176 {
             cart.chr.len() / 8192 // VROM_size (8 KiB units)
         };
         let (sub_type, after_power, wram_size) = if cart.nes2 {
-            let sub_type = i32::from(cart.submapper);
+            // This Double Moon revision declares 32 KiB of saved RAM but
+            // omits the FS005 submapper needed to bank it through $A001.
+            let sub_type = if cart.quirk == RomQuirk::Fs005 {
+                2
+            } else {
+                i32::from(cart.submapper)
+            };
             // FS005 never has DIP switches
             let after_power = sub_type != 2;
             // NES 2.0 PRG-RAM size fields, 8 KiB minimum
@@ -71,17 +77,19 @@ impl Mapper176 {
             // 2048+512 / 2048+0 / 1024+512 KiB dumps)
             let known_shape = rom16 == 128 && matches!(vrom8, 0 | 64 | 128 | 256)
                 || (rom16 == 64 && vrom8 == 64);
-            let st = if known_shape { 0 } else { 1 };
+            let st = i32::from(!known_shape && cart.quirk != RomQuirk::Fk23NromMenu);
             (st, true, 8192)
         };
-        // `BMCFK23C_Init`/`WAIXINGFS005_Init`/`Super24_Init` populate the
-        // `setchr1r(0x10, ...)` chip only for their own board shapes.
+        // FS005 can overlay a separate pattern RAM on the first eight
+        // CHR pages. RAM-only images already use the main CHR chip.
         let chr_ram_size = if cart.from_unif && sub_type == 2 {
             if rom16 >= 4096 / 16 {
                 256 * 1024
             } else {
                 8 * 1024
             }
+        } else if cart.nes2 && sub_type == 2 && !cart.chr_is_ram {
+            cart.chr_ram_size
         } else {
             0
         };
@@ -101,14 +109,7 @@ impl Mapper176 {
             sub_type,
             wide_mmc3: sub_type == 1 && cart.battery && cart.chr_is_ram
                 && cart.prg.len() == 1024 * 1024 && wram_size == 8192,
-            fixed_wram: sub_type == 0
-                && matches!(
-                    cart.rom_crc32,
-                    0x5D06_1E04 | 0xD2A4_A9C6 | 0x3597_4F2C // YH-602
-                    | 0x0F05_C0E6 | 0x80F1_E11E // YH-701
-                    | 0x5B17_FB27 | 0x0881_169E // YH-801
-                    | 0x05E4_3745 // YH-904
-                ),
+            fixed_wram: sub_type == 0 && cart.quirk == RomQuirk::FixedWorkRam,
             dipsw_enable: false,
             after_power,
             wram: vec![0u8; wram_size],
@@ -447,14 +448,16 @@ impl Mapper for Mapper176 {
     }
 
     /// `fk23c SyncWRAM`: extended WRAM mode maps bank `(mmc3_wram&3)+1` at `$4000`.
-    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         if (0x4000..0x5000).contains(&addr) && self.wram_ext() {
             let index = (((i32::from(self.m3_wram & 3) + 1) * 8192 + i32::from(addr & 0xFFF))
                 as usize)
                 % self.wram.len();
             return self.wram[index];
         }
-        0xFF
+        // FK23 registers are write-only. A menu probing $5000 sees the
+        // preceding bus byte, including the high operand of LDA $5000.
+        ctx.open_bus
     }
 
     fn cpu_write_wram(&mut self, _cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
@@ -523,8 +526,14 @@ impl Mapper for Mapper176 {
                     return;
                 }
                 let ctrl_mask = if self.mmc3_ext() { 0x0F } else { 0x07 };
-                if (self.m3_ctrl & ctrl_mask) < 12 {
-                    let index = usize::from(self.m3_ctrl & ctrl_mask);
+                let index = usize::from(self.m3_ctrl & ctrl_mask);
+                // This NROM menu does not clock the switchable MMC3 PRG pages.
+                if matches!(index, 6 | 7) && self.prg_mode() == 4
+                    && cart.quirk == RomQuirk::Fk23NromMenu
+                {
+                    return;
+                }
+                if index < 12 {
                     self.m3[index] = value;
                 }
             }
@@ -639,7 +648,7 @@ impl Mapper for Mapper176 {
         w.write_i32(i32::from(self.a12_filter));
         w.write_i32(self.wram.len() as i32);
         w.write_bytes(&self.wram);
-        // Board `setchr1r(0x10, ...)` chip (UNIF FK23C/FS005 CHR RAM).
+        // Separate CHR RAM on mixed ROM/RAM boards.
         w.write_i32(self.chr_ram.len() as i32);
         w.write_bytes(&self.chr_ram);
     }
@@ -676,6 +685,8 @@ impl Mapper for Mapper176 {
         let mut chr = vec![0u8; m];
         r.read_into(&mut chr)?;
         self.chr_ram[..m].copy_from_slice(&chr);
+        // Older states stored zero bytes for NES 2.0 mixed boards.
+        self.chr_ram[m..].fill(0);
         self.apply_mirroring(cart);
         Ok(())
     }

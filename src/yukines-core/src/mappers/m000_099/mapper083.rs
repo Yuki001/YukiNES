@@ -8,7 +8,7 @@
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 fn prg_page(cart: &CartData, page: i32, size: usize, addr: u16) -> u8 {
@@ -52,7 +52,7 @@ impl Mapper083 {
                 0
             }
         };
-        let force_pad_one = matches!(cart.rom_crc32, 0x3903_73DA | 0x797E_B9FB);
+        let force_pad_one = cart.quirk == RomQuirk::SolderPadOne;
         let wram = if submapper == 2 {
             vec![0u8; 32768]
         } else {

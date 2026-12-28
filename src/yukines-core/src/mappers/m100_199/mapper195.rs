@@ -2,7 +2,7 @@
 
 use crate::error::EmuResult;
 use crate::mappers::common::mmc3::{Mmc3Core, Mmc3Variant};
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 const M195_COMPARES: [u8; 8] = [0x28, 0x00, 0x4C, 0x64, 0x46, 0x7C, 0x04, 0xFF];
@@ -25,9 +25,9 @@ impl M195 {
             mask: 0xFC,
             compare: 0,
             ram_select: false,
-            // Two revisions use CHR pages 0–3 even after selecting $80.
+            // These revisions use CHR pages 0–3 even after selecting $80.
             // Their $9000 upload and $F965 readback address the same RAM.
-            fixed_chr_ram: matches!(cart.rom_crc32, 0x396A_5F92 | 0x9277_7B79),
+            fixed_chr_ram: cart.quirk == RomQuirk::FixedChrRamPages,
             wram16: vec![0u8; 16 * 1024],
             nvram_len: cart.saved_work_ram_len(16 * 1024),
         }

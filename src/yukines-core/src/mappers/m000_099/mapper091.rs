@@ -119,12 +119,15 @@ impl Mapper for Mapper091 {
         self.irq_asserted
     }
 
-    // the board has no WRAM; $6000-$7FFF reads are open bus
+    // The board has no WRAM. Trainer reads coexist with write-only bank registers.
     fn wram_enabled(&self) -> bool {
         false
     }
 
-    fn peek_cpu_wram(&self, _cart: &CartData, _addr: u16, _ctx: &CpuBusCtx) -> u8 {
+    fn peek_cpu_wram(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+        if cart.trainer && (0x7000..=0x71FF).contains(&addr) {
+            return cart.trainer_data.get(usize::from(addr - 0x7000)).copied().unwrap_or(0xFF);
+        }
         0xFF
     }
 
