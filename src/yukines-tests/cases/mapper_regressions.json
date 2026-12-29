@@ -642,6 +642,26 @@
       ]
     },
     {
+      "name": "m176_fk23_super24_pattern_upload",
+      "mapper": 176,
+      "description": "SC-03 keeps uploaded tile data across game selection and returns to CHR ROM in flat mode.",
+      "rom": {"mapper": 176, "prg_16k": 32, "chr_8k": 32, "submapper": 0, "chr_ram_kb": 8},
+      "steps": [
+        {"op": "chr_read16", "addr": "0x0800", "expect": 2},
+        {"op": "cpu_write", "addr": "0x5FF0", "val": 32},
+        {"op": "chr_write", "addr": "0x0800", "val": 90},
+        {"op": "cpu_write", "addr": "0x5FF0", "val": 36},
+        {"op": "cpu_write", "addr": "0x5FF1", "val": 16},
+        {"op": "cpu_write", "addr": "0x5FF2", "val": 128},
+        {"op": "chr_read16", "addr": "0x0800", "expect": 90},
+        {"op": "cpu_write", "addr": "0x5FF0", "val": 96},
+        {"op": "chr_write", "addr": "0x0800", "val": 37},
+        {"op": "chr_read16", "addr": "0x0800", "expect": 2},
+        {"op": "cpu_write", "addr": "0x5FF0", "val": 35},
+        {"op": "chr_read16", "addr": "0x0800", "expect": 90}
+      ]
+    },
+    {
       "name": "m176_fs005_mixed_character_upload",
       "mapper": 176,
       "description": "FS005 switches CHR pages 0-7 between ROM and pattern RAM while leaving page 8 in ROM.",
@@ -660,6 +680,20 @@
         {"op": "chr_read16", "addr": "0x0800", "expect": 2},
         {"op": "cpu_write", "addr": "0xA001", "val": 236},
         {"op": "chr_read16", "addr": "0x0800", "expect": 90}
+      ]
+    },
+    {
+      "name": "m45_mmk011_pattern_checksum_window",
+      "mapper": 45,
+      "description": "MMK-011-01 selects 8 KiB at CHR page 264 for the fourth game's pattern checksum.",
+      "rom": {"mapper": 45, "prg_16k": 64, "chr_8k": 40},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x6000", "val": 8},
+        {"op": "cpu_write", "addr": "0x6000", "val": 52},
+        {"op": "cpu_write", "addr": "0x6000", "val": 154},
+        {"op": "cpu_write", "addr": "0x6000", "val": 252},
+        {"op": "chr_read16", "addr": "0x0000", "expect": 264},
+        {"op": "chr_read16", "addr": "0x1C00", "expect": 271}
       ]
     },
     {
@@ -745,9 +779,9 @@
       ]
     },
     {
-      "name": "m45_standard_prg_a18_mask",
+      "name": "m45_overlapping_outer_lines",
       "mapper": 45,
-      "description": "The standard board keeps A18 on the inner bank until the fourth register masks D5.",
+      "description": "Outer PRG and CHR bits remain asserted even when the corresponding inner MMC3 page bits are unmasked.",
       "rom": {"mapper": 45, "prg_16k": 128, "chr_8k": 255},
       "steps": [
         {"op": "cpu_write", "addr": "0x6000", "val": 0},
@@ -756,19 +790,77 @@
         {"op": "cpu_write", "addr": "0x6000", "val": 0},
         {"op": "cpu_write", "addr": "0x8000", "val": 6},
         {"op": "cpu_write", "addr": "0x8001", "val": 11},
-        {"op": "cpu_read16", "addr": "0x8000", "expect": 88},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 344},
         {"op": "cpu_write", "addr": "0x6000", "val": 0},
         {"op": "cpu_write", "addr": "0x6000", "val": 32},
         {"op": "cpu_write", "addr": "0x6000", "val": 31},
         {"op": "cpu_write", "addr": "0x6000", "val": 32},
-        {"op": "cpu_read16", "addr": "0x8000", "expect": 344}
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 344},
+        {"op": "cpu_write", "addr": "0x6000", "val": 128},
+        {"op": "cpu_write", "addr": "0x6000", "val": 48},
+        {"op": "cpu_write", "addr": "0x6000", "val": 29},
+        {"op": "cpu_write", "addr": "0x6000", "val": 32},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 472},
+        {"op": "soft_reset"},
+        {"op": "cpu_write", "addr": "0x6000", "val": 232},
+        {"op": "cpu_write", "addr": "0x6000", "val": 48},
+        {"op": "cpu_write", "addr": "0x6000", "val": 255},
+        {"op": "cpu_write", "addr": "0x6000", "val": 48},
+        {"op": "cpu_write", "addr": "0x8000", "val": 2},
+        {"op": "cpu_write", "addr": "0x8001", "val": 128},
+        {"op": "chr_read16", "addr": "0x1000", "expect": 2024}
+      ]
+    },
+    {
+      "name": "m52_legacy_ab892",
+      "mapper": 52,
+      "description": "The 1 MiB AB892 shares A18, selects linear CHR RAM with D5 and also occurs with an early submapper 13 header.",
+      "rom": {"mapper": 52, "prg_16k": 64, "chr_8k": 128, "submapper": 13, "chr_ram_kb": 8},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x6001", "val": 219},
+        {"op": "chr_read16", "addr": "0x0000", "expect": 384},
+        {"op": "soft_reset"},
+        {"op": "cpu_write", "addr": "0x6001", "val": 249},
+        {"op": "chr_write", "addr": "0x0000", "val": 93},
+        {"op": "cpu_write", "addr": "0x8000", "val": 0},
+        {"op": "cpu_write", "addr": "0x8001", "val": 6},
+        {"op": "chr_read", "addr": "0x0000", "expect": 93}
+      ]
+    },
+    {
+      "name": "m176_fs005_banked_nvram",
+      "mapper": 176,
+      "description": "An early header with 32 KiB of battery RAM and CHR RAM selects the FS005 bank register.",
+      "rom": {"mapper": 176, "prg_16k": 64, "chr_8k": 0, "chr_ram_kb": 8, "prg_nvram_kb": 32, "battery": true},
+      "steps": [
+        {"op": "cpu_write", "addr": "0xA001", "val": 160},
+        {"op": "cpu_write", "addr": "0x6431", "val": 71},
+        {"op": "cpu_write", "addr": "0xA001", "val": 162},
+        {"op": "cpu_write", "addr": "0x6431", "val": 156},
+        {"op": "cpu_write", "addr": "0xA001", "val": 160},
+        {"op": "cpu_read", "addr": "0x6431", "expect": 71}
+      ]
+    },
+    {
+      "name": "m52_super_card_a4",
+      "mapper": 52,
+      "description": "Super Cards marked 52.2 carry two 2 MiB chips in linear order and latch a second byte on A4.",
+      "rom": {"mapper": 52, "prg_16k": 128, "chr_8k": 256, "submapper": 2},
+      "steps": [
+        {"op": "cpu_write", "addr": "0x6000", "val": 56},
+        {"op": "cpu_write", "addr": "0x6010", "val": 249},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 1920},
+        {"op": "cpu_read16", "addr": "0xE000", "expect": 2040},
+        {"op": "chr_read16", "addr": "0x0000", "expect": 1920},
+        {"op": "soft_reset"},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 0}
       ]
     },
     {
       "name": "m52_ordinary_image_lock",
       "mapper": 52,
-      "description": "An ordinary 52.2 image retains the one-register latch and the lock until soft reset.",
-      "rom": {"mapper": 52, "prg_16k": 128, "chr_8k": 256, "submapper": 2},
+      "description": "A 1 MiB image with submapper 2 retains the one-register latch and the lock until soft reset.",
+      "rom": {"mapper": 52, "prg_16k": 64, "chr_8k": 128, "submapper": 2},
       "steps": [
         {"op": "cpu_write", "addr": "0x6000", "val": 56},
         {"op": "cpu_write", "addr": "0x6010", "val": 249},

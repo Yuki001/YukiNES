@@ -142,8 +142,9 @@ impl InputPorts {
         let tape = TapeDeck::load(r)?;
         let yuxing = keyboard.as_ref().is_some_and(|k| k.kind == super::KeyboardKind::Yuxing);
         if lines > 7 || sharp_c1 && keyboard.is_some()
-            || yuxing && (tape_available || self.board_keyboard != Some(super::KeyboardKind::Yuxing))
-            || !tape_available && (sharp_c1 || keyboard.is_some() && !yuxing || tape.status != TapeStatus::Stopped)
+            || yuxing && self.board_keyboard != Some(super::KeyboardKind::Yuxing)
+            || keyboard.as_ref().is_some_and(|k| k.kind.has_tape() != tape_available)
+            || !tape_available && (sharp_c1 || tape.status != TapeStatus::Stopped)
         {
             return Err(EmuError::corrupt_state("Invalid expansion port state."));
         }

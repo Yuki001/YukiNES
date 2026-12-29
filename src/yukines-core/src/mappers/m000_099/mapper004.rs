@@ -3,7 +3,7 @@
 use crate::error::EmuResult;
 use crate::mappers::common::mmc3::{Mmc3Core, Mmc3Variant};
 use crate::mappers::PpuBusCtx;
-use crate::rom::{CartData, RomQuirk};
+use crate::rom::CartData;
 use crate::savestate::{StateReader, StateWriter};
 
 /// Stock MMC3/MMC6 (iNES mapper 4).
@@ -24,8 +24,10 @@ impl StockMmc3 {
     }
 
     fn always_mapped(core: &Mmc3Core, cart: &CartData, addr: u16) -> bool {
+        // Legacy copier trainers keep code and mutable counters in a
+        // separate 512-byte window even when $A001 protects cartridge RAM.
         core.submapper == 6
-            || (cart.quirk == RomQuirk::WritableTrainer && (0x7000..=0x71FF).contains(&addr))
+            || (!cart.nes2 && cart.trainer && (0x7000..=0x71FF).contains(&addr))
     }
 
     /// Whether this is MMC6 hardware.

@@ -18,25 +18,25 @@ pub enum RomQuirk {
     Mmc1ResetToBankZero,
     Mmc1ClockBothRmwWrites,
     Mmc1FiveBitPrg,
-    RealtecSplitLatch,
-    OuterPrgA18,
+    InnerChrA17,
     ResetToFirstPrg,
     InhibitBootFrameIrq,
     InhibitFirstFieldPpuWrites,
     InhibitFrameIrqOnStrobe,
-    WritableTrainer,
     Mmc5FirstRamSocket,
+    Mmc5MaskPcmEndIrq,
     FfeResetMapping,
     Vrc4WorkRam2K,
+    Vrc7BootRam,
     SolderPadOne,
     BoogermanWiring,
     DirectMmc3Prg,
-    Fs005,
     Fk23NromMenu,
     FixedWorkRam,
     SeedFrameReady,
     SwappedPrgGroups,
     FixedChrRamPages,
+    N163MenuRam,
     Namco340,
     RegionSolderPad,
     RestoreJyMenu,
@@ -79,43 +79,64 @@ impl RomQuirk {
             | (134, 0x12E6_C142) // Super 6-in-1
             | (176, 0x1CA0_423E | 0x7ACD_65D3 | 0x7CC9_5A3E | 0x40ED_9C3B) // YH-702/605/713/714
             | (256, 0x100F_2760 | 0x0688_6D00) => InhibitBootFrameIrq, // Explorer / Square
+            // The fighting game in these compilations only acknowledges
+            // the mapper at $FB0E. A pending frame IRQ immediately re-enters.
+            (45, 0x05EA_FB72) // JY-307 Super 3-in-1
+            | (45, 0x8C5F_FBBD) // K-7006 Super HiK 7-in-1
+            | (45, 0xA970_0964) // K-12B PCB 3-in-1, third game
+            | (45, 0x5A88_0850) // VT4279 4-in-1
+            | (45, 0xD9AB_1ED0) // QL408 3-in-1
+            | (45, 0x4856_C270) // KB00LPCB 3-in-1
+            | (45, 0x570E_31F2) // JY313 3-in-1
+            // YH-322 Super 3-in-1 enters the first game's $C143 IRQ
+            // handler before the indirect vector at $009C is initialized.
+            | (134, 0xE902_B515)
+                if cart.submapper == 0 && cart.prg.len() == 0x80000
+                    && cart.chr_rom_size == 0x80000 => InhibitBootFrameIrq,
             (3, 0x5550_42B3) => InhibitFirstFieldPpuWrites, // Taabou rev. 0 enables NMI early
             // Super Snake (PD and 菜菜学堂 Chinese) polls both pads with STA
             // $4016,X. The write to $4017 would re-enable unhandled frame IRQs.
             (4, 0x75FA_C84A | 0x32AD_F32F) => InhibitFrameIrqOnStrobe,
-            // Tiny Toon Adventures (infinite jump, A+B invincibility) disables
-            // WRAM before JSR $70B0. Its trainer also updates $71FE/$71FF.
-            (4, 0x0142_6D34) if !cart.nes2 && cart.trainer => WritableTrainer,
             (1, 0x9A4B_D541) => Mmc1ClockBothRmwWrites, // Polynes clocks five bits with three instructions
 
             // TPU Hitler no Fukkatsu (Chinese, 288 KiB) selects font banks
             // $0F/$10 via $E000 and keeps its reset code in page $11.
             (1, 0x74FC_4122) if !cart.nes2 && cart.chr_is_ram
                 && cart.prg.len() == 18 * 16384 => Mmc1FiveBitPrg,
-            // 14-in-1 Classic Games (Music C) sets outer PRG A18 with
-            // the inner mask open. JSR $8000 then expects $2B, not $0B.
-            (45, 0xD468_F1B5) if !cart.nes2 && cart.prg.len() == 0x200000
-                && cart.chr_rom_size == 255 * 8192 => OuterPrgA18,
-            // Legacy 52.2 Super Cards SPC002 (a1), SPC003, K006 and K007 (a1).
-            // Two A4-selected latches like 395, with A18-A20 in dump order.
-            (52, 0xF66F_31C1 | 0x2BE2_EE59 | 0x4B7B_E1BF | 0xD367_038B)
-                if cart.nes2 && cart.submapper == 2 && cart.prg.len() == 0x200000
-                    && cart.chr_rom_size == 0x200000 => RealtecSplitLatch,
 
+            // JY802 7-in-1 uses $80/$30/$1F/$B0 for its menu and then
+            // selects $31 and $B3. A17 must come from the inner registers
+            // to show both the blank tile in $131 and the font in $1B3.
+            (45, 0x10E3_D721) if !cart.nes2 && !cart.from_unif && cart.submapper == 0
+                && cart.prg.len() == 0x100000 && cart.chr_rom_size == 0x100000 => InnerChrA17,
             // Go-Go! Ice Challenge Ultimate 1.0 keeps a bank index at $606B.
             (5, 0xE6A5_AF64) if cart.nes2 && !cart.battery
                 && cart.prg_ram_size == 0 && cart.prg_ram_save_size == 0 => Mmc5FirstRamSocket,
+            // Saint Seiya: Ougon Densetsu (Chinese 1.0, 汉化你妹) ends
+            // the intro with $5010=$FF at $8959. The next zero byte trips
+            // a PCM IRQ before the game initializes its vector at $7C07.
+            (5, 0xFD45_5096) if !cart.nes2 && !cart.from_unif && cart.battery
+                && cart.prg.len() == 0x100000 && cart.chr_rom_size == 0x40000 => Mmc5MaskPcmEndIrq,
+            // FC Music 25-in-1 (Namcot 163, 2023-08-14) selects sound RAM
+            // with $F800=$80 but still uses $6000 as its menu copy counter.
+            // Protecting that window leaves DEC $6000 / BNE at $8920 spinning.
+            (19, 0x2DC8_AFF7) if cart.nes2 && cart.submapper == 0
+                && cart.prg.len() == 512 * 1024 && cart.chr_rom_size == 8192
+                && cart.prg_ram_size == 8192 && cart.prg_ram_save_size == 0 => N163MenuRam,
             // Parodius (English) reads $6200-$67FF despite omitting the RAM size.
             (23, 0xA24C_6E22) if cart.submapper == 2
                 && cart.prg_ram_size == 0 && cart.prg_ram_save_size == 0 => Vrc4WorkRam2K,
             // Street Blaster V Turbo 20 and the alternate Cony dump need pad 1 for title data.
             (83, 0x3903_73DA | 0x797E_B9FB) => SolderPadOne,
+            // Lagrange Point (Chinese 1.1, 未名 + 汉化你妹) dispatches
+            // through $6409 at $8A0F before the first write to $E000.
+            (85, 0xBEEE_D987) if cart.nes2 && cart.submapper == 0 && cart.battery
+                && cart.prg.len() == 0x100000 && cart.chr_is_ram
+                && cart.prg_ram_save_size == 8192 && cart.chr_ram_size == 32768 => Vrc7BootRam,
             // Boogerman and the matching test image predate the submapper assignment.
             (114, 0x80EB_1839 | 0x071E_4EE8) if !cart.nes2 => BoogermanWiring,
             // Rockman 5 bilingual (2023-05-12) has reset vectors only in the upper half.
             (115 | 248, 0x81EB_D060) if !cart.nes2 => DirectMmc3Prg,
-            // Double Moon (Vanyogin) banks 32 KiB of work RAM through $A001.
-            (176, 0x7113_6457) if cart.nes2 && cart.submapper == 0 => Fs005,
             // YHC-FK8141-00 4-in-1 starts in the first 512 KiB. Its $FB80
             // trampoline sets $5FF0-$5FF2 before entering the upper NROM menu.
             // The menu's $FD/$FE writes must leave pages 0/1 selected for

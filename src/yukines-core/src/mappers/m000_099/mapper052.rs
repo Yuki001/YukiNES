@@ -6,12 +6,12 @@
 
 use crate::mappers::common::mmc3::{Mmc3Core, Mmc3Variant};
 use crate::mappers::PpuBusCtx;
-use crate::rom::{CartData, RomQuirk};
+use crate::rom::CartData;
 
 /// Mapper 52.
 #[derive(Clone, Debug)]
 pub struct M52 {
-    s14: bool,
+    ab892: bool,
     split_latch: bool,
     has_chr_ram: bool,
 }
@@ -20,8 +20,20 @@ impl M52 {
     /// Creates the board; `chr_ram` is installed by [`Mapper::power_on`] wiring.
     pub fn new(cart: &CartData) -> M52 {
         M52 {
-            s14: cart.submapper == 14,
-            split_latch: cart.quirk == RomQuirk::RealtecSplitLatch,
+            // AB892 shares PRG/CHR A18 and selects CHR RAM with D5.
+            // Early headers also numbered this 1 MiB + 1 MiB board 13.
+            ab892: cart.submapper == 14
+                || (cart.nes2
+                    && cart.submapper == 13
+                    && cart.prg.len() == 0x100000
+                    && cart.chr_rom_size == 0x100000
+                    && cart.chr_ram_size == 8192),
+            // The 2 MiB Super Card images marked 52.2 use A4 to select
+            // the second latch. A single 8213 latch can only address 1 MiB.
+            split_latch: cart.nes2
+                && cart.submapper == 2
+                && cart.prg.len() == 0x200000
+                && cart.chr_rom_size == 0x200000,
             has_chr_ram: cart.nes2 && cart.chr_rom_size > 0 && cart.chr_ram_size > 0,
         }
     }
@@ -48,7 +60,7 @@ impl Mmc3Variant for M52 {
             return outer | (v & mask);
         }
         let mask = 0xFF ^ ((i32::from(core.exp[0]) & 0x40) << 1);
-        if self.s14 {
+        if self.ab892 {
             let bank = ((i32::from(core.exp[0]) << 3) & 0x80) | ((i32::from(core.exp[0]) << 7) & 0x300);
             return (bank & !mask) | (v & mask);
         }
@@ -57,13 +69,14 @@ impl Mmc3Variant for M52 {
         bank | (v & mask)
     }
 
-    fn uses_chr_ram(&mut self, core: &Mmc3Core, _bank: i32) -> bool {
-        self.has_chr_ram
-            && if self.s14 {
-                (core.exp[0] & 0x20) != 0
-            } else {
-                (core.exp[0] & 3) == 3
-            }
+    fn map_chr_override(&mut self, core: &Mmc3Core, addr: u16) -> Option<(i32, bool)> {
+        let selected = if self.ab892 {
+            core.exp[0] & 0x20 != 0
+        } else {
+            core.exp[0] & 3 == 3
+        };
+        // The 8 KiB RAM chip takes A0-A12 directly from the PPU.
+        (self.has_chr_ram && selected).then_some((i32::from(addr >> 10), true))
     }
 
     fn write_wram(&mut self, core: &mut Mmc3Core, cart: &mut CartData, addr: u16, value: u8) {

@@ -45,8 +45,10 @@ impl MapperNamco163 {
     /// Creates the N163 board or CHINA_ER_SAN2.
     pub fn new(cart: &mut CartData) -> MapperNamco163 {
         let mut board = Self::with_mode(cart, Chip::N163);
+        // The initial 32 KiB window ends at the fixed page $3F. Some
+        // programs call into $C000 before they ever write to $F000.
+        board.prg = [0x3c, 0x3d, 0x3e];
         if cart.mapper_number == 532 {
-            board.prg = [0x3c, 0x3d, 0x3e];
             board.chr = [0, 1, 2, 3, 4, 5, 6, 7];
             board.nta_page = [0xe0, 0xe1, 0xe0, 0xe1];
             // With a dedicated CHR RAM chip the high pages address that chip
@@ -318,7 +320,7 @@ impl Mapper for MapperNamco163 {
     }
 
     fn cpu_write_wram(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
-        if self.wram_page_writable(addr) {
+        if self.wram_page_writable(addr) || (cart.quirk == RomQuirk::N163MenuRam && addr < 0x6800) {
             if let Some(index) = self.wram_index(cart, addr) {
                 cart.wram[index] = value;
             }

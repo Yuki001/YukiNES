@@ -123,6 +123,7 @@ fn configure(header: Header, auto_patch: bool) -> Result<HostSession, MovieError
         ExpansionDevice::SharpC1Cassette,
         ExpansionDevice::GoldenKeyboard,
         ExpansionDevice::FcnsController,
+        ExpansionDevice::KingwonKeyboard,
         ExpansionDevice::Um6578Keyboard,
         ExpansionDevice::Um6578Mouse,
         ExpansionDevice::HoriTrack,

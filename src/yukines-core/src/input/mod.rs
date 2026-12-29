@@ -67,6 +67,7 @@ pub enum ExpansionDevice {
     SharpC1Cassette = 0x30,
     GoldenKeyboard = 0x35,
     FcnsController = 0x3b,
+    KingwonKeyboard = 0x3e,
     Um6578Keyboard = 0x41,
     Um6578Mouse = 0x42,
     HoriTrack = 0x50,
@@ -419,7 +420,7 @@ impl InputPorts {
     }
 
     fn tape_available(keyboard: Option<KeyboardKind>, id: u8) -> bool {
-        keyboard.is_some_and(|kind| kind != KeyboardKind::Yuxing) || matches!(id, 0x11 | 0x20 | 0x30)
+        keyboard.is_some_and(KeyboardKind::has_tape) || matches!(id, 0x11 | 0x20 | 0x30)
     }
 
     fn keyboard_kind(&self, id: u8, auto: bool) -> Option<KeyboardKind> {
@@ -481,6 +482,7 @@ impl InputPorts {
             KeyboardKind::Pec586 => ExpansionDevice::Pec586Keyboard,
             KeyboardKind::Bit79 => ExpansionDevice::Bit79Keyboard,
             KeyboardKind::Golden => ExpansionDevice::GoldenKeyboard,
+            KeyboardKind::Kingwon => ExpansionDevice::KingwonKeyboard,
             KeyboardKind::Yuxing => ExpansionDevice::YuxingKeyboard,
         })
     }

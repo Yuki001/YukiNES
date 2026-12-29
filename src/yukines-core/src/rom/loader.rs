@@ -146,16 +146,57 @@ pub fn parse_ines(data: &[u8], path: &str) -> EmuResult<CartData> {
     Ok(cart)
 }
 
+fn has_mmc3_page_setters(trainer: &[u8]) -> bool {
+    // Independent page setters store a register or a stacked value at
+    // $8001 and return. One slot can be initialized by an immediate load.
+    // A straight-line MMC3 initialization sequence alone is insufficient.
+    let mut seen = 0u8;
+    let mut callable = 0u8;
+    for code in trainer.windows(11) {
+        let [0xA9, select, 0x8D, 0, 0x80, tail @ ..] = code else {
+            continue;
+        };
+        let slot = match select {
+            0x06 => 1,
+            0x07 => 2,
+            0x46 => 4,
+            _ => continue,
+        };
+        match tail {
+            [0x8C..=0x8E, 1, 0x80, 0x60, ..]
+            | [0x68, 0x8C..=0x8E, 1, 0x80, 0x60, ..]
+            | [0x8A | 0x98, 0x8D, 1, 0x80, 0x68, 0x60] => callable |= slot,
+            [0xA9, _, 0x8D, 1, 0x80, ..] => {}
+            _ => continue,
+        }
+        seen |= slot;
+    }
+    seen == 7 && callable.count_ones() >= 2
+}
+
 // Only used for unrecognized iNES images. Keep an explicit NES 2.0 header
 // and a full database match authoritative over any board-family signature.
 fn legacy_board_header(header: &[u8; 16], payload: &[u8]) -> Option<[u8; 16]> {
     // Old dump tools wrote their names over the upper mapper bits and TV byte.
     if header[7..].starts_with(b"DiskDude")
         || header[7..] == *b"demiforce"
+        || header[7..] == *b"DisNi0330"
         || header[7..].starts_with(b"\xff\xff\xffNi03")
     {
         let mut clean = *header;
         clean[7..].fill(0);
+        return Some(clean);
+    }
+    // Early MMC3 conversions put independent $8000, $A000 and $C000
+    // page setters in a trainer. On a stock MMC3, $06 and $46 would
+    // instead move the same register and swap the fixed page.
+    if header[6] & 0xFC == 0x44 && header[7] == 0 && has_mmc3_page_setters(payload.get(..512)?) {
+        let mut clean = *header;
+        clean[7] = 0x60; // Mapper 100
+        // King Kong 2 selects both halves but declares just 64 KiB of CHR.
+        if header[5] == 8 && payload.len() == 512 + usize::from(header[4]) * 16384 + 128 * 1024 {
+            clean[5] = 16;
+        }
         return Some(clean);
     }
     // Expanded Tenchi o Kurau II revisions labeled as MMC3 still run code

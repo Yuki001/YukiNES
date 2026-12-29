@@ -1,8 +1,4 @@
 //! Mapper 100 — Early MMC3 conversion with separately addressed registers.
-//!
-//! Board captured by
-//! MMC3 variant board expressed as an
-//! [`Mmc3Variant`] over the shared [`Mmc3Core`].
 
 use crate::error::EmuResult;
 use crate::mappers::common::mmc3::{Mmc3Core, Mmc3Variant, positive_modulo};
@@ -32,7 +28,13 @@ impl M100 {
             command: 0,
             prg: [0; 4],
             chr: [0; 8],
-            trainer_boot: cart.trainer_data.first() == Some(&0x4C),
+            // A single JMP at $7000 starts the bootstrap. A table of
+            // four-byte JMP entries instead provides callable bank setters.
+            trainer_boot: cart.trainer_data.first() == Some(&0x4C)
+                && !matches!(
+                    cart.trainer_data.as_slice(),
+                    [0x4C, _, 0x70 | 0x71, 0, 0x4C, _, 0x70 | 0x71, 0, 0x4C, _, 0x70 | 0x71, ..]
+                ),
         }
     }
 

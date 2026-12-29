@@ -124,6 +124,51 @@ fn subor_scans_extended_rows_on_all_four_header_variants() {
 }
 
 #[test]
+fn kingwon_keyboard_scans_active_low_and_restores_mid_row() {
+    let mut e = emulator(0x3e);
+    assert_eq!(e.bus().input.keyboard_device(), Some(ExpansionDevice::KingwonKeyboard));
+    assert!(!e.bus().input.has_tape());
+    assert_eq!(serial(&mut e, 1, 1, 8), 0xff);
+    e.bus_mut().input.set_keyboard(keys(&[
+        Key::Z, Key::Q, Key::C, Key::Num2, Key::NumpadPlus, Key::F1,
+    ]));
+    write(&mut e, 7);
+    write(&mut e, 4);
+    assert_eq!(read(&mut e, 0, 2), 0);
+    assert_eq!(serial(&mut e, 1, 1, 3), 0b010); // Z, A, Q
+    write(&mut e, 5);
+    write(&mut e, 0); // D2 low leaves the row clock high.
+    let mut restored = restore(&e, 0x3e);
+    for m in [&mut e, &mut restored] {
+        assert_eq!(serial(m, 1, 1, 5), 0x1f);
+        write(m, 4);
+        assert_eq!(serial(m, 1, 1, 8), 0x7e);
+        for row in 2..=13 {
+            write(m, 5);
+            write(m, 4);
+            let expected = match row {
+                8 => 0xbf,
+                9 => 0xfe,
+                13 => 0x5f,
+                _ => 0xff,
+            };
+            assert_eq!(serial(m, 1, 1, 8), expected, "row {row}");
+        }
+        write(m, 5);
+        write(m, 4);
+        write(m, 7);
+        write(m, 4);
+        assert_eq!(serial(m, 1, 1, 8), 0x5f);
+        m.soft_reset();
+        assert_eq!(m.bus().input.keyboard_device(), Some(ExpansionDevice::KingwonKeyboard));
+        m.reset();
+        assert_eq!(serial(m, 1, 1, 8), 0xff);
+    }
+    let mut other = emulator(0x01);
+    assert_eq!(read(&mut other, 1, 2), 0);
+}
+
+#[test]
 fn serial_keyboards_scan_their_own_addresses_rows_and_bit_order() {
     for (device, port, pressed, first_row, second_row, last_row, rows) in [
         (

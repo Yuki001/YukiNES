@@ -61,7 +61,6 @@ pub struct Mapper005 {
     irqr: u8,
     line_counter: u8,
     irq_asserted: bool,
-    prescaler: i32,
     v_scanline: i32,
 
     // multiplier ($5205/$5206)
@@ -113,7 +112,6 @@ impl Mapper005 {
             irqr: 0,
             line_counter: 0,
             irq_asserted: false,
-            prescaler: 0,
             v_scanline: 0,
             mul0: 0,
             mul1: 0,
@@ -607,6 +605,13 @@ impl Mapper for Mapper005 {
             return;
         }
         if (0x5000..=0x5015).contains(&addr) {
+            // Keep PCM read mode but mask the end-of-intro IRQ. Explicit
+            // IRQ enables through $80/$81 still reach the audio unit.
+            let value = if addr == 0x5010 && value == 0xFF && cart.quirk == RomQuirk::Mmc5MaskPcmEndIrq {
+                value & 0x7F
+            } else {
+                value
+            };
             self.audio.write_register((addr & 0x1F) as usize, value);
             return;
         }
@@ -825,7 +830,9 @@ impl Mapper for Mapper005 {
         w.write_u8(self.irqr);
         w.write_u8(self.line_counter);
         w.write_bool(self.irq_asserted);
-        w.write_i32(self.prescaler);
+        // The old dot prescaler used at most 340 of this 32-bit field.
+        // Its high byte was always zero, the power-on ExRAM latch value.
+        w.write_u32(u32::from(self.ex_attr_latch) << 24);
         w.write_i32(self.v_scanline);
         w.write_u8(self.split_control);
         w.write_u8(self.split_scroll);
@@ -877,7 +884,7 @@ impl Mapper for Mapper005 {
         self.irqr = r.read_u8()?;
         self.line_counter = r.read_u8()?;
         self.irq_asserted = r.read_bool()?;
-        self.prescaler = r.read_i32()?;
+        self.ex_attr_latch = (r.read_u32()? >> 24) as u8;
         self.v_scanline = r.read_i32()?;
         self.split_control = r.read_u8()?;
         self.split_scroll = r.read_u8()?;

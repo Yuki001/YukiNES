@@ -34,7 +34,7 @@ pub struct Mapper176 {
     dipsw_enable: bool,
     after_power: bool,
     wram: Vec<u8>,
-    /// `setchr1r(0x10, ...)` chip (UNIF FK23C/FS005 CHR RAM).
+    /// Separate pattern RAM on boards populated with both CHR ROM and RAM.
     chr_ram: Vec<u8>,
     a12_filter: u8,
 }
@@ -49,9 +49,14 @@ impl Mapper176 {
             cart.chr.len() / 8192 // VROM_size (8 KiB units)
         };
         let (sub_type, after_power, wram_size) = if cart.nes2 {
-            // This Double Moon revision declares 32 KiB of saved RAM but
-            // omits the FS005 submapper needed to bank it through $A001.
-            let sub_type = if cart.quirk == RomQuirk::Fs005 {
+            // Only FS005/FS006 banks 32 KiB of battery RAM via $A001.
+            // Some early headers describe the chips but omit submapper 2.
+            let sub_type = if cart.submapper == 0
+                && cart.battery
+                && cart.chr_is_ram
+                && cart.prg_ram_size == 0
+                && cart.prg_ram_save_size == 32768
+            {
                 2
             } else {
                 i32::from(cart.submapper)
@@ -80,15 +85,19 @@ impl Mapper176 {
             let st = i32::from(!known_shape && cart.quirk != RomQuirk::Fk23NromMenu);
             (st, true, 8192)
         };
-        // FS005 can overlay a separate pattern RAM on the first eight
-        // CHR pages. RAM-only images already use the main CHR chip.
+        // UNIF Super24 has no WRAM. The 2 MiB + 512 KiB Rockman FK23C
+        // also has 8 KiB of pattern RAM alongside its CHR ROM.
         let chr_ram_size = if cart.from_unif && sub_type == 2 {
             if rom16 >= 4096 / 16 {
                 256 * 1024
             } else {
                 8 * 1024
             }
-        } else if cart.nes2 && sub_type == 2 && !cart.chr_is_ram {
+        } else if cart.from_unif && sub_type == 0 && !cart.chr_is_ram
+            && (wram_size == 0 || (rom16 == 128 && vrom8 == 64))
+        {
+            8192
+        } else if cart.nes2 && !cart.chr_is_ram {
             cart.chr_ram_size
         } else {
             0
@@ -129,7 +138,7 @@ impl Mapper176 {
     }
 
     fn wram_on(&self) -> bool {
-        self.fixed_wram || (self.m3_wram & 0x80) != 0
+        !self.wram.is_empty() && (self.fixed_wram || (self.m3_wram & 0x80) != 0)
     }
 
     fn wram_ext(&self) -> bool {
@@ -316,13 +325,12 @@ impl Mapper176 {
         0xFF // PRG modes 6-7 are undefined hardware (no mapping installed)
     }
 
-    /// Hardware `cwrap` selects CHR RAM (r=0x10) only when a CHR RAM chip is
-    /// populated (UNIF FK23C Rockman mixed ROM/RAM, or NES 2.0 CHR-RAM size).
-    /// The iNES loader exposes no CHR-RAM size here, so these paths never
-    /// trigger for iNES 1.0 files.
     fn select_chr_ram(&self, bank: i32) -> bool {
-        // `CHR_MIXED`: the first 8 KiB of the CHR address space are RAM.
-        self.chr_mixed() && !self.chr_ram.is_empty() && bank < 8
+        // SC-03 uploads patterns with D5 set and keeps them selected across
+        // PRG switches. D6 selects flat CHR ROM instead. FS005 can separately
+        // overlay just the first eight 1 KiB pages via $A001.
+        !self.chr_ram.is_empty()
+            && (self.fk[0] & 0x60 == 0x20 || (self.chr_mixed() && bank < 8))
     }
 
     fn chr_mixed(&self) -> bool {

@@ -258,6 +258,18 @@ const GOLDEN: [[Key; 8]; 11] = [
     [F9, F10, F11, F12, NumpadDivide, NumpadMultiply, NumpadMinus, NumpadPlus],
 ];
 
+// Kingwon uses the same alphanumeric rows as Golden. Three empty rows
+// follow the function keys before the scan counter wraps to Z.
+#[rustfmt::skip]
+const KINGWON: [[Key; 8]; 13] = [
+    GOLDEN[0], GOLDEN[1], GOLDEN[2], GOLDEN[3], GOLDEN[4], GOLDEN[5],
+    [Equal, RightBracket, Enter, Backspace, Unmapped, Home, Left, End],
+    [Unmapped, Up, Unmapped, Down, Esc, PageUp, Right, PageDown],
+    [Ctrl, Alt, Space, Insert, NumpadEnter, NumpadMultiply, NumpadPlus, Delete],
+    GOLDEN[9],
+    [Unmapped; 8], [Unmapped; 8], [Unmapped; 8],
+];
+
 // A high row-select bit connects all eight columns, active high on $4207.
 #[rustfmt::skip]
 const YUXING: [[Key; 8]; 14] = [
@@ -285,6 +297,7 @@ pub(super) enum KeyboardKind {
     Bit79 = 0x25,
     Subor = 0x26,
     Golden = 0x35,
+    Kingwon = 0x3e,
     // Internal state tags for keyboards connected directly to the board.
     Yuxing = 0xfd,
     Asder = 0xfe,
@@ -300,6 +313,7 @@ impl KeyboardKind {
             // Both PS/2 adapters use the extended Subor keyboard matrix.
             0x26..=0x28 | 0x36 | 0x40 | 0x44 | 0x46 => Some(Self::Subor),
             0x35 => Some(Self::Golden),
+            0x3e => Some(Self::Kingwon),
             _ => None,
         }
     }
@@ -312,8 +326,13 @@ impl KeyboardKind {
             Self::Pec586 => &PEC_586,
             Self::Bit79 => &BIT_79,
             Self::Golden => &GOLDEN,
+            Self::Kingwon => &KINGWON,
             Self::Yuxing => &YUXING,
         }
+    }
+
+    pub(super) fn has_tape(self) -> bool {
+        !matches!(self, Self::Yuxing | Self::Kingwon)
     }
 
     fn parallel(self) -> bool {
@@ -411,7 +430,20 @@ impl Keyboard {
             return;
         }
         let falling = self.lines & !value;
-        if self.kind.parallel() {
+        if self.kind == KeyboardKind::Kingwon {
+            // D2 gates the entire latch. D1 reset takes precedence over
+            // the D0 row clock when both lines fall together.
+            if value & 4 == 0 {
+                return;
+            }
+            if falling & 2 != 0 {
+                self.row = 0;
+                self.column = 0;
+            } else if falling & 1 != 0 {
+                self.advance_row();
+                self.column = 0;
+            }
+        } else if self.kind.parallel() {
             if value & 4 != 0 || self.kind == KeyboardKind::FamilyBasic {
                 if value & 1 != 0 {
                     self.row = 0;
@@ -457,7 +489,8 @@ impl Keyboard {
         } else if port == usize::from(self.kind != KeyboardKind::Bit79) {
             let result = ((bits >> (7 - self.column)) & 1) << 1;
             self.column = (self.column + 1) & 7;
-            result
+            // The Kingwon keyboard pulls $4017.D1 low for a pressed key.
+            if self.kind == KeyboardKind::Kingwon { result ^ 2 } else { result }
         } else {
             0
         }

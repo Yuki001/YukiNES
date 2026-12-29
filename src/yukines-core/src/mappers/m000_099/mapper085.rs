@@ -8,7 +8,7 @@ use crate::error::EmuResult;
 use crate::machine::Machine;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 fn mirroring_from(bits: u8) -> Mirroring {
@@ -82,7 +82,7 @@ impl MapperVrc7 {
         let board = MapperVrc7 {
             preg: [0; 3],
             creg: [0, 1, 2, 3, 4, 5, 6, 7],
-            mirr: 0,
+            mirr: if cart.quirk == RomQuirk::Vrc7BootRam { 0x80 } else { 0 },
             irq_latch: 0,
             irq_a: 0,
             irq_control: 0,

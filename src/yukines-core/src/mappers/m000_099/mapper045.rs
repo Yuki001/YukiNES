@@ -1,18 +1,16 @@
 //! Mapper 45 — Multicart with serial EXPREGS programming.
 //!
-//! Board captured by
-//! MMC3 variant board expressed as an
-//! [`Mmc3Variant`] over the shared [`Mmc3Core`].
+//! A four-write latch supplies the outer page and inner address masks.
 
-use crate::mappers::common::mmc3::{Mmc3Core, Mmc3Variant};
+use crate::mappers::common::mmc3::{bank_mask, Mmc3Core, Mmc3Variant};
 use crate::rom::{CartData, RomQuirk};
 
 /// Mapper 45.
 #[derive(Clone, Debug)]
 pub struct M45 {
     prg_len: usize,
-    chr_len: usize,
-    outer_prg_a18: bool,
+    chr_mask: Option<i32>,
+    inner_chr_a17: bool,
 }
 
 impl M45 {
@@ -20,8 +18,8 @@ impl M45 {
     pub fn new(cart: &CartData) -> M45 {
         M45 {
             prg_len: cart.prg.len(),
-            chr_len: cart.chr.len(),
-            outer_prg_a18: cart.quirk == RomQuirk::OuterPrgA18,
+            inner_chr_a17: cart.quirk == RomQuirk::InnerChrA17,
+            chr_mask: (cart.chr.len() != 8192).then(|| bank_mask((cart.chr.len() / 1024) as i32)),
         }
     }
 
@@ -61,21 +59,25 @@ impl Mmc3Variant for M45 {
     }
 
     fn p_wrap(&self, core: &Mmc3Core, v: i32) -> i32 {
-        // On the wired-OR variant, outer D5 can assert A18 even while
-        // the inner MMC3 still controls the full six-bit page number.
-        let forced = if self.outer_prg_a18 { core.exp[1] & 0x20 } else { 0 };
-        let prg_and = !i32::from(core.exp[3] | forced) & 0x3F;
+        // The mask gates only the MMC3 output. The outer latch can
+        // assert A17 or A18 even when the inner page drives that line.
+        let prg_and = !i32::from(core.exp[3]) & 0x3F;
         let prg_or = i32::from(core.exp[1]) | ((i32::from(core.exp[2]) << 2) & 0x300);
-        (v & prg_and) | (prg_or & !prg_and)
+        (v & prg_and) | prg_or
     }
 
     fn c_wrap(&mut self, core: &Mmc3Core, _phys: i32, v: i32) -> i32 {
-        if self.chr_len == 8192 {
+        let Some(mask) = self.chr_mask else {
             return v;
-        }
+        };
         let chr_and = 0xFF >> (!core.exp[2] & 0xF);
-        let chr_or = i32::from(core.exp[0]) | ((i32::from(core.exp[2]) << 4) & 0xF00);
-        (v & chr_and) | (chr_or & !chr_and)
+        let mut chr_or = i32::from(core.exp[0]) | ((i32::from(core.exp[2]) << 4) & 0xF00);
+        if self.inner_chr_a17 {
+            chr_or &= !(chr_and & 0x80);
+        }
+        // Drop unconnected high lines before wrapping a partial chip.
+        // MMK-011-01 checksums page $108, selected with $908 on the bus.
+        ((v & chr_and) | chr_or) & mask
     }
 
     fn write_wram(&mut self, core: &mut Mmc3Core, cart: &mut CartData, addr: u16, value: u8) {
