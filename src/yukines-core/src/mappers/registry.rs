@@ -28,11 +28,16 @@ fn mmc3_board<V: Mmc3Variant + 'static>(
 
 /// Creates the mapper implementation for a cartridge.
 pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
-    cart.quirk = RomQuirk::resolve(cart);
+    cart.quirk = RomQuirk::prepare(cart);
     if let Some(board) = cart.unif_board {
         return Ok(unif::create(board, cart));
     }
-    let mapper: Box<dyn Mapper> = match cart.mapper_number {
+    let board = match cart.quirk {
+        RomQuirk::Fs005Mmc3Mirroring => 176,
+        RomQuirk::RepairedDump { board } => board,
+        _ => cart.mapper_number,
+    };
+    let mapper: Box<dyn Mapper> = match board {
         0 => Box::new(m000_099::mapper000::MapperNrom::for_cart(cart)),
         1 => Box::new(m000_099::mapper001::MapperMmc1::new(cart)),
         2 => Box::new(m000_099::mapper002::MapperUxrom::new()),
@@ -40,7 +45,7 @@ pub fn create_mapper(cart: &mut CartData) -> EmuResult<Box<dyn Mapper>> {
         4 => Box::new(Mmc3Board::new(cart, m000_099::mapper004::StockMmc3::new(cart))),
         5 => Box::new(m000_099::mapper005::Mapper005::new(cart)),
         6 => Box::new(families::ffe::MapperFfe::new(families::ffe::FfeKind::M6, cart)),
-        7 => Box::new(m000_099::mapper007::MapperAxrom::new()),
+        7 => Box::new(m000_099::mapper007::MapperAxrom::for_cart(cart)),
         8 => Box::new(families::ffe::MapperFfe::new(families::ffe::FfeKind::M8, cart)),
         9 => Box::new(families::mmc2_4::MapperMmc2::new(families::mmc2_4::Mmc2Kind::Mmc2, cart)),
         10 => Box::new(families::mmc2_4::MapperMmc2::new(families::mmc2_4::Mmc2Kind::Mmc4, cart)),

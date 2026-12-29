@@ -40,6 +40,14 @@ pub struct Mapper051 {
 impl Mapper051 {
     /// Creates the board.
     pub fn new(cart: &mut CartData) -> Mapper051 {
+        // JY-010 uploads tiles to a single, unbanked pattern RAM. Some
+        // dumps also contain a dummy CHR-ROM page. Keep the file's CRC
+        // and give the PPU the RAM specified by the board.
+        if !cart.chr_is_ram && cart.chr_rom_size == 8192 && cart.chr_ram_size == 8192 {
+            cart.chr = vec![0; 8192];
+            cart.chr_rom_size = 0;
+            cart.chr_is_ram = true;
+        }
         let board = Mapper051 {
             bank: 0,
             mode: 2,

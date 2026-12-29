@@ -7,7 +7,7 @@
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 #[inline]
@@ -39,11 +39,23 @@ fn chr_set(cart: &mut CartData, index: usize, value: u8) {
 /// Mapper 7: AxROM.
 pub struct MapperAxrom {
     reg: i32,
+    work_ram: bool,
 }
 
 impl MapperAxrom {
     pub fn new() -> Self {
-        MapperAxrom { reg: 0 }
+        MapperAxrom {
+            reg: 0,
+            work_ram: false,
+        }
+    }
+
+    pub(crate) fn for_cart(cart: &CartData) -> Self {
+        Self {
+            work_ram: cart.quirk == RomQuirk::FixedWorkRam
+                || (cart.nes2 && cart.prg_ram_size + cart.prg_ram_save_size == 8192),
+            ..Self::new()
+        }
     }
 
     fn latch(&mut self, cart: &mut CartData, addr: u16, value: u8, ctx: &CpuBusCtx) {
@@ -71,9 +83,9 @@ impl Default for MapperAxrom {
 }
 
 impl Mapper for MapperAxrom {
-    // latch write window $4020-$FFFF, no WRAM
+    // A populated RAM socket takes $6000-$7FFF out of the latch window.
     fn wram_enabled(&self) -> bool {
-        false
+        self.work_ram
     }
     fn power_on(&mut self, cart: &mut CartData) {
         self.reg = 0;
@@ -83,7 +95,9 @@ impl Mapper for MapperAxrom {
         self.latch(cart, addr, value, ctx);
     }
     fn cpu_write_wram(&mut self, cart: &mut CartData, addr: u16, value: u8, ctx: &CpuBusCtx) {
-        self.latch(cart, addr, value, ctx);
+        if !self.work_ram {
+            self.latch(cart, addr, value, ctx);
+        }
     }
     fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         let banks = (cart.prg.len() / 32768).max(1) as i32;

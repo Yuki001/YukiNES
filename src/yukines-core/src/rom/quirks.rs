@@ -1,8 +1,9 @@
 //! Cartridge-specific wiring and boot behaviour, selected when the board is built.
 //!
-//! These profiles describe the actual PRG/CHR payload, independently of the
-//! canonical header in `header_db`. They never replace the image identity or
-//! enter a save state. Rebuilding the mapper also refreshes the profile.
+//! Header correction stays in the loader. Where a dump can be repaired,
+//! verify both ends of the transformation and change only the in-memory
+//! chips. Rebuilding a mapper refreshes its profile while the original
+//! image identity still selects saves and movies.
 
 use super::CartData;
 
@@ -33,6 +34,7 @@ pub enum RomQuirk {
     DirectMmc3Prg,
     Fk23NromMenu,
     FixedWorkRam,
+    Fs005Mmc3Mirroring,
     SeedFrameReady,
     SwappedPrgGroups,
     FixedChrRamPages,
@@ -51,11 +53,19 @@ pub enum RomQuirk {
     InvertPrgA21,
     SoccerPrgOrder,
     SevenGameChipOrder,
+    /// The original board number still identifies states and movie files.
+    RepairedDump {
+        board: u16,
+    },
 }
 
 impl RomQuirk {
-    pub(crate) fn resolve(cart: &CartData) -> Self {
+    pub(crate) fn prepare(cart: &mut CartData) -> Self {
         use RomQuirk::*;
+
+        if let Some(board) = repair_dump(cart) {
+            return RepairedDump { board };
+        }
 
         match (cart.mapper_number, cart.rom_crc32) {
             // Mini Mix handheld releases substitute host opcodes for NES instructions.
@@ -109,6 +119,25 @@ impl RomQuirk {
             // to show both the blank tile in $131 and the font in $1B3.
             (45, 0x10E3_D721) if !cart.nes2 && !cart.from_unif && cart.submapper == 0
                 && cart.prg.len() == 0x100000 && cart.chr_rom_size == 0x100000 => InnerChrA17,
+            // Battletoads & Double Dragon 4 Players v0.9 (NakeuD2007).
+            // The bank trampoline calls JMP ($6000) after saving A/X/Y at
+            // $6002-$6004. The published header omits this RAM chip.
+            (7, 0x31CB_CD41) if cart.nes2 && !cart.from_unif && !cart.battery
+                && cart.submapper == 2 && !cart.trainer && cart.console_type == 0
+                && cart.prg.len() == 512 * 1024 && cart.chr_is_ram
+                && cart.prg_ram_size == 0 && cart.prg_ram_save_size == 0 => FixedWorkRam,
+
+            // 神秘金三角 (The Hyrule Fantasy), FS005 restorations rev0/rev1
+            // and the MMC3-labelled dump. All three need four battery pages
+            // but write $0F/$0E for horizontal/vertical scrolling. Treating
+            // D1 as single-screen loses the sprite-zero tile at the room edge.
+            (176, 0xF07C_21E3 | 0xA87D_862F) | (4, 0x2C3A_D058)
+                if cart.nes2 && !cart.from_unif && cart.console_type == 0
+                    && cart.battery && !cart.trainer && cart.prg.len() == 128 * 1024
+                    && cart.chr_is_ram && cart.chr_ram_size == 8192 && cart.prg_ram_size == 0
+                    && matches!((cart.mapper_number, cart.submapper, cart.prg_ram_save_size),
+                        (176, 2, 32768) | (4, 0, 8192)) => Fs005Mmc3Mirroring,
+
             // Go-Go! Ice Challenge Ultimate 1.0 keeps a bank index at $606B.
             (5, 0xE6A5_AF64) if cart.nes2 && !cart.battery
                 && cart.prg_ram_size == 0 && cart.prg_ram_save_size == 0 => Mmc5FirstRamSocket,
@@ -150,8 +179,12 @@ impl RomQuirk {
             | (176, 0x5B17_FB27 | 0x0881_169E) // YH-801
             | (176, 0x05E4_3745 | 0x31CA_DEF3) => FixedWorkRam, // YH-904 and [h1]
             (178, 0x0EBB_AE77) if cart.submapper == 0 => SeedFrameReady, // S18 4-in-1 waits on $07FE
-            // Coolboy 宠物小精灵 2 (traditional) and 4 (simplified) store
-            // 32 KiB PRG pages in group-major order.
+            // GameStar Y2K Education Computer 32-in-1 and the two Coolboy
+            // 宠物小精灵 releases store 32 KiB PRG pages in group-major order.
+            (178, 0xF834_F634) if cart.nes2 && !cart.from_unif && cart.submapper == 0
+                && cart.prg.len() == 1024 * 1024 && cart.chr_is_ram
+                && !cart.trainer && cart.input_device == 0x28 => SwappedPrgGroups,
+            // Coolboy II (traditional) and IV (simplified).
             (178, 0x9259_26BC | 0xB0B1_3DBD) if cart.submapper == 0
                 && cart.prg.len() == 1024 * 1024 => SwappedPrgGroups,
             // Captain Tsubasa II (protection #2 and the two Waixing translations)
@@ -213,6 +246,246 @@ impl RomQuirk {
     /// Only accept a complete pair of reordered chips.
     pub(crate) fn ordered_chip_crcs(self) -> Option<(u32, u32)> {
         (self == Self::SevenGameChipOrder).then_some((0xAB21_B5EA, 0xB49C_3951))
+    }
+}
+
+// Repairs apply to the in-memory chips before the board sees them. The
+// original CRC, FM2 digest and mapper number continue to identify the file.
+#[derive(Clone, Copy)]
+enum Repair {
+    Nanjing,
+    Waixing,
+    Prg(&'static [u8]),
+    Chr(u16, &'static [u8]),
+    Jy016,
+    Code(&'static [(usize, u8)]),
+}
+
+fn repair_dump(cart: &mut CartData) -> Option<u16> {
+    use super::patcher::crc32;
+    use Repair::*;
+
+    if cart.from_unif || cart.console_type != 0 || !cart.misc_rom.is_empty() {
+        return None;
+    }
+    let mapper = cart.mapper_number;
+    let prg = cart.prg.len();
+    let chr = cart.chr_rom_size;
+    if prg % 1024 != 0 || chr % 1024 != 0 || chr > cart.chr.len() || cart.chr_is_ram != (chr == 0) {
+        return None;
+    }
+    let key = (
+        mapper,
+        cart.submapper,
+        prg / 1024,
+        chr / 1024,
+        cart.rom_crc32,
+    );
+    if cart.trainer {
+        // The ROM CRC excludes the trainer. Both the PRG/CHR pair and the
+        // actual 512-byte conversion program must match.
+        if cart.nes2 || cart.trainer_data.len() != 512 {
+            return None;
+        }
+        match key {
+            // Jarinko Chie [hM04]. The copier reset vector still points to
+            // $5810 but the trainer's page setup stub now lives at $7010.
+            (100, 0, 128, 256, 0x1BD5_EFEF)
+                if !cart.battery && crc32(&[&cart.trainer_data]) == 0x70D7_4469 =>
+            {
+                return Repair::Code(&[(0x1FFFD, 0x70)]).apply(cart, 0x571B_7E5A);
+            }
+            // Minelvaton Saga [hM04]. Nine entry points share a page setter
+            // at $7100. Its STA $2001 enables rendering while $F533 copies
+            // code via $2007 into $0500. BIT preserves the instruction length
+            // and cycles without changing PPUMASK. PLA/CMP replace its flags.
+            (4, 0, 128, 128, 0xC405_4957)
+                if cart.battery && crc32(&[&cart.prg, &cart.chr]) == cart.rom_crc32 =>
+            {
+                match crc32(&[&cart.trainer_data]) {
+                    0xD750_6261 => cart.trainer_data[0x103] = 0x2C,
+                    0xA261_8A3E => {} // Already repaired on an earlier build.
+                    _ => return None,
+                }
+                return Some(100);
+            }
+            _ => return None,
+        }
+    }
+    if !cart.nes2 || !cart.trainer_data.is_empty() {
+        return None;
+    }
+    // Match the effective header after ordinary database correction. Sizes
+    // are in KiB. Each entry also pins the complete result of the repair.
+    #[rustfmt::skip]
+    let (expected, repair) = match key {
+        // Early Waixing/Nanjing dumps crossed PRG A15/A16, plus A19/A20
+        // on 2 MiB carts. The original 162/163 labels also vary by dump.
+        // Each result below is the CRC of the corresponding linear image.
+        (163, 0, 2048, 0, 0x2DA3_A49C) => (0x99FE_9AB5, Waixing), // 时空斗士 - Pegasus Senya
+        (163, 0, 2048, 0, 0x3869_DB94) => (0x82F2_04AE, Waixing), // 梁山英雄
+        (163, 0, 2048, 0, 0x8F9B_2B38) => (0x8589_652D, Waixing), // 农场小精灵
+        (162 | 163, 0, 512, 0, 0x4CE0_82F8) => (0xBBAB_3A61, Nanjing), // 拳皇R-1 - 最强格斗王
+        (162 | 163, 0, 1024, 0, 0x5741_4FB6) => (0x222A_136A, Nanjing), // 武侠天地
+        (162 | 163, 0, 2048, 0, 0x9792_39DE) => (0xEBC6_E2E2, Nanjing), // 毁灭之神
+        (162 | 163, 0, 1024, 0, 0xEFF9_6E8A) => (0xE08A_B52E, Nanjing), // 魔兽世界 - 恶魔猎人
+        (163, 0, 1024, 0, 0x0544_44A0) => (0xB35B_E92F, Nanjing), // 圣斗士星矢 - 北欧突击篇
+        (163, 0, 2048, 0, 0x5E66_E6C4) => (0xD6CB_B05D, Nanjing), // Naruto RPG - 火影忍者
+        (163, 0, 1024, 0, 0x63C4_1F82) => (0xD7CD_5EFD, Nanjing), // World of Warcraft - Demon Hunter (pacnsacdave)
+        (163, 0, 2048, 0, 0x696D_98E3) => (0x8C60_CECF, Nanjing), // 三国志 - 吕布传
+        (163, 0, 2048, 0, 0x7829_C3A9) => (0x5108_AB7F, Nanjing), // 口袋宝石 - 金
+        (163, 0, 2048, 0, 0x852B_DB36) => (0xA026_AE52, Nanjing), // 口袋宝石 - 红
+        (163, 0, 2048, 0, 0x915C_5179) => (0x9826_6D3A, Nanjing), // 傲视三国志
+        (163, 0, 2048, 0, 0x975F_64E2) => (0xA319_3C51, Nanjing), // 倚天屠龙记
+        (163, 0, 1024, 0, 0x9BA5_18BA) => (0x15E5_0ECD, Nanjing), // 宠物高达战记
+        (163, 0, 1024, 0, 0x9D8A_A034) => (0x6F94_C5E5, Nanjing), // Final Fantasy IV - 最终幻想4 - 光与暗 水晶纷争
+        (163, 0, 1024, 0, 0x9DE1_0A91) => (0xD7A4_CBA5, Nanjing), // 七龙珠大冒险 - Dragon Ball
+        (163, 0, 2048, 0, 0x9F19_7F2B) => (0x44AC_9C8E, Nanjing), // 三国群侠传
+        (163, 0, 2048, 0, 0xA9C4_712A) => (0xA667_56AD, Nanjing), // 口袋钻石
+        (163, 0, 2048, 0, 0xB41C_F445) => (0xB6F7_2A18, Nanjing), // 口袋宝石 - 蓝
+        (163, 0, 2048, 0, 0xBC38_3C09) => (0x8EB1_B4CF, Nanjing), // 口袋水晶
+        (163, 0, 1024, 0, 0xC2B0_2B71) => (0x3A61_3060, Nanjing), // 吞食天地 VI - 刘备传
+        (163, 0, 1024, 0, 0xFC20_9609) => (0xDF27_B96C, Nanjing), // 三国大乱斗 - 战国 - Orochi
+
+        // Super HiK SC-01. The first four 256 KiB CHR pages were rotated.
+        (45, 0, 1024, 2048, 0x5FCA_83D0) =>
+            (0x8256_5E4F, Chr(45, &[0, 2, 3, 1, 4, 5, 6, 7])),
+        // YH-705 and ML-600. The middle two CHR quarters are transposed.
+        (52, 0, 1024, 1024, 0x68FE_207F) => (0xB035_01F2, Chr(52, &[0, 2, 1, 3])),
+        (52, 0, 1024, 1024, 0xE5D4_5FD6) => (0xDAC1_0E6C, Chr(52, &[0, 2, 1, 3])),
+        // 戰國四川省 (Idea-Tek). The linear image uses the TXC Y output for CHR A14.
+        (132, 0, 32, 32, 0x2A5F_4C5A) => (0xA915_4BBD, Chr(173, &[2, 1, 3, 0])),
+        // Poker III 5-in-1. Both PRG revisions have the same scrambled CHR.
+        // The 74LS374N uses register 6 for the two low CHR bank bits.
+        (243, 0, 64, 64, 0x19C1_ED51) => (0xBE17_E27B, Chr(150, &[0, 2, 4, 6, 1, 3, 5, 7])),
+        (243, 0, 64, 64, 0xF56D_6D46) => (0x52BB_626C, Chr(150, &[0, 2, 4, 6, 1, 3, 5, 7])),
+        // Honey Peach. Interleave the two sets of eight 8 KiB CHR pages;
+        // preserve this revision's distinct tile data.
+        (243, 0, 32, 128, 0x695C_C180) =>
+            (0xAC9D_4752, Chr(243, &[0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15])),
+        // Prima Soft 9999999-in-1. It is the PRG halves that need interleaving.
+        (319, 0, 128, 64, 0xE5B9_AB1F) => (0xBBEC_4067, Prg(&[0, 4, 1, 5, 2, 6, 3, 7])),
+        // 快打金卡终极挑战. The menu page is correct but the games follow in chip order.
+        (344, 0, 512, 512, 0xD1CB_4336) => (0x090A_FA23, Prg(&[0, 3, 1, 2])),
+        // JY-016 1997 Super Game 7-in-1. Each 256 KiB PRG chip was read twice
+        // and the two 512 KiB CHR chips were read in reverse order.
+        // A second board construction sees the de-duplicated 512 KiB PRG.
+        (358, 0, 512 | 1024, 1024, 0x9FA0_AB3E) => (0xB551_1DA4, Jy016),
+
+        // Fancy Bros still starts with a write to the multicart latch at $984F.
+        // Rejoin the NROM initialization at LDA #$10 / STA $2000.
+        (0, 0, 32, 8, 0x4049_8C2C) => (0xFAA3_F86C, Code(&[(0, 0x78), (1, 0xD8), (2, 0xA9)])),
+        // The Bugs Bunny Birthday Bash (USA beta). Three damaged bytes
+        // break the shift-by-two path of the attribute decoder at $8600.
+        (4, 0, 128, 128, 0x85D0_2CD4) => (0x68DC_C78A, Code(&[
+            (0x10600, 0xA5), (0x10604, 0x4C), (0x10608, 0x69),
+        ])),
+        // Girl Fighting. At Game Over a damaged STA $0302 at $BF0E
+        // decodes as NOP / SLO / JMP $184A. The following BNE must reach
+        // the RTS at $BF24. The resulting image matches the intact release.
+        (116, 0, 128, 512, 0x3EAF_D012) => (0xBFDE_180C, Code(&[
+            (0xBF0E, 0x8D), (0xBF0F, 0x02), (0xBF1E, 0x05),
+        ])),
+        // Magic Imp (3810) still vectors to an absent menu. Use the game's
+        // reset and IRQ entries at $C0C2 and $C0C0.
+        (176, 0, 128, 128, 0x2AD3_3909) => (0x1F09_FC2B, Code(&[
+            (0x1FFFC, 0xC2), (0x1FFFD, 0xC0), (0x1FFFE, 0xC0), (0x1FFFF, 0xC0),
+        ])),
+        // Ganbare Goemon 2 (Virtual Console). Restore the nine substituted opcodes.
+        (23, 3, 128, 128, 0x599B_6378) => (0x0CC9_FFEC, Code(&[
+            (0x1098B, 0x20), (0x1C203, 0xAD), (0x1C208, 0xAD), (0x1D7BE, 0xAD),
+            (0x1D7E7, 0x8D), (0x1D96C, 0x20), (0x1D972, 0xA9), (0x1F77D, 0x60),
+            (0x1F782, 0x60),
+        ])),
+        // Ganbare Goemon Gaiden (Virtual Console). Four host opcodes differ from rev 1.
+        (25, 3, 256, 256, 0x089B_6CCE) => (0x36D2_2AD5, Code(&[
+            (0x0104B, 0xA9), (0x01057, 0x60), (0x3E650, 0xA2), (0x3E69C, 0x60),
+        ])),
+        // Gimmick! (Memorial Series). Restore only the substituted load
+        // instructions. The last 24 CHR bytes belong to this specific dump.
+        (69, 0, 256, 128, 0xC354_97E4) => (0x055B_285A, Code(&[
+            (0x209FF, 0xB5), (0x340FA, 0xA5), (0x37263, 0xA5), (0x3A469, 0xA5),
+            (0x3C006, 0xA5), (0x3D0C0, 0xA0), (0x3F051, 0xA9), (0x3F05E, 0xA9),
+            (0x3F29A, 0xA5), (0x3F2A3, 0xA5), (0x3F2CB, 0xA6), (0x3F390, 0xA5),
+            (0x3F39C, 0xA9), (0x3F3D3, 0xA0), (0x3F40E, 0xB9), (0x3F468, 0xA9),
+            (0x3F4CA, 0xB1), (0x3F52F, 0xB1), (0x3F596, 0xB5), (0x3F601, 0xB9),
+            (0x3F6FE, 0xA0), (0x3F88C, 0xB5), (0x3F8D7, 0xB5), (0x3FF13, 0xB9),
+        ])),
+        _ => return None,
+    };
+    repair.apply(cart, expected)
+}
+
+impl Repair {
+    fn apply(self, cart: &mut CartData, expected: u32) -> Option<u16> {
+        use super::patcher::crc32;
+        use std::borrow::Cow;
+        use Repair::*;
+
+        let board = match self {
+            Nanjing => 163,
+            Waixing => 162,
+            Chr(board, _) => board,
+            _ => cart.mapper_number,
+        };
+        let chr = &cart.chr[..cart.chr_rom_size];
+        match crc32(&[&cart.prg, chr]) {
+            crc if crc == expected => return Some(board),
+            crc if crc != cart.rom_crc32 => return None,
+            _ => {}
+        }
+
+        // Stage only the chips that change. A failed result check leaves
+        // the original chips and board selection intact.
+        let mut prg = Cow::Borrowed(cart.prg.as_slice());
+        let mut graphics = Cow::Borrowed(chr);
+        match self {
+            Nanjing | Waixing => {
+                let swap_high = prg.len() == 0x200000;
+                for (i, page) in prg.to_mut().chunks_exact_mut(32768).enumerate() {
+                    let mut source = (i & !3) | ((i & 1) << 1) | ((i & 2) >> 1);
+                    if swap_high {
+                        source = (source & !0x30) | ((i & 16) << 1) | ((i & 32) >> 1);
+                    }
+                    let start = source * 32768;
+                    page.copy_from_slice(&cart.prg[start..start + 32768]);
+                }
+            }
+            Prg(order) => reorder(prg.to_mut(), &cart.prg, order),
+            Chr(_, order) => reorder(graphics.to_mut(), chr, order),
+            Jy016 => {
+                let first = &cart.prg[..256 * 1024];
+                let second = cart.prg.get(512 * 1024..768 * 1024)?;
+                prg = Cow::Owned([first, second].concat());
+                graphics.to_mut().rotate_left(512 * 1024);
+            }
+            Code(edits) => {
+                for &(offset, value) in edits {
+                    prg.to_mut()[offset] = value;
+                }
+            }
+        }
+        if crc32(&[&prg, &graphics]) != expected {
+            return None;
+        }
+        if let Cow::Owned(bytes) = prg {
+            cart.prg = bytes;
+        }
+        if let Cow::Owned(bytes) = graphics {
+            cart.chr = bytes;
+        }
+        if matches!(self, Waixing) {
+            cart.mirroring = crate::ppu::Mirroring::Vertical;
+        }
+        Some(board)
+    }
+}
+
+fn reorder(out: &mut [u8], original: &[u8], order: &[u8]) {
+    let size = original.len() / order.len();
+    for (page, &source) in out.chunks_exact_mut(size).zip(order) {
+        let start = usize::from(source) * size;
+        page.copy_from_slice(&original[start..start + size]);
     }
 }
 

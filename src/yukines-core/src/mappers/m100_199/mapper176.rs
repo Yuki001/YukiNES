@@ -48,7 +48,9 @@ impl Mapper176 {
         } else {
             cart.chr.len() / 8192 // VROM_size (8 KiB units)
         };
-        let (sub_type, after_power, wram_size) = if cart.nes2 {
+        let (sub_type, after_power, wram_size) = if cart.quirk == RomQuirk::Fs005Mmc3Mirroring {
+            (2, false, 32 * 1024)
+        } else if cart.nes2 {
             // Only FS005/FS006 banks 32 KiB of battery RAM via $A001.
             // Some early headers describe the chips but omit submapper 2.
             let sub_type = if cart.submapper == 0
@@ -188,7 +190,12 @@ impl Mapper176 {
     }
 
     fn apply_mirroring(&self, cart: &mut CartData) {
-        let mask = if self.sub_type == 2 { 0x03 } else { 0x01 };
+        // Some conversions retain the MMC3's one-bit mirroring latch.
+        let mask = if self.sub_type == 2 && cart.quirk != RomQuirk::Fs005Mmc3Mirroring {
+            0x03
+        } else {
+            0x01
+        };
         cart.mirroring = match self.m3_mirr & mask {
             0 => Mirroring::Vertical,
             1 => Mirroring::Horizontal,

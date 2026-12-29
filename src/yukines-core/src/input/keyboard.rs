@@ -369,7 +369,15 @@ impl Keyboard {
             });
         }
         match self.kind {
-            KeyboardKind::Subor => self.pressed[9] |= 0x10,
+            KeyboardKind::Subor => {
+                // G BASIC and Message Board read a constant row 9 D4 as a
+                // held plus key. Request the extra rows only for keys unique
+                // to them. Keypad 4/8, keypad 6 and Space have base aliases.
+                let extra = (self.pressed[10] & !0x82)
+                    | self.pressed[11]
+                    | (self.pressed[12] & !0x0a);
+                self.pressed[9] |= u8::from(extra != 0) << 4;
+            }
             KeyboardKind::Asder => {
                 // Row 9 is an extension indicator, not a permanently held key.
                 self.pressed[9] = u8::from(self.pressed[10..].iter().any(|&v| v != 0)) << 4;

@@ -200,7 +200,7 @@ fn smd172b_pnrom_latches_keep_switching_after_restore() {
 fn board_window_regressions_round_trip() {
     use yukines_tests::nes2_spec;
     let batch = nes2_spec::load_batch("mapper_regressions.json").unwrap();
-    assert_eq!(batch.cases.len(), 51);
+    assert_eq!(batch.cases.len(), 52);
     for case in &batch.cases {
         nes2_spec::run_case(case).unwrap_or_else(|e| panic!("{}: {e}", case.name));
     }

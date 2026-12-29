@@ -271,6 +271,10 @@ impl CartData {
     /// Persistent PRG pages occupy the first socket, followed by scratch RAM.
     /// A lone battery bit on a legacy image does not specify the capacity.
     pub fn saved_work_ram_len(&self, capacity: usize) -> usize {
+        if self.quirk == super::RomQuirk::Fs005Mmc3Mirroring {
+            // The header counts just the visible 8 KiB window.
+            return capacity.min(32 * 1024);
+        }
         if matches!(
             (self.mapper_number, self.prg_ram_save_size),
             (164 | 558, 512) | (529, 256)

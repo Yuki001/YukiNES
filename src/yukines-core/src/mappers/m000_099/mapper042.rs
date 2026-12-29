@@ -1,8 +1,7 @@
-//! Mapper 42 — FDS conversion ("Mario Baby").
+//! Mapper 42 — FDS conversions with a banked 8 KiB ROM window at $6000.
 //!
-//! The board runs a
-//! free-running 15-bit CPU-cycle counter and asserts its IRQ in the last quarter
-//! of every 32768-cycle period.
+//! Mario Baby uses a repeating 15-bit IRQ counter. LH09 instead wires the
+//! data window to N118 register 5 and controls mirroring through $4025.
 
 use crate::error::EmuResult;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
@@ -12,13 +11,15 @@ use crate::savestate::{StateReader, StateWriter};
 
 fn prg_page(cart: &CartData, page: i32, size: usize, addr: u16) -> u8 {
     let banks = i32::max(1, cart.prg.len() as i32 / size as i32);
-    let index = (page.rem_euclid(banks) * size as i32) as usize | usize::from(addr & (size as u16 - 1));
+    let index =
+        (page.rem_euclid(banks) * size as i32) as usize | usize::from(addr & (size as u16 - 1));
     cart.prg.get(index).copied().unwrap_or(0)
 }
 
 fn chr_page(cart: &CartData, page: i32, size: usize, addr: u16) -> u8 {
     let banks = i32::max(1, cart.chr.len() as i32 / size as i32);
-    let index = (page.rem_euclid(banks) * size as i32) as usize | usize::from(addr & (size as u16 - 1));
+    let index =
+        (page.rem_euclid(banks) * size as i32) as usize | usize::from(addr & (size as u16 - 1));
     cart.chr.get(index).copied().unwrap_or(0)
 }
 
@@ -30,7 +31,9 @@ fn write_chr(cart: &mut CartData, index: usize, value: u8) {
 
 /// Mapper 42.
 pub struct Mapper042 {
+    lh09: bool,
     preg: u8,
+    // LH09 has fixed CHR RAM. It saves its N118 selector in the CHR latch slot.
     creg: u8,
     mirr: i32,
     irq_enabled: bool,
@@ -40,11 +43,19 @@ pub struct Mapper042 {
 
 impl Mapper042 {
     /// Creates the board.
-    pub fn new(_cart: &mut CartData) -> Mapper042 {
+    pub fn new(cart: &mut CartData) -> Mapper042 {
+        // Older headers omit the submapper. LH09 has a separate 32 KiB
+        // program chip after 128 KiB of data, sometimes padded to 256 KiB.
+        let lh09 = cart.submapper == 2
+            || (cart.submapper == 0 && cart.chr_is_ram && cart.prg.len() > 128 * 1024);
+        if lh09 {
+            cart.mirroring = Mirroring::Vertical;
+        }
         Mapper042 {
-            preg: 0,
+            lh09,
+            preg: if lh09 { 7 >> 1 } else { 0 },
             creg: 0,
-            mirr: 1,
+            mirr: i32::from(!lh09),
             irq_enabled: false,
             irq_count: 0,
             irq_asserted: false,
@@ -66,11 +77,18 @@ impl Mapper for Mapper042 {
     }
 
     fn irq_line(&self) -> bool {
-        self.irq_asserted
+        !self.lh09 && self.irq_asserted
     }
 
     fn wants_cpu_tick(&self) -> bool {
-        true
+        !self.lh09
+    }
+
+    fn cpu_write_exp(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
+        if self.lh09 && addr == 0x4025 {
+            self.mirr = i32::from((value >> 3) & 1);
+            self.update_mirror(cart);
+        }
     }
 
     fn wram_enabled(&self) -> bool {
@@ -92,6 +110,15 @@ impl Mapper for Mapper042 {
     }
 
     fn cpu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
+        if self.lh09 {
+            // Only D1-D4 of register 5 reach the 128 KiB data chip.
+            match addr & 0xE001 {
+                0x8000 => self.creg = value & 7,
+                0x8001 if self.creg == 5 => self.preg = (value >> 1) & 0x0F,
+                _ => {}
+            }
+            return;
+        }
         match addr & 0xE003 {
             0x8000 => self.creg = value,
             0xE000 => self.preg = value & 0x0F,
@@ -121,7 +148,8 @@ impl Mapper for Mapper042 {
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
-        chr_page(cart, i32::from(self.creg), 8192, addr)
+        let bank = if self.lh09 { 0 } else { self.creg };
+        chr_page(cart, i32::from(bank), 8192, addr)
     }
 
     fn ppu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &PpuBusCtx) {
@@ -139,7 +167,7 @@ impl Mapper for Mapper042 {
 
     fn load_state(
         &mut self,
-        _cart: &mut CartData,
+        cart: &mut CartData,
         r: &mut StateReader<'_>,
         _version: i32,
     ) -> EmuResult<()> {
@@ -149,6 +177,9 @@ impl Mapper for Mapper042 {
         self.irq_enabled = r.read_bool()?;
         self.irq_count = r.read_i32()?;
         self.irq_asserted = r.read_bool()?;
+        if self.lh09 {
+            self.update_mirror(cart);
+        }
         Ok(())
     }
 }

@@ -16,7 +16,7 @@ fn ines_000_063_declares_every_case() {
 }
 
 /// Case names in file order.
-const INES_000_063_CASES: [&str; 108] = [
+const INES_000_063_CASES: [&str; 111] = [
     "m000_nrom_128_rom_protection",
     "m000_nrom_256_chr_ram",
     "m001_mmc1_serial_prg_chr_modes",
@@ -33,6 +33,7 @@ const INES_000_063_CASES: [&str; 108] = [
     "m007_latch_and_submapper1",
     "m007_submapper2_bus_conflict",
     "m007_expansion_and_wram_latch",
+    "m007_extended_work_ram",
     "m008_ffe_sub0_registers_ram_irq",
     "m009_mmc_latches_banks_and_mirror",
     "m010_mmc_latches_banks_and_mirror",
@@ -92,6 +93,7 @@ const INES_000_063_CASES: [&str; 108] = [
     "m040_smb2j_rom6000_bank_irq",
     "m040_submapper1_outer_prg_chr",
     "m041_caltron_address_gate",
+    "m042_lh09_banked_data_and_fds_mirroring",
     "m042_pirate_rom6000_chr_timer",
     "m042_common_chr_prg_irq_without_mirror",
     "m043_smb2j_expansion_swap_irq",
@@ -106,6 +108,7 @@ const INES_000_063_CASES: [&str; 108] = [
     "m049_mmc3_outer_sub0_32k_and_gate",
     "m049_mmc3_outer_sub1_32k_and_gate",
     "m050_smb2j_permuted_prg_irq",
+    "m051_jy010_pattern_ram",
     "m051_eleven_in_one_modes",
     "m052_mmc3_outer_sub0_masks_lock",
     "m052_mmc3_outer_sub14_masks_lock",
@@ -155,6 +158,7 @@ nes2_cases! {
     m007_latch_and_submapper1,
     m007_submapper2_bus_conflict,
     m007_expansion_and_wram_latch,
+    m007_extended_work_ram,
     m008_ffe_sub0_registers_ram_irq,
     m009_mmc_latches_banks_and_mirror,
     m010_mmc_latches_banks_and_mirror,
@@ -214,6 +218,7 @@ nes2_cases! {
     m040_smb2j_rom6000_bank_irq,
     m040_submapper1_outer_prg_chr,
     m041_caltron_address_gate,
+    m042_lh09_banked_data_and_fds_mirroring,
     m042_pirate_rom6000_chr_timer,
     m042_common_chr_prg_irq_without_mirror,
     m043_smb2j_expansion_swap_irq,
@@ -228,6 +233,7 @@ nes2_cases! {
     m049_mmc3_outer_sub0_32k_and_gate,
     m049_mmc3_outer_sub1_32k_and_gate,
     m050_smb2j_permuted_prg_irq,
+    m051_jy010_pattern_ram,
     m051_eleven_in_one_modes,
     m052_mmc3_outer_sub0_masks_lock,
     m052_mmc3_outer_sub14_masks_lock,

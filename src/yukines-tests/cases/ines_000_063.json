@@ -946,6 +946,23 @@
       ]
     },
     {
+      "name": "m007_extended_work_ram",
+      "mapper": 7,
+      "description": "Extended AxROM with an 8 KiB RAM socket keeps its indirect jump pointer across 32 KiB PRG switches.",
+      "rom": {"mapper":7,"prg_16k":32,"chr_8k":0,"submapper":2,"prg_ram_kb":8,"patches":[{"region":"prg","offset":32763,"bytes":[8]}]},
+      "steps": [
+        {"op":"cpu_write","addr":"0x6001","val":133},
+        {"op":"cpu_write","addr":"0x6000","val":0},
+        {"op":"cpu_write","addr":"0x6004","val":255},
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"cpu_write","addr":"0xFFFB","val":8},
+        {"op":"cpu_read16","addr":"0x8000","expect":256},
+        {"op":"cpu_read","addr":"0x6000","expect":0},
+        {"op":"cpu_read","addr":"0x6001","expect":133},
+        {"op":"cpu_read","addr":"0x6004","expect":255}
+      ]
+    },
+    {
       "name": "m008_ffe_sub0_registers_ram_irq",
       "mapper": 8,
       "description": "FFE SMC explicit 8K/1K mode, bootstrap WRAM cache, CIRAM mirroring and CPU IRQ; native bootstrap initialization may differ from fceumm.",
@@ -4442,6 +4459,29 @@
       ]
     },
     {
+      "name": "m042_lh09_banked_data_and_fds_mirroring",
+      "mapper": 42,
+      "description": "LH09 connects N118 register 5 to the low data window and uses the FDS mirroring bit.",
+      "rom": {"mapper":42,"submapper":2,"prg_16k":16,"chr_8k":0,"chr_ram_kb":8},
+      "steps": [
+        {"op":"cpu_read16","addr":"0x8000","expect":224},
+        {"op":"cpu_write","addr":"0x8000","val":5},
+        {"op":"cpu_write","addr":"0x8001","val":62},
+        {"op":"cpu_read16","addr":"0x6000","expect":120},
+        {"op":"cpu_write","addr":"0x8001","val":46},
+        {"op":"cpu_read16","addr":"0x6000","expect":56},
+        {"op":"cpu_read16","addr":"0x8000","expect":224},
+        {"op":"cpu_write","addr":"0x4025","val":46},
+        {"op":"expect_mirror","val":"H"},
+        {"op":"cpu_write","addr":"0x4025","val":71},
+        {"op":"expect_mirror","val":"V"},
+        {"op":"chr_write","addr":"0x11F0","val":138},
+        {"op":"chr_read","addr":"0x11F0","expect":138},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x6000","expect":56}
+      ]
+    },
+    {
       "name": "m042_pirate_rom6000_chr_timer",
       "mapper": 42,
       "description": "Mapper 42 low PRG-ROM bank, high CHR register, H/V polarity, repeating 24576..32767-cycle IRQ window.",
@@ -5255,6 +5295,24 @@
         {"op":"expect_irq","val":false},
         {"op":"cpu_write","addr":"0x4020","val":3},
         {"op":"cpu_read16","addr":"0xC000","expect":40}
+      ]
+    },
+    {
+      "name": "m051_jy010_pattern_ram",
+      "mapper": 51,
+      "description": "JY-010 uploads patterns into a single RAM window even with an extra CHR-ROM page in the file.",
+      "rom": {"mapper":51,"prg_16k":32,"chr_8k":1,"chr_ram_kb":8},
+      "steps": [
+        {"op":"chr_write","addr":"0x0014","val":87},
+        {"op":"chr_write","addr":"0x1FFE","val":189},
+        {"op":"cpu_write","addr":"0x6000","val":0},
+        {"op":"cpu_write","addr":"0x8000","val":5},
+        {"op":"cpu_read16","addr":"0x8000","expect":160},
+        {"op":"chr_read","addr":"0x0014","expect":87},
+        {"op":"chr_read","addr":"0x1FFE","expect":189},
+        {"op":"soft_reset"},
+        {"op":"cpu_read16","addr":"0x8000","expect":0},
+        {"op":"chr_read","addr":"0x1FFE","expect":189}
       ]
     },
     {

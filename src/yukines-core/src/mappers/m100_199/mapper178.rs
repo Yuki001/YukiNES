@@ -189,7 +189,7 @@ impl Mapper for Mapper178 {
         let banks16 = i32::max(1, cart.prg.len() as i32 / 16384);
         let mut b = (if addr < 0xC000 { bank_lo } else { bank_hi }).rem_euclid(banks16);
         if self.swapped_prg_groups {
-            // Two Coolboy dumps store the 32 KiB pages in A16:A15,A19:A17
+            // Reordered dumps store the 32 KiB pages in A16:A15,A19:A17
             // order. Keep A14 intact when selecting individual 16 KiB banks.
             b = ((b & 6) << 3) | ((b & 0x38) >> 2) | (b & 1);
         }

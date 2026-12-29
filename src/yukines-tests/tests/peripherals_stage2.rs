@@ -90,6 +90,35 @@ fn family_basic_scans_nine_rows_and_the_empty_wrap_row() {
 }
 
 #[test]
+fn subor_idle_keyboard_releases_plus_and_preserves_the_keypad_during_a_scan() {
+    for device in [0x26, 0x27, 0x28, 0x36] {
+        let mut emu = emulator(device);
+        write(&mut emu, 5);
+        for _ in 0..9 {
+            write(&mut emu, 6);
+            write(&mut emu, 4);
+        }
+        write(&mut emu, 6);
+        assert_eq!(read(&mut emu, 1, 0x1e), 0x1e);
+        emu.bus_mut()
+            .input
+            .set_keyboard(keys(&[Key::Numpad6, Key::F12]));
+        assert_eq!(read(&mut emu, 1, 0x1e), 0x1c);
+        emu = restore(&emu, device);
+        emu.bus_mut().input.set_keyboard(keys(&[Key::Space]));
+        assert_eq!(read(&mut emu, 1, 0x1e), 0x1e);
+        emu.bus_mut().input.set_keyboard(keys(&[Key::Numpad6]));
+        assert_eq!(read(&mut emu, 1, 0x1e), 0x1e);
+        write(&mut emu, 5);
+        for _ in 0..9 {
+            write(&mut emu, 6);
+            write(&mut emu, 4);
+        }
+        assert_eq!(read(&mut emu, 1, 0x1e), 0x1c);
+    }
+}
+
+#[test]
 fn subor_scans_extended_rows_on_all_four_header_variants() {
     for device in [0x26, 0x27, 0x28, 0x36] {
         let mut emu = emulator(device);
