@@ -1,5 +1,7 @@
 //! Individual iNES mappers 100–199.
 
+pub mod batong;
+pub mod bbk_voice;
 pub mod mapper100;
 pub mod mapper103;
 pub mod mapper104;
@@ -58,3 +60,4 @@ pub mod mapper196;
 pub mod mapper197;
 pub mod mapper198;
 pub mod mapper199;
+pub mod zoson;

@@ -71,6 +71,8 @@ pub fn guide_text() -> String {
             "peripheral_guide.section_keyboards",
             &[
                 "peripheral_guide.item.keyboards",
+                "peripheral_guide.item.learning_cards",
+                "peripheral_guide.item.pec_slots",
                 "peripheral_guide.item.data_recorder",
             ],
         ),

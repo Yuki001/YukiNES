@@ -211,6 +211,7 @@ pub struct InputPorts {
     expansion: ExpansionPort,
     expansion_auto: bool,
     mice: [Option<Mouse>; 2],
+    zoson_mouse: bool,
     snes_pads: [Option<SnesController>; 2],
     fs_index1: usize,
     fs_index2: usize,
@@ -253,6 +254,7 @@ impl Default for InputPorts {
             expansion: ExpansionPort::default(),
             expansion_auto: true,
             mice: [None, None],
+            zoson_mouse: false,
             snes_pads: [None, None],
             fs_index1: 0,
             fs_index2: 0,
@@ -327,7 +329,7 @@ impl InputPorts {
             self.vt_mouse = None;
         }
         self.board_keyboard = match cart.mapper_number {
-            169 => Some(KeyboardKind::Yuxing),
+            _ if cart.is_yuxing() => Some(KeyboardKind::Yuxing),
             442 => Some(KeyboardKind::Golden),
             365 => Some(KeyboardKind::Asder),
             531 => Some(KeyboardKind::LittleCom),
@@ -358,7 +360,9 @@ impl InputPorts {
             && !matches!(exp_id, 0x03 | 0x10..=0x11);
         let port2_free = manual2 || !matches!(device, 0x08..=0x09 | 0x0B..=0x0C | 0x0F)
             && !matches!(exp_id, 0x03 | 0x0D..=0x0E | 0x10..=0x11);
+        self.zoson_mouse = cart.quirk == crate::rom::RomQuirk::Zoson;
         let header_mice = match device {
+            0x24 if self.zoson_mouse => [None, Some(MouseKind::Subor)],
             0x27 => [None, Some(MouseKind::Subor)],
             0x28 => [Some(MouseKind::Subor24), None],
             0x29 => [Some(MouseKind::Snes), None],
@@ -367,7 +371,7 @@ impl InputPorts {
             0x43 | 0x44 => [Some(MouseKind::Yuxing), None],
             0x46 => [None, Some(MouseKind::BbkPs2)],
             0x48 => [None, Some(MouseKind::Snes)],
-            0 if cart.mapper_number == 169 => [Some(MouseKind::Yuxing), None],
+            0 if cart.is_yuxing() => [Some(MouseKind::Yuxing), None],
             _ => [None, None],
         };
         let ports = [port1, port2];
@@ -628,8 +632,14 @@ impl InputPorts {
         if let Some(mouse) = &mut self.um_mouse {
             mouse.update(dx, dy, left, right);
         }
-        for mouse in self.mice.iter_mut().flatten() {
-            mouse.update(dx, dy, left, right);
+        for (port, mouse) in self.mice.iter_mut().enumerate() {
+            let Some(mouse) = mouse else { continue };
+            if self.zoson_mouse && port == 1 && mouse.kind == MouseKind::Subor {
+                // G2002 reports up and left as positive, vertical axis first.
+                mouse.update(dy.saturating_neg(), dx.saturating_neg(), left, right);
+            } else {
+                mouse.update(dx, dy, left, right);
+            }
         }
         if let Some(controller) = &mut self.expansion.classic {
             controller.set_mouse(dx, dy, left, right);
@@ -975,7 +985,12 @@ impl InputPorts {
         } else if let Some(zapper) = self.header_zappers[1].as_ref().filter(|_| !expansion_zapper) {
             v = (open_bus & 0xE0) | zapper.read_lines(scanline, framebuffer);
         } else if let Some(mouse) = &mut self.mice[1] {
-            v = (open_bus & 0xE0) | mouse.read(self.controller_strobing, self.expansion.lines);
+            let bits = if self.zoson_mouse && mouse.kind == MouseKind::Subor {
+                mouse.read_zoson()
+            } else {
+                mouse.read(self.controller_strobing, self.expansion.lines)
+            };
+            v = (open_bus & 0xE0) | bits;
         } else if let Some(controller) = &mut self.snes_pads[1] {
             v = (open_bus & 0xe0) | controller.read(self.controller_strobing, self.controller2.live_state());
         } else if mode == ControllerMode::FourScore

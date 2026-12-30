@@ -5,7 +5,7 @@
 //! [`CartData`] (owned by the machine) and a mapper that only receives
 //! `&CartData` / `&mut CartData` per call.
 
-use crate::error::EmuResult;
+use crate::error::{EmuError, EmuResult};
 use crate::mappers::common::flash_overlay::FlashOverlay;
 use crate::mappers::common::page_table::{code_from_mirroring, mirror_from_code};
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
@@ -77,8 +77,8 @@ pub struct CartData {
     pub plug_through: Option<Box<super::plug_through::PlugThrough>>,
     pub prg: Vec<u8>,
     pub chr: Vec<u8>,
-    /// NES 2.0 miscellaneous ROM (header byte 14; boards that need it, e.g. the
-    /// 60-1064-16L FDS conversion).
+    /// Secondary ROM chip (NES 2.0 miscellaneous ROM or a computer's
+    /// expansion card paired with the host ROM during loading).
     pub misc_rom: Vec<u8>,
     pub wram: Vec<u8>,
     pub chr_is_ram: bool,
@@ -180,6 +180,11 @@ impl Default for CartData {
 }
 
 impl CartData {
+    /// The BT-686 shares the iNES number but has no on-board row selector.
+    pub(crate) fn is_yuxing(&self) -> bool {
+        self.mapper_number == 169 && self.quirk != super::RomQuirk::Batong
+    }
+
     /// The 4 KiB VT369 firmware at the front of the miscellaneous ROM area.
     pub fn vt369_embedded_rom(&self) -> Option<&[u8]> {
         self.misc_rom.get(..4096)
@@ -627,6 +632,10 @@ impl Cartridge {
 
     /// Serializes WRAM (and CHR when it is RAM) followed by the mapper state.
     pub fn save_state(&self, w: &mut StateWriter) {
+        if self.data.quirk.needs_computer_id() {
+            w.write_bytes(b"EDU1");
+            w.write_u32(self.data.rom_crc32);
+        }
         let wram_len = self.state_wram_len();
         w.write_bytes(&self.data.wram[..wram_len]);
         if self.data.chr_is_ram {
@@ -657,6 +666,13 @@ impl Cartridge {
 
     /// Restores WRAM/CHR and the mapper state.
     pub fn load_state(&mut self, r: &mut StateReader<'_>, version: i32) -> EmuResult<()> {
+        if self.data.quirk.needs_computer_id()
+            && (!r.consume_prefix(b"EDU1") || r.read_u32()? != self.data.rom_crc32)
+        {
+            return Err(EmuError::corrupt_state(
+                "Save state does not match the loaded learning computer or card.",
+            ));
+        }
         let wram_len = self.state_wram_len();
         r.read_into(&mut self.data.wram[..wram_len])?;
         if self.data.chr_is_ram {

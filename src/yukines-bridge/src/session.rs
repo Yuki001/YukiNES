@@ -687,7 +687,7 @@ impl HostSession {
         let machine = self.emu.machine.as_ref()?;
         let data = &machine.bus.cart.data;
         Some(CartInfo {
-            prg_len: data.prg.len(),
+            prg_len: data.source_prg_len(),
             chr_len: data.chr.len(),
             mapper_number: data.mapper_number,
             submapper: data.submapper,
@@ -711,6 +711,11 @@ impl HostSession {
             fm2_rom_md5: data.fm2_rom_md5,
             rom_path: data.rom_path.clone(),
         })
+    }
+
+    /// Identifies hardware variants that share a mapper number.
+    pub fn rom_quirk(&self) -> Option<yukines_core::rom::RomQuirk> {
+        Some(self.emu.machine.as_ref()?.bus.cart.data.quirk)
     }
 
     pub fn rom_path(&self) -> Option<&str> {

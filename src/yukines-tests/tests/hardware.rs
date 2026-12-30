@@ -5,6 +5,7 @@ mod input_devices;
 mod input_expansion;
 mod input_fourscore_overclock;
 mod input_zapper_arkanoid;
+mod learning_computers;
 mod pc95_ce_basic;
 mod peripherals_stage1;
 mod peripherals_stage2;

@@ -10,6 +10,16 @@ use coefficients::{CHIRP, D6, PE};
 
 type Frame = [i16; 12];
 
+/// The speech port determines the command framing and oscillator.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Protocol {
+    #[default]
+    Subor,
+    Abm,
+    Bbk,
+    RawPe,
+}
+
 #[derive(Clone, Copy, Default)]
 struct Fifo {
     bits: u128,
@@ -34,7 +44,7 @@ impl Fifo {
 #[derive(Default)]
 pub(crate) struct Speech {
     fifo: Fifo,
-    abm: bool,
+    protocol: Protocol,
     prefix: u8,
     codec: u8,
     stopped: bool,
@@ -54,8 +64,20 @@ pub(crate) struct Speech {
 impl Speech {
     /// ABM boards use a 640 kHz oscillator and a three-byte PE command.
     pub(crate) fn abm() -> Self {
+        Self::new(Protocol::Abm)
+    }
+
+    pub(crate) fn bbk() -> Self {
+        Self::new(Protocol::Bbk)
+    }
+
+    pub(crate) fn raw_pe() -> Self {
+        Self::new(Protocol::RawPe)
+    }
+
+    fn new(protocol: Protocol) -> Self {
         let mut chip = Self {
-            abm: true,
+            protocol,
             ..Default::default()
         };
         chip.reset();
@@ -64,7 +86,12 @@ impl Speech {
 
     pub(crate) fn reset(&mut self) {
         *self = Self {
-            abm: self.abm,
+            protocol: self.protocol,
+            codec: if self.protocol == Protocol::RawPe {
+                2
+            } else {
+                0
+            },
             warmup: 16000,
             noise: 0xffff,
             ..Default::default()
@@ -80,15 +107,29 @@ impl Speech {
         }
     }
     pub(crate) fn write(&mut self, byte: u8) {
-        if self.fifo.used <= 120 {
-            self.fifo.bits |= u128::from(byte) << self.fifo.used;
-            self.fifo.used += 8;
+        self.write_bits(byte, 8);
+    }
+
+    pub(crate) fn write_nibble(&mut self, value: u8) {
+        self.write_bits(value & 15, 4);
+    }
+
+    fn write_bits(&mut self, value: u8, width: u8) {
+        if self.fifo.used <= 128 - width {
+            self.fifo.bits |= u128::from(value) << self.fifo.used;
+            self.fifo.used += width;
         }
     }
     // Parse transactionally: an incomplete frame may straddle two writes.
     fn decode(&mut self) -> Option<()> {
         if self.stopped {
-            if self.fifo.take(8)? == if self.abm { 0xff } else { 0xf0 } {
+            let end = match self.protocol {
+                Protocol::Abm => 0xff,
+                Protocol::Subor => 0xf0,
+                // The host pulses the reset line between utterances.
+                Protocol::Bbk | Protocol::RawPe => return None,
+            };
+            if self.fifo.take(8)? == end {
                 self.stopped = false;
                 self.codec = 0;
             }
@@ -96,7 +137,7 @@ impl Speech {
         }
         if self.codec == 0 {
             let byte = self.fifo.take(8)?;
-            if self.abm {
+            if self.protocol == Protocol::Abm {
                 const COMMAND: [usize; 3] = [0x52, 0x0C, 0x3F];
                 if byte == COMMAND[usize::from(self.prefix)] {
                     self.prefix += 1;
@@ -107,6 +148,9 @@ impl Speech {
                 } else {
                     self.prefix = 0;
                 }
+            } else if self.protocol == Protocol::Bbk {
+                // $D6 on the parallel bus arrives as $6B on the serial pin.
+                self.codec = u8::from(byte == 0x6b);
             } else {
                 self.codec = match byte {
                     0x50 => 1,
@@ -156,7 +200,11 @@ impl Speech {
         Some(())
     }
     pub(crate) fn tick(&mut self, rate: u32) {
-        self.phase += if self.abm { 640_000 } else { 800_000 };
+        self.phase += if self.protocol == Protocol::Abm {
+            640_000
+        } else {
+            800_000
+        };
         if self.phase < rate {
             return;
         }
@@ -229,7 +277,7 @@ impl Speech {
         f32::from(self.output) / 16384.0
     }
     pub(crate) fn save(&self, w: &mut StateWriter) {
-        if self.abm {
+        if self.protocol == Protocol::Abm {
             w.write_u8(self.prefix);
         }
         w.write_bytes(&self.fifo.bits.to_le_bytes());
@@ -252,7 +300,7 @@ impl Speech {
         }
     }
     pub(crate) fn load(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
-        if self.abm {
+        if self.protocol == Protocol::Abm {
             self.prefix = r.read_u8()?;
         }
         self.fifo.bits = u128::from_le_bytes(r.read_bytes(16)?.try_into().unwrap());

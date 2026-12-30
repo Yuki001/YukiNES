@@ -2910,12 +2910,30 @@ fn yuxing_firmware() -> Vec<u8> {
 
 #[test]
 fn bung_mfc_reserves_room_for_an_inserted_floppy_before_loading_media() {
+    let rom = build(Spec { mapper: 761, chr_banks8k: 0, ..Spec::default() });
+    check_drive_a_state(c"mfc.nes", &rom, c"Bung MFC A: [1] test.img");
+}
+
+#[test]
+#[ignore = "requires the original learning computer ZIPs"]
+fn batong_firmware_and_system_card_share_drive_a_and_restore_the_disk() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("YUKINES_LEARNING_ROMS").expect("set YUKINES_LEARNING_ROMS"),
+    );
+    for stem in ["[BIOS] Batong BT-686", "Batong BT-686 Card (System V2.0)"] {
+        let rom = yukines_core::rom::loader::read_rom_bytes(&dir.join(format!("{stem}.zip"))).unwrap();
+        let path = dir.join(format!("{stem}.nes"));
+        let path = CString::new(path.to_str().unwrap()).unwrap();
+        check_drive_a_state(&path, &rom, c"Batong BT-686 A: [1] test.img");
+    }
+}
+
+fn check_drive_a_state(path: &CStr, rom: &[u8], expected: &CStr) {
     let _guard = TestSessionGuard::acquire();
     retro_set_environment(Some(env_auto_insert_fds));
     retro_init();
-    let rom = build(Spec { mapper: 761, chr_banks8k: 0, ..Spec::default() });
     let mut info = retro_game_info {
-        path: c"mfc.nes".as_ptr(),
+        path: path.as_ptr(),
         data: rom.as_ptr().cast(),
         size: rom.len(),
         meta: std::ptr::null(),
@@ -2936,7 +2954,7 @@ fn bung_mfc_reserves_room_for_an_inserted_floppy_before_loading_media() {
     assert!(unsafe { disk.set_eject_state.unwrap()(false) });
     let mut label = [0i8; 64];
     assert!(unsafe { disk.get_image_label.unwrap()(0, label.as_mut_ptr(), label.len()) });
-    assert_eq!(unsafe { CStr::from_ptr(label.as_ptr()) }, c"Bung MFC A: [1] test.img");
+    assert_eq!(unsafe { CStr::from_ptr(label.as_ptr()) }, expected);
     assert_eq!(retro_serialize_size(), state.len());
     assert!(retro_serialize(state.as_mut_ptr().cast(), state.len()));
     assert!(unsafe { disk.set_eject_state.unwrap()(true) });

@@ -11,7 +11,7 @@ use crate::mappers::common::eeprom::Eeprom93c6;
 use crate::mappers::families::yancheng;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
 /// Mapper 164.
@@ -113,20 +113,16 @@ impl Mapper for Mapper164 {
         yancheng::write_ram(cart, addr, value);
     }
 
-    fn cpu_read(&mut self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
-        let banks = i32::max(1, cart.prg.len() as i32 / 16384);
-        let bank = if addr < 0xC000 {
-            self.prg16_lo
-        } else {
-            self.prg16_hi
-        };
-        cart.prg
-            .get((bank.rem_euclid(banks) * 16384) as usize | usize::from(addr & 0x3FFF))
-            .copied()
-            .unwrap_or(0)
+    fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
+        self.peek_cpu(cart, addr, ctx)
     }
 
     fn peek_cpu(&self, cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
+        if cart.quirk == RomQuirk::Pec9588Card && self.reg[0] & 0x70 == 0x30 {
+            let bank = usize::from(self.reg[0] & 7);
+            let index = bank * 32768 + usize::from(addr & 0x7fff);
+            return cart.misc_rom.get(index).copied().unwrap_or(0xff);
+        }
         let banks = i32::max(1, cart.prg.len() as i32 / 16384);
         let bank = if addr < 0xC000 {
             self.prg16_lo

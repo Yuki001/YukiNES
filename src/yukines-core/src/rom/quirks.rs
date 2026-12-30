@@ -8,12 +8,19 @@ use super::header_db::{lookup_header, lookup_record};
 use super::patcher::crc32;
 use super::repair::Repair;
 use super::CartData;
+use crate::ppu::Mirroring;
 
 // Revisions used at more than one stage of loading.
 const PEPSIMAN: u32 = 0xB8D3_A0DF;
 const COOLBOY_II: u32 = 0x9259_26BC;
 const FANCY_BROS: u32 = 0x4049_8C2C;
 const SUPER_MARIO_SONIK_2_REV0: u32 = 0xA4AF_5B7B;
+const BT686_BIOS: u32 = 0xB430_0B49;
+const BT686_BT040: u32 = 0xC52D_BBB9;
+const PEC9388_T1037: u32 = 0xA385_B194;
+const PEC9588: u32 = 0xFE31_765B;
+const PEC9588_PB: u32 = 0xE44A_C322;
+const SHUQIYU_LESSONS: [u32; 3] = [0x2D91_EC4A, 0x8E51_97E9, 0xCE7D_2A16];
 
 // Header corrections ---------------------------------------------------------
 
@@ -131,6 +138,19 @@ pub fn lookup_nes2_correction(
     checksum: impl FnOnce() -> u32,
 ) -> Option<[u8; 16]> {
     let expected = match &header[4..] {
+        // Both PEC-9588 systems boot from a fixed last 16 KiB bank. They
+        // and their PB expansion card were distributed as PEC-586 (257).
+        [16 | 32, 0, 0x11, 8, 1, 0, 7, 7, 3, 0, 0, 0x24] => {
+            if !matches!(
+                (header[4], checksum()),
+                (32, PEC9588 | 0x8E6B_53DA) | (16, PEC9588_PB)
+            ) {
+                return None;
+            }
+            let mut corrected = lookup_record(PEC9588)?;
+            corrected[4] = header[4];
+            return Some(corrected);
+        }
         // Caltron 9-in-1 prototype encodes both sizes one nibble too high.
         [0, 0, 0x50, 0x88, 1, 0x12, 0, 0, 0, 0, 0, 0] => 0xC4B9_4BD5,
         // Super Mario & Sonik 2 rev0 also circulates with the database header.
@@ -189,6 +209,72 @@ pub(super) fn legacy_prg_header(header: &[u8; 16], payload: &[u8]) -> Option<[u8
 
 // Board and program compatibility --------------------------------------------
 
+fn computer_image(cart: &CartData) -> bool {
+    !cart.from_unif
+        && !cart.trainer
+        && !cart.battery
+        && cart.submapper == 0
+        && cart.chr_is_ram
+        && cart.chr_rom_size == 0
+        && cart.console_type == 0
+        && cart.misc_rom.is_empty()
+}
+
+fn legacy_computer(cart: &CartData, mirroring: Mirroring) -> bool {
+    !cart.nes2 && cart.input_device == 0 && cart.mirroring == mirroring && computer_image(cart)
+}
+
+fn pec_image(cart: &CartData) -> bool {
+    cart.nes2
+        && cart.mirroring == Mirroring::Vertical
+        && cart.tv_system == 3
+        && cart.input_device == 0x24
+        && cart.chr_ram_size == 8192
+        && cart.prg_ram_size == 8192
+        && cart.chr_ram_save_size == 0
+        && cart.prg_ram_save_size == 0
+        && computer_image(cart)
+}
+
+/// Keep the selected image's checksum and save path. Present the motherboard
+/// ROM on the main bus and the inserted card on the expansion bus.
+pub(super) fn pair_learning_card(cart: &mut CartData) -> crate::error::EmuResult<()> {
+    let (name, size, crc) = match cart.quirk {
+        RomQuirk::Pec9388Card => ("Pyramid PEC-9388 (T1037)", 256 * 1024, PEC9388_T1037),
+        RomQuirk::Pec9588Card => ("Pyramid PEC-9588", 512 * 1024, PEC9588),
+        RomQuirk::Batong if cart.rom_crc32 == BT686_BT040 => {
+            // BT040 has a built-in System V3.0 behind the second chip select.
+            cart.misc_rom = cart.prg.split_off(512 * 1024);
+            return Ok(());
+        }
+        RomQuirk::Batong if cart.rom_crc32 != BT686_BIOS => {
+            ("[BIOS] Batong BT-686", 512 * 1024, BT686_BIOS)
+        }
+        _ => return Ok(()),
+    };
+    let bios = super::loader::companion_prg(&cart.rom_path, name, size, crc)?;
+    cart.misc_rom = std::mem::replace(&mut cart.prg, bios);
+    Ok(())
+}
+
+impl CartData {
+    /// PRG size of the file whose path and checksum the frontend reports.
+    /// Pairing a card with a motherboard ROM changes the CPU-visible chip.
+    pub fn source_prg_len(&self) -> usize {
+        match self.quirk {
+            RomQuirk::Batong if self.rom_crc32 == BT686_BT040 => {
+                self.prg.len() + self.misc_rom.len()
+            }
+            RomQuirk::Batong | RomQuirk::Pec9388Card | RomQuirk::Pec9588Card
+                if !self.misc_rom.is_empty() =>
+            {
+                self.misc_rom.len()
+            }
+            _ => self.prg.len(),
+        }
+    }
+}
+
 /// A verified hardware or program difference for one family of ROM revisions.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -219,6 +305,13 @@ pub enum RomQuirk {
     Fs005Mmc3Mirroring,
     SeedFrameReady,
     SwappedPrgGroups,
+    Batong,
+    BbkVoice,
+    Pec9388,
+    Pec9388Card,
+    Pec9588Card,
+    ShuQiYuSpeech,
+    Zoson,
     FixedChrRamPages,
     N163MenuRam,
     Namco340,
@@ -242,6 +335,15 @@ pub enum RomQuirk {
 }
 
 impl RomQuirk {
+    /// The program in the expansion socket isn't included in the snapshot.
+    /// Other boards under these mapper numbers also have different state layouts.
+    pub(super) fn needs_computer_id(self) -> bool {
+        matches!(
+            self,
+            Self::Batong | Self::BbkVoice | Self::Pec9388Card | Self::Pec9588Card | Self::Zoson
+        )
+    }
+
     pub(crate) fn prepare(cart: &mut CartData) -> Self {
         use RomQuirk::*;
 
@@ -250,6 +352,71 @@ impl RomQuirk {
         }
 
         match (cart.mapper_number, cart.rom_crc32) {
+            // Voice No. 2 (Yingyongti Daquan): a 1 MiB base program and
+            // 512 KiB lessons. Its reset vector selects 8 KiB page $7F.
+            (171, 0xF370_4FC0)
+                if legacy_computer(cart, Mirroring::Vertical) && cart.prg.len() == 1536 * 1024 =>
+            {
+                cart.input_device = 0x26;
+                cart.tv_system = 3;
+                BbkVoice
+            }
+            // G2002 starts in the last BIOS bank and executes code copied
+            // to $4800. The iNES number is shared with an address-latch multicart.
+            (174, 0xBCE1_B56C)
+                if legacy_computer(cart, Mirroring::Horizontal) && cart.prg.len() == 128 * 1024 =>
+            {
+                cart.input_device = 0x24;
+                cart.tv_system = 3;
+                Zoson
+            }
+            // PEC-9588 PB learning card, selected by the host's slot 2 entry.
+            (164, PEC9588_PB) if pec_image(cart) && cart.prg.len() == 256 * 1024 => Pec9588Card,
+            // BT-686 uses address strobes at $4100 and a $4500 bank latch.
+            // The BIOS scans a parallel keyboard and has no Yuxing adapter.
+            (169, crc)
+                if legacy_computer(cart, Mirroring::Horizontal)
+                    && matches!(
+                        (crc, cart.prg.len()),
+                        (BT686_BIOS | 0x0A30_4C7A | 0xE797_6C10 | 0xEA66_AC41 | 0x0481_68E4, 0x80000)
+                            | (BT686_BT040 | 0xDBD1_A903, 0x100000)
+                    ) =>
+            {
+                cart.input_device = 0x26;
+                cart.tv_system = 3;
+                Batong
+            }
+            // ShuQiYu 36-pin cards with a minimal host. They multiplex
+            // PS/2 clock and data on $4017 D0 while scanning D1-D4.
+            (178, crc)
+                if (SHUQIYU_LESSONS.contains(&crc) || matches!(crc, 0xE3D2_99BE | 0x36F4_6ED6))
+                    && legacy_computer(cart, Mirroring::Vertical)
+                    && cart.prg.len() == 1024 * 1024 =>
+            {
+                cart.input_device = 0x40;
+                cart.tv_system = 3;
+                // The three information technology lessons feed the PE
+                // decoder a nibble at a time at $5800.
+                if SHUQIYU_LESSONS.contains(&crc) {
+                    ShuQiYuSpeech
+                } else {
+                    None
+                }
+            }
+            // The PEC-9388 host has the sparse menu wiring of the larger
+            // board, but its dump omits the separate expansion sockets.
+            (257, PEC9388_T1037 | 0xF137_1ED2)
+                if pec_image(cart) && cart.prg.len() == 256 * 1024 => Pec9388,
+            // PEC-9388 PB, Knowledge, and the two Chinese editor cards.
+            // The short 96 KiB dump has no fourth bank.
+            (257, crc)
+                if pec_image(cart)
+                    && matches!(
+                        (crc, cart.prg.len()),
+                        (0x875B_F4A7, 0x10000)
+                            | (0x2BCD_4E88 | 0xB16E_4F14, 0x20000)
+                            | (0xD805_50AE, 0x18000)
+                    ) => Pec9388Card,
             // Mini Mix handheld releases substitute host opcodes for NES instructions.
             (1, 0xF540_474E) => MiniMixBionicCommando,
             (1, 0x5EC8_86A4) => MiniMixStrider,

@@ -1,14 +1,14 @@
 //! `PEC-586`: Subor study card.
 //!
-//! Two image sizes share the board: the 128 KiB card uses the `rs_tbl` 16 KiB
-//! lookup table, while the 512 KiB card selects between an 8 KiB bank, a 32 KiB
+//! The 128 KiB card uses the `rs_tbl` 16 KiB lookup table. The 512 KiB card
+//! and the PEC-9388 host select between an 8 KiB bank, a 32 KiB cartridge
 //! bank and the sparse menu overlay through register 0. Registers live at
 //! `$5000-$5FFF`, and register 4 bits 4-7 drive the protection-bit readback.
 
 use super::{chr_byte, prg_byte};
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
-use crate::rom::CartData;
+use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 use crate::EmuError;
 
@@ -33,9 +33,8 @@ pub(crate) const PEC_BR_TBL: [u8; 16] = [
 #[derive(Clone, Debug)]
 pub struct Pec586 {
     reg: [u8; 8],
-    /// PRG size is 512 KiB: selects the sparse menu overlay / 8 KiB / 32 KiB
-    /// windows instead of the 16 KiB lookup table.
-    overlay: bool,
+    /// The 256 KiB menu ROM is either separate or follows the program ROM.
+    menu_base: Option<usize>,
 }
 
 impl Pec586 {
@@ -45,31 +44,30 @@ impl Pec586 {
         if cart.wram.len() < 8192 {
             cart.wram.resize(8192, 0);
         }
+        let menu_base = match cart.quirk {
+            RomQuirk::Pec9388 | RomQuirk::Pec9388Card => Some(0),
+            _ if cart.prg.len() == 512 * 1024 => Some(256 * 1024),
+            _ => None,
+        };
         let mut board = Pec586 {
             reg: [0; 8],
-            overlay: cart.prg.len() == 512 * 1024,
+            menu_base,
         };
-        // `UNLPEC586Power`: 512 KiB boots with reg 0 clear, the 128 KiB board
-        // with 0x0E.
-        board.reg[0] = if board.overlay { 0x00 } else { 0x0E };
+        board.reg[0] = if menu_base.is_some() { 0x00 } else { 0x0E };
         board.sync(cart);
         board
     }
 
     fn sync(&self, cart: &mut CartData) {
-        if self.overlay {
-            if (self.reg[0] & 0x18) == 0x18 {
-                cart.mirroring = Mirroring::Horizontal;
-            } else {
-                cart.mirroring = Mirroring::Vertical;
-            }
+        cart.mirroring = if self.menu_base.is_some() && self.reg[0] & 0x18 == 0x18 {
+            Mirroring::Horizontal
         } else {
-            cart.mirroring = Mirroring::Vertical;
-        }
+            Mirroring::Vertical
+        };
     }
 
     fn read_prg(&self, cart: &CartData, addr: u16) -> u8 {
-        if !self.overlay {
+        let Some(host) = self.menu_base else {
             let bank = PEC_BS_TBL[usize::from(self.reg[0] & 0x7F)];
             let (window, bank) = if addr < 0xC000 {
                 (0x8000usize, usize::from(bank >> 4))
@@ -78,20 +76,28 @@ impl Pec586 {
             };
             let offset = bank * 16384 + (usize::from(addr) - window);
             return prg_byte(cart, offset);
-        }
+        };
         let r0 = self.reg[0];
-        let mapped = (r0 & 0x10) != 0 || ((r0 & 0x40) != 0 && addr < 0xA000);
-        if mapped {
-            if (r0 & 0x10) != 0 {
-                let bank = usize::from(r0 & 7);
-                return prg_byte(cart, bank * 32768 + usize::from(addr & 0x7FFF));
+        if r0 & 0x10 != 0 {
+            let index = usize::from(r0 & 7) * 32768 + usize::from(addr & 0x7fff);
+            if host != 0 {
+                return prg_byte(cart, index);
             }
-            let bank = usize::from((r0 & 0x0F) | 0x20 | ((r0 & 0x20) >> 1));
-            return prg_byte(cart, bank * 8192 + usize::from(addr & 0x1FFF));
+            // The removable card is in socket 2. Unpopulated sockets and
+            // missing banks of a partial dump must not alias the host ROM.
+            return if r0 & 0x60 == 0x20 {
+                cart.misc_rom.get(index).copied().unwrap_or(0xff)
+            } else {
+                0xff
+            };
         }
-        // `UNLPEC586ReadHi`: sparse menu overlay.
-        let index = (0x0107 | ((usize::from(addr) >> 7) & 0x0F8)) << 10;
-        prg_byte(cart, index | usize::from(addr & 0x3FF))
+        if r0 & 0x40 != 0 && addr < 0xa000 {
+            let bank = usize::from((r0 & 0x0F) | ((r0 & 0x20) >> 1));
+            return prg_byte(cart, host + bank * 8192 + usize::from(addr & 0x1FFF));
+        }
+        // The last 1 KiB of every 8 KiB page forms a continuous 32 KiB menu.
+        let index = 0x1C00 | ((usize::from(addr & 0x7C00)) << 3);
+        prg_byte(cart, host + index + usize::from(addr & 0x3FF))
     }
 
     /// `$5000-$5FFF` protection readback (register 4 bits 4-7).

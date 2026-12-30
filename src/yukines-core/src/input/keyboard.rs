@@ -461,13 +461,16 @@ impl Keyboard {
                 self.column = (value & 2) >> 1;
             }
         } else {
-            if !self.lines & value & 2 != 0 {
+            // The serial PEC keyboard resets the row counter even when the
+            // same write clocks D2 low (G2002 scans with $05 -> $02).
+            let reset = !self.lines & value & 2 != 0;
+            if reset {
                 self.row = 0;
             }
             if falling & 1 != 0 {
                 self.column = 0;
             }
-            if falling & 4 != 0 {
+            if falling & 4 != 0 && !(reset && self.kind == KeyboardKind::Pec586) {
                 self.advance_row();
             }
         }

@@ -210,6 +210,17 @@ impl Mouse {
         amount | (u8::from(negative) << 7)
     }
 
+    /// The VCD adapter shifts buttons, byte number and motion in that
+    /// order on D2. D1 is clocked simultaneously by the serial keyboard.
+    pub(super) fn read_zoson(&mut self) -> u8 {
+        if self.remaining == 0 {
+            return 0;
+        }
+        self.remaining -= 1;
+        let bit = [2, 3, 4, 5, 0, 1, 6, 7][self.remaining as usize];
+        ((self.packet >> bit) as u8 & 1) << 2
+    }
+
     pub(super) fn read(&mut self, strobe: bool, lines: u8) -> u8 {
         if let Some(port) = &self.ps2 {
             return port.read();

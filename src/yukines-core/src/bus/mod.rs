@@ -832,7 +832,7 @@ impl Bus {
         } else if addr < 0x6000 {
             if addr == 0x4904 && matches!(self.cart.data.mapper_number, 365 | 531) {
                 self.input.select_pc95_row(value);
-            } else if self.cart.data.mapper_number == 169
+            } else if self.cart.data.is_yuxing()
                 && matches!(addr, 0x4202..=0x4203 | 0x4302..=0x4303 | 0x5004..=0x5005)
             {
                 self.input.select_yuxing_rows(addr & 1 != 0, value);
@@ -962,7 +962,7 @@ impl Bus {
         if CPU_ACCESS
             && ((addr == 0x4906 && matches!(self.cart.data.mapper_number, 365 | 531)
                 && self.input.has_pc95_keyboard())
-                || (addr == 0x4207 && self.cart.data.mapper_number == 169
+                || (addr == 0x4207 && self.cart.data.is_yuxing()
                     && self.input.has_yuxing_keyboard()))
         {
             self.input.mark_polled();
@@ -981,7 +981,7 @@ impl Bus {
         if addr == 0x4906 && matches!(data.mapper_number, 365 | 531) {
             return Some(self.input.pc95_data());
         }
-        if addr == 0x4207 && data.mapper_number == 169 {
+        if addr == 0x4207 && data.is_yuxing() {
             return Some(self.input.yuxing_data(!matches!(data.input_device, 1 | 0x4e)));
         }
         // LittleCom speech interface: report idle until a speech unit is attached.

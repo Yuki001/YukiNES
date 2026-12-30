@@ -404,6 +404,43 @@ fn parse_ines_parts(header: &[u8; 16], payload: &[u8], path: &str) -> EmuResult<
     Ok(cart)
 }
 
+/// Read only a named companion in the same directory. Bound both the
+/// container and its decompressed entry before checking the payload.
+pub(super) fn companion_prg(path: &str, name: &str, size: usize, crc: u32) -> EmuResult<Vec<u8>> {
+    let image = std::path::Path::new(path);
+    let read = |extension: &str| -> Option<Vec<u8>> {
+        let file = std::fs::File::open(image.with_file_name(format!("{name}.{extension}"))).ok()?;
+        let limit = (size + 16) as u64;
+        let info = file.metadata().ok()?;
+        if !info.is_file() || info.len() > limit * 2 {
+            return None;
+        }
+        let mut buf = Vec::new();
+        if extension == "zip" {
+            let mut zip = zip::ZipArchive::new(file).ok()?;
+            if zip.len() != 1 {
+                return None;
+            }
+            zip.by_index(0)
+                .ok()?
+                .take(limit + 1)
+                .read_to_end(&mut buf)
+                .ok()?;
+        } else {
+            file.take(limit + 1).read_to_end(&mut buf).ok()?;
+        }
+        if !is_ines(&buf) || buf.len() != size + 16 || patcher::crc32(&[&buf[16..]]) != crc {
+            return None;
+        }
+        Some(buf.split_off(16))
+    };
+    read("nes").or_else(|| read("zip")).ok_or_else(|| {
+        EmuError::invalid_rom(format!(
+            "This card requires {name}.nes or {name}.zip (PRG CRC32 {crc:08X}) beside the card."
+        ))
+    })
+}
+
 /// Builds a cartridge from an iNES/NES 2.0 image, instantiating the board.
 pub fn load_from_bytes(data: &[u8], path: &str) -> EmuResult<Cartridge> {
     load_from_bytes_with_battery(data, path, true)
@@ -417,6 +454,7 @@ pub fn load_from_bytes_with_battery(
 ) -> EmuResult<Cartridge> {
     let mut cart_data = parse_ines(data, path)?;
     let mapper = crate::mappers::registry::create_mapper(&mut cart_data)?;
+    quirks::pair_learning_card(&mut cart_data)?;
     let mut cart = Cartridge::new(cart_data, mapper);
     if cart.data.trainer {
         let trainer = cart.data.trainer_data.clone();

@@ -1,11 +1,13 @@
 //! Mapper 178 — education cartridges (Waixing FS305-ish).
 //!
 //! `$4800-$4FFF` writes set the
-//! four mapping registers, `$5800` feeds the step-table PCM decoder, and
+//! four mapping registers, `$5800` feeds the PCM or LPC speech decoder, and
 //! submapper 3 replaces the WRAM window with the pad latch that remaps the low
 //! PRG address bits on reads.
 
+use crate::audio::AudioChannel;
 use crate::error::EmuResult;
+use crate::mappers::common::lpc10::Speech;
 use crate::mappers::{CpuBusCtx, Mapper, PpuBusCtx};
 use crate::ppu::Mirroring;
 use crate::rom::{CartData, RomQuirk};
@@ -33,6 +35,7 @@ pub struct Mapper178 {
     submapper: u8,
     s18: bool,
     swapped_prg_groups: bool,
+    speech: Option<Box<Speech>>,
 }
 
 impl Mapper178 {
@@ -60,6 +63,7 @@ impl Mapper178 {
             submapper,
             s18: cart.quirk == RomQuirk::SeedFrameReady,
             swapped_prg_groups: cart.quirk == RomQuirk::SwappedPrgGroups,
+            speech: (cart.quirk == RomQuirk::ShuQiYuSpeech).then(|| Box::new(Speech::raw_pe())),
         }
     }
 
@@ -129,6 +133,9 @@ impl Mapper for Mapper178 {
 
     // back to the menu, advance the anti-protection counter
     fn reset(&mut self, cart: &mut CartData) {
+        if let Some(speech) = &mut self.speech {
+            speech.reset();
+        }
         self.reg = [0; 4];
         self.pad[0] = 0;
         self.pad[1] = self.pad[1].wrapping_add(1);
@@ -206,6 +213,14 @@ impl Mapper for Mapper178 {
             self.reg[(addr & 3) as usize] = value;
             self.update_mirroring(cart);
         } else if addr == 0x5800 {
+            if let Some(speech) = &mut self.speech {
+                if value & 0xf0 == 0x50 {
+                    speech.write_nibble(value);
+                } else {
+                    speech.reset();
+                }
+                return;
+            }
             // M178WriteSnd
             if (value & 0xF0) != 0 {
                 self.pcm_enable = true;
@@ -219,7 +234,11 @@ impl Mapper for Mapper178 {
     fn peek_cpu_exp(&self, _cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {
         // The decoder only drives D6, high when ready.
         if addr == 0x5800 {
-            (ctx.open_bus & 0xBF) | (u8::from(!self.pcm_enable) << 6)
+            let ready = self
+                .speech
+                .as_ref()
+                .map_or(!self.pcm_enable, |s| s.status() & 0x80 != 0);
+            (ctx.open_bus & 0xBF) | (u8::from(ready) << 6)
         } else {
             ctx.open_bus
         }
@@ -242,7 +261,11 @@ impl Mapper for Mapper178 {
     }
 
     // M178SndClk: MapIRQHook, one call per CPU cycle.
-    fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {
+    fn cpu_tick(&mut self, _cart: &mut CartData, ctx: &CpuBusCtx) {
+        if let Some(speech) = &mut self.speech {
+            speech.tick(ctx.machine.cpu_rate() as u32);
+            return;
+        }
         if !self.pcm_enable {
             return;
         }
@@ -251,6 +274,18 @@ impl Mapper for Mapper178 {
             self.pcm_latch += self.pcm_clock;
             self.pcm_enable = false;
         }
+    }
+
+    fn wants_audio_clock(&self) -> bool {
+        self.speech.is_some()
+    }
+
+    fn expansion_audio_channel(&self) -> AudioChannel {
+        AudioChannel::Dmc
+    }
+
+    fn expansion_audio_level(&self, _: &CartData) -> f32 {
+        self.speech.as_ref().map_or(0.0, |s| s.level())
     }
 
     fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
@@ -282,6 +317,10 @@ impl Mapper for Mapper178 {
         if !self.is_sub3() {
             w.write_bytes(&self.wram);
         }
+        if let Some(speech) = &self.speech {
+            w.write_bytes(b"LPC4");
+            speech.save(w);
+        }
     }
 
     fn load_state(
@@ -300,6 +339,13 @@ impl Mapper for Mapper178 {
         self.dec_step = r.read_i32()?;
         if !self.is_sub3() {
             r.read_into(&mut self.wram)?;
+        }
+        if let Some(speech) = &mut self.speech {
+            if r.consume_prefix(b"LPC4") {
+                speech.load(r)?;
+            } else {
+                speech.reset();
+            }
         }
         self.update_mirroring(cart);
         Ok(())
