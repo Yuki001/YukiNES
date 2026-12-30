@@ -89,6 +89,12 @@ impl RomQuirk {
             | (134, 0x12E6_C142) // Super 6-in-1
             | (176, 0x1CA0_423E | 0x7ACD_65D3 | 0x7CC9_5A3E | 0x40ED_9C3B) // YH-702/605/713/714
             | (256, 0x100F_2760 | 0x0688_6D00) => InhibitBootFrameIrq, // Explorer / Square
+            // Shot Put (VT03 SDK). CLI at $F49D lets a pending APU frame IRQ
+            // re-enter $F480 after every RTI. The handler acknowledges only $4103.
+            (256, 0x5B00_5C61) if cart.nes2 && !cart.from_unif && cart.submapper == 0
+                && cart.console_kind == super::ConsoleKind::Vt03 && !cart.trainer && !cart.battery
+                && cart.prg.len() == 32 * 1024 && cart.chr_rom_size == 0
+                && cart.misc_rom.is_empty() => InhibitBootFrameIrq,
             // The fighting game in these compilations only acknowledges
             // the mapper at $FB0E. A pending frame IRQ immediately re-enters.
             (45, 0x05EA_FB72) // JY-307 Super 3-in-1
@@ -258,7 +264,8 @@ enum Repair {
     Prg(&'static [u8]),
     Chr(u16, &'static [u8]),
     Jy016,
-    Code(&'static [(usize, u8)]),
+    // Byte offsets in the PRG + CHR payload, excluding header and trainer.
+    Bytes(&'static [(usize, u8)]),
 }
 
 fn repair_dump(cart: &mut CartData) -> Option<u16> {
@@ -293,7 +300,7 @@ fn repair_dump(cart: &mut CartData) -> Option<u16> {
             (100, 0, 128, 256, 0x1BD5_EFEF)
                 if !cart.battery && crc32(&[&cart.trainer_data]) == 0x70D7_4469 =>
             {
-                return Repair::Code(&[(0x1FFFD, 0x70)]).apply(cart, 0x571B_7E5A);
+                return Repair::Bytes(&[(0x1FFFD, 0x70)]).apply(cart, 0x571B_7E5A);
             }
             // Minelvaton Saga [hM04]. Nine entry points share a page setter
             // at $7100. Its STA $2001 enables rendering while $F533 copies
@@ -372,38 +379,51 @@ fn repair_dump(cart: &mut CartData) -> Option<u16> {
         // A second board construction sees the de-duplicated 512 KiB PRG.
         (358, 0, 512 | 1024, 1024, 0x9FA0_AB3E) => (0xB551_1DA4, Jy016),
 
+        // These NROM edits left sprite zero transparent over the counter
+        // at X=88. Supply a single overlapping pixel for the $8150 wait.
+        (0, 0, 32, 8, 0x3000_8503) => (0xC4FC_A68C, Bytes(&[(0x8FF5, 0x10)])), // Hänsel & Gretel
+        (0, 0, 32, 8, 0xC376_EAC6) => (0xA664_6878, Bytes(&[(0x8FF5, 0x41)])), // TMTN Bros.
+        // The Lost Levels 2 (2000-03-07) also has CPX instead of INC
+        // at $91CD. On death, the remaining operand becomes a BRK.
+        (0, 0, 32, 8, 0x187E_9D07) => (0xFF79_565C, Bytes(&[(0x8FF2, 8), (0x11CD, 0xEE)])),
+        // PepsiMan (Metro-Cross). Tile 1 lost the single sprite-zero pixel
+        // at X=0, Y=190 that signals the status-bar split at $C8C9.
+        (206, 1, 32, 32, 0xB8D3_A0DF) => (0xAB11_A401, Bytes(&[(0xC016, 0x80), (0xC01E, 0x80)])),
+        // Mad City (Wii U Virtual Console). Restore LDX #1 and RTS in the
+        // vehicle update, leaving the revised graphics and colors intact.
+        (1, 0, 128, 128, 0x1BFE_42AB) => (0x57D7_BD3C, Bytes(&[(0x15D8F, 0xA2), (0x15DB5, 0x60)])),
         // Fancy Bros still starts with a write to the multicart latch at $984F.
         // Rejoin the NROM initialization at LDA #$10 / STA $2000.
-        (0, 0, 32, 8, 0x4049_8C2C) => (0xFAA3_F86C, Code(&[(0, 0x78), (1, 0xD8), (2, 0xA9)])),
+        (0, 0, 32, 8, 0x4049_8C2C) => (0xFAA3_F86C, Bytes(&[(0, 0x78), (1, 0xD8), (2, 0xA9)])),
         // The Bugs Bunny Birthday Bash (USA beta). Three damaged bytes
         // break the shift-by-two path of the attribute decoder at $8600.
-        (4, 0, 128, 128, 0x85D0_2CD4) => (0x68DC_C78A, Code(&[
+        (4, 0, 128, 128, 0x85D0_2CD4) => (0x68DC_C78A, Bytes(&[
             (0x10600, 0xA5), (0x10604, 0x4C), (0x10608, 0x69),
         ])),
         // Girl Fighting. At Game Over a damaged STA $0302 at $BF0E
         // decodes as NOP / SLO / JMP $184A. The following BNE must reach
         // the RTS at $BF24. The resulting image matches the intact release.
-        (116, 0, 128, 512, 0x3EAF_D012) => (0xBFDE_180C, Code(&[
+        (116, 0, 128, 512, 0x3EAF_D012) => (0xBFDE_180C, Bytes(&[
             (0xBF0E, 0x8D), (0xBF0F, 0x02), (0xBF1E, 0x05),
         ])),
         // Magic Imp (3810) still vectors to an absent menu. Use the game's
         // reset and IRQ entries at $C0C2 and $C0C0.
-        (176, 0, 128, 128, 0x2AD3_3909) => (0x1F09_FC2B, Code(&[
+        (176, 0, 128, 128, 0x2AD3_3909) => (0x1F09_FC2B, Bytes(&[
             (0x1FFFC, 0xC2), (0x1FFFD, 0xC0), (0x1FFFE, 0xC0), (0x1FFFF, 0xC0),
         ])),
         // Ganbare Goemon 2 (Virtual Console). Restore the nine substituted opcodes.
-        (23, 3, 128, 128, 0x599B_6378) => (0x0CC9_FFEC, Code(&[
+        (23, 3, 128, 128, 0x599B_6378) => (0x0CC9_FFEC, Bytes(&[
             (0x1098B, 0x20), (0x1C203, 0xAD), (0x1C208, 0xAD), (0x1D7BE, 0xAD),
             (0x1D7E7, 0x8D), (0x1D96C, 0x20), (0x1D972, 0xA9), (0x1F77D, 0x60),
             (0x1F782, 0x60),
         ])),
         // Ganbare Goemon Gaiden (Virtual Console). Four host opcodes differ from rev 1.
-        (25, 3, 256, 256, 0x089B_6CCE) => (0x36D2_2AD5, Code(&[
+        (25, 3, 256, 256, 0x089B_6CCE) => (0x36D2_2AD5, Bytes(&[
             (0x0104B, 0xA9), (0x01057, 0x60), (0x3E650, 0xA2), (0x3E69C, 0x60),
         ])),
         // Gimmick! (Memorial Series). Restore only the substituted load
         // instructions. The last 24 CHR bytes belong to this specific dump.
-        (69, 0, 256, 128, 0xC354_97E4) => (0x055B_285A, Code(&[
+        (69, 0, 256, 128, 0xC354_97E4) => (0x055B_285A, Bytes(&[
             (0x209FF, 0xB5), (0x340FA, 0xA5), (0x37263, 0xA5), (0x3A469, 0xA5),
             (0x3C006, 0xA5), (0x3D0C0, 0xA0), (0x3F051, 0xA9), (0x3F05E, 0xA9),
             (0x3F29A, 0xA5), (0x3F2A3, 0xA5), (0x3F2CB, 0xA6), (0x3F390, 0xA5),
@@ -459,9 +479,13 @@ impl Repair {
                 prg = Cow::Owned([first, second].concat());
                 graphics.to_mut().rotate_left(512 * 1024);
             }
-            Code(edits) => {
+            Bytes(edits) => {
                 for &(offset, value) in edits {
-                    prg.to_mut()[offset] = value;
+                    if offset < prg.len() {
+                        prg.to_mut()[offset] = value;
+                    } else {
+                        *graphics.to_mut().get_mut(offset - prg.len())? = value;
+                    }
                 }
             }
         }

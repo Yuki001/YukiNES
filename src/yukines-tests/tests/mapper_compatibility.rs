@@ -247,6 +247,29 @@ fn serial(e: &mut Emulator, address: u16, v: u8) {
 }
 
 #[test]
+fn mmc1_partial_chr_keeps_populated_pages_and_mirrors_the_last_chip() {
+    let rom = image(1, 0, 8, 14);
+    let mut e = load(&rom);
+    for page in (0..28).step_by(2) {
+        serial(&mut e, 0xA000, page + 1);
+        assert_eq!(chr(&mut e, 0), page * 4);
+        assert_eq!(chr(&mut e, 0x1000), (page + 1) * 4);
+    }
+    serial(&mut e, 0x8000, 0x1C);
+    serial(&mut e, 0xA000, 13);
+    serial(&mut e, 0xC000, 31);
+    let mut copy = restored(&e, &rom);
+    for m in [&mut e, &mut copy] {
+        m.soft_reset();
+        assert_eq!(chr(m, 0), 13 * 4);
+        assert_eq!(chr(m, 0x1000), 27 * 4);
+        m.reset();
+        assert_eq!(chr(m, 0), 0);
+        assert_eq!(chr(m, 0x1000), 4);
+    }
+}
+
+#[test]
 fn mmc1_prg_bit_four_disables_wram_without_changing_a18() {
     let rom = image(1, 0, 32, 0);
     let mut e = load(&rom);
@@ -764,6 +787,43 @@ fn coolboy_unconnected_address_lines_do_not_shift_a_partial_prg_chip() {
     let mut e = restored(&e, &rom);
     assert_eq!(read(&mut e, 0x8000), 13);
     assert_eq!(read(&mut e, 0xe000), 63);
+}
+
+#[test]
+fn shot_put_boot_inhibits_frame_irq_only_for_the_vt03_sdk_image() {
+    use yukines_core::rom::RomQuirk;
+
+    const CRC: u32 = 0x5B00_5C61;
+    let mut rom = image(256, 0, 2, 0);
+    rom[7] = 0x0B;
+    rom[10] = 0;
+    rom[13] = 7;
+    rom[15] = 1;
+    let e = board_with_crc(&rom, CRC);
+    assert_eq!(e.cart().data.quirk, RomQuirk::InhibitBootFrameIrq);
+    let mut other = board_with_crc(&rom, CRC);
+    other.load_state(&e.save_state().unwrap()).unwrap();
+    for mut m in [e, other] {
+        m.soft_reset();
+        m.bus_mut().apu.frame_irq = true;
+        assert!(!m.bus().apu.irq_line());
+        write(&mut m, 0x4017, 0);
+        m.bus_mut().apu.frame_irq = true;
+        assert!(m.bus().apu.irq_line());
+        m.reset();
+        m.bus_mut().apu.frame_irq = true;
+        assert!(!m.bus().apu.irq_line());
+        rebuild_board(&mut m, CRC ^ 1);
+        assert_eq!(m.cart().data.quirk, RomQuirk::None);
+        m.bus_mut().apu.frame_irq = true;
+        assert!(m.bus().apu.irq_line());
+    }
+    for (byte, value) in [(4, 1), (5, 1), (8, 0x11), (13, 6)] {
+        let mut other = rom.clone();
+        other[byte] = value;
+        other.resize(16 + other[4] as usize * 16384 + other[5] as usize * 8192, 0);
+        assert_eq!(board_with_crc(&other, CRC).cart().data.quirk, RomQuirk::None);
+    }
 }
 
 #[test]
@@ -1559,6 +1619,11 @@ fn bad_dump_repair_rejects_stale_ids_and_unrelated_trainers() {
     // data that no longer belongs to the identified dump.
     for (mapper, sub, prg, chr, crc) in [
         (0, 0, 2, 1, 0x4049_8C2C),
+        (0, 0, 2, 1, 0x3000_8503),
+        (0, 0, 2, 1, 0xC376_EAC6),
+        (0, 0, 2, 1, 0x187E_9D07),
+        (1, 0, 8, 16, 0x1BFE_42AB),
+        (206, 1, 2, 4, 0xB8D3_A0DF),
         (4, 0, 8, 16, 0x85D0_2CD4),
         (23, 3, 8, 16, 0x599B_6378),
         (52, 0, 64, 128, 0x68FE_207F),
@@ -2783,13 +2848,20 @@ fn jy_low_prg_window_ignores_outer_bits_above_the_rom_size() {
 
 #[test]
 fn legacy_dump_signatures_recover_the_low_mapper_and_original_tv_mode() {
-    for signature in [b"DiskDude!", b"demiforce", b"DisNi0330", b"\xFF\xFF\xFFNi0330"] {
+    for signature in [
+        b"DiskDude!",
+        b"demiforce",
+        b"DisNi0330",
+        b"\xFF\xFF\xFFNi0330",
+        b"\x02\x03\x0FNi0330",
+    ] {
         let mut rom = image(4, 0, 16, 16);
         rom[6] |= 3;
         rom[7..16].copy_from_slice(signature);
         let mut e = load(&rom);
         assert_eq!(e.cart().data.mapper_number, 4);
         assert!(!e.cart().data.nes2);
+        assert_eq!(e.cart().data.console_type, 0);
         assert_eq!(e.cart().data.tv_system, 0);
         assert_eq!(e.cart().data.mirroring, Mirroring::Vertical);
         write(&mut e, 0x8000, 6);

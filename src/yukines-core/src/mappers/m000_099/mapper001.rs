@@ -80,17 +80,22 @@ impl MapperMmc1 {
     }
 
     fn chr_bank_at(&self, cart: &CartData, addr: usize) -> usize {
-        let chr_banks = (cart.chr.len() / 4096).max(1) as i32;
-        if addr < 0x1000 {
-            if self.chr_mode() == 0 {
-                ((self.chr_bank0 & !1) & (chr_banks - 1)) as usize
-            } else {
-                (self.chr_bank0 & (chr_banks - 1)) as usize
-            }
-        } else if self.chr_mode() == 0 {
-            (((self.chr_bank0 & !1) + 1) & (chr_banks - 1)) as usize
+        let bank = if self.chr_mode() == 0 {
+            (self.chr_bank0 as usize & !1) | (addr >> 12)
+        } else if addr < 0x1000 {
+            self.chr_bank0 as usize
         } else {
-            (self.chr_bank1 & (chr_banks - 1)) as usize
+            self.chr_bank1 as usize
+        };
+        // A 112 KiB image has 28 populated pages. Masking every selection
+        // with 27 would alias pages 4..7 to 0..3. Only mirror the gap above
+        // the last chip after discarding unconnected upper address lines.
+        let pages = (cart.chr.len() / 4096).max(1);
+        let page = bank & (pages.next_power_of_two() - 1);
+        if page < pages {
+            page
+        } else {
+            page & (pages - 1)
         }
     }
 }

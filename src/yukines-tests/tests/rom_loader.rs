@@ -255,6 +255,9 @@ fn legacy_revisions_select_the_matching_board_and_region() {
     use yukines_core::rom::header_db::lookup_header;
 
     for (crc, canonical) in [
+        (0xA762_2FBB, 0xA7B0_536C),
+        (0xB8D3_A0DF, 0xE40B_4973),
+        (0xE09A_CAE2, 0x4049_8C2C),
         (0x9259_26BC, 0x5F03_249F),
         (0xBE88_D80E, 0xEABB_B630),
         (0x22BD_BBA0, 0x62DD_E924),
@@ -271,6 +274,99 @@ fn legacy_revisions_select_the_matching_board_and_region() {
     let hero = lookup_header(0xC943_11BE).unwrap();
     assert_eq!(hero[4..8], [16, 0, 0x40, 8]);
     assert_eq!(hero[10..13], [7, 7, 3]);
+}
+
+#[test]
+fn legacy_playchoice_instruction_rom_is_separate_from_the_game_chips() {
+    use yukines_core::rom::header_db::lookup_header;
+
+    for (short, full, chr, device) in [
+        (0x0DE4_E22C, 0xBE19_1844, 1, 1),  // Baseball
+        (0xFFF2_24B4, 0x1248_895C, 0, 1),  // Captain Skyhawk
+        (0x4C9B_6D43, 0x9E09_371D, 1, 8),  // Duck Hunt
+        (0x5BD2_5A65, 0xAA9A_34A4, 16, 1), // Odd Mario Bros. 3
+        (0xE9B7_DBA7, 0x17EA_92A8, 16, 1), // Yo! Noid
+    ] {
+        let mut canonical = lookup_header(full).unwrap();
+        assert_eq!(canonical[7] & 3, 2);
+        assert_eq!(canonical[14], 3);
+        canonical[14] = 1;
+        let header = lookup_header(short).unwrap();
+        assert_eq!(header, canonical);
+        assert_eq!((header[5], header[15]), (chr, device));
+
+        let mut rom = header.to_vec();
+        let end = 16 + header[4] as usize * 16384 + chr as usize * 8192;
+        rom.resize(end, 0);
+        rom.extend([0x5A; 8192]);
+        let cart = parse_ines(&rom, "renamed.nes").unwrap();
+        assert_eq!(cart.console_type, 2);
+        assert_eq!(cart.chr_rom_size, chr as usize * 8192);
+        assert_eq!(cart.misc_rom, [0x5A; 8192]);
+    }
+    // The home release shares the entire PRG and CHR with the arcade game.
+    let home = lookup_header(0x50D1_41FC).unwrap();
+    assert_eq!((home[7] & 3, home[14]), (0, 0));
+}
+
+#[test]
+fn malformed_nes2_corrections_require_both_header_and_payload() {
+    use yukines_core::rom::header_db::lookup_nes2_correction;
+
+    for (crc, board) in [
+        (0x4D95_416E, [8, 0, 0x21]),
+        (0x49E0_BD58, [16, 0, 0x21]),
+        (0xBDA6_72A1, [16, 0, 0x21]),
+        (0xD975_1295, [8, 16, 0x10]),
+    ] {
+        let mut h = *b"NES\x1A\x08\x00\x21\x0A\x00\x00\x00\x07\x00\x02\x00\x00";
+        h[4..7].copy_from_slice(&board);
+        let mut expected = h;
+        expected[7] = 8;
+        expected[13] = 0;
+        assert_eq!(lookup_nes2_correction(&h, || crc), Some(expected));
+        assert_eq!(lookup_nes2_correction(&h, || crc ^ 1), None);
+        for byte in 4..16 {
+            let mut other = h;
+            other[byte] ^= 1;
+            assert_eq!(lookup_nes2_correction(&other, || crc), None);
+        }
+    }
+
+    let mut sonic = yukines_core::rom::header_db::lookup_header(0xA4AF_5B7B).unwrap();
+    assert_eq!(sonic[6], 0xB1);
+    assert_eq!(lookup_nes2_correction(&sonic, || unreachable!()), None);
+    let expected = sonic;
+    sonic[6] = 0xB0;
+    assert_eq!(lookup_nes2_correction(&sonic, || 0xA4AF_5B7B), Some(expected));
+    assert_eq!(lookup_nes2_correction(&sonic, || 0xA4AF_5B7A), None);
+
+    let mut h = *b"NES\x1A\x00\x00\x50\x88\x01\x12\x00\x00\x00\x00\x00\x00";
+    let corrected = lookup_nes2_correction(&h, || 0xC4B9_4BD5).unwrap();
+    assert_eq!(corrected[4..10], [32, 32, 0x50, 0x88, 1, 0]);
+    assert_eq!(lookup_nes2_correction(&h, || 0xC4B9_4BD4), None);
+    h[8] = 0x11;
+    assert_eq!(lookup_nes2_correction(&h, || 0xC4B9_4BD5), None);
+}
+
+#[test]
+fn playchoice_identification_respects_the_image_and_explicit_console() {
+    let mut rom = nrom_image();
+    rom.extend([0x55; 8192]);
+    let cart = parse_ines(&rom, "3 PlayChoice-10 Arcade/1942 (PC10).nes").unwrap();
+    assert_eq!(cart.console_type, 0);
+    assert_eq!(cart.chr_rom_size, 8192);
+
+    // Neither a missing instruction ROM nor a reserved byte alone overrides
+    // the console. The known malformed headers also require matching PRG/CHR.
+    rom[4..16].copy_from_slice(&[8, 0, 0x21, 0x0A, 0, 0, 0, 7, 0, 2, 0, 0]);
+    rom.resize(16 + 8 * 16384, 0);
+    for code in [0, 2] {
+        rom[13] = code;
+        let cart = parse_ines(&rom, "Castlevania Improved Controls.nes").unwrap();
+        assert_eq!(cart.console_type, 2);
+        assert!(cart.misc_rom.is_empty());
+    }
 }
 
 #[test]

@@ -78,11 +78,9 @@ pub fn is_ines(data: &[u8]) -> bool {
 /// Parses an iNES 1.0 / NES 2.0 image (or a known headerless ROM matching
 /// `nes20db`) into cartridge data.
 ///
-/// Mirrors `RomLoader.LoadFromBytes` field by field, including NES 2.0
-/// exponent-multiplier ROM sizing, byte 10 WRAM sizing and byte 11 CHR-RAM.
 /// Legacy iNES 1.0 headers are upgraded from the built-in NES 2.0 database
-/// when the post-header payload CRC32 matches; explicit NES 2.0 headers are
-/// never overridden.
+/// on an exact payload match. Explicit NES 2.0 headers bypass that upgrade.
+/// Only exact matches for known malformed NES 2.0 headers are corrected.
 pub fn parse_ines(data: &[u8], path: &str) -> EmuResult<CartData> {
     if !is_ines(data) {
         if !data.is_empty() {
@@ -112,7 +110,7 @@ pub fn parse_ines(data: &[u8], path: &str) -> EmuResult<CartData> {
     let header = data.first_chunk::<16>().unwrap();
     let nes2 = header[7] & 0x0c == 8;
     let corrected = if nes2 {
-        None
+        header_db::lookup_nes2_correction(header, || patcher::crc32(&[payload]))
     } else {
         header_db::lookup_header(patcher::crc32(&[payload]))
             .or_else(|| legacy_board_header(header, payload))
@@ -182,6 +180,7 @@ fn legacy_board_header(header: &[u8; 16], payload: &[u8]) -> Option<[u8; 16]> {
         || header[7..] == *b"demiforce"
         || header[7..] == *b"DisNi0330"
         || header[7..].starts_with(b"\xff\xff\xffNi03")
+        || header[7..] == *b"\x02\x03\x0FNi0330"
     {
         let mut clean = *header;
         clean[7..].fill(0);

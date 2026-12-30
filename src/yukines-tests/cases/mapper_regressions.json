@@ -909,6 +909,26 @@
         {"op": "cpu_read16", "addr": "0x8000", "expect": 1920},
         {"op": "cpu_read16", "addr": "0xE000", "expect": 2040}
       ]
+    },
+    {
+      "name": "m001_populated_chr_pair_in_112k_image",
+      "mapper": 1,
+      "description": "MMC1 in 8K mode selects pages 4 and 5 without folding them onto 0 and 1",
+      "rom": {"mapper": 1, "prg_16k": 8, "chr_8k": 14},
+      "steps": [
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xa000", "val": 1},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xa000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xa000", "val": 1},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xa000", "val": 0},
+        {"op": "cpu_tick", "cycles": 3},
+        {"op": "cpu_write", "addr": "0xa000", "val": 0},
+        {"op": "chr_read16", "addr": "0x0000", "expect": 16},
+        {"op": "chr_read16", "addr": "0x1000", "expect": 20}
+      ]
     }
   ]
 }
