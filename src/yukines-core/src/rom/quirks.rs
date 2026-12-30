@@ -1,11 +1,193 @@
-//! Cartridge-specific wiring and boot behaviour, selected when the board is built.
+//! Cartridge-specific recognition and compatibility rules.
 //!
-//! Header correction stays in the loader. Where a dump can be repaired,
-//! verify both ends of the transformation and change only the in-memory
-//! chips. Rebuilding a mapper refreshes its profile while the original
-//! image identity still selects saves and movies.
+//! Header rules see the whole payload. Board construction uses the original
+//! PRG and CHR identity even after a verified in-memory repair. Multicarts
+//! can change the visible game later, when their PRG windows are remapped.
 
+use super::header_db::{lookup_header, lookup_record};
+use super::patcher::crc32;
+use super::repair::Repair;
 use super::CartData;
+
+// Revisions used at more than one stage of loading.
+const PEPSIMAN: u32 = 0xB8D3_A0DF;
+const COOLBOY_II: u32 = 0x9259_26BC;
+const FANCY_BROS: u32 = 0x4049_8C2C;
+const SUPER_MARIO_SONIK_2_REV0: u32 = 0xA4AF_5B7B;
+
+// Header corrections ---------------------------------------------------------
+
+/// Known raw firmware revisions without a database entry or an iNES header.
+pub(super) fn headerless_fallback(path: &str, len: usize) -> Option<[u8; 16]> {
+    if len == 512 * 1024
+        && std::path::Path::new(path)
+            .file_name()
+            .is_some_and(|s| s.eq_ignore_ascii_case("SB2000.BIN"))
+    {
+        return Some(*b"NES\x1a\x20\x00\xa0\x5b\x02\x00\x07\x0d\x03\x0b\x00\x41");
+    }
+    None
+}
+
+pub(super) fn adjust_database_header(payload_crc32: u32, header: &mut [u8; 16]) {
+    // Super Mario & Sonik 2 rev0 draws the sprite-zero background
+    // in the vertical pair. Horizontal mirroring stalls at $C206.
+    if payload_crc32 == SUPER_MARIO_SONIK_2_REV0 {
+        header[6] |= 1;
+    }
+}
+
+/// Called only after an exact database lookup failed.
+pub(super) fn legacy_header(payload_crc32: u32) -> Option<[u8; 16]> {
+    // These legacy revisions share the board and memory sizes of a
+    // catalogued release. Keep the image's own CRC for saves and quirks.
+    let reference = match payload_crc32 {
+        0xA762_2FBB => 0xA7B0_536C, // Wario Bros. 2, Don Doko Don 2 (TC0190FMC+IRQ)
+        PEPSIMAN => 0xE40B_4973,    // PepsiMan, Metro-Cross (Namco 108)
+        0xE09A_CAE2 => FANCY_BROS,  // Fancy Bros. with one trailing NUL
+        COOLBOY_II => 0x5F03_249F,  // Coolboy II, reordered PRG
+        0xBE88_D80E => 0xEABB_B630, // Monster Maker, FS005
+        0x22BD_BBA0 | 0x45BC_0480 => 0x62DD_E924, // Dragon Ball Z III, FS005
+        0x51E9_CD33 => 0xE4A2_91CE, // World Hero, VRC4
+        0x9F1D_65B8 | 0x2611_F21F => 0xD786_38EC, // Dragon Quest, Dendy
+        // Hanjuku Hero uses Dendy timing and a password instead of a battery.
+        0xC943_11BE => return Some(*b"NES\x1A\x10\x00\x40\x08\x00\x00\x07\x07\x03\x00\x00\x01"),
+        _ => return playchoice_without_prom(payload_crc32),
+    };
+    lookup_record(reference)
+}
+
+// Legacy PlayChoice-10 images retaining the 8 KiB instruction ROM but
+// missing the two 16-byte PROMs. Match the entire payload: a home cartridge
+// can have identical PRG and CHR. The full record supplies the board, input
+// device and actual CHR size even if iNES included the instruction ROM in CHR.
+fn playchoice_without_prom(payload_crc32: u32) -> Option<[u8; 16]> {
+    let reference = match payload_crc32 {
+        0x9615_209F => 0x47AB_4D52, // 1942
+        0x04D0_D47C => 0x3FD9_420A, // Balloon Fight
+        0x0DE4_E22C => 0xBE19_1844, // Baseball
+        0x1EED_0D38 => 0xD624_E908, // Baseball Stars
+        0xFFF2_24B4 => 0x1248_895C, // Captain Skyhawk
+        0xB200_01F4 => 0x7F87_79F4, // Castlevania
+        0xFA14_597E => 0x5C16_DC2F, // Chip 'n Dale: Rescue Rangers
+        0xA86E_3704 => 0xD431_825B, // Contra
+        0x80C2_27AD => 0x0E00_4847, // Double Dragon
+        0x08B0_4364 => 0x1074_05C7, // Double Dribble
+        0x5348_65C6 => 0x141F_F4EE, // Dr. Mario
+        0x4C9B_6D43 => 0x9E09_371D, // Duck Hunt
+        0xFFEF_86C8 => 0x2C25_A6E0, // Excitebike
+        0x941B_A912 => 0x806E_5CD7, // Fester's Quest
+        0xFDB1_917E => 0x3519_3823, // Gauntlet
+        0x6E2E_53C3 => 0xE855_1F28, // Golf
+        0x801A_6D23 => 0xAD0B_71E2, // The Goonies
+        0xA308_A153 => 0x5ACB_D785, // Gradius (rev1)
+        0x0D8A_30A2 => 0xA080_E7E1, // Gradius (rev0)
+        0xFE35_D144 => 0x70E4_39DA, // Hogan's Alley
+        0x4665_2449 => 0x8D9F_4989, // Kung Fu
+        0x0783_8EF9 => 0x407D_C088, // Mario Bros.
+        0x1C55_4D9B => 0x3125_DB22, // Mario's Open Golf
+        0x2754_87E8 => 0x863F_DEB8, // Mega Man III
+        0x3409_413F => 0x6CF3_116A, // Metroid
+        0x580A_A5E7 => 0xB690_0E4F, // Mike Tyson's Punch-Out!!
+        0xBB4B_6DF7 => 0xA2E6_4E5E, // Ninja Gaiden
+        0x35F9_9BC3 => 0x5C9D_57DA, // Ninja Gaiden II - The Dark Sword of Chaos
+        0xCCF6_BDB2 => 0xC958_9199, // Ninja Gaiden III - The Ancient Ship of Doom
+        0x8EE9_8523 => 0x5EA8_DEF3, // Nintendo World Cup
+        0x5BD2_5A65 => 0xAA9A_34A4, // Odd Mario Bros. 3
+        0xF539_9C3C => 0xB71C_79A7, // Pin*Bot
+        0xEFF2_F2BC => 0x2AC4_817F, // Power Blade
+        0xBE9C_42C9 => 0x29B2_F488, // Pro Wrestling
+        0x6988_5E71 => 0xE841_518E, // R.C. Pro-Am
+        0x900C_F570 => 0x44B0_5F06, // Rad Racer
+        0x9B8B_B2F2 => 0x998B_FC08, // Rad Racer 2
+        0x3F21_D4B3 => 0xA1B9_158D, // Rockin' Kats
+        0xB24A_BC55 => 0xEFE2_D423, // Rush'n Attack
+        0x3197_30E3 => 0xC883_37AE, // Rygar
+        0x83FA_64D7 => 0x2D41_7253, // Solar Jetman: Hunt for the Golden Warpship
+        0x78BD_F588 => 0xCD47_382E, // Super C
+        0xF21A_F99C => 0xB99F_6CD0, // Super Mario Bros.
+        0x5EFC_27D6 => 0x8BC5_88CB, // Super Mario Bros. 2
+        0xED67_811E => 0xAA9A_34A4, // Super Mario Bros. 3
+        0xBF7D_A720 => 0x8026_71E0, // Tecmo Bowl
+        0x250A_8EAA => 0xB04C_53F1, // Teenage Mutant Ninja Turtles
+        0x839F_2F71 => 0x0496_DD98, // Teenage Mutant Ninja Turtles II: The Arcade Game
+        0x832C_3B9F => 0x04EF_48F1, // Tennis
+        0xFB7F_90FA => 0x167C_5EDB, // Track & Field
+        0x8B0E_1235 => 0x989B_AF84, // Trojan
+        0xBBC4_4E39 => 0x6A51_9A5E, // Volleyball
+        0xFA46_C411 => 0x32F7_CC4E, // Wild Gunman
+        0xE9B7_DBA7 => 0x17EA_92A8, // Yo! Noid
+        _ => return None,
+    };
+    let mut header = lookup_record(reference)?;
+    header[14] = 1; // Only the instruction ROM is present.
+    Some(header)
+}
+
+/// Only request a full payload checksum for a known malformed NES 2.0
+/// header. A missing instruction ROM alone does not rule out an arcade board.
+pub fn lookup_nes2_correction(
+    header: &[u8; 16],
+    checksum: impl FnOnce() -> u32,
+) -> Option<[u8; 16]> {
+    let expected = match &header[4..] {
+        // Caltron 9-in-1 prototype encodes both sizes one nibble too high.
+        [0, 0, 0x50, 0x88, 1, 0x12, 0, 0, 0, 0, 0, 0] => 0xC4B9_4BD5,
+        // Super Mario & Sonik 2 rev0 also circulates with the database header.
+        [8, 16, 0xB0, 0x58, 0, 0, 0, 0, 0, 0, 0, 1] => SUPER_MARIO_SONIK_2_REV0,
+        // These home releases have a spurious PlayChoice flag and a stray
+        // console code in byte 13. Preserve their board and RAM declarations.
+        [_, _, _, 0x0A, 0, 0, 0, 7, 0, 2, 0, 0] => {
+            match (checksum(), &header[4..7]) {
+                (0x4D95_416E, [8, 0, 0x21]) // Castlevania Improved Controls v1.1
+                | (0x49E0_BD58, [16, 0, 0x21]) // Contra Aoi v1.8
+                | (0xBDA6_72A1, [16, 0, 0x21]) // Contra Red Falcon War v2.1
+                | (0xD975_1295, [8, 16, 0x10]) => {} // Ninja Gaiden Dragon Scroll v1.0
+                _ => return None,
+            }
+            let mut clean = *header;
+            clean[7] &= !3;
+            clean[13] = 0;
+            return Some(clean);
+        }
+        _ => return None,
+    };
+    if checksum() != expected {
+        return None;
+    }
+    lookup_record(expected)
+}
+
+/// A King Kong 2 conversion underreports CHR on the independent-slot trainer board.
+pub(super) fn adjust_trainer_chr_size(header: &mut [u8; 16], payload_len: usize) {
+    if header[5] == 8 && payload_len == 512 + usize::from(header[4]) * 16384 + 128 * 1024 {
+        header[5] = 16;
+    }
+}
+
+/// Only for legacy images without an authoritative header or a known trainer.
+pub(super) fn legacy_prg_header(header: &[u8; 16], payload: &[u8]) -> Option<[u8; 16]> {
+    // Expanded Tenchi o Kurau II revisions labeled as MMC3 still run code
+    // from $5000-$5FFF. The fixed interrupt routines at $EF69-$F0D5 identify
+    // the matching 198/199 board and distinguish the PAL and NTSC releases.
+    if !matches!(header[4], 40 | 64) || header[5..8] != [0, 0x43, 0] {
+        return None;
+    }
+    let prg = payload.get(..usize::from(header[4]) * 16384)?;
+    if !prg.ends_with(&[0xD8, 0xFF, 0xD6, 0xF0]) {
+        return None;
+    }
+    let fixed = prg.last_chunk::<16384>()?;
+    let reference = match (header[4], crc32(&[&fixed[0x2F69..0x30D6]])) {
+        (40, 0x2E81_525D) => 0xE9F8_E01C,
+        (40, 0x4179_19B7) => 0xAD73_0AF3,
+        (64, 0xBADF_DC13) => 0x19B9_E732,
+        _ => return None,
+    };
+    lookup_header(reference)
+}
+
+// Board and program compatibility --------------------------------------------
 
 /// A verified hardware or program difference for one family of ROM revisions.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -191,7 +373,7 @@ impl RomQuirk {
                 && cart.prg.len() == 1024 * 1024 && cart.chr_is_ram
                 && !cart.trainer && cart.input_device == 0x28 => SwappedPrgGroups,
             // Coolboy II (traditional) and IV (simplified).
-            (178, 0x9259_26BC | 0xB0B1_3DBD) if cart.submapper == 0
+            (178, COOLBOY_II | 0xB0B1_3DBD) if cart.submapper == 0
                 && cart.prg.len() == 1024 * 1024 => SwappedPrgGroups,
             // Captain Tsubasa II (protection #2 and the two Waixing translations)
             // uploads and reads back the same glyphs after switching to CHR $80.
@@ -210,7 +392,7 @@ impl RomQuirk {
             // 126 must inspect the current chips. They may already have been
             // reordered on an earlier build of this same cartridge.
             (126, _) if !cart.chr_is_ram && cart.chr.len() >= 0x100000
-                && inverted_chr_a18(super::patcher::crc32(&[&cart.prg, &cart.chr]), cart.chr.len())
+                && inverted_chr_a18(crc32(&[&cart.prg, &cart.chr]), cart.chr.len())
                 => InvertChrA18,
             (347, 0xFA4D_AC91) => RotatedPrgFragments, // Kaiser Doki Doki Panic
             (538, 0xA8C6_D77D) => SoccerPrgOrder, // Super Soccer Champion
@@ -255,21 +437,34 @@ impl RomQuirk {
     }
 }
 
-// Repairs apply to the in-memory chips before the board sees them. The
-// original CRC, FM2 digest and mapper number continue to identify the file.
-#[derive(Clone, Copy)]
-enum Repair {
-    Nanjing,
-    Waixing,
-    Prg(&'static [u8]),
-    Chr(u16, &'static [u8]),
-    Jy016,
-    // Byte offsets in the PRG + CHR payload, excluding header and trainer.
-    Bytes(&'static [(usize, u8)]),
+/// Gamezone 118-in-1 AT-207 and Power Joy 84-in-1 PJ-008 invert CHR A18.
+/// Mapper 126 checks the chips as supplied, even when the header CRC is absent.
+pub(crate) fn inverted_chr_a18(prg_chr_crc: u32, chr_len: usize) -> bool {
+    chr_len >= 0x100000 && matches!(prg_chr_crc, 0xEAD8_0031 | 0x6FCB_C309)
 }
 
+// Multicart game identification ---------------------------------------------
+
+pub(crate) const MMC3_EXTRA_IRQ_SCANLINE: i32 = 238;
+
+/// Kick Master and Shougi Meikan need an extra IRQ clock only while their
+/// code is visible. Read through the current PRG windows on each remap.
+pub(crate) fn mmc3_extra_irq_clock(read_prg: impl Fn(u16) -> u8) -> bool {
+    read_prg(0xF885) == 0xA2
+        && read_prg(0xF886) == 0x08
+        && read_prg(0xF887) == 0xCA
+        && read_prg(0xF888) == 0xD0
+        && read_prg(0xF894) == 0x20
+        && read_prg(0xF895) == 0xA7
+        && read_prg(0xF896) == 0xFA
+        && read_prg(0xF897) == 0xAD
+}
+
+// Verified dump repairs ------------------------------------------------------
+
+// Repairs apply to the in-memory chips before the board sees them. The
+// original CRC, FM2 digest and mapper number continue to identify the file.
 fn repair_dump(cart: &mut CartData) -> Option<u16> {
-    use super::patcher::crc32;
     use Repair::*;
 
     if cart.from_unif || cart.console_type != 0 || !cart.misc_rom.is_empty() {
@@ -388,13 +583,13 @@ fn repair_dump(cart: &mut CartData) -> Option<u16> {
         (0, 0, 32, 8, 0x187E_9D07) => (0xFF79_565C, Bytes(&[(0x8FF2, 8), (0x11CD, 0xEE)])),
         // PepsiMan (Metro-Cross). Tile 1 lost the single sprite-zero pixel
         // at X=0, Y=190 that signals the status-bar split at $C8C9.
-        (206, 1, 32, 32, 0xB8D3_A0DF) => (0xAB11_A401, Bytes(&[(0xC016, 0x80), (0xC01E, 0x80)])),
+        (206, 1, 32, 32, PEPSIMAN) => (0xAB11_A401, Bytes(&[(0xC016, 0x80), (0xC01E, 0x80)])),
         // Mad City (Wii U Virtual Console). Restore LDX #1 and RTS in the
         // vehicle update, leaving the revised graphics and colors intact.
         (1, 0, 128, 128, 0x1BFE_42AB) => (0x57D7_BD3C, Bytes(&[(0x15D8F, 0xA2), (0x15DB5, 0x60)])),
         // Fancy Bros still starts with a write to the multicart latch at $984F.
         // Rejoin the NROM initialization at LDA #$10 / STA $2000.
-        (0, 0, 32, 8, 0x4049_8C2C) => (0xFAA3_F86C, Bytes(&[(0, 0x78), (1, 0xD8), (2, 0xA9)])),
+        (0, 0, 32, 8, FANCY_BROS) => (0xFAA3_F86C, Bytes(&[(0, 0x78), (1, 0xD8), (2, 0xA9)])),
         // The Bugs Bunny Birthday Bash (USA beta). Three damaged bytes
         // break the shift-by-two path of the attribute decoder at $8600.
         (4, 0, 128, 128, 0x85D0_2CD4) => (0x68DC_C78A, Bytes(&[
@@ -434,87 +629,4 @@ fn repair_dump(cart: &mut CartData) -> Option<u16> {
         _ => return None,
     };
     repair.apply(cart, expected)
-}
-
-impl Repair {
-    fn apply(self, cart: &mut CartData, expected: u32) -> Option<u16> {
-        use super::patcher::crc32;
-        use std::borrow::Cow;
-        use Repair::*;
-
-        let board = match self {
-            Nanjing => 163,
-            Waixing => 162,
-            Chr(board, _) => board,
-            _ => cart.mapper_number,
-        };
-        let chr = &cart.chr[..cart.chr_rom_size];
-        match crc32(&[&cart.prg, chr]) {
-            crc if crc == expected => return Some(board),
-            crc if crc != cart.rom_crc32 => return None,
-            _ => {}
-        }
-
-        // Stage only the chips that change. A failed result check leaves
-        // the original chips and board selection intact.
-        let mut prg = Cow::Borrowed(cart.prg.as_slice());
-        let mut graphics = Cow::Borrowed(chr);
-        match self {
-            Nanjing | Waixing => {
-                let swap_high = prg.len() == 0x200000;
-                for (i, page) in prg.to_mut().chunks_exact_mut(32768).enumerate() {
-                    let mut source = (i & !3) | ((i & 1) << 1) | ((i & 2) >> 1);
-                    if swap_high {
-                        source = (source & !0x30) | ((i & 16) << 1) | ((i & 32) >> 1);
-                    }
-                    let start = source * 32768;
-                    page.copy_from_slice(&cart.prg[start..start + 32768]);
-                }
-            }
-            Prg(order) => reorder(prg.to_mut(), &cart.prg, order),
-            Chr(_, order) => reorder(graphics.to_mut(), chr, order),
-            Jy016 => {
-                let first = &cart.prg[..256 * 1024];
-                let second = cart.prg.get(512 * 1024..768 * 1024)?;
-                prg = Cow::Owned([first, second].concat());
-                graphics.to_mut().rotate_left(512 * 1024);
-            }
-            Bytes(edits) => {
-                for &(offset, value) in edits {
-                    if offset < prg.len() {
-                        prg.to_mut()[offset] = value;
-                    } else {
-                        *graphics.to_mut().get_mut(offset - prg.len())? = value;
-                    }
-                }
-            }
-        }
-        if crc32(&[&prg, &graphics]) != expected {
-            return None;
-        }
-        if let Cow::Owned(bytes) = prg {
-            cart.prg = bytes;
-        }
-        if let Cow::Owned(bytes) = graphics {
-            cart.chr = bytes;
-        }
-        if matches!(self, Waixing) {
-            cart.mirroring = crate::ppu::Mirroring::Vertical;
-        }
-        Some(board)
-    }
-}
-
-fn reorder(out: &mut [u8], original: &[u8], order: &[u8]) {
-    let size = original.len() / order.len();
-    for (page, &source) in out.chunks_exact_mut(size).zip(order) {
-        let start = usize::from(source) * size;
-        page.copy_from_slice(&original[start..start + size]);
-    }
-}
-
-/// Gamezone 118-in-1 AT-207 and Power Joy 84-in-1 PJ-008 invert CHR A18.
-/// Mapper 126 checks the chips as supplied, even when the header CRC is absent.
-pub(crate) fn inverted_chr_a18(prg_chr_crc: u32, chr_len: usize) -> bool {
-    chr_len >= 0x100000 && matches!(prg_chr_crc, 0xEAD8_0031 | 0x6FCB_C309)
 }

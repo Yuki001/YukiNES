@@ -120,6 +120,21 @@ fn ines_nes2_exponent_form_matches_reference_decoder() {
 }
 
 #[test]
+fn headerless_firmware_fallback_requires_the_exact_name_and_size() {
+    let raw = vec![0x5A; 512 * 1024];
+    let cart = parse_ines(&raw, "firmware/sb2000.Bin").unwrap();
+    assert_eq!((cart.mapper_number, cart.input_device), (602, 0x41));
+    assert_eq!(cart.prg, raw);
+    assert!(parse_ines(&raw, "firmware/other.BIN").is_err());
+    assert!(parse_ines(&raw[..raw.len() - 1], "SB2000.BIN").is_err());
+
+    // A real header takes precedence even when the filename and total size match.
+    let mut rom = nrom_image();
+    rom.resize(raw.len(), 0);
+    assert_eq!(parse_ines(&rom, "SB2000.BIN").unwrap().mapper_number, 0);
+}
+
+#[test]
 fn ines_rejects_bad_header() {
     assert!(parse_ines(&[0u8; 15], "short.nes").is_err());
     assert!(parse_ines(b"NOTNES\x1a\x00\x00\x00\x00\x00\x00\x00\x00\x00", "bad.nes").is_err());
@@ -538,7 +553,13 @@ fn nes20db_header_layouts_load_and_power_on() {
     for row in database.chunks_exact(16) {
         let crc = u32::from_le_bytes(row[..4].try_into().unwrap());
         let h = header_db::lookup_header(crc).unwrap();
-        assert_eq!(h[4..], row[4..]);
+        let mut expected = *row.first_chunk::<16>().unwrap();
+        expected[..4].copy_from_slice(b"NES\x1a");
+        if crc == 0xA4AF_5B7B {
+            // Super Mario & Sonik 2 rev0 overrides only the database mirroring bit.
+            expected[6] |= 1;
+        }
+        assert_eq!(h, expected, "database key {crc:08X}");
         if !layouts.insert(h) {
             continue;
         }

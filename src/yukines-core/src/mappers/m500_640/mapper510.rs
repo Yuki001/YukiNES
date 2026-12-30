@@ -17,8 +17,7 @@ pub struct Mapper510 {
     reg: u8,
     /// Board WRAM (`WRAM_init(info, 8)`).
     wram: Vec<u8>,
-    /// The Kick Master scanline hack is active for the current PRG mapping.
-    kick_master: bool,
+    extra_irq_clock: bool,
 }
 
 impl Mapper510 {
@@ -33,7 +32,7 @@ impl Mapper510 {
             core: Nes2Mmc3Core::new(MMC3_TYPE_AX5202P, cart.mirroring),
             reg: 0,
             wram: vec![0u8; bytes],
-            kick_master: false,
+            extra_irq_clock: false,
         };
         Mapper::power_on(&mut board, cart);
         board
@@ -67,10 +66,9 @@ impl Mapper510 {
         self.core.sync_mirror(cart);
     }
 
-    /// `MMC3_syncPRG` plus the Kick Master detection.
     fn sync_prg(&mut self, cart: &mut CartData, and: i32, or: i32) {
         self.core.sync_prg(and, or);
-        self.kick_master = kick_master_signature(&self.core, cart);
+        self.extra_irq_clock = self.core.needs_extra_irq_clock(cart);
     }
 
     /// `MMC3_syncWRAM(0)`: the WRAM window is issued unconditionally.
@@ -135,30 +133,17 @@ impl Mapper510 {
     fn save(&self, w: &mut StateWriter) {
         self.core.save(w);
         w.write_u8(self.reg);
-        w.write_bool(self.kick_master);
+        w.write_bool(self.extra_irq_clock);
         w.write_sized_bytes(&self.wram);
     }
 
     fn load(&mut self, cart: &mut CartData, r: &mut StateReader<'_>) -> EmuResult<()> {
         self.core.load(cart, r)?;
         self.reg = r.read_u8()?;
-        self.kick_master = r.read_bool()?;
+        self.extra_irq_clock = r.read_bool()?;
         self.wram = r.read_sized_bytes()?.to_vec();
         Ok(())
     }
-}
-
-/// The Kick Master / Shougi Meikan multicart scanline signature, tested in the
-/// visible PRG mapping after every PRG re-sync.
-fn kick_master_signature(core: &Nes2Mmc3Core, cart: &CartData) -> bool {
-    core.read_prg(cart, 0xF885) == 0xA2
-        && core.read_prg(cart, 0xF886) == 0x08
-        && core.read_prg(cart, 0xF887) == 0xCA
-        && core.read_prg(cart, 0xF888) == 0xD0
-        && core.read_prg(cart, 0xF894) == 0x20
-        && core.read_prg(cart, 0xF895) == 0xA7
-        && core.read_prg(cart, 0xF896) == 0xFA
-        && core.read_prg(cart, 0xF897) == 0xAD
 }
 
 impl Mapper for Mapper510 {
@@ -232,13 +217,7 @@ impl Mapper for Mapper510 {
     }
 
     fn ppu_clock(&mut self, _cart: &mut CartData, _addr_bus: u16, ctx: &PpuBusCtx) {
-        if !ctx.rendered_hblank() {
-            return;
-        }
-        if self.kick_master && ctx.scanline == 238 {
-            self.core.clock_irq_counter();
-        }
-        self.core.clock_irq_counter();
+        self.core.clock_hblank_irq(ctx, self.extra_irq_clock);
     }
 
     fn save_state(&self, w: &mut StateWriter) {

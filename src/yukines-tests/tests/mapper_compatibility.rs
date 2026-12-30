@@ -3040,6 +3040,58 @@ fn mc_acc_reloads_on_first_falling_edge_and_restores_divider_mid_pulse() {
 }
 
 #[test]
+fn multicart_extra_irq_clock_tracks_the_visible_game_and_board_mode() {
+    use yukines_core::mappers::PpuBusCtx;
+
+    fn irq_sequence(e: &mut Emulator) -> [bool; 3] {
+        for (addr, value) in [(0xE000, 0), (0xC000, 2), (0xC001, 0), (0xE001, 0)] {
+            write(e, addr, value);
+        }
+        [237, 238, 239].map(|scanline| {
+            let ctx = PpuBusCtx {
+                scanline,
+                dot: 260,
+                render_enabled: true,
+                ..Default::default()
+            };
+            e.cart_mut().ppu_clock(0, &ctx);
+            e.cart().irq_line()
+        })
+    }
+
+    let normal = [false, false, true];
+    let extra = [false, true, true];
+    for mapper in [505, 572, 620] {
+        let mut rom = image(mapper, 0, 32, 32);
+        for page in rom[16..16 + 512 * 1024].chunks_exact_mut(8192) {
+            page[0x1885..0x1889].copy_from_slice(&[0xA2, 0x08, 0xCA, 0xD0]);
+            page[0x1894..0x1898].copy_from_slice(&[0x20, 0xA7, 0xFA, 0xAD]);
+        }
+        if mapper == 572 {
+            // The second game's fixed page differs in just the final byte.
+            rom[16 + 0x7F897] ^= 1;
+        }
+        let mut e = load(&rom);
+        let initial = if mapper == 572 { extra } else { normal };
+        assert_eq!(irq_sequence(&mut e), initial, "power up {mapper}");
+
+        // 505 enters MMC3 mode, 572 selects the other game, and 620 never
+        // enables the extra clock even when the same code is visible.
+        write(&mut e, 0x6001, 0);
+        let switched = if mapper == 505 { extra } else { normal };
+        let mut copy = restored(&e, &rom);
+        for machine in [&mut e, &mut copy] {
+            assert_eq!(irq_sequence(machine), switched, "switched {mapper}");
+            write(machine, 0x6000, 0);
+            assert_eq!(irq_sequence(machine), initial, "returned {mapper}");
+            write(machine, 0x6001, 0);
+            machine.soft_reset();
+            assert_eq!(irq_sequence(machine), initial, "reset {mapper}");
+        }
+    }
+}
+
+#[test]
 fn mmc3_zero_latch_retriggers_on_sharp_but_not_nec() {
     for (sub, retriggers) in [(0, true), (4, false)] {
         let rom = image(4, sub, 16, 8);

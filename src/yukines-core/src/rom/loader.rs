@@ -10,8 +10,7 @@ use std::io::Read;
 use crate::error::{EmuError, EmuResult};
 use crate::ppu::Mirroring;
 use crate::rom::cartridge::{CartData, Cartridge, ConsoleKind};
-use crate::rom::header_db;
-use crate::rom::patcher;
+use crate::rom::{header_db, patcher, quirks};
 
 /// Extensions treated as ROM payloads inside a ZIP container.
 const ZIP_ROM_EXTENSIONS: [&str; 5] = ["nes", "fds", "unf", "nsf", "nsfe"];
@@ -91,13 +90,7 @@ pub fn parse_ines(data: &[u8], path: &str) -> EmuResult<CartData> {
                 }
             }
         }
-        // Unknown SB-2000 firmware revisions use the same board geometry.
-        if data.len() == 512 * 1024
-            && std::path::Path::new(path)
-                .file_name()
-                .is_some_and(|s| s.eq_ignore_ascii_case("SB2000.BIN"))
-        {
-            let header = *b"NES\x1a\x20\x00\xa0\x5b\x02\x00\x07\x0d\x03\x0b\x00\x41";
+        if let Some(header) = quirks::headerless_fallback(path, data.len()) {
             return parse_ines_parts(&header, data, path);
         }
         return Err(EmuError::invalid_rom(format!(
@@ -192,30 +185,10 @@ fn legacy_board_header(header: &[u8; 16], payload: &[u8]) -> Option<[u8; 16]> {
     if header[6] & 0xFC == 0x44 && header[7] == 0 && has_mmc3_page_setters(payload.get(..512)?) {
         let mut clean = *header;
         clean[7] = 0x60; // Mapper 100
-        // King Kong 2 selects both halves but declares just 64 KiB of CHR.
-        if header[5] == 8 && payload.len() == 512 + usize::from(header[4]) * 16384 + 128 * 1024 {
-            clean[5] = 16;
-        }
+        quirks::adjust_trainer_chr_size(&mut clean, payload.len());
         return Some(clean);
     }
-    // Expanded Tenchi o Kurau II revisions labeled as MMC3 still run code
-    // from $5000-$5FFF. The fixed interrupt routines at $EF69-$F0D5 identify
-    // the matching 198/199 board and distinguish the PAL and NTSC releases.
-    if !matches!(header[4], 40 | 64) || header[5..8] != [0, 0x43, 0] {
-        return None;
-    }
-    let prg = payload.get(..usize::from(header[4]) * 16384)?;
-    if !prg.ends_with(&[0xD8, 0xFF, 0xD6, 0xF0]) {
-        return None;
-    }
-    let fixed = prg.last_chunk::<16384>()?;
-    let reference = match (header[4], patcher::crc32(&[&fixed[0x2F69..0x30D6]])) {
-        (40, 0x2E81_525D) => 0xE9F8_E01C,
-        (40, 0x4179_19B7) => 0xAD73_0AF3,
-        (64, 0xBADF_DC13) => 0x19B9_E732,
-        _ => return None,
-    };
-    header_db::lookup_header(reference)
+    quirks::legacy_prg_header(header, payload)
 }
 
 fn mapper_id(header: &[u8; 16], nes2: bool) -> (u16, u8) {

@@ -3,8 +3,9 @@
 
 use crate::error::EmuResult;
 use crate::mappers::common::ax5202p::Ax5202pIrq;
+use crate::mappers::PpuBusCtx;
 use crate::ppu::Mirroring;
-use crate::rom::CartData;
+use crate::rom::{quirks, CartData};
 use crate::savestate::{StateReader, StateWriter};
 
 /// `MMC3_TYPE_NEC`: `$C000 = 00` fires a single IRQ.
@@ -244,6 +245,20 @@ impl Nes2Mmc3Core {
                 }
             }
             _ => 0,
+        }
+    }
+
+    /// Only boards that probe the visible PRG after bank changes opt in.
+    pub(crate) fn needs_extra_irq_clock(&self, cart: &CartData) -> bool {
+        quirks::mmc3_extra_irq_clock(|addr| self.read_prg(cart, addr))
+    }
+
+    pub(crate) fn clock_hblank_irq(&mut self, ctx: &PpuBusCtx, extra_clock: bool) {
+        if ctx.rendered_hblank() {
+            if extra_clock && ctx.scanline == quirks::MMC3_EXTRA_IRQ_SCANLINE {
+                self.clock_irq_counter();
+            }
+            self.clock_irq_counter();
         }
     }
 

@@ -6,6 +6,7 @@
 use crate::error::EmuResult;
 use crate::mappers::common::mmc3::{Mmc3Core, Mmc3Variant, positive_modulo};
 use crate::ppu::Mirroring;
+use crate::rom::repair::invert_chr_a18;
 use crate::rom::{CartData, RomQuirk};
 use crate::savestate::{StateReader, StateWriter};
 
@@ -37,12 +38,6 @@ pub fn apply_old_dump_chr_fix_cart(cart: &mut CartData) -> bool {
     }
     let crc = compute_rom_crc(&cart.prg, &cart.chr);
     apply_old_dump_chr_fix(&mut cart.chr, crc)
-}
-
-fn invert_chr_a18(chr: &mut [u8]) {
-    for half in chr.chunks_exact_mut(0x80000).take(2) {
-        half.rotate_left(0x40000);
-    }
 }
 
 /// Mapper 126.

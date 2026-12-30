@@ -10,7 +10,7 @@ pub struct Mapper597 {
     reg: u8,
     pad: u8,
     core: Nes2Mmc3Core,
-    kick_master: bool,
+    extra_irq_clock: bool,
 }
 
 impl Mapper597 {
@@ -19,7 +19,7 @@ impl Mapper597 {
             reg: 0,
             pad: 0,
             core: Nes2Mmc3Core::new(MMC3_TYPE_SHARP, cart.mirroring),
-            kick_master: false,
+            extra_irq_clock: false,
         };
         Mapper::power_on(&mut board, cart);
         board
@@ -38,18 +38,7 @@ impl Mapper597 {
         for slot in 0..4u8 {
             self.core.prg8[usize::from(slot)] = (self.prg_bank(slot) & and) | or;
         }
-        self.update_kick_master(cart);
-    }
-
-    fn update_kick_master(&mut self, cart: &CartData) {
-        self.kick_master = self.core.read_prg(cart, 0xF885) == 0xA2
-            && self.core.read_prg(cart, 0xF886) == 0x08
-            && self.core.read_prg(cart, 0xF887) == 0xCA
-            && self.core.read_prg(cart, 0xF888) == 0xD0
-            && self.core.read_prg(cart, 0xF894) == 0x20
-            && self.core.read_prg(cart, 0xF895) == 0xA7
-            && self.core.read_prg(cart, 0xF896) == 0xFA
-            && self.core.read_prg(cart, 0xF897) == 0xAD;
+        self.extra_irq_clock = self.core.needs_extra_irq_clock(cart);
     }
 
     fn sync(&mut self, cart: &mut CartData) {
@@ -167,19 +156,14 @@ impl Mapper for Mapper597 {
     }
 
     fn ppu_clock(&mut self, _cart: &mut CartData, _addr_bus: u16, ctx: &PpuBusCtx) {
-        if ctx.rendered_hblank() {
-            if self.kick_master && ctx.scanline == 238 {
-                self.core.clock_irq_counter();
-            }
-            self.core.clock_irq_counter();
-        }
+        self.core.clock_hblank_irq(ctx, self.extra_irq_clock);
     }
 
     fn save_state(&self, w: &mut StateWriter) {
         self.core.save(w);
         w.write_u8(self.reg);
         w.write_u8(self.pad);
-        w.write_bool(self.kick_master);
+        w.write_bool(self.extra_irq_clock);
     }
 
     fn load_state(
@@ -191,7 +175,7 @@ impl Mapper for Mapper597 {
         self.core.load(cart, r)?;
         self.reg = r.read_u8()?;
         self.pad = r.read_u8()?;
-        self.kick_master = r.read_bool()?;
+        self.extra_irq_clock = r.read_bool()?;
         Ok(())
     }
 }

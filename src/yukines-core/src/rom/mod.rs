@@ -10,6 +10,7 @@ pub mod md5;
 pub mod patcher;
 pub mod plug_through;
 pub mod quirks;
+pub(crate) mod repair;
 pub mod sha256;
 mod storage;
 pub mod unif;

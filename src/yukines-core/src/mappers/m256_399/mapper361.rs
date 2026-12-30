@@ -1,4 +1,4 @@
-//! Mapper 361 — OK-411 (`361.c`), including the Kick Master signature clock.
+//! Mapper 361 — OK-411.
 
 use crate::error::EmuResult;
 use crate::mappers::common::nes2_mmc3::{mirror_from_a000, Nes2Mmc3Core, MMC3_TYPE_AX5202P};
@@ -9,7 +9,7 @@ use crate::savestate::{StateReader, StateWriter};
 pub struct Mapper361 {
     mmc3: Nes2Mmc3Core,
     outer: u8,
-    kick_master: bool,
+    extra_irq_clock: bool,
 }
 
 impl Mapper361 {
@@ -17,7 +17,7 @@ impl Mapper361 {
         let mut board = Mapper361 {
             mmc3: Nes2Mmc3Core::new(MMC3_TYPE_AX5202P, cart.mirroring),
             outer: 0,
-            kick_master: false,
+            extra_irq_clock: false,
         };
         board.power_on(cart);
         board
@@ -28,23 +28,7 @@ impl Mapper361 {
         self.mmc3.sync_prg(0x0F, outer & !0x0F);
         self.mmc3.sync_chr(0x7F, (outer << 3) & !0x7F);
         self.mmc3.set_mirror(cart, mirror_from_a000(self.mmc3.a000b));
-        self.update_kick_master(cart);
-    }
-
-    fn update_kick_master(&mut self, cart: &CartData) {
-        const PATTERN: [(u16, u8); 8] = [
-            (0xF885, 0xA2),
-            (0xF886, 0x08),
-            (0xF887, 0xCA),
-            (0xF888, 0xD0),
-            (0xF894, 0x20),
-            (0xF895, 0xA7),
-            (0xF896, 0xFA),
-            (0xF897, 0xAD),
-        ];
-        self.kick_master = PATTERN
-            .iter()
-            .all(|&(addr, want)| self.mmc3.read_prg(cart, addr) == want);
+        self.extra_irq_clock = self.mmc3.needs_extra_irq_clock(cart);
     }
 
     fn read_low(&self, addr: u16) -> u8 {
@@ -76,7 +60,7 @@ impl Mapper for Mapper361 {
         self.mmc3.a000b = 0;
         self.mmc3.a001b = 0;
         self.outer = 0;
-        self.kick_master = false;
+        self.extra_irq_clock = false;
         self.sync(cart);
     }
 
@@ -130,18 +114,13 @@ impl Mapper for Mapper361 {
     }
 
     fn ppu_clock(&mut self, _cart: &mut CartData, _addr_bus: u16, ctx: &PpuBusCtx) {
-        if ctx.rendered_hblank() {
-            if self.kick_master && ctx.scanline == 238 {
-                self.mmc3.clock_irq_counter();
-            }
-            self.mmc3.clock_irq_counter();
-        }
+        self.mmc3.clock_hblank_irq(ctx, self.extra_irq_clock);
     }
 
     fn save_state(&self, w: &mut StateWriter) {
         self.mmc3.save(w);
         w.write_u8(self.outer);
-        w.write_bool(self.kick_master);
+        w.write_bool(self.extra_irq_clock);
     }
 
     fn load_state(
@@ -152,7 +131,7 @@ impl Mapper for Mapper361 {
     ) -> EmuResult<()> {
         self.mmc3.load(cart, r)?;
         self.outer = r.read_u8()?;
-        self.kick_master = r.read_bool()?;
+        self.extra_irq_clock = r.read_bool()?;
         self.sync(cart);
         Ok(())
     }

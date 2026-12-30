@@ -17,7 +17,7 @@ pub struct Mapper594 {
     signal: i16,
     step: u8,
     core: Nes2Mmc3Core,
-    kick_master: bool,
+    extra_irq_clock: bool,
 }
 
 impl Mapper594 {
@@ -33,7 +33,7 @@ impl Mapper594 {
             signal: -2,
             step: 0,
             core: Nes2Mmc3Core::new(MMC3_TYPE_AX5202P, cart.mirroring),
-            kick_master: false,
+            extra_irq_clock: false,
         };
         Mapper::power_on(&mut board, cart);
         board
@@ -45,7 +45,7 @@ impl Mapper594 {
 
     fn sync_prg(&mut self, cart: &CartData, and: i32, or: i32) {
         self.core.sync_prg(and, or);
-        self.update_kick_master(cart);
+        self.extra_irq_clock = self.core.needs_extra_irq_clock(cart);
     }
 
     fn sync_chr(&mut self, and: i32, or: i32) {
@@ -53,17 +53,6 @@ impl Mapper594 {
             let bank = (self.chr_bank(slot) & and) | or;
             self.core.set_chr1(u16::from(slot) << 10, bank);
         }
-    }
-
-    fn update_kick_master(&mut self, cart: &CartData) {
-        self.kick_master = self.core.read_prg(cart, 0xF885) == 0xA2
-            && self.core.read_prg(cart, 0xF886) == 0x08
-            && self.core.read_prg(cart, 0xF887) == 0xCA
-            && self.core.read_prg(cart, 0xF888) == 0xD0
-            && self.core.read_prg(cart, 0xF894) == 0x20
-            && self.core.read_prg(cart, 0xF895) == 0xA7
-            && self.core.read_prg(cart, 0xF896) == 0xFA
-            && self.core.read_prg(cart, 0xF897) == 0xAD;
     }
 
     fn sync(&mut self, cart: &mut CartData) {
@@ -239,12 +228,7 @@ impl Mapper for Mapper594 {
     }
 
     fn ppu_clock(&mut self, _cart: &mut CartData, _addr_bus: u16, ctx: &PpuBusCtx) {
-        if ctx.rendered_hblank() {
-            if self.kick_master && ctx.scanline == 238 {
-                self.core.clock_irq_counter();
-            }
-            self.core.clock_irq_counter();
-        }
+        self.core.clock_hblank_irq(ctx, self.extra_irq_clock);
     }
 
     fn wants_audio_clock(&self) -> bool {
@@ -304,7 +288,7 @@ impl Mapper for Mapper594 {
         w.write_i32(self.fifo_front);
         w.write_i32(self.fifo_back);
         w.write_u8(self.adpcm_rate);
-        w.write_bool(self.kick_master);
+        w.write_bool(self.extra_irq_clock);
         w.write_bytes(b"MSM6");
         w.write_u32(self.phase);
         w.write_u8(self.pending.unwrap_or(0xff));
@@ -324,7 +308,7 @@ impl Mapper for Mapper594 {
         self.fifo_front = r.read_i32()?;
         self.fifo_back = r.read_i32()?;
         self.adpcm_rate = r.read_u8()? & 3;
-        self.kick_master = r.read_bool()?;
+        self.extra_irq_clock = r.read_bool()?;
         if r.consume_prefix(b"MSM6") {
             self.phase = r.read_u32()? % 1800000;
             let pending = r.read_u8()?;

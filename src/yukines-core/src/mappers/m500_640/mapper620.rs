@@ -9,7 +9,8 @@ use crate::savestate::{StateReader, StateWriter};
 pub struct Mapper620 {
     reg: u8,
     core: Nes2Mmc3Core,
-    kick_master: bool,
+    // Stored by older states. This board never probes the mapped game.
+    extra_irq_clock: bool,
 }
 
 impl Mapper620 {
@@ -17,7 +18,7 @@ impl Mapper620 {
         let mut board = Mapper620 {
             reg: 0,
             core: Nes2Mmc3Core::new(MMC3_TYPE_AX5202P, cart.mirroring),
-            kick_master: false,
+            extra_irq_clock: false,
         };
         Mapper::power_on(&mut board, cart);
         board
@@ -114,18 +115,13 @@ impl Mapper for Mapper620 {
     }
 
     fn ppu_clock(&mut self, _cart: &mut CartData, _addr_bus: u16, ctx: &PpuBusCtx) {
-        if ctx.rendered_hblank() {
-            if self.kick_master && ctx.scanline == 238 {
-                self.core.clock_irq_counter();
-            }
-            self.core.clock_irq_counter();
-        }
+        self.core.clock_hblank_irq(ctx, self.extra_irq_clock);
     }
 
     fn save_state(&self, w: &mut StateWriter) {
         self.core.save(w);
         w.write_u8(self.reg);
-        w.write_bool(self.kick_master);
+        w.write_bool(self.extra_irq_clock);
     }
 
     fn load_state(
@@ -136,7 +132,7 @@ impl Mapper for Mapper620 {
     ) -> EmuResult<()> {
         self.core.load(cart, r)?;
         self.reg = r.read_u8()?;
-        self.kick_master = r.read_bool()?;
+        self.extra_irq_clock = r.read_bool()?;
         Ok(())
     }
 }
