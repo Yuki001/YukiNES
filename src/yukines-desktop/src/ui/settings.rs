@@ -1519,7 +1519,7 @@ impl SettingsState {
                                 DialogControlSpec::spin(ids::TIMER_SCALE, m.int_at(ids::TIMER_SCALE, 100), 50, 300).with_width(100),
                             ),
                             labels.row_w(
-                                150,
+                                120,
                                 &t("settings.timer.bg_opacity"),
                                 DialogControlSpec::spin(ids::TIMER_BG_OPACITY, m.int_at(ids::TIMER_BG_OPACITY, 55), 0, 100).with_width(100),
                             ),

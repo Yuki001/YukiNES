@@ -895,7 +895,7 @@ fn nsf_track_list_lists_and_selects() {
 fn all_windows_zero_clipping_at_all_dpis() {
     let dir = TempDirGuard::new("m4-layout");
     let specs = preview::all_specs(dir.path());
-    assert_eq!(specs.len(), 15, "all top-level windows plus the nested cheat editor");
+    assert_eq!(specs.len(), 16, "include the nested cheat editor and timer manager");
     for (name, spec) in &specs {
         for dpi in DPIS {
             let tabs = validate_spec(spec, dpi);
@@ -1338,6 +1338,20 @@ fn settings_all_eight_tabs_fit_without_scrolling_and_use_gpl2() {
             );
         }
         let timer = &tabs[settings::TAB_TIMER];
+        // The native stepper shares the allocated width with the numeric edit.
+        for id in [
+            settings::ids::TIMER_OFFSET_X,
+            settings::ids::TIMER_OFFSET_Y,
+            settings::ids::TIMER_SCALE,
+            settings::ids::TIMER_BG_OPACITY,
+        ] {
+            let spin = timer.controls.iter().find(|control| control.id == id).unwrap();
+            assert!(
+                spin.rect.w >= 64 * dpi as i32 / 96,
+                "Timer value {id} is too narrow for a stepper at {dpi} dpi: {:?}",
+                spin.rect
+            );
+        }
         for id in settings::ids::TIMER_COLOR_IDLE..=settings::ids::TIMER_COLOR_PB {
             let edit = timer.controls.iter().find(|control| control.id == id).unwrap();
             let sample = timer.controls.iter()

@@ -1663,8 +1663,21 @@ fn controls(
             )?;
             change(DEAD_ZONE, DialogValue::Int(62))?;
         }
+        "TimerManager" => {
+            use yukines_desktop::ui::timer_manager::ids;
+            for control_id in [ids::SPLIT_EXAMPLE, ids::SPLIT_APPLY, ids::EXPORT_JSON, ids::EXPORT_CSV] {
+                require(dialog.click_control(control_id), "Timer manager button")?;
+                expect(host, UiEvent::DialogButtonClicked { dialog_id: 1, control_id })?;
+            }
+            require(dialog.click_control(dialog_ids::CANCEL), "Timer manager Close button")?;
+            return expect(host, UiEvent::DialogClosed { dialog_id: 1, accepted: false });
+        }
         "Settings" => {
             use yukines_desktop::ui::settings;
+            dialog.select_tab(settings::TAB_TIMER);
+            let opacity = settings::ids::TIMER_BG_OPACITY;
+            require(dialog.enter_control_text(opacity, "100"), "Timer opacity editing failed")?;
+            change(opacity, DialogValue::Int(100))?;
             dialog.select_tab(settings::TAB_SHORTCUTS);
             let key = settings::ids::SHORTCUT_KEY_BASE;
             require(dialog.click_control(key), "Shortcut capture not started")?;

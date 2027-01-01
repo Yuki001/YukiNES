@@ -1,6 +1,6 @@
 //! Phase 3D: run history viewer and split plan editor dialog.
 
-use super::dialogs::{single_page, SessionAction};
+use super::dialogs::{page_with_footer, SessionAction};
 use crate::i18n::t;
 use crate::rta::history::RunRecord;
 use crate::rta::timer_display::format_time;
@@ -58,10 +58,12 @@ impl TimerManagerState {
             .collect();
         let fallback = vec![t("rta.timer.no_history")];
         let list = if items.is_empty() { &fallback } else { &items };
-        single_page(
+        // History actions take effect immediately. Only the split editor
+        // has an Apply action, next to its example button.
+        page_with_footer(
             &t("settings.timer.open_manager"),
             720,
-            560,
+            0,
             DialogLayoutSpec::vstack(
                 8,
                 vec![
@@ -127,6 +129,11 @@ impl TimerManagerState {
                     ),
                 ],
             ),
+            vec![DialogControlSpec::button(
+                yukines_native_ui::dialog_ids::CANCEL,
+                t("common.close"),
+                true,
+            )],
         )
     }
 

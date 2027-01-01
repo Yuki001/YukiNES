@@ -394,12 +394,6 @@ pub fn run(start: Startup) -> Result<(), String> {
         if app.menu_dirty || app.last_snapshot_refresh.elapsed() >= Duration::from_millis(250) {
             app.refresh_menu_snapshot(false);
         }
-        events.clear();
-        let active_dialog = app
-            .dialogs
-            .last()
-            .and_then(|window| window.native.as_ref())
-            .map(Dialog::window);
         let media = app.media();
         let toggles = (app.router.fast_toggle, app.router.slow_toggle);
         if keyboard_device != media.keyboard_device {
@@ -412,8 +406,7 @@ pub fn run(start: Startup) -> Result<(), String> {
         if let Err(error) = raw_mouse.set_enabled(media.has_mouse) {
             app.status = error;
         }
-        pump_once(&sdl, active_dialog, &mut events);
-        events.extend(rx.try_iter());
+        app.pump_events(&sdl, &rx, &mut events);
         let mut audio_device_changed = false;
         let mut handled_skin_menu = false;
         for event in events.drain(..) {
@@ -950,6 +943,18 @@ impl Desktop {
             self.menu_dirty = true;
         }
         Ok(true)
+    }
+
+    fn pump_events(&self, sdl: &SdlApp, rx: &mpsc::Receiver<UiEvent>, events: &mut Vec<UiEvent>) {
+        events.clear();
+        let dialog = self.dialogs.last().and_then(|window| window.native.as_ref()).map(Dialog::window);
+        pump_once(sdl, dialog, events);
+        events.extend(rx.try_iter());
+        // SDL may report the new pixel size first. Both events read the live
+        // geometry, but only DpiChanged preserves the pre-move scale preset.
+        if events.iter().any(|event| matches!(event, UiEvent::DpiChanged { .. })) {
+            events.retain(|event| !matches!(event, UiEvent::WindowResized { .. }));
+        }
     }
 
     fn event(&mut self, event: UiEvent) -> Result<bool, String> {
@@ -1557,6 +1562,7 @@ impl Desktop {
         use yukines_desktop::ui::log_dialog::{log_ids, nsf_ids};
         use yukines_desktop::ui::palette_dialog::ids as palette_ids;
         use yukines_desktop::ui::stereo_dialog::ids as stereo_ids;
+        use yukines_desktop::ui::timer_manager::ids as timer_ids;
 
         let Some(name) = self.window_of(dialog_id).map(|window| window.window.name()) else {
             return Ok(());
@@ -1733,17 +1739,19 @@ impl Desktop {
                 }
                 self.sync_native(dialog_id)?;
             }
-            ("Settings", settings::ids::TIMER_EXPORT_JSON)
-            | ("Settings", settings::ids::TIMER_EXPORT_CSV) => {
-                let csv = control == settings::ids::TIMER_EXPORT_CSV;
+            ("Settings", settings::ids::TIMER_EXPORT_JSON | settings::ids::TIMER_EXPORT_CSV)
+            | ("TimerManager", timer_ids::EXPORT_JSON | timer_ids::EXPORT_CSV) => {
+                let csv = matches!(control, settings::ids::TIMER_EXPORT_CSV | timer_ids::EXPORT_CSV);
+                // Native save panels can append the first advertised extension automatically.
+                let extension = if csv { "csv" } else { "json" };
                 if let Some(mut path) = self.pick(
                     &t("dialog.file.export_title"),
                     &t("dialog.file.export_label"),
-                    "*.json;*.csv",
+                    &format!("*.{extension}"),
                     true,
                 )? {
                     if path.extension().is_none() {
-                        path.set_extension(if csv { "csv" } else { "json" });
+                        path.set_extension(extension);
                     }
                     let result = if csv {
                         self.run_history.export_csv(&path)
@@ -1798,29 +1806,6 @@ impl Desktop {
                     let parent = self.window_of(dialog_id).and_then(|w| w.parent);
                     self.close_dialog(dialog_id, false)?;
                     self.open_timer_manager(parent)?;
-                }
-            }
-            ("TimerManager", yukines_desktop::ui::timer_manager::ids::EXPORT_JSON)
-            | ("TimerManager", yukines_desktop::ui::timer_manager::ids::EXPORT_CSV) => {
-                let csv = control == yukines_desktop::ui::timer_manager::ids::EXPORT_CSV;
-                if let Some(mut path) = self.pick(
-                    &t("dialog.file.export_title"),
-                    &t("dialog.file.export_label"),
-                    "*.json;*.csv",
-                    true,
-                )? {
-                    if path.extension().is_none() {
-                        path.set_extension(if csv { "csv" } else { "json" });
-                    }
-                    let result = if csv {
-                        self.run_history.export_csv(&path)
-                    } else {
-                        self.run_history.export_json(&path)
-                    };
-                    match result {
-                        Ok(()) => self.show_tip("tip.rta.history_exported"),
-                        Err(error) => self.tips.error(error),
-                    }
                 }
             }
             ("TimerManager", yukines_desktop::ui::timer_manager::ids::SPLIT_EXAMPLE) => {

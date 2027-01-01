@@ -1,4 +1,4 @@
-use super::{create_desktop, ids, manager, pump_once, recording, ConfigStore, Desktop, ShaderSource, Startup};
+use super::{create_desktop, ids, manager, recording, ConfigStore, Desktop, ShaderSource, Startup};
 use crate::probe::{avi::movi_packets, slang_fixtures as fixtures};
 use crate::video::live_display::OverlayMode;
 use std::fs;
@@ -74,13 +74,13 @@ fn run_cases(dir: &Path, report: &mut Vec<String>, cases: &mut Cases) -> Result<
     for scale in 1..=6 {
         probe.app.command(ids::SCALE_ITEM + scale - 1)?;
         probe.tick()?;
-        if scale == 1 {
+        if matches!(scale, 1 | 6) {
             let before = yukines_native_ui::probe::window_bounds(&probe.app.sdl_window)?;
             probe.app.toggle_fullscreen()?;
             probe.app.toggle_fullscreen()?;
             probe.tick()?;
             let after = yukines_native_ui::probe::window_bounds(&probe.app.sdl_window)?;
-            require(before == after, &format!("1x fullscreen round trip moved {before:?} to {after:?}"))?;
+            require(before == after, &format!("{scale}x fullscreen round trip moved {before:?} to {after:?}"))?;
         }
         let (game, _) = yukines_native_ui::probe::tiling(&mut probe.app.normal, &probe.app.sdl_window)?;
         let expected = (256 * u32::from(scale), 240 * u32::from(scale));
@@ -96,7 +96,27 @@ fn run_cases(dir: &Path, report: &mut Vec<String>, cases: &mut Cases) -> Result<
     probe.app.toggle_fullscreen()?;
     probe.tick()?;
     require(probe.app.view.target_size() == (512, 480), "Pending 2x scale was lost on fullscreen exit")?;
-    cases.pass("desktop.scale", "Saved scale, 1x–6x game areas and deferred fullscreen changes");
+    // SDL can report new backing pixels before the display scale in one pump.
+    // Simulate this order without requiring a second physical monitor.
+    for dpi_change in [true, false] {
+        let game = probe.app.normal.resize_game_area(384, 360, false).ok_or("Probe resize failed")?;
+        require(game.h != 480, "Probe did not change the game height")?;
+        probe.app.tx.send(UiEvent::WindowResized { width: game.w as u32, height: game.h as u32 })
+            .map_err(|e| e.to_string())?;
+        if dpi_change {
+            probe.app.tx.send(UiEvent::DpiChanged { dpi: 192 }).map_err(|e| e.to_string())?;
+        }
+        probe.tick()?;
+        if dpi_change {
+            require(probe.app.view.target_size() == (512, 480), "Resize before DPI change lost 2x")?;
+        } else {
+            require(probe.app.view.target_size().1 == game.h as u32, "Manual resize lost its height")?;
+        }
+    }
+    probe.app.command(ids::SCALE_ITEM + 1)?;
+    probe.tick()?;
+    require(probe.app.view.target_size() == (512, 480), "Reselecting 2x did not undo manual resize")?;
+    cases.pass("desktop.scale", "Saved scale, 1x–6x, fullscreen, DPI changes and manual resizing");
     probe.crt_fast_forward(report)?;
     cases.pass("slang.crt_fast_forward", report.last().cloned().unwrap_or_default());
     probe.outputs(report)?;
@@ -164,7 +184,7 @@ impl Probe<'_> {
             self.app.shortcut(actions[0])?;
         }
         self.tick()?;
-        for code in ["zh", "ja", "en"] {
+        for (code, scale) in [("zh", 3), ("ja", 1), ("en", 3)] {
             let lang = i18n::available_languages().iter().position(|l| l.code == code)
                 .ok_or_else(|| format!("Missing {code} catalog"))?;
             let id = self.app.window_of_kind("Settings").ok_or("Settings did not open")?;
@@ -172,15 +192,16 @@ impl Probe<'_> {
             dialog.select_tab(settings::TAB_GENERAL);
             require(dialog.select_item(settings::ids::LANGUAGE, lang), "Language picker failed")?;
             dialog.select_tab(settings::TAB_VIDEO);
-            require(dialog.select_item(settings::ids::SCALE, 2), "Window scale picker failed")?;
+            require(dialog.select_item(settings::ids::SCALE, scale as usize - 1), "Window scale picker failed")?;
             self.tick()?;
             self.click_dialog_button(id, dialog_ids::APPLY)?;
             let saved = ConfigStore::open(self.dir.to_owned());
             require(i18n::current_code() == code && saved.values.text("Language", "") == code,
                 "Language change was not applied and persisted")?;
             // The preceding NSF scenario left a cropped 239×224 image rotated by 270 degrees.
-            require(saved.values.window_scale() == 3 && self.app.view.target_size() == (672, 717),
-                "Settings did not apply 3x to the rotated, cropped game area")?;
+            let actual = self.app.view.target_size();
+            require(saved.values.window_scale() == scale as i32 && actual == (224 * scale, 239 * scale),
+                &format!("Settings applied {actual:?} to the rotated, cropped game area at {scale}x"))?;
             let current = self.app.window_of_kind("Settings").ok_or("Settings closed on Apply")?;
             let dialog = self.app.window_of(current).and_then(|w| w.native.as_ref()).ok_or("Missing refreshed settings")?;
             require(dialog.current_tab() == settings::TAB_VIDEO, "Language change reset the active tab")?;
@@ -196,6 +217,8 @@ impl Probe<'_> {
         self.click_dialog_button(id, dialog_ids::CANCEL)?;
         require(self.app.worker.pause.load() & pause_bits::MODAL == 0, "Settings leaked modal pause")?;
         report.push("Settings, Apply, live language changes, tab and config persistence passed.".into());
+        self.timer_settings()?;
+        report.push("Tools opened RTA and Timer, and the nested split editor saved its plan.".into());
         open_document(self.app.owner(), &path)?;
         self.tick()?;
         require(self.app.media().path.as_deref() == Some(&path), "Native document event did not reach the session")?;
@@ -220,6 +243,34 @@ impl Probe<'_> {
         Ok(())
     }
 
+    fn timer_settings(&mut self) -> Result<(), String> {
+        use yukines_desktop::rta::splits::SplitPlan;
+        use yukines_desktop::ui::{settings, timer_manager::ids as timer};
+
+        for (command, tab) in [
+            (ids::SETTINGS_RTA, settings::TAB_RTA),
+            (ids::SETTINGS_TIMER, settings::TAB_TIMER),
+        ] {
+            self.app.command(command)?;
+            self.tick()?;
+            let id = self.app.window_of_kind("Settings").ok_or("Missing RTA or timer settings")?;
+            let native = self.app.window_of(id).and_then(|w| w.native.as_ref()).ok_or("Missing settings dialog")?;
+            require(native.current_tab() == tab, "Tools opened the wrong settings tab")?;
+            if tab == settings::TAB_TIMER {
+                self.click_dialog_button(id, settings::ids::TIMER_OPEN_MANAGER)?;
+                let child = self.app.window_of_kind("TimerManager").ok_or("Missing timer manager")?;
+                self.click_dialog_button(child, timer::SPLIT_EXAMPLE)?;
+                self.click_dialog_button(child, timer::SPLIT_APPLY)?;
+                self.click_dialog_button(child, dialog_ids::CANCEL)?;
+                require(self.app.worker.pause.load() & pause_bits::MODAL != 0, "Timer manager unpaused Settings")?;
+            }
+            self.click_dialog_button(id, dialog_ids::CANCEL)?;
+        }
+        let saved = ConfigStore::open(self.dir.to_owned());
+        let plan = SplitPlan::from_json(saved.values.text("RtaTimerSplitPlanJson", ""))?;
+        require(plan == SplitPlan::mega_man_example(), "Missing saved split plan")
+    }
+
     fn drop_files(&mut self, paths: &[&Path], expected: Option<&Path>) -> Result<(), String> {
         let target = self.app.view.render_target().ok_or("Missing file drop viewport")?;
         yukines_native_ui::probe::drop_on_viewport(target, paths)?;
@@ -234,9 +285,7 @@ impl Probe<'_> {
 
     fn tick_with_redraw(&mut self, repeat: bool) -> Result<usize, String> {
         let mut events = Vec::new();
-        let dialog = self.app.dialogs.last().and_then(|window| self.app.dialog_window(window.id));
-        pump_once(self.sdl, dialog, &mut events);
-        events.extend(self.events.try_iter());
+        self.app.pump_events(self.sdl, &self.events, &mut events);
         let mut opened = 0;
         for event in events {
             // Expose requests force a redraw even with unchanged video. Keep

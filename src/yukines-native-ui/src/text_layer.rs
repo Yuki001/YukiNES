@@ -1,5 +1,5 @@
 //! Premultiplied RGBA layers shared by the OSD and NSF player.
-use crate::backend::text_layer::rasterize_text;
+use crate::backend::text_layer::{rasterize_text, GlyphMask};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextFace {
@@ -115,8 +115,7 @@ impl RenderedLayer {
 /// Reuses native glyph storage across updates of a single visible layer.
 #[derive(Default)]
 pub struct LayerRenderer {
-    #[cfg(windows)]
-    mask: Option<crate::win32::text_layer::GlyphMask>,
+    mask: Option<GlyphMask>,
 }
 
 impl LayerRenderer {
@@ -144,15 +143,7 @@ impl LayerRenderer {
         }
         let outlined = expand_outlines(runs);
         if !outlined.is_empty() {
-            rasterize_text(
-                &mut canvas,
-                width,
-                height,
-                &outlined,
-                &mut touched,
-                #[cfg(windows)]
-                &mut self.mask,
-            )?;
+            rasterize_text(&mut canvas, width, height, &outlined, &mut touched, &mut self.mask)?;
         } else {
             *self = Self::default();
         }

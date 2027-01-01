@@ -705,6 +705,18 @@ fn scale_alpha(rgba: [u8; 4], opacity: u8) -> [u8; 4] {
     scaled
 }
 
+// Reserve the wider native monospace advance (about 0.62 em) and a full
+// cell for CJK fallback. Right-aligned rows have only a few pixels to spare.
+fn rta_width_ems(text: &str) -> f32 {
+    text.chars().map(|ch| if ch.is_ascii() { 0.62 } else { 1.0 }).sum()
+}
+
+// A native glyph cell includes the descent below the em, especially visible
+// on a large bottom-aligned timer with a state label such as "Running".
+fn rta_row_height(font_height: i32) -> i32 {
+    font_height + (font_height + 4) / 5
+}
+
 /// Composites the built-in timer into the pure-data OSD layout. Picks the
 /// least-occluded 3x3 anchor (after applying X/Y offsets) so it never overlaps
 /// existing counters, controller widgets or the transient tip strip.
@@ -725,22 +737,14 @@ fn push_timer_hud(
     let longest = hud
         .rows
         .iter()
-        .map(|(line, _)| line.chars().count())
-        .max()
-        .unwrap_or(1) as f32;
-    let max_w = (width - 2 * MARGIN).max(1);
-    loop {
-        let advance = row_h as f32 * ADVANCE_RATIO;
-        if ((longest * advance).ceil() as i32) <= max_w || row_h <= 8 {
-            break;
-        }
-        row_h -= 1;
-    }
-    let advance = row_h as f32 * ADVANCE_RATIO;
-    let row_w = ((longest * advance).ceil() as i32).min(max_w).max(1);
-    let step = row_h + 2;
+        .map(|(line, _)| rta_width_ems(line))
+        .fold(1.0, f32::max);
+    let max_w = width - 2 * MARGIN - 4;
+    row_h = row_h.min((max_w as f32 / longest).floor() as i32).max(8);
+    let row_w = ((longest * row_h as f32).ceil() as i32).min(max_w);
+    let step = rta_row_height(row_h);
     let block_w = row_w + 4;
-    let block_h = hud.rows.len() as i32 * step - 2 + 4;
+    let block_h = hud.rows.len() as i32 * step + 4;
     let max_y = height - MARGIN;
 
     let mut avoid: Vec<(i32, i32, i32, i32)> = Vec::with_capacity(out.fills.len() + out.text.len() + 1);
@@ -749,11 +753,10 @@ fn push_timer_hud(
             .iter()
             .map(|f| (f.x, f.y, f.x + f.w, f.y + f.h)),
     );
-    avoid.extend(
-        out.text
-            .iter()
-            .map(|t| (t.x, t.y, t.x + (t.height as f32 * ADVANCE_RATIO * t.text.chars().count() as f32).ceil() as i32, t.y + t.height)),
-    );
+    avoid.extend(out.text.iter().map(|t| {
+        let w = (t.height as f32 * rta_width_ems(&t.text)).ceil() as i32;
+        (t.x, t.y, t.x + w, t.y + rta_row_height(t.height))
+    }));
     if let Some(rect) = tip_rect {
         avoid.push(rect);
     }
@@ -975,33 +978,29 @@ fn layout_rta(
         }
         let longest = lines
             .iter()
-            .map(|(text, _)| text.chars().count())
-            .max()
-            .unwrap_or(1) as f32;
-        let fit_w = (col_w as f32 / longest.max(1.0)) / ADVANCE_RATIO;
+            .map(|(text, _)| rta_width_ems(text))
+            .fold(1.0, f32::max);
+        let fit_w = (col_w as f32 / longest).floor();
         let mut row_h =
             ((height as f32 / 26.0).clamp(9.0, 24.0).min(fit_w).round() as i32).max(8);
-        let mut step = row_h + 2;
-        while lines.len() as i32 * step - 2 > avail_h && row_h > 8 {
+        let mut step = rta_row_height(row_h);
+        while lines.len() as i32 * step > avail_h && row_h > 8 {
             row_h -= 1;
-            step = row_h + 2;
+            step = rta_row_height(row_h);
         }
-        let max_lines = ((avail_h + 2) / step).max(0) as usize;
+        let max_lines = (avail_h / step) as usize;
         let shown: &[(String, [u8; 4])] = if align_bottom {
             &lines[lines.len().saturating_sub(max_lines)..]
         } else {
             &lines[..lines.len().min(max_lines)]
         };
         let first_y = if align_bottom {
-            max_y - (shown.len() as i32 * step - 2)
+            max_y - shown.len() as i32 * step
         } else {
             min_y
         };
-        let advance = row_h as f32 * ADVANCE_RATIO;
         for (index, (text, rgba)) in shown.iter().enumerate() {
-            let row_width = (((text.chars().count() as f32) * advance).ceil() as i32)
-                .min(col_w)
-                .max(1);
+            let row_width = ((rta_width_ems(text) * row_h as f32).ceil() as i32).clamp(1, col_w);
             let x = if align_right {
                 start_x + col_w - row_width
             } else {

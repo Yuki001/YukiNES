@@ -190,14 +190,26 @@ impl NormalHost {
                 let work = screen.visibleFrame();
                 let left = work.origin.x;
                 let top = work.origin.y + work.size.height;
-                frame.origin.x = frame.origin.x.clamp(left, left + (work.size.width - frame.size.width).max(0.));
+                frame.origin.x = frame
+                    .origin
+                    .x
+                    .clamp(left, left + (work.size.width - frame.size.width).max(0.));
                 let bottom = top - frame.size.height;
                 frame.origin.y = frame.origin.y.clamp(work.origin.y.min(bottom), bottom);
             }
+            // AppKit shortens titled windows to the visible screen, even for
+            // setFrame:. Keep the requested pixel size for this resize only.
+            // The previous aspect includes the status row at the old scale.
+            let minimum = w.contentMinSize();
+            w.setContentResizeIncrements(NSSize::new(1., 1.));
+            w.setContentMinSize(size);
+            w.setFrame_display(frame, true);
+            w.setContentMinSize(minimum);
+            w.setContentAspectRatio(size);
         } else {
             frame = w.constrainFrameRect_toScreen(frame, w.screen().as_deref());
+            w.setFrame_display(frame, true);
         }
-        w.setFrame_display(frame, true);
         Some(self.sync_layout().0)
     }
 

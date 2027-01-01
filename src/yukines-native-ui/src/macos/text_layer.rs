@@ -74,22 +74,37 @@ pub(super) fn image(w: u32, h: u32, rgba: &[u8]) -> Result<Retained<NSImage>, St
     Ok(image)
 }
 
+/// Private drawing storage. Published layers own independent RGBA pixels.
+pub(crate) struct GlyphMask {
+    size: (i32, i32),
+    bitmap: Retained<NSBitmapImageRep>,
+}
+
 pub(crate) fn rasterize_text(
     canvas: &mut [u8],
     w: i32,
     h: i32,
     runs: &[TextRun],
     touched: &mut [bool],
+    mask: &mut Option<GlyphMask>,
 ) -> Result<(), String> {
     autoreleasepool(|_| {
-        let rep = bitmap(w, h)?;
-        if canvas.len() != w as usize * h as usize * 4 {
+        if mask.as_ref().is_none_or(|m| m.size != (w, h)) {
+            *mask = Some(GlyphMask {
+                size: (w, h),
+                bitmap: bitmap(w, h)?,
+            });
+        }
+        let rep = &mask.as_ref().expect("glyph bitmap created").bitmap;
+        let stride = w as usize * 4;
+        if canvas.len() != stride * h as usize || touched.len() != h as usize {
             return Err("Invalid text layer dimensions".into());
         }
+        // Reset every row, including any overhang from the preceding frame.
         unsafe {
             std::ptr::copy_nonoverlapping(canvas.as_ptr(), rep.bitmapData(), canvas.len());
         }
-        let ctx = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)
+        let ctx = NSGraphicsContext::graphicsContextWithBitmapImageRep(rep)
             .ok_or("Cannot create text context")?;
         NSGraphicsContext::saveGraphicsState_class();
         NSGraphicsContext::setCurrentContext(Some(&ctx));
@@ -117,10 +132,19 @@ pub(crate) fn rasterize_text(
             }
         }
         NSGraphicsContext::restoreGraphicsState_class();
-        // AppKit draws into the entire bitmap without a per-row coverage mask.
-        touched.fill(true);
-        unsafe {
-            std::ptr::copy_nonoverlapping(rep.bitmapData(), canvas.as_mut_ptr(), canvas.len());
+        // Compare against the original fills and lines. Untouched rows start
+        // transparent, so this also catches antialiasing and fallback glyphs
+        // outside the measured cell without dirtying the gap between HUDs.
+        let pixels = unsafe { std::slice::from_raw_parts(rep.bitmapData(), canvas.len()) };
+        for ((src, dst), covered) in pixels
+            .chunks_exact(stride)
+            .zip(canvas.chunks_exact_mut(stride))
+            .zip(touched)
+        {
+            if src != dst {
+                *covered = true;
+                dst.copy_from_slice(src);
+            }
         }
         Ok(())
     })

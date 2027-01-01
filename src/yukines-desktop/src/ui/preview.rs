@@ -17,6 +17,7 @@ use crate::ui::peripheral_guide::PeripheralGuideState;
 use crate::ui::settings::SettingsState;
 use crate::ui::shader_parameters::{ParameterSpec, ShaderParameterState};
 use crate::ui::stereo_dialog::StereoState;
+use crate::ui::timer_manager::TimerManagerState;
 use std::path::Path;
 use yukines_bridge::tools::palette_preset;
 use yukines_native_ui::DialogSpec;
@@ -123,6 +124,7 @@ pub fn all_specs(dir: &Path) -> Vec<(&'static str, DialogSpec)> {
     );
     vec![
         ("Settings", settings.spec()),
+        ("TimerManager", TimerManagerState::new(Vec::new(), String::new()).spec()),
         (
             "InputConfig",
             InputState::new(&config, "sample.nes").spec(),

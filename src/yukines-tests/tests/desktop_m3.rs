@@ -75,6 +75,86 @@ fn osd_upload_rows_reproduce_every_change_and_erasure() {
 }
 
 #[test]
+fn osd_separates_distant_text_updates_and_erases_every_glyph_pixel() {
+    use yukines_desktop::native_ui::text_layer::{LayerRenderer, TextFace, TextRun};
+
+    let (w, h) = (160, 160);
+    let mut renderer = LayerRenderer::default();
+    let empty = renderer.render(w, h, &[], &[], &[]).unwrap();
+    let runs = [(2, "RTA"), (h - 20, "计時器 0:01")].map(|(y, text)| TextRun {
+        x: 2,
+        y,
+        height: 14,
+        face: TextFace::Mono,
+        bold: true,
+        color: [128, 224, 255, 200],
+        outline: Some([0, 0, 0, 220]),
+        text: text.into(),
+    });
+    let hud = renderer.render(w, h, &[], &[], &runs).unwrap();
+    for (old, next) in [(&empty, &hud), (&hud, &empty)] {
+        let [top, bottom] = next.changed_bands(old);
+        assert!(!top.is_empty() && !bottom.is_empty());
+        assert!(top.end <= h as u32 / 4 && bottom.start >= h as u32 * 3 / 4);
+        let mut texture = old.pixels().to_vec();
+        let stride = w as usize * 4;
+        for band in [top, bottom] {
+            let bytes = band.start as usize * stride..band.end as usize * stride;
+            texture[bytes.clone()].copy_from_slice(&next.pixels()[bytes]);
+        }
+        assert!(texture == next.pixels());
+    }
+}
+
+#[test]
+fn osd_bottom_right_rta_and_localized_timers_fit_native_text() {
+    use yukines_desktop::native_ui::text_layer::{render_layer, TextFace, TextRun};
+    let (w, h) = (1280, 720);
+    for label in [
+        "CRC32 01234567",
+        "Running 00:00:12.345",
+        "计时中 RTA 00:00:12.345",
+        "カウントダウン 00:00:12.345",
+    ] {
+        let mut state = OsdState {
+            enabled: true,
+            rta: true,
+            rta_position: 3,
+            ..Default::default()
+        };
+        if label.starts_with("CRC32") {
+            state.rta_info.lines.push(label.into());
+        } else {
+            state.timer = Some(osd::TimerHud {
+                rows: vec![(label.into(), [255; 4])],
+                position: 8,
+                scale_percent: 300,
+                ..Default::default()
+            });
+        }
+        let layout = osd::layout_pixels(&state, w, h);
+        let row = &layout.text[0];
+        // Render past the viewport edge so clipped digits and descenders are visible.
+        let run = TextRun {
+            x: 0,
+            y: 0,
+            height: row.height,
+            face: TextFace::Mono,
+            bold: row.bold,
+            color: row.rgba,
+            outline: Some([0, 0, 0, 220]),
+            text: row.text.clone(),
+        };
+        let stride = w - row.x + 128;
+        let image = render_layer(stride, h - row.y + 32, &[], &[], &[run]).unwrap();
+        for (index, pixel) in image.chunks_exact(4).enumerate().filter(|(_, p)| p[3] != 0) {
+            let (x, y) = (row.x + index as i32 % stride, row.y + index as i32 / stride);
+            assert!(x < w && y < h, "{label} clipped at {x},{y}: {pixel:?}");
+        }
+    }
+}
+
+#[test]
 fn osd_reused_text_mask_matches_fresh_layers_including_edges_and_resize() {
     use yukines_desktop::native_ui::text_layer::{
         render_layer, LayerRenderer, StrokeLine, TextFace, TextRun,

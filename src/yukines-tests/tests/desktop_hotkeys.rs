@@ -889,6 +889,22 @@ fn window_scale_uses_unclaimed_number_row_keys_only() {
 }
 
 #[test]
+fn quick_timer_taps_take_priority_over_scale_and_survive_key_up() {
+    let mut cfg = Config::default();
+    cfg.set("RtaTimerEnabled", true);
+    let mut router = InputRouter::default();
+    for (key, action) in [("D1", "TimerStartOrSplit"), ("D9", "TimerCycleMode")] {
+        let key = winforms_key(key).unwrap();
+        for fullscreen in [false, true] {
+            router.window_key(key, 0, true, fullscreen);
+            router.window_key(key, 0, false, fullscreen);
+            assert_eq!(poll(&mut router, &cfg, 0).1, [action]);
+            assert!(poll(&mut router, &cfg, 0).1.is_empty());
+        }
+    }
+}
+
+#[test]
 fn timer_shortcuts_only_claim_game_controls_while_enabled() {
     let mut cfg = Config::default();
     cfg.set("Pad1", BTreeMap::from([("A", "D1")]));

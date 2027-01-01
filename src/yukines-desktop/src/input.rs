@@ -193,7 +193,7 @@ impl InputRouter {
             if let Some(action) = menu {
                 self.pending_menu = Some((key, groups, action));
             }
-            if groups != 0 && key_modifier_group(key) == 0 && !self.keys.contains(&key) {
+            if key_modifier_group(key) == 0 && !self.keys.contains(&key) {
                 self.pending_chords.push((key, groups));
             }
         }
@@ -349,7 +349,8 @@ impl InputRouter {
         let shortcuts = keyboard_shortcuts.bindings.map(|(action, key, modifiers)| {
             // Leave both keyboard and gamepad bindings available to the game
             // when the timer is disabled, including any custom timer chords.
-            if !timer_enabled && action.starts_with("Timer") {
+            let timer_action = action.starts_with("Timer");
+            if !timer_enabled && timer_action {
                 return None;
             }
             // An explicit binding takes priority over a menu accelerator.
@@ -359,7 +360,11 @@ impl InputRouter {
             let held_key = key.filter(|&key| {
                 // Ctrl can be released in the same pump as the key-down.
                 // A quick Ctrl+R must never become a bare reset or Ctrl+M a mic press.
-                let matched = match self.pending_chords.iter().find(|(k, _)| *k == key) {
+                // Timer commands also need bare taps that ended before this poll.
+                let pressed = self.pending_chords.iter().find(|&&(k, mask)| {
+                    k == key && (mask != 0 || timer_action)
+                });
+                let matched = match pressed {
                     Some((_, pressed)) => modifiers == *pressed,
                     None => {
                         self.keys.contains(&key) && modifiers == groups & !key_modifier_group(key)
