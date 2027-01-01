@@ -79,6 +79,11 @@ impl MapperMmc2 {
 }
 
 impl Mapper for MapperMmc2 {
+    // The FD/FE latches change on pattern reads in ppu_read.
+    fn observes_ppu_bus(&self) -> bool {
+        false
+    }
+
     fn power_on(&mut self, cart: &mut CartData) {
         *self = Self::new(self.kind, cart);
     }

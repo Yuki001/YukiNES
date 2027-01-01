@@ -16,7 +16,9 @@ use yukines_desktop::{
     movie::{Movie, MovieInfo, MoviePreview, MovieSource, MovieStartOptions, Sample},
 };
 use yukines_desktop::{video_frame::RgbaFrame, wav_writer::AudioFormat};
-use yukines_native_ui::system::{prevent_sleep, FrameDeadlineWaiter, WaitBackend};
+use yukines_native_ui::system::{
+    prevent_sleep, FrameDeadlineWaiter, VideoSignal, VideoWaiter, WaitBackend,
+};
 use yukines_native_ui::{pause_bits, PauseWakeHandle};
 
 /// Number of simulated frames per preview during uncapped fast-forward.
@@ -152,6 +154,17 @@ impl SessionWorker {
         &self,
         action: impl FnOnce(&mut Engine) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
+        self.request(action)?
+            .recv()
+            .map_err(|_| "Emulation thread stopped".to_owned())?
+    }
+
+    /// Queue work on the same serialized worker, with a single result that
+    /// never blocks it when the caller closes a dialog or changes position.
+    pub fn request<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&mut Engine) -> Result<T, String> + Send + 'static,
+    ) -> Result<mpsc::Receiver<Result<T, String>>, String> {
         let (tx, rx) = mpsc::sync_channel(1);
         self.tx
             .send(Command::Action(Box::new(move |engine| {
@@ -161,8 +174,18 @@ impl SessionWorker {
             })))
             .map_err(|_| "Emulation thread stopped".to_owned())?;
         self.pause.unpark_emulator();
-        rx.recv()
-            .map_err(|_| "Emulation thread stopped".to_owned())?
+        Ok(rx)
+    }
+
+    /// The UI needs only a wake-up. Frames and their metadata continue to
+    /// come from the latest publication, even if the UI was busy for a while.
+    pub fn video_notifications(&self) -> Result<VideoWaiter, String> {
+        let (tx, rx) = VideoWaiter::channel();
+        self.call(move |engine| {
+            engine.video_ready = Some(tx);
+            Ok(())
+        })?;
+        Ok(rx)
     }
 
     pub fn set_input(&self, mut input: InputState, accumulate_mouse: bool) {
@@ -237,6 +260,8 @@ pub struct Engine {
     playback: bool,
     device_name: String,
     audio_scratch: Vec<i16>,
+    video_scratch: Option<RgbaFrame>,
+    video_ready: Option<VideoSignal>,
     pause: PauseWakeHandle,
     queue: RecordQueueShared,
     published: Arc<Mutex<Published>>,
@@ -290,6 +315,8 @@ impl Engine {
             device_name: String::new(),
             advance_limit: None,
             audio_scratch: vec![0; 32_768],
+            video_scratch: None,
+            video_ready: None,
             pause,
             queue,
             published,
@@ -326,15 +353,21 @@ impl Engine {
         self.playback = playback;
         self.device_name = device.into();
         if reopen {
-            if let Err(error) = self.restart_audio() {
+            self.deadline = Instant::now();
+            if let Err(error) = self.audio.set_output(playback, device) {
                 self.report_error(error);
             }
         }
     }
 
     pub fn restart_audio(&mut self) -> Result<(), String> {
-        self.deadline = Instant::now();
-        self.audio.restart(self.playback, &self.device_name)
+        if !self.playback {
+            return Ok(());
+        }
+        let result = self.audio.refresh_output(&self.device_name);
+        // Keep the next paced frame on time when the device is ready early.
+        self.deadline = self.deadline.max(Instant::now());
+        result
     }
 
     pub fn clear_audio(&mut self) -> Result<(), String> {
@@ -837,12 +870,12 @@ impl Engine {
         }
     }
 
-    fn publish_current(&self, update: VideoUpdate) -> RgbaFrame {
+    fn publish_current(&mut self, update: VideoUpdate) -> RgbaFrame {
         let current = self
             .app
             .host
             .frame_view()
-            .map(RgbaFrame::from)
+            .map(|view| RgbaFrame::from_recycled(view, self.video_scratch.take()))
             .unwrap_or_default();
         if let Ok(mut frame) = self.published.lock() {
             // FPS and the shader timeline count emulated steps, including
@@ -874,7 +907,7 @@ impl Engine {
             frame.active_turbo = self.last_turbo;
             frame.active_regular = self.last_regular;
             frame.media_epoch = self.media_epoch;
-            frame.frame = current.clone();
+            self.video_scratch = Some(std::mem::replace(&mut frame.frame, current.clone()));
             frame.spectrum = self.audio.spectrum;
             let mut media = self.app.media.clone();
             let session = self.movie.as_ref();
@@ -882,6 +915,10 @@ impl Engine {
             media.movie_playing = session.is_some_and(|s| !s.record);
             media.movie_read_only = session.is_some_and(|s| s.read_only);
             frame.media = media;
+        }
+        // Never wait for presentation or signal while holding the frame lock.
+        if let Some(ready) = &self.video_ready {
+            ready.notify();
         }
         current
     }

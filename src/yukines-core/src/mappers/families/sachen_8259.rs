@@ -159,6 +159,10 @@ impl MapperS8259 {
 }
 
 impl Mapper for MapperS8259 {
+    fn observes_ppu_bus(&self) -> bool {
+        false
+    }
+
     fn power_on(&mut self, cart: &mut CartData) {
         *self = Self::new(self.kind, cart);
     }

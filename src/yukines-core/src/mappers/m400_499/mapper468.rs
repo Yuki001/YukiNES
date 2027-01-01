@@ -1267,7 +1267,22 @@ impl Mapper for Mapper468 {
     }
 
     fn wants_cpu_tick(&self) -> bool {
+        match self.active {
+            Asic::Custom => self.sync_persona == 0x007,
+            Asic::Mmc1 => self.mmc1.filter != 0,
+            Asic::Mmc3Asic | Asic::Latch | Asic::Vrc1 => false,
+            _ => true,
+        }
+    }
+
+    fn switches_ppu_clock(&self) -> bool {
         true
+    }
+
+    fn clocks_only_on_hblank(&self) -> bool {
+        // MMC2/MMC4 latch the address bus. Nanjing updates its split at
+        // dot 1, even during forced blank. Only MMC3 needs the HBlank edge.
+        !matches!(self.persona, 0x008 | 0x00A) && !self.is_nanjing()
     }
 
     fn wram_enabled(&self) -> bool {

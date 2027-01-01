@@ -165,8 +165,8 @@ pub struct LibretroCore {
     pub video_scratch: Vec<u32>,
     pub sram_shadow: Vec<u8>,
     pub banked_ram: Vec<u8>,
-    pub sram_hash: u64,
-    sram_used: usize,
+    // Last live NSV1 prefix, excluding the reserved growth area in sram_shadow.
+    pub sram_snapshot: Vec<u8>,
     pub selected_disk: Option<u32>,
     pub initial_disk: Option<(u32, Option<String>)>,
     pub disk_ejected: bool,
@@ -201,8 +201,7 @@ impl Default for LibretroCore {
             video_scratch: Vec::new(),
             sram_shadow: Vec::new(),
             banked_ram: Vec::new(),
-            sram_hash: 0,
-            sram_used: 0,
+            sram_snapshot: Vec::new(),
             selected_disk: Some(0),
             initial_disk: None,
             disk_ejected: false,
@@ -545,7 +544,7 @@ impl LibretroCore {
         self.applied_expansion = Some(self.session.boot_config().expansion_device);
         self.serialize_scratch = Vec::new();
         // The frontend keeps the pointers and sizes obtained at load time.
-        // Reserve the largest sparse Flash image, but hash only live bytes.
+        // Reserve the largest sparse Flash image, but compare only live bytes.
         let (growth, battery_growth) = self.session.cart_info().map_or((0, 0), |cart| {
             let pages = |size: usize| size.div_ceil(4096) * (4096 + 4);
             let state = match cart.mapper_number {
@@ -579,10 +578,9 @@ impl LibretroCore {
         } else {
             Vec::new()
         };
-        self.sram_hash = hash(&self.sram_shadow);
-        self.sram_used = self.sram_shadow.len();
-        if self.sram_used != 0 {
-            self.sram_shadow.resize(self.sram_used + battery_growth, 0);
+        self.sram_snapshot = self.sram_shadow.clone();
+        if !self.sram_snapshot.is_empty() {
+            self.sram_shadow.resize(self.sram_snapshot.len() + battery_growth, 0);
         }
         if let Some(drive) = self.session.floppy() {
             self.initial_disk = None;
@@ -643,29 +641,38 @@ impl LibretroCore {
     }
 
     pub fn sync_sram_from_frontend(&mut self) {
-        if self.sram_shadow.is_empty()
-            || hash(&self.sram_shadow[..self.sram_used]) == self.sram_hash
-        {
-            return;
+        let live = &self.sram_shadow[..self.sram_snapshot.len()];
+        if live != self.sram_snapshot {
+            // The frontend can load a larger image into the reserved tail.
+            let _ = self.session.import_battery_bytes(&self.sram_shadow);
+            self.sram_snapshot.copy_from_slice(live);
         }
-        let _ = self.session.import_battery_bytes(&self.sram_shadow);
-        self.sram_hash = hash(&self.sram_shadow[..self.sram_used]);
     }
 
     pub fn update_sram_shadow(&mut self) {
         if self.sram_shadow.is_empty() {
             return;
         }
-        if let Ok(bytes) = self.session.export_battery_bytes() {
-            if bytes.len() <= self.sram_shadow.len() {
-                if bytes.len() < self.sram_used {
-                    self.sram_shadow[bytes.len()..self.sram_used].fill(0);
-                }
-                self.sram_used = bytes.len();
-                self.sram_shadow[..self.sram_used].copy_from_slice(&bytes);
-                self.sram_hash = hash(&bytes);
-            }
+        // The save-state encoder and the battery exporter both replace
+        // their output and never need scratch space at the same time.
+        let bytes = &mut self.serialize_scratch;
+        if self.session.export_battery_bytes_into(bytes).is_err()
+            || bytes.len() > self.sram_shadow.len()
+        {
+            return;
         }
+
+        let previous = self.sram_snapshot.len();
+        if bytes.len() < previous {
+            self.sram_shadow[bytes.len()..previous].fill(0);
+        }
+        let live = &mut self.sram_shadow[..bytes.len()];
+        if live != bytes.as_slice() {
+            live.copy_from_slice(bytes);
+        }
+        // Only swap private buffers. The address advertised to the
+        // frontend must stay valid through state loads and flash erases.
+        std::mem::swap(&mut self.sram_snapshot, bytes);
     }
 
     pub fn memory_size(&self, id: u32) -> usize {
@@ -738,13 +745,4 @@ fn expansion_device(name: &str) -> ExpansionDevice {
         "yuxing_keyboard" => ExpansionDevice::YuxingKeyboard,
         _ => ExpansionDevice::Auto,
     }
-}
-
-pub fn hash(data: &[u8]) -> u64 {
-    let mut value = 0xCBF2_9CE4_8422_2325u64;
-    for byte in data {
-        value ^= u64::from(*byte);
-        value = value.wrapping_mul(0x0000_0100_0000_01B3);
-    }
-    value
 }

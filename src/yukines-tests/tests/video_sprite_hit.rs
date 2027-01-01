@@ -61,6 +61,47 @@ fn late_oam_dma_cannot_overwrite_the_first_sprites_when_rendering_resumes() {
 }
 
 #[test]
+fn ppudata_and_oam_delays_survive_forced_blank_and_restore() {
+    let mut emu = Emulator::new();
+    emu.load_rom_from_bytes(&build(Spec::default()), "mask-delays.nes")
+        .unwrap();
+    let bus = emu.bus_mut();
+    bus.ppu.write_register(6, 0x20, &mut bus.cart, None);
+    bus.ppu.write_register(6, 0, &mut bus.cart, None);
+    bus.ppu.commit_pending_v();
+    bus.ppu.scanline = 8;
+    bus.ppu.dot = 0;
+    bus.ppu.oam.fill(0x55);
+    bus.ppu.oam[..8].fill(0x22);
+    bus.ppu.write_register(1, 8, &mut bus.cart, None);
+    for _ in 0..3 {
+        bus.tick_ppu();
+    }
+    bus.ppu.read_register(7, &mut bus.cart, None);
+    for _ in 0..3 {
+        bus.tick_ppu();
+    }
+    // At dot 6 the read still has one dot to go. Blanking starts a
+    // separate three-dot delay for corruption of OAM row four.
+    bus.ppu.write_register(1, 0, &mut bus.cart, None);
+    let pending = emu.save_state().unwrap();
+    for blank_dots in 0..=4 {
+        emu.load_state(&pending).unwrap();
+        let bus = emu.bus_mut();
+        for _ in 0..blank_dots {
+            bus.tick_ppu();
+        }
+        bus.ppu.write_register(7, 0xa5, &mut bus.cart, None);
+        let address = if blank_dots == 0 { 0x2000 } else { 0x2001 };
+        assert_eq!(bus.ppu.peek_nametable(&bus.cart, None, address), 0xa5);
+        bus.ppu.write_register(1, 8, &mut bus.cart, None);
+        bus.tick_ppu();
+        let expected = if blank_dots < 3 { 0x55 } else { 0x22 };
+        assert_eq!(&bus.ppu.oam[32..40], &[expected; 8], "blank {blank_dots}");
+    }
+}
+
+#[test]
 fn sprite_zero_hits_when_only_the_first_pixel_overlaps() {
     let mut rom = build(Spec::default());
     let chr_start = 16 + 16 * 1024;

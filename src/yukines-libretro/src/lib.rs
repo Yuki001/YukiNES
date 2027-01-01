@@ -500,7 +500,7 @@ pub extern "C" fn retro_unload_game() {
             core.video_scratch = Vec::new();
             core.applied_expansion = None;
             core.sram_shadow.clear();
-            core.sram_hash = 0;
+            core.sram_snapshot = Vec::new();
             core.publish_display_context(true);
             core.callbacks.environment
         });

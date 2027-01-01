@@ -414,6 +414,10 @@ impl MapperAddrLatch2 {
 }
 
 impl Mapper for MapperAddrLatch2 {
+    fn observes_ppu_bus(&self) -> bool {
+        false
+    }
+
     fn wram_enabled(&self) -> bool {
         false
     }

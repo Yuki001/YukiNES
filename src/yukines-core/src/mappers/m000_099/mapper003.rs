@@ -17,23 +17,6 @@ fn prg_at(cart: &CartData, index: usize) -> u8 {
     }
 }
 
-#[inline]
-fn chr_at(cart: &CartData, index: usize) -> u8 {
-    if cart.chr.is_empty() {
-        0
-    } else {
-        cart.chr[index % cart.chr.len()]
-    }
-}
-
-#[inline]
-fn chr_set(cart: &mut CartData, index: usize, value: u8) {
-    if cart.chr_is_ram && !cart.chr.is_empty() {
-        let len = cart.chr.len();
-        cart.chr[index % len] = value;
-    }
-}
-
 /// Mapper 3: CNROM.
 pub struct MapperCnrom {
     bank: i32,
@@ -52,6 +35,10 @@ impl Default for MapperCnrom {
 }
 
 impl Mapper for MapperCnrom {
+    fn observes_ppu_bus(&self) -> bool {
+        false
+    }
+
     fn power_on(&mut self, _cart: &mut CartData) {
         self.bank = 0;
     }
@@ -77,19 +64,10 @@ impl Mapper for MapperCnrom {
         self.bank = value as i32;
     }
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
-        let banks = (cart.chr.len() / 8192).max(1) as i32;
-        chr_at(cart, (addr & 0x1FFF) as usize + self.bank.rem_euclid(banks) as usize * 8192)
+        cart.read_chr_bank(self.bank, 8192, usize::from(addr))
     }
     fn ppu_write(&mut self, cart: &mut CartData, addr: u16, val: u8, _ctx: &PpuBusCtx) {
-        if !cart.chr_is_ram {
-            return;
-        }
-        let banks = (cart.chr.len() / 8192).max(1) as i32;
-        chr_set(
-            cart,
-            (addr & 0x1FFF) as usize + self.bank.rem_euclid(banks) as usize * 8192,
-            val,
-        );
+        cart.write_chr_bank(self.bank, 8192, usize::from(addr), val);
     }
     fn save_state(&self, w: &mut StateWriter) {
         w.write_i32(self.bank);

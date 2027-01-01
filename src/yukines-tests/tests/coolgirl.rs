@@ -64,6 +64,9 @@ impl Board {
     }
     fn tick(&mut self, n: usize) {
         for _ in 0..n {
+            if !self.cart.mapper.wants_cpu_tick() {
+                break;
+            }
             self.cart
                 .mapper
                 .cpu_tick(&mut self.cart.data, &Default::default());
@@ -98,6 +101,103 @@ impl Board {
         self.write(0x8555, 0x55);
         self.write(0x8aaa, cmd);
     }
+}
+
+#[test]
+fn flash_checkpoint_matches_the_sized_battery_payload() {
+    let mut b = Board::new();
+    b.write(0x5007, 5);
+    let block = |id: u8| std::iter::once(id).chain(std::iter::repeat_n(!id, 128 * 1024));
+    for ids in [&[][..], &[63, 0, 17], &[17, 63], &[17], &[]] {
+        let data = ids.iter().copied().flat_map(block).collect();
+        b.cart.mapper.set_battery_blocks(&[Vec::new(), data]);
+
+        let mut sorted = ids.to_vec();
+        sorted.sort_unstable();
+        let expected: Vec<_> = sorted.into_iter().flat_map(block).collect();
+        let mut trailer = StateWriter::new();
+        trailer.write_sized_bytes(&expected);
+        assert!(b.state().ends_with(trailer.as_bytes()));
+        let blocks = b.cart.mapper.get_battery_blocks();
+        assert_eq!(b.cart.mapper.write_battery_blocks(None), blocks.len());
+        let mut ns = StateWriter::new();
+        ns.write_u32(yukines_core::rom::SAV_MAGIC);
+        ns.write_i32(1 + blocks.len() as i32);
+        let wram = &b.cart.data.wram;
+        ns.write_sized_bytes(&wram[..b.cart.data.saved_work_ram_len(wram.len())]);
+        for block in &blocks {
+            ns.write_sized_bytes(block);
+        }
+        assert!(b.cart.battery_bytes() == ns.as_bytes());
+        b.round_trip();
+        assert!(b.cart.mapper.get_battery_blocks()[1] == expected);
+    }
+}
+
+#[test]
+fn streaming_flash_keeps_room_for_a_short_checkpoint_trailer() {
+    let mut b = Board::new();
+    let payload: Vec<_> = (0..16u8)
+        .flat_map(|id| std::iter::once(id).chain(std::iter::repeat_n(id, 128 * 1024)))
+        .collect();
+    b.cart.mapper.set_battery_blocks(&[Vec::new(), payload]);
+
+    let mut state = b.state();
+    let capacity = state.capacity();
+    state.extend_from_slice(&[0; 64]);
+    assert_eq!(state.capacity(), capacity);
+
+    // A reusable buffer that already fits the complete state must not
+    // grow just to accommodate speculative spare capacity.
+    let mut w = StateWriter::with_capacity(state.len());
+    b.cart.save_state(&mut w);
+    w.write_bytes(&[0; 64]);
+    let reused = w.into_bytes();
+    assert!(state == reused);
+    assert_eq!(reused.capacity(), state.len());
+}
+
+#[test]
+fn nsv1_load_checks_the_flash_block_before_replacing_sram() {
+    let mut b = Board::new();
+    let start = b.cart.battery_bytes();
+    b.cart.mapper.set_battery_blocks(&[
+        vec![0x89; 32 * 1024],
+        vec![0x1b; 1 + 128 * 1024],
+    ]);
+    let changed = b.cart.battery_bytes();
+    b.cart.load_battery_bytes(&start).unwrap();
+
+    for cut in [1, 128 * 1024, 128 * 1024 + 3] {
+        assert!(b.cart.load_battery_bytes(&changed[..changed.len() - cut]).is_err());
+        assert!(b.cart.battery_bytes() == start);
+    }
+    b.cart.load_battery_bytes(&changed).unwrap();
+    assert!(b.cart.battery_bytes() == changed);
+    b.cart.load_battery_bytes(&start).unwrap();
+    assert!(b.cart.battery_bytes() == start);
+}
+
+#[test]
+fn flash_restore_replaces_old_pages_and_takes_the_last_complete_block() {
+    let mut b = Board::new();
+    let block = |id, value| std::iter::once(id).chain(std::iter::repeat_n(value, 128 * 1024));
+    let first = block(17, 1).chain(block(63, 2)).collect();
+    b.cart.mapper.set_battery_blocks(&[Vec::new(), first]);
+    let original = b.state();
+
+    let data = block(17, 3)
+        .chain(block(64, 4))
+        .chain(block(17, 5))
+        .chain(block(0, 6))
+        .chain([17, 7])
+        .collect();
+    b.cart.mapper.set_battery_blocks(&[Vec::new(), data]);
+    let expected: Vec<_> = block(0, 6).chain(block(17, 5)).collect();
+    assert!(b.cart.mapper.get_battery_blocks()[1] == expected);
+
+    b.cart.load_state(&mut StateReader::new(&original), 14).unwrap();
+    assert!(b.state() == original);
 }
 
 #[test]
@@ -242,6 +342,54 @@ fn expansion_ports_and_scanline_irqs() {
     assert_eq!(b.chr(0), 4);
     b.line(239);
     assert_eq!(b.chr(0x1000), 0);
+}
+
+#[test]
+fn ppu_clock_tracks_render_status_ciram_and_irq_after_mode_changes() {
+    use yukines_core::{machine::Machine, ppu::Mirroring, Bus};
+
+    let mut bus = Bus::new(Board::new().cart, None, Machine::Ntsc);
+    assert!(!bus.cart.mapper.wants_cpu_tick());
+    bus.cpu_write(0x5006, 0x0f, 0);
+    bus.ppu.scanline = 16;
+    bus.ppu.dot = 20;
+    for (mask, flag) in [(0x18, 0x40), (0, 0)] {
+        bus.cpu_write(0x2001, mask, 0);
+        for _ in 0..8 {
+            bus.tick_ppu();
+        }
+        assert_eq!(bus.cpu_read(0x5204, 0) & 0x40, flag);
+    }
+
+    bus.cpu_write(0x5006, 0x34, 2);
+    bus.cpu_write(0x8000, 0, 4);
+    bus.cpu_write(0x8001, 0x80, 6);
+    let mut state = StateWriter::new();
+    bus.cart.save_state(&mut state);
+    bus.cart.reset();
+    bus.cart
+        .load_state(&mut StateReader::new(state.as_bytes()), 14)
+        .unwrap();
+    for (page, mirroring) in [(0, Mirroring::SingleHigh), (8, Mirroring::SingleLow)] {
+        bus.cpu_write(0x2006, page, 0);
+        bus.cpu_write(0x2006, 0, 0);
+        for _ in 0..4 {
+            bus.tick_ppu();
+        }
+        assert_eq!(bus.cart.data.mirroring, mirroring);
+    }
+
+    bus.cpu_write(0x5006, 0x14, 8);
+    bus.cpu_write(0xc000, 0, 10);
+    bus.cpu_write(0xc001, 0, 12);
+    bus.cpu_write(0xe001, 0, 14);
+    bus.cpu_write(0x2001, 0x18, 0);
+    while bus.ppu.dot < 259 {
+        bus.tick_ppu();
+    }
+    assert!(!bus.cart.irq_line());
+    bus.tick_ppu();
+    assert!(bus.cart.irq_line());
 }
 
 #[test]

@@ -236,6 +236,10 @@ impl MapperNamco163 {
 }
 
 impl Mapper for MapperNamco163 {
+    fn observes_ppu_bus(&self) -> bool {
+        false
+    }
+
     fn power_on(&mut self, cart: &mut CartData) {
         let mut fresh = if self.chip == Chip::N163 {
             Self::new(cart)

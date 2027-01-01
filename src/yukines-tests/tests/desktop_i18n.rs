@@ -308,7 +308,17 @@ fn reads_translations_from_external_locale_resource_file() {
         vec![("en", "Custom English"), ("zh", "自定义中文")]
     );
 
+    // Background snapshots reuse the discovered list. Opening the language
+    // menu discovers new packs, and changing language sees removals too.
+    let extra = temp.0.join("fr.json");
+    fs::write(&extra, r#"{"meta.name":"Français"}"#).unwrap();
+    assert_eq!(i18n::cached_languages(), langs);
+    let expanded = i18n::available_languages();
+    assert!(expanded.iter().any(|l| l.code == "fr" && l.name == "Français"));
+    fs::remove_file(extra).unwrap();
+    assert_eq!(i18n::cached_languages(), expanded);
     i18n::set_language("en").unwrap();
+    assert_eq!(i18n::cached_languages(), langs);
     assert_eq!(i18n::t("menu.file"), "&CustomFile");
     assert_eq!(i18n::t("settings.title"), "Custom Settings Title");
 

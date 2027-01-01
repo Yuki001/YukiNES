@@ -385,6 +385,10 @@ impl Mapper for Mapper268 {
         self.core.write_chr(cart, &mut self.chr_ram, addr, value);
     }
 
+    fn clocks_only_on_hblank(&self) -> bool {
+        true
+    }
+
     fn ppu_clock(&mut self, _cart: &mut CartData, _addr_bus: u16, ctx: &PpuBusCtx) {
         if ctx.rendered_hblank() {
             self.core.clock_irq_counter();

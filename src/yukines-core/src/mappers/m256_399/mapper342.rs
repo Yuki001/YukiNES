@@ -81,6 +81,15 @@ impl Mapper342 {
         Mapper::power_on(&mut board, cart);
         board
     }
+    fn restore_storage<B: AsRef<[u8]>>(&mut self, blocks: &[B]) {
+        if let Some(block) = blocks.first() {
+            let data = block.as_ref();
+            let n = self.wram.len().min(data.len());
+            self.wram[..n].copy_from_slice(&data[..n]);
+        }
+        self.flash.restore(blocks.get(1).map_or(&[], AsRef::as_ref));
+    }
+
 
     // ------------------------------------------------------------------
     // Window helpers
@@ -601,15 +610,32 @@ impl Mapper for Mapper342 {
     fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
         vec![self.wram.clone(), self.flash.encode()]
     }
-    fn set_battery_blocks(&mut self, blocks: &[Vec<u8>]) {
-        if let Some(data) = blocks.first() {
-            let n = self.wram.len().min(data.len());
-            self.wram[..n].copy_from_slice(&data[..n]);
+    fn write_battery_blocks(&self, writer: Option<&mut StateWriter>) -> usize {
+        if let Some(w) = writer {
+            w.write_sized_bytes(&self.wram);
+            self.flash.write_payload(w);
         }
-        self.flash.restore(blocks.get(1).map_or(&[], Vec::as_slice));
+        2
+    }
+    fn set_battery_blocks(&mut self, blocks: &[Vec<u8>]) {
+        self.restore_storage(blocks);
+    }
+    fn set_battery_slices(&mut self, blocks: &[&[u8]]) {
+        self.restore_storage(blocks);
     }
     fn wants_cpu_tick(&self) -> bool {
+        self.inner.timer.control != 0
+    }
+
+    fn switches_ppu_clock(&self) -> bool {
         true
+    }
+
+    fn clocks_only_on_hblank(&self) -> bool {
+        // $5204 tracks rendering even between IRQ edges. TkSROM uses the
+        // current CHR page for CIRAM A10. MMC2/MMC4 update in ppu_read,
+        // after the pattern byte is read, independently of this callback.
+        self.cg.mapper != 0x0f && !(self.cg.mapper == 0x14 && self.cg.flags & 1 != 0)
     }
 
     fn has_exp_reads(&self) -> bool {
@@ -768,6 +794,10 @@ impl Mapper for Mapper342 {
 
     fn write_nt(&mut self, _cart: &mut CartData, addr: u16, value: u8) {
         self.nt_write_page(addr, value);
+    }
+
+    fn state_size_lower_bound(&self) -> usize {
+        self.wram.len() + self.nt_ram.len() + self.flash.payload_len()
     }
 
     fn save_state(&self, w: &mut StateWriter) {

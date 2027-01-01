@@ -16,6 +16,7 @@ pub struct AudioStats {
     pub underruns: u64,
     pub rate_adjustments: u64,
     pub opens: u64,
+    pub resumes: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,21 +92,43 @@ impl Audio {
         self.rate_control = RateControl::default();
     }
 
-    pub fn restart(&mut self, enabled: bool, name: &str) -> Result<(), String> {
+    pub fn set_output(&mut self, enabled: bool, name: &str) -> Result<(), String> {
         let _ = self.reset();
         self.stream = None;
         if enabled {
-            if self.subsystem.is_none() {
-                self.subsystem = Some(AudioSubsystem::init()?);
-            }
-            let subsystem = self.subsystem.as_ref().expect("SDL audio initialized");
-            self.stream = Some(subsystem.open(
-                self.format.rate as i32,
-                i32::from(self.format.channels),
-                name,
-            )?);
-            self.stats.opens += 1;
+            self.open(name)?;
         }
+        Ok(())
+    }
+
+    /// Refresh an unchanged output after a device notification. Both logical
+    /// streams are paused, so SDL can keep a shared physical device open
+    /// without playing any queued samples from the previous stream.
+    pub fn refresh_output(&mut self, name: &str) -> Result<(), String> {
+        if self.reset().is_err() {
+            self.stream = None;
+        }
+        match self.open(name) {
+            Err(_) if self.stream.is_some() => {
+                // Exclusive backends may need the original close-first order.
+                self.stream = None;
+                self.open(name)
+            }
+            result => result,
+        }
+    }
+
+    fn open(&mut self, name: &str) -> Result<(), String> {
+        if self.subsystem.is_none() {
+            self.subsystem = Some(AudioSubsystem::init()?);
+        }
+        let subsystem = self.subsystem.as_ref().expect("SDL audio initialized");
+        self.stream = Some(subsystem.open(
+            self.format.rate as i32,
+            i32::from(self.format.channels),
+            name,
+        )?);
+        self.stats.opens += 1;
         Ok(())
     }
 
@@ -257,6 +280,7 @@ impl Audio {
         stream.put(samples)?;
         if !self.resumed && stream.queued_bytes()? as f32 >= target_ms * bytes_per_ms {
             stream.resume()?;
+            self.stats.resumes += 1;
             self.resumed = true;
         }
         Ok(())

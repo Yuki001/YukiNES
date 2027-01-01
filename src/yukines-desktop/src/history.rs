@@ -4,6 +4,7 @@ use crate::{
     config::Config,
     i18n::t,
     movie::{Inputs, Movie, Sample},
+    video_frame::RgbaFrame,
 };
 use std::collections::VecDeque;
 use yukines_bridge::{FrameInput, HostSession, RewindBuffer};
@@ -20,6 +21,16 @@ struct Segment {
 impl Segment {
     fn bytes(&self) -> usize {
         self.states.memory_bytes() + self.inputs.bytes()
+    }
+
+    fn replay_frame(&self, host: &mut HostSession, index: usize, display: bool) -> Result<(), String> {
+        let sample = self.inputs.at(index).ok_or_else(missing)?;
+        host.apply_input(&sample.input).map_err(|e| e.to_string())?;
+        // Every replayed frame drains audio. Only displayed frames need
+        // composite decoding, which uses the completed raw raster.
+        host.step_frame_with_video(display).map_err(|e| e.to_string())?;
+        host.read_audio_stereo_frames().map_err(|e| e.to_string())?;
+        Ok(())
     }
 }
 
@@ -98,7 +109,14 @@ impl History {
             self.oldest = self.oldest.max(self.segments[0].start);
         }
         if self.bytes() > self.limit {
-            self.clear();
+            // A single checkpoint can fit even if the encoder scratch or
+            // spare capacity would otherwise evict the entire history.
+            if let Some(segment) = self.segments.back_mut() {
+                segment.states.seal();
+            }
+            if self.bytes() > self.limit {
+                self.clear();
+            }
         }
     }
 
@@ -108,23 +126,36 @@ impl History {
         if self.seconds == 0 {
             return Ok(());
         }
+        // An oversized first checkpoint would be discarded by trim on
+        // every frame. Recheck the live size even after a failed attempt,
+        // since erasing a flash sector may let this very frame fit.
+        if self.segments.is_empty() && host.replay_size_lower_bound() > self.limit {
+            return Ok(());
+        }
         let span = (host.target_fps() * 10.0).round() as usize;
-        // Split large machine states sooner so eviction can retain the
-        // newest frames even when ten seconds would exceed the budget.
+        // Split on growth of the delta chain and input log. A new segment
+        // needs the same full checkpoint and scratch space as this one.
         if self.force_split
             || self.segments.back().is_none_or(|s| {
-                s.inputs.len() >= span || (s.inputs.len() % STRIDE == 0 && s.bytes() > self.limit / 3)
+                let working = s.states.working_bytes();
+                s.inputs.len() >= span
+                    || (s.inputs.len() % STRIDE == 0
+                        && s.bytes() - working > self.limit.saturating_sub(working) / 3)
             })
         {
             self.force_split = false;
+            let mut states = RewindBuffer::new();
             if let Some(s) = self.segments.back_mut() {
+                // Carry serialization space across segment boundaries. Sealed
+                // segments retain only their snapshots and compressed deltas.
+                states.recycle_scratch(s.states.take_scratch());
                 s.states.seal();
                 self.sealed_bytes += s.bytes();
             }
             self.segments.push_back(Segment {
                 start: self.head,
                 inputs: Inputs::default(),
-                states: RewindBuffer::new(),
+                states,
             });
         }
         let segment = self.segments.back_mut().unwrap();
@@ -144,7 +175,13 @@ impl History {
         }
     }
 
-    fn seek(&self, host: &mut HostSession, position: usize) -> Result<(), String> {
+    /// Reconstruct one position. Return the following inputs that share
+    /// its checkpoint, without crossing a split or the end of the segment.
+    fn seek(
+        &self,
+        host: &mut HostSession,
+        position: usize,
+    ) -> Result<(&Segment, std::ops::Range<usize>), String> {
         if position > self.len() {
             return Err(missing());
         }
@@ -160,14 +197,40 @@ impl History {
             .states
             .snapshot_before(end.max(segment.start + 1) as i64)
             .ok_or_else(missing)?;
-        host.load_replay(&state).map_err(|e| e.to_string())?;
-        for i in at as usize..end {
-            let sample = segment.inputs.at(i - segment.start).ok_or_else(missing)?;
-            host.apply_input(&sample.input).map_err(|e| e.to_string())?;
-            host.step_frame().map_err(|e| e.to_string())?;
-            host.read_audio_stereo_frames().map_err(|e| e.to_string())?;
+        host.load_replay_with_video(&state, at as usize == end)
+            .map_err(|e| e.to_string())?;
+        let first = at as usize - segment.start;
+        let end = end - segment.start;
+        for i in first..end {
+            segment.replay_frame(host, i, i + 1 == end)?;
         }
-        Ok(())
+        Ok((segment, end..(first + STRIDE).min(segment.inputs.len())))
+    }
+
+    /// Render consecutive previews from one checkpoint during modal playback.
+    /// Return only owned images, after restoring the live machine and output.
+    pub fn preview_frames(
+        &self,
+        host: &mut HostSession,
+        position: usize,
+        limit: usize,
+    ) -> Result<VecDeque<RgbaFrame>, String> {
+        if position == 0 || limit == 0 {
+            return Err(missing());
+        }
+        host.inspect_replay(|host| {
+            let (segment, following) = self.seek(host, position)?;
+            let capture = |host: &HostSession| {
+                host.frame_view().map(RgbaFrame::from).map_err(|e| e.to_string())
+            };
+            let mut frames = VecDeque::new();
+            frames.push_back(capture(host)?);
+            for index in following.take(limit - 1) {
+                segment.replay_frame(host, index, true)?;
+                frames.push_back(capture(host)?);
+            }
+            Ok(frames)
+        })
     }
 
     /// Read-only operations restore the live machine even on a failed seek.

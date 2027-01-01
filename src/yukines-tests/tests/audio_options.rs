@@ -28,6 +28,62 @@ fn render(emu: &mut Emulator, cycles: usize) -> Vec<i16> {
 }
 
 #[test]
+fn partial_pcm_reads_preserve_order_and_unused_output_across_wraparound() {
+    for stereo in [false, true] {
+        let mut pcm = machine(0);
+        let mut reference = machine(0);
+        for emu in [&mut pcm, &mut reference] {
+            let apu = &mut emu.bus_mut().apu;
+            apu.stereo = stereo;
+            apu.set_sample_rate(192_000);
+            apu.clear_samples();
+        }
+        let mut expected = std::collections::VecDeque::new();
+        for step in 0..96 {
+            let level = ((step * 17) & 127) as u8;
+            reference.bus_mut().apu.write_register(0x4011, level);
+            let cycles = 6_000 + (step * 349 % 1500);
+            expected.extend(render(&mut reference, cycles));
+
+            let bus = pcm.bus_mut();
+            bus.apu.write_register(0x4011, level);
+            for _ in 0..cycles {
+                bus.apu.tick(&mut bus.input, &mut bus.cart, Machine::Ntsc);
+            }
+            assert_eq!(bus.apu.available(), expected.len());
+            let mut buf = [i16::MIN; 8192];
+            let limit = [0, 1, 339, 8192][step % 4];
+            let n = bus.apu.read_samples(&mut buf[..limit]);
+            assert_eq!(n, limit.min(expected.len()));
+            assert!(buf[..n].iter().copied().eq(expected.drain(..n)));
+            assert!(buf[n..].iter().all(|&sample| sample == i16::MIN));
+            assert_eq!(bus.apu.available(), expected.len());
+        }
+        assert!(expected.is_empty());
+    }
+}
+
+#[test]
+fn held_dac_responds_immediately_to_volume_and_mute_changes() {
+    let mut held = machine(0);
+    let mut reference = machine(0);
+    held.bus_mut().apu.write_register(0x4011, 80);
+    for (volume, enabled, equivalent) in [
+        (100, true, 80),
+        (25, true, 20),
+        (25, false, 0),
+        (25, true, 20),
+        (0, true, 0),
+        (100, true, 80),
+    ] {
+        held.bus_mut().apu.channel_volumes[4] = volume;
+        held.bus_mut().apu.channel_enabled[4] = enabled;
+        reference.bus_mut().apu.write_register(0x4011, equivalent);
+        assert_eq!(render(&mut held, 1051), render(&mut reference, 1051));
+    }
+}
+
+#[test]
 fn direct_dac_smoothing_preserves_dmc_state_and_small_steps() {
     for stereo in [false, true] {
         let step = |reduce, value| {

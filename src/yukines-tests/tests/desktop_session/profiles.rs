@@ -275,6 +275,7 @@ fn profile_cannot_redirect_global_data_or_replace_physical_bindings() {
             "RegionMode":2, "Port1Device":"VirtualBoyController",
             "ChannelVolumes":[999,-1],"ChannelPans":[-500,500], "EpsmVolume":222,
             "Language":"ja", "FdsBiosPath":"changed.bin",
+            "ShowFrameCounterOsd":false, "RtaMode":true, "RtaOpacity":35,
             "DataDirectories":{"Battery":"elsewhere"}, "SdlHotkeyEnable":12,
             "SdlGamepadBindings":[{"A":1}]
         }
@@ -284,6 +285,14 @@ fn profile_cannot_redirect_global_data_or_replace_physical_bindings() {
     let mut cfg = Config::default();
     cfg.set("Language", "zh");
     cfg.set("FdsBiosPath", "correct.bin");
+    cfg.set("ShowFrameCounterOsd", true);
+    cfg.set("RtaMode", false);
+    cfg.set("RtaOpacity", 76);
+    let mut skin = Config::default();
+    skin.set("ShowFrameCounterOsd", false);
+    skin.set("RtaMode", true);
+    skin.set("RtaOpacity", 20);
+    cfg.set("SkinOverrides", std::collections::BTreeMap::from([("cabinet", skin)]));
     cfg.set("SdlHotkeyEnable", 1);
     DataDirectory::Battery.set(&mut cfg, "portable");
     let mut app = AppSession::with_save_dir(save);
@@ -291,6 +300,11 @@ fn profile_cannot_redirect_global_data_or_replace_physical_bindings() {
     let effective = app.media.effective(&cfg, None);
     assert_eq!(effective.text("Language", ""), "zh");
     assert_eq!(effective.text("FdsBiosPath", ""), "correct.bin");
+    let skinned = app.media.effective(&cfg, Some(("cabinet", None)));
+    for key in ["ShowFrameCounterOsd", "RtaMode", "RtaOpacity"] {
+        assert_eq!(effective.value(key), cfg.value(key));
+        assert_eq!(skinned.value(key), cfg.value(key));
+    }
     assert_eq!(effective.hotkey_enable(), Some(1));
     assert!(effective.value("SdlGamepadBindings").is_null());
     assert_eq!(DataDirectory::Battery.configured(&effective), "portable");

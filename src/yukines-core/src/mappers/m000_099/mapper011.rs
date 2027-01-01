@@ -53,6 +53,10 @@ impl Default for MapperColorDreams {
 }
 
 impl Mapper for MapperColorDreams {
+    fn observes_ppu_bus(&self) -> bool {
+        false
+    }
+
     // datalatch wram=0: no WRAM at $6000-$7FFF
     fn wram_enabled(&self) -> bool {
         false

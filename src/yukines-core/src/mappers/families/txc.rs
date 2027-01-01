@@ -199,6 +199,10 @@ impl MapperTxc {
 }
 
 impl Mapper for MapperTxc {
+    fn observes_ppu_bus(&self) -> bool {
+        false
+    }
+
     fn power_on(&mut self, cart: &mut CartData) {
         *self = Self::new(self.kind, cart);
     }

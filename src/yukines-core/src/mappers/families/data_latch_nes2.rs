@@ -336,6 +336,10 @@ impl MapperDataLatch2 {
 }
 
 impl Mapper for MapperDataLatch2 {
+    fn observes_ppu_bus(&self) -> bool {
+        false
+    }
+
     fn has_exp_reads(&self) -> bool {
         self.kind.has_fds_audio()
     }

@@ -25,24 +25,40 @@ impl Default for RgbaFrame {
 
 impl From<FrameView<'_>> for RgbaFrame {
     fn from(frame: FrameView<'_>) -> Self {
-        let mut pixels = vec![0; (frame.width * frame.height * 4) as usize];
+        Self::from_recycled(frame, None)
+    }
+}
+
+impl RgbaFrame {
+    /// Pack the next image into an unpublished buffer. Screenshots, recording
+    /// and the UI may still hold a previous image, so only reuse unique storage.
+    pub fn from_recycled(frame: FrameView<'_>, spare: Option<Self>) -> Self {
+        let size = (frame.width, frame.height);
+        let len = (frame.width * frame.height * 4) as usize;
+        if let Some(mut spare) = spare.filter(|f| f.pixels.len() == len) {
+            if let Some(dst) = Arc::get_mut(&mut spare.pixels) {
+                Self::pack(frame, dst);
+                spare.size = size;
+                return spare;
+            }
+        }
+        let mut pixels = vec![0; len];
+        Self::pack(frame, &mut pixels);
+        Self { size, pixels: pixels.into() }
+    }
+
+    fn pack(frame: FrameView<'_>, dst: &mut [u8]) {
         let width = frame.width as usize;
         let stride = frame.pitch_pixels as usize;
-        for (y, row) in pixels.chunks_exact_mut(width * 4).enumerate() {
+        for (y, row) in dst.chunks_exact_mut(width * 4).enumerate() {
             let source = &frame.pixels[y * stride..y * stride + width];
             for (dest, pixel) in row.chunks_exact_mut(4).zip(source) {
                 let [b, g, r, _] = pixel.to_le_bytes();
                 dest.copy_from_slice(&[r, g, b, 255]);
             }
         }
-        Self {
-            size: (frame.width, frame.height),
-            pixels: pixels.into(),
-        }
     }
-}
 
-impl RgbaFrame {
     /// Crop the two monitor images independently. Keep the original frame
     /// untouched for native screenshots, recordings and future redraws.
     pub fn crop_vs_dual(&self, crop: crate::video_layout::FrameCrop) -> Result<Self, String> {

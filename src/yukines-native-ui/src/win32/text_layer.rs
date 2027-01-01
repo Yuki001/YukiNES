@@ -10,7 +10,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GdiFlush,
     GetBoundsRect, GetDC, ReleaseDC, SelectObject, SetBkMode, SetBoundsRect, SetTextColor, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DCB_ACCUMULATE, DCB_ENABLE, DCB_RESET,
-    DEFAULT_CHARSET, DIB_RGB_COLORS, FF_DONTCARE, FONT_QUALITY, OUT_TT_PRECIS, TRANSPARENT,
+    DEFAULT_CHARSET, DIB_RGB_COLORS, FF_DONTCARE, FONT_QUALITY, HBITMAP, OUT_TT_PRECIS, TRANSPARENT,
 };
 
 const ANTIALIASED_QUALITY: FONT_QUALITY = 4;
@@ -21,11 +21,28 @@ const DT_SINGLELINE_NOPREFIX: u32 = 0x0000_0020 | 0x0000_0800;
 pub use crate::text_layer::*;
 use crate::text_layer::blend_pixel;
 
+/// A top-down 32-bit mask for a single viewport. The owning renderer
+/// stays on the window thread and never shares this pointer with a frame.
+pub(crate) struct GlyphMask {
+    size: (i32, i32),
+    bitmap: HBITMAP,
+    bits: *mut u8,
+}
+
+impl Drop for GlyphMask {
+    fn drop(&mut self) {
+        // Each drawing DC deselects the bitmap before it is released.
+        unsafe { DeleteObject(self.bitmap) };
+    }
+}
+
 pub(crate) fn rasterize_text(
     canvas: &mut [u8],
     width: i32,
     height: i32,
     runs: &[TextRun],
+    touched: &mut [bool],
+    mask: &mut Option<GlyphMask>,
 ) -> Result<(), String> {
     let pixel_count = (width as usize) * (height as usize);
     unsafe {
@@ -38,34 +55,52 @@ pub(crate) fn rasterize_text(
             ReleaseDC(null_mut(), screen_dc);
             return Err("CreateCompatibleDC failed".to_string());
         }
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: -height,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                biSizeImage: 0,
-                biXPelsPerMeter: 0,
-                biYPelsPerMeter: 0,
-                biClrUsed: 0,
-                biClrImportant: 0,
-            },
-            bmiColors: [std::mem::zeroed(); 1],
-        };
-        let mut bits: *mut core::ffi::c_void = null_mut();
-        let dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-        if dib.is_null() || bits.is_null() {
-            if !dib.is_null() {
-                DeleteObject(dib);
+        if mask.as_ref().is_none_or(|m| m.size != (width, height)) {
+            *mask = None;
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    biSizeImage: 0,
+                    biXPelsPerMeter: 0,
+                    biYPelsPerMeter: 0,
+                    biClrUsed: 0,
+                    biClrImportant: 0,
+                },
+                bmiColors: [std::mem::zeroed(); 1],
+            };
+            let mut bits: *mut core::ffi::c_void = null_mut();
+            let dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if dib.is_null() || bits.is_null() {
+                if !dib.is_null() {
+                    DeleteObject(dib);
+                }
+                DeleteDC(mem_dc);
+                ReleaseDC(null_mut(), screen_dc);
+                return Err("CreateDIBSection failed".to_string());
             }
+            *mask = Some(GlyphMask {
+                size: (width, height),
+                bitmap: dib,
+                bits: bits.cast(),
+            });
+        }
+        let dib = mask.as_ref().expect("glyph mask created");
+        let old = SelectObject(mem_dc, dib.bitmap);
+        if old.is_null() {
             DeleteDC(mem_dc);
             ReleaseDC(null_mut(), screen_dc);
-            return Err("CreateDIBSection failed".to_string());
+            *mask = None;
+            return Err("Cannot select text bitmap".into());
         }
-        let old = SelectObject(mem_dc, dib);
-        bits.cast::<u8>().write_bytes(0, pixel_count * 4);
+        // Reuse storage only. Clear all pixels even if a previous native
+        // draw reported incomplete bounds or a fallback font was selected.
+        let bits = dib.bits;
+        bits.write_bytes(0, pixel_count * 4);
         SetBoundsRect(mem_dc, null(), DCB_ENABLE | DCB_RESET);
         SetBkMode(mem_dc, TRANSPARENT as i32);
         SetTextColor(mem_dc, 0x00FF_FFFF);
@@ -141,17 +176,19 @@ pub(crate) fn rasterize_text(
             }
             let left = bounds.left.clamp(0, width);
             let right = bounds.right.clamp(left, width);
-            let pixels = std::slice::from_raw_parts_mut(bits.cast::<u8>(), pixel_count * 4);
+            let pixels = std::slice::from_raw_parts_mut(bits, pixel_count * 4);
             for y in bounds.top.max(0)..bounds.bottom.min(height) {
                 let start = ((y * width + left) * 4) as usize;
                 let end = ((y * width + right) * 4) as usize;
                 let row = &mut pixels[start..end];
+                let mut covered = false;
                 for (index, src) in row.chunks_exact(4).enumerate() {
                     // The brightest channel is the anti-aliased coverage on black.
                     let coverage = src[0].max(src[1]).max(src[2]);
                     if coverage == 0 {
                         continue;
                     }
+                    covered = true;
                     let alpha = u32::from(coverage) * u32::from(run.color[3]) / 255;
                     blend_pixel(
                         canvas,
@@ -159,6 +196,7 @@ pub(crate) fn rasterize_text(
                         [run.color[0], run.color[1], run.color[2], alpha as u8],
                     );
                 }
+                touched[y as usize] |= covered;
                 row.fill(0);
             }
         }
@@ -167,7 +205,6 @@ pub(crate) fn rasterize_text(
             DeleteObject(handle as _);
         }
         SelectObject(mem_dc, old);
-        DeleteObject(dib);
         DeleteDC(mem_dc);
         ReleaseDC(null_mut(), screen_dc);
     }

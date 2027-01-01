@@ -396,6 +396,10 @@ impl MapperAddrLatch {
 }
 
 impl Mapper for MapperAddrLatch {
+    fn observes_ppu_bus(&self) -> bool {
+        false
+    }
+
     fn wram_enabled(&self) -> bool {
         // Matches MapperAddrLatchBase: mapper 227 exposes WRAM on battery
         // cartridges; the other address-latch boards remain WRAM-less.

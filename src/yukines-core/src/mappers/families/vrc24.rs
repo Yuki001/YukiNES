@@ -340,6 +340,10 @@ impl MapperVrc24 {
 }
 
 impl Mapper for MapperVrc24 {
+    fn observes_ppu_bus(&self) -> bool {
+        false
+    }
+
     fn power_on(&mut self, cart: &mut CartData) {
         *self = Self::new(cart, self.is_vrc4, self.a0, self.a1, self.use_repeat_bit, self.chr_shift);
     }

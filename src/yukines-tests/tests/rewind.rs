@@ -139,11 +139,11 @@ fn rewind_buffer_capacity_and_fallback_variants() {
     assert_eq!(rb.pop_before(3), Some(vec![4, 5, 6]));
     assert!(rb.is_empty());
 
-    // Runtime capacity shrink + mixed length changes (Full fallback) + adversarial full diff
+    // Runtime capacity shrink, mixed lengths and adversarial full diff.
     let states: Vec<(i64, Vec<u8>)> = vec![
         (1, vec![0x10; 64]),
         (2, vec![0x20; 64]), // 100% changed -> Full fallback
-        (3, vec![0x20; 80]), // length changed -> Full fallback
+        (3, vec![0x20; 80]),
         (4, {
             let mut v = vec![0x20; 80];
             v[10] = 0x77;
@@ -220,6 +220,49 @@ fn rewind_buffer_capacity_and_fallback_variants() {
         after_first_push * 4 < before_drain,
         "expected shrink on first push after drain: before={before_drain}, after={after_first_push}"
     );
+}
+
+#[test]
+fn optional_trailers_stay_compact_across_eviction_seek_and_branch() {
+    const RAM: usize = 256 * 1024;
+    let state = |frame: u8| {
+        let mut data = Vec::with_capacity(RAM + 12);
+        data.resize(RAM, 0x55);
+        data[0] = frame;
+        data[RAM - 1] = !frame;
+        if frame % 2 == 0 {
+            data.extend_from_slice(&[frame; 12]);
+        }
+        data
+    };
+    let mut ring = RewindBuffer::new();
+    for frame in 0..64 {
+        ring.push(i64::from(frame), state(frame), 20);
+    }
+    assert_eq!(ring.len(), 20);
+    assert!(ring.memory_bytes() < RAM * 3);
+    ring.seal();
+    let sealed = ring.memory_bytes();
+    assert!(sealed < RAM + 4096);
+    assert_eq!(ring.snapshot_before(44), None);
+    for frame in 44..64 {
+        let (at, data) = ring.snapshot_before(i64::from(frame) + 1).unwrap();
+        assert_eq!(at, i64::from(frame));
+        assert!(data == state(frame));
+    }
+    assert_eq!(ring.memory_bytes(), sealed);
+    ring.truncate_after(52);
+    assert!(ring.memory_bytes() < RAM + 4096);
+    ring.seal();
+    assert!(ring.memory_bytes() < sealed);
+    ring.push(53, state(90), 20);
+    assert!(ring.pop_before(54).unwrap() == state(90));
+    for frame in (44..=52).rev() {
+        assert!(ring.pop_before(i64::from(frame) + 1).unwrap() == state(frame));
+    }
+    assert!(ring.is_empty());
+    ring.clear();
+    assert_eq!(ring.memory_bytes(), 0);
 }
 
 #[test]

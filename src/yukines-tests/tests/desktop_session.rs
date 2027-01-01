@@ -769,6 +769,40 @@ fn run_worker_steps(
 }
 
 #[test]
+fn frame_notifications_coalesce_without_blocking_publication() {
+    use std::time::Duration;
+    use yukines_desktop::emu_thread::session_worker::SessionWorker;
+    use yukines_desktop::native_ui::{pause_bits, PauseWakeHandle};
+
+    let dir = TempDir::new();
+    let path = dir.0.join("publish.nes");
+    fs::write(&path, nes_image()).unwrap();
+    let pause = PauseWakeHandle::new();
+    pause.set_bits(pause_bits::USER);
+    let worker = SessionWorker::start(pause, true, &dir.0).unwrap();
+    worker
+        .call(move |engine| {
+            open_game(&mut engine.app, &path);
+            engine.after_media_change()
+        })
+        .unwrap();
+    let mut ready = worker.video_notifications().unwrap();
+    let timeout = Duration::from_millis(2);
+    let empty = ready.wait(timeout);
+    assert_ne!(empty, Some(true));
+    for steps in [4, 1] {
+        run_worker_steps(&worker, steps);
+        assert_eq!(worker.take_stats().unwrap().0.published, steps);
+        // On hosts without a high resolution timer the UI keeps polling.
+        assert_eq!(ready.wait(timeout), empty.map(|_| true));
+        assert_eq!(ready.wait(timeout), empty);
+    }
+    drop(ready);
+    run_worker_steps(&worker, 2);
+    assert_eq!(worker.published.lock().unwrap().video_sequence, 7);
+}
+
+#[test]
 fn queued_avi_frames_keep_their_nsf_track_and_pcm_across_a_paused_song_change() {
     use yukines_desktop::emu_thread::session_worker::SessionWorker;
     use yukines_desktop::native_ui::{pause_bits, PauseWakeHandle};
@@ -1391,4 +1425,39 @@ fn movie_start_options_pause_at_stop_frame_and_inspect_file() {
             Some((yukines_desktop::i18n::t("movie.finished").as_str(), false))
         );
     }
+}
+
+#[test]
+fn recycling_video_respects_stride_and_keeps_shared_frames_immutable() {
+    use std::sync::Arc;
+    use yukines_bridge::FrameView;
+    use yukines_desktop::video_frame::RgbaFrame;
+
+    let view = FrameView {
+        width: 1,
+        height: 2,
+        pitch_pixels: 2,
+        pixels: &[0x12345678, 0xdeadbeef, 0x009abcde],
+    };
+    let first = RgbaFrame::from(view);
+    assert_eq!(&*first.pixels, &[0x34, 0x56, 0x78, 255, 0x9a, 0xbc, 0xde, 255]);
+    let address = first.pixels.as_ptr();
+    let next = RgbaFrame::from_recycled(
+        FrameView {
+            width: 2,
+            height: 1,
+            pitch_pixels: 2,
+            pixels: &[0x00010203, 0x00040506],
+        },
+        Some(first),
+    );
+    assert_eq!(next.size, (2, 1));
+    assert_eq!(address, next.pixels.as_ptr());
+    let recording = next.clone();
+    let current = RgbaFrame::from_recycled(view, Some(next));
+    assert!(!Arc::ptr_eq(&recording.pixels, &current.pixels));
+    assert_eq!(&*recording.pixels, &[1, 2, 3, 255, 4, 5, 6, 255]);
+    assert_eq!(&*current.pixels, &[0x34, 0x56, 0x78, 255, 0x9a, 0xbc, 0xde, 255]);
+    let resized = RgbaFrame::from_recycled(FrameView { height: 1, ..view }, Some(current));
+    assert_eq!(&*resized.pixels, &[0x34, 0x56, 0x78, 255]);
 }

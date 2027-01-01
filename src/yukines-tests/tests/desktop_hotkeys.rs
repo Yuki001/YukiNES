@@ -825,6 +825,45 @@ fn recording_shortcuts_follow_keyboard_and_gamepad_edits_in_both_menu_states() {
 }
 
 #[test]
+fn idle_poll_preserves_gamepad_identity_and_quick_scale_conflicts() {
+    let mut cfg = Config::default();
+    let mut router = InputRouter::default();
+    let mut pads = [pad(17, 0)];
+    cfg.set("EnableJoystick", true);
+    assert!(claim_gamepads(&mut cfg, &pads, false).1);
+    let saved = cfg.value("SdlGamepads").clone();
+    for active in [true, false] {
+        cfg.set("EnableJoystick", active);
+        for list in [&pads[..], &[]] {
+            let (assigned, changed) = claim_gamepads(&mut cfg, list, false);
+            assert!(!changed);
+            assert_eq!(assigned[0].is_some(), active && !list.is_empty());
+            assert_eq!(cfg.value("SdlGamepads"), &saved);
+        }
+    }
+    cfg.set("EnableJoystick", true);
+    pads[0].id = 18;
+    assert!(claim_gamepads(&mut cfg, &pads, false).1);
+    assert!(!claim_gamepads(&mut cfg, &pads, false).1);
+
+    // Both events arrive in one pump. A scale key assigned to a game
+    // control must still suppress the scale accelerator after release.
+    let digit = winforms_key("D2").unwrap();
+    cfg.set("Pad1", BTreeMap::from([("A", "D2")]));
+    for key in [digit, winforms_key("D3").unwrap()] {
+        router.key(key, 0, true);
+        router.key(key, 0, false);
+        let (state, actions) = router.update(&cfg, [None; 4], true);
+        assert_eq!(state.pad[0], 0);
+        if key == digit {
+            assert!(actions.is_empty());
+        } else {
+            assert_eq!(actions, ["Scale3"]);
+        }
+    }
+}
+
+#[test]
 fn window_scale_uses_unclaimed_number_row_keys_only() {
     let mut cfg = Config::default();
     let mut router = InputRouter::default();

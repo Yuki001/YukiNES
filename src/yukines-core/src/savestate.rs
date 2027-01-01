@@ -121,6 +121,21 @@ impl StateWriter {
         StateWriter { buf }
     }
 
+    /// Continue writing a checkpoint after its machine-state section.
+    pub(crate) fn append_to(buf: Vec<u8>) -> Self {
+        StateWriter { buf }
+    }
+
+    /// Reserve space for a large streamed block. Leave some headroom for
+    /// the usual controller and replay fields so they don't double the
+    /// entire buffer on the next small write. Reused buffers need only fit
+    /// the block itself. Larger trailers still grow normally.
+    pub(crate) fn reserve_block(&mut self, additional: usize) {
+        if self.buf.capacity() - self.buf.len() < additional {
+            self.buf.reserve_exact(additional.saturating_add(128));
+        }
+    }
+
     /// Consumes the writer and returns the encoded bytes.
     pub fn into_bytes(self) -> Vec<u8> {
         self.buf

@@ -74,6 +74,35 @@ fn scene() -> Emulator {
 }
 
 #[test]
+fn sprite_counters_and_patterns_are_independent_at_every_x() {
+    let mut emu = scene();
+    for slot in 0..8 {
+        let pattern = 0x91u8.rotate_left(slot as u32);
+        emu.cart_mut().data.chr[slot * 16..slot * 16 + 16].fill(pattern);
+        emu.bus_mut().ppu.oam[slot * 4 + 1] = slot as u8;
+    }
+    // Exercise X=0, the 127/128 boundary and the partially visible right edge.
+    for offset in 0..32 {
+        for slot in 0..8 {
+            emu.bus_mut().ppu.oam[slot * 4 + 3] = (slot * 32 + offset) as u8;
+        }
+        emu.step_frame();
+        for x in 0usize..256 {
+            let expected = x.checked_sub(offset).is_some_and(|dx| {
+                let pattern = 0x91u8.rotate_left((dx / 32) as u32);
+                let bit = dx % 32;
+                bit < 8 && pattern & (0x80 >> bit) != 0
+            });
+            assert_eq!(
+                emu.bus().ppu.raw_pixels[100 * 256 + x] == 0x16,
+                expected,
+                "x={x}, offset={offset}"
+            );
+        }
+    }
+}
+
+#[test]
 fn ninth_sprite_renders_only_when_unlimited() {
     let mut emu = scene();
     emu.step_frame();

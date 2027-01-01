@@ -3,6 +3,7 @@ use std::marker::PhantomData;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, NonNull};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::Media::{timeBeginPeriod, timeEndPeriod};
@@ -49,6 +50,71 @@ impl WakeEvent {
     }
 }
 
+fn high_resolution_timer() -> Option<OwnedHandle> {
+    let handle = unsafe {
+        CreateWaitableTimerExW(
+            null(),
+            null(),
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            SYNCHRONIZE | TIMER_MODIFY_STATE,
+        )
+    };
+    (!handle.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+// The auto-reset event comes first so a simultaneous timeout never consumes
+// a notification without reporting it. Neither handle is shared with the
+// other thread's timer.
+fn wait_for_event(timer: &OwnedHandle, event: &OwnedHandle, delay: Duration) -> Option<bool> {
+    let ticks = delay.as_nanos().div_ceil(100).min(i64::MAX as u128) as i64;
+    let timeout = delay
+        .as_millis()
+        .saturating_add(50)
+        .min(u32::MAX as u128 - 1);
+    let handle = timer.as_raw_handle();
+    if unsafe { SetWaitableTimer(handle, &(-ticks), 0, None, null(), 0) } == 0 {
+        return None;
+    }
+    let handles = [event.as_raw_handle(), handle];
+    match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout as u32) } {
+        WAIT_OBJECT_0 => Some(true),
+        result if result == WAIT_OBJECT_0 + 1 => Some(false),
+        _ => None,
+    }
+}
+
+/// Coalescing notification for the UI thread. No video data is queued.
+pub struct VideoSignal(Arc<WakeEvent>);
+
+pub struct VideoWaiter {
+    ready: Arc<WakeEvent>,
+    timer: Option<OwnedHandle>,
+}
+
+impl VideoSignal {
+    pub fn notify(&self) {
+        self.0.signal();
+    }
+}
+
+impl VideoWaiter {
+    pub fn channel() -> (VideoSignal, Self) {
+        let ready = Arc::new(WakeEvent::default());
+        let timer = high_resolution_timer();
+        (VideoSignal(Arc::clone(&ready)), Self { ready, timer })
+    }
+
+    /// Some(true) on publication, Some(false) on timeout. Fall back to the
+    /// normal UI delay if a high-resolution wait is unavailable.
+    pub fn wait(&mut self, delay: Duration) -> Option<bool> {
+        let result = wait_for_event(self.timer.as_ref()?, self.ready.0.as_ref()?, delay);
+        if result.is_none() {
+            self.timer = None;
+        }
+        result
+    }
+}
+
 enum Scheduling {
     Default,
     Multimedia(NonNull<core::ffi::c_void>),
@@ -66,17 +132,8 @@ pub struct FrameDeadlineWaiter {
 
 impl FrameDeadlineWaiter {
     pub fn new() -> Self {
-        let handle = unsafe {
-            CreateWaitableTimerExW(
-                null(),
-                null(),
-                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                SYNCHRONIZE | TIMER_MODIFY_STATE,
-            )
-        };
         Self {
-            // The private timer handle is owned by this waiter.
-            timer: (!handle.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(handle) }),
+            timer: high_resolution_timer(),
             active: false,
             resolution_requested: false,
             scheduling: Scheduling::Default,
@@ -154,24 +211,11 @@ impl FrameDeadlineWaiter {
             }
             if let (Some(timer), Some(event)) = (&self.timer, &wake.deadline_event.0) {
                 if remaining > SPIN_TAIL {
-                    let delay = remaining - SPIN_TAIL;
-                    let ticks = delay.as_nanos().div_ceil(100).min(i64::MAX as u128) as i64;
-                    let timeout = delay
-                        .as_millis()
-                        .saturating_add(50)
-                        .min(u32::MAX as u128 - 1);
-                    let handle = timer.as_raw_handle();
-                    if unsafe { SetWaitableTimer(handle, &(-ticks), 0, None, null(), 0) } != 0 {
-                        let handles = [event.as_raw_handle(), handle];
-                        match unsafe {
-                            WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout as u32)
-                        } {
-                            WAIT_OBJECT_0 => return,
-                            result if result == WAIT_OBJECT_0 + 1 => continue,
-                            _ => {}
-                        }
+                    match wait_for_event(timer, event, remaining - SPIN_TAIL) {
+                        Some(true) => return,
+                        Some(false) => continue,
+                        None => self.timer = None,
                     }
-                    self.timer = None;
                     continue;
                 }
             } else if remaining > Duration::from_millis(2) {

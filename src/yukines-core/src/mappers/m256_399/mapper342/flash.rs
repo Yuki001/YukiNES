@@ -102,28 +102,52 @@ impl Flash {
             _ => 0,
         };
     }
-    pub(super) fn encode(&self) -> Vec<u8> {
-        let mut data = Vec::with_capacity(self.sectors.len() * (SECTOR + 1));
-        for (&id, sector) in &self.sectors {
-            data.push(id);
-            data.extend_from_slice(sector);
-        }
-        data
+    pub(super) fn payload_len(&self) -> usize {
+        self.sectors.len() * (SECTOR + 1)
     }
+
+    fn write_sectors(&self, w: &mut StateWriter) {
+        // Sector IDs are sorted in both the battery block and checkpoints.
+        for (&id, sector) in &self.sectors {
+            w.write_u8(id);
+            w.write_bytes(sector);
+        }
+    }
+
+    pub(super) fn encode(&self) -> Vec<u8> {
+        let mut w = StateWriter::with_capacity(self.payload_len());
+        self.write_sectors(&mut w);
+        w.into_bytes()
+    }
+
     pub(super) fn restore(&mut self, data: &[u8]) {
-        self.sectors.clear();
+        // Restores usually revisit the same 128 KiB sectors. Reuse those
+        // buffers, then drop every sector absent from this snapshot.
+        let mut present = [false; 64];
         for block in data.chunks_exact(SECTOR + 1).take(64) {
-            if block[0] < 64 {
-                self.sectors.insert(block[0], block[1..].to_vec());
+            let id = block[0];
+            if id < 64 {
+                present[usize::from(id)] = true;
+                block[1..].clone_into(self.sectors.entry(id).or_default());
             }
         }
+        self.sectors.retain(|&id, _| present[usize::from(id)]);
     }
     pub(super) fn save(&self, w: &mut StateWriter) {
         w.write_u8(u8::from(self.enabled));
         w.write_u8(self.phase);
         w.write_u8(u8::from(self.query));
-        w.write_sized_bytes(&self.encode());
+        self.write_payload(w);
     }
+
+    // Both checkpoints and NSV1 store the same length-prefixed sectors.
+    pub(super) fn write_payload(&self, w: &mut StateWriter) {
+        let len = self.payload_len();
+        w.write_i32(len as i32);
+        w.reserve_block(len);
+        self.write_sectors(w);
+    }
+
     pub(super) fn load(&mut self, r: &mut StateReader<'_>) -> EmuResult<()> {
         self.enabled = r.read_u8()? != 0;
         self.phase = r.read_u8()?;

@@ -2508,6 +2508,9 @@ fn coolgirl_flash_keeps_frontend_memory_stable_and_reloads() {
     let size = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
     let ptr = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM).cast::<u8>();
     assert!(!ptr.is_null());
+    let mut initial = vec![0u8; retro_serialize_size()];
+    assert!(retro_serialize(initial.as_mut_ptr().cast(), initial.len()));
+    let blank = unsafe { std::slice::from_raw_parts(ptr, size) }.to_vec();
     let mut state = vec![0u8; retro_serialize_size()];
     retro_run();
     assert_eq!(size, retro_get_memory_size(RETRO_MEMORY_SAVE_RAM));
@@ -2516,7 +2519,38 @@ fn coolgirl_flash_keeps_frontend_memory_stable_and_reloads() {
     let ram = retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM).cast::<u8>();
     assert!(!ram.is_null());
     assert_eq!(unsafe { *ram.add(16) }, 0xff);
-    let save = unsafe { std::slice::from_raw_parts(ptr, size) }.to_vec();
+    let mut save = unsafe { std::slice::from_raw_parts(ptr, size) }.to_vec();
+
+    // The last byte of the sector is inside the live prefix, well beyond
+    // the original image. A frontend edit must precede even an immediate
+    // serialize, with no intervening emulated frame.
+    let mut r = yukines_core::savestate::StateReader::new(&save);
+    assert_eq!(r.read_u32().unwrap(), yukines_core::rom::SAV_MAGIC);
+    assert_eq!(r.read_i32().unwrap(), 3);
+    r.read_sized_bytes().unwrap();
+    r.read_sized_bytes().unwrap();
+    assert_eq!(r.read_sized_bytes().unwrap().len(), 1 + 128 * 1024);
+    let last = r.position() - 1;
+    unsafe { *ptr.add(last) ^= 0x80 };
+    let mut edited = vec![0; state.len()];
+    assert!(retro_serialize(edited.as_mut_ptr().cast(), edited.len()));
+    assert!(edited != state);
+    assert!(retro_unserialize(edited.as_ptr().cast(), edited.len()));
+    save[last] ^= 0x80;
+    assert_eq!(ptr, retro_get_memory_data(RETRO_MEMORY_SAVE_RAM).cast());
+    assert!(unsafe { std::slice::from_raw_parts(ptr, size) } == save);
+    save[last] ^= 0x80;
+
+    // Roll back across both expansion and erasure. The unused portion
+    // must be zeroed and the frontend pointer must remain stable.
+    for (snapshot, expected) in [(&initial, &blank), (&state, &save)] {
+        assert!(retro_unserialize(snapshot.as_ptr().cast(), snapshot.len()));
+        assert_eq!(size, retro_get_memory_size(RETRO_MEMORY_SAVE_RAM));
+        assert_eq!(ptr, retro_get_memory_data(RETRO_MEMORY_SAVE_RAM).cast());
+        assert!(unsafe { std::slice::from_raw_parts(ptr, size) } == expected.as_slice());
+    }
+    retro_run();
+    assert!(unsafe { std::slice::from_raw_parts(ptr, size) } == save);
     retro_unload_game();
     assert!(retro_load_game(&info));
     assert_eq!(size, retro_get_memory_size(RETRO_MEMORY_SAVE_RAM));

@@ -130,6 +130,7 @@ struct Desktop {
     fps_last: Instant,
     last_revision: u64,
     overlay_key: Option<u64>,
+    osd_renderer: yukines_native_ui::text_layer::LayerRenderer,
     rta_banner_until: Option<Instant>,
     last_media_epoch: u64,
     last_timer_media_epoch: u64,
@@ -361,6 +362,22 @@ impl BusinessWindow {
     }
 }
 
+// Keep servicing input between frames. A publication can end the wait
+// immediately, including one that arrived during a slow present.
+pub(crate) fn wait_for_video(
+    sdl: &SdlApp,
+    ready: &mut yukines_native_ui::system::VideoWaiter,
+    playing: bool,
+) -> bool {
+    if playing {
+        if let Some(woke) = ready.wait(Duration::from_micros(1500)) {
+            return woke;
+        }
+    }
+    sdl.delay_precise(2_000_000);
+    false
+}
+
 pub fn run(start: Startup) -> Result<(), String> {
     let installation = yukines_desktop::installation::Installation::current()?;
     let bios_dir = installation.bios_directory();
@@ -368,6 +385,7 @@ pub fn run(start: Startup) -> Result<(), String> {
     let sdl = SdlApp::init()?;
     let mut gamepads = Gamepads::open().ok();
     let (mut app, rx) = create_desktop(&sdl, start, dir, bios_dir)?;
+    let mut video_ready = app.worker.video_notifications()?;
     let mut events = Vec::new();
     let mut running = true;
     let mut raw_mouse = RawMouse::default();
@@ -523,7 +541,14 @@ pub fn run(start: Startup) -> Result<(), String> {
         app.update_status();
         // Uncapped fast-forward must not be throttled by the UI event pump.
         if !(input.fast && app.store.values.int("FastForwardSpeed", 0) == 0) {
-            sdl.delay_precise(2_000_000);
+            if let Some(delay) = app.history_playback_delay() {
+                if !delay.is_zero() {
+                    sdl.delay_precise(delay.min(Duration::from_millis(2)).as_nanos() as u64);
+                }
+            } else {
+                let playing = media.path.is_some() && !app.worker.pause.is_paused();
+                wait_for_video(&sdl, &mut video_ready, playing);
+            }
         }
         true
     });
@@ -565,7 +590,13 @@ fn create_desktop(
         crate::video::shader_lib::discover_display_presets(&shader_dir_or_default());
     let snapshot = Arc::new(Mutex::new(MenuSnapshot::default()));
     let mut menu_snapshot = MenuSnapshot::default();
-    fill_config_snapshot(&mut menu_snapshot, &store.values, &initial_skins, &initial_shaders);
+    fill_config_snapshot(
+        &mut menu_snapshot,
+        &store.values,
+        &initial_skins,
+        &initial_shaders,
+        available_languages,
+    );
     if let Ok(mut guard) = snapshot.lock() {
         *guard = menu_snapshot.clone();
     }
@@ -642,6 +673,7 @@ fn create_desktop(
         fps_last: Instant::now(),
         last_revision: 0,
         overlay_key: None,
+        osd_renderer: Default::default(),
         rta_banner_until: None,
         last_media_epoch: 0,
         last_timer_media_epoch: 0,
@@ -697,9 +729,8 @@ fn fill_config_snapshot(
     cfg: &Config,
     skins: &[SkinEntry],
     shaders: &[String],
+    languages: Vec<i18n::LanguageInfo>,
 ) {
-    let sample_rate = cfg.int("SampleRate", 48000);
-    let _ = sample_rate;
     snapshot.set_recording_shortcuts(cfg);
     snapshot.scale = cfg.window_scale();
     snapshot.always_on_top = cfg.always_on_top();
@@ -720,7 +751,7 @@ fn fill_config_snapshot(
     snapshot.shader = cfg.effective_shader(None).builtin_name().unwrap_or_default().to_owned();
     snapshot.recent_presets = cfg.recent_presets();
     snapshot.palette = cfg.text("PaletteName", "Default").to_string();
-    snapshot.languages = i18n::available_languages()
+    snapshot.languages = languages
         .into_iter()
         .map(|lang| (lang.code, lang.name))
         .collect();
@@ -884,13 +915,18 @@ impl Desktop {
         self.collect_timer_run(false)
     }
 
+    fn clear_overlay(&mut self) -> Result<(), String> {
+        self.overlay_key = None;
+        self.osd_renderer = Default::default();
+        self.view.set_overlay(None)
+    }
+
     fn update_and_present(&mut self, repeat: bool) -> Result<(), String> {
         let snapshot = self.view.snapshot_published(&self.worker);
         self.sync_rta_timer(&snapshot)?;
         let overlay = self.update_overlay_from(&snapshot);
         if overlay.is_err() {
-            self.overlay_key = None;
-            let _ = self.view.set_overlay(None);
+            let _ = self.clear_overlay();
         }
         let previous = self.view.display().shader_generation();
         if self.view.present_snapshot(snapshot, repeat || overlay.is_err())? {
@@ -3582,8 +3618,7 @@ impl Desktop {
         self.tips.clear();
         self.worker.pause.clear_bits(pause_bits::USER);
         self.apply_video();
-        self.view.set_overlay(None)?;
-        self.overlay_key = None;
+        self.clear_overlay()?;
         let mut recent = self.store.values.recent();
         let media = media.to_string_lossy().into_owned();
         recent.retain(|entry| !entry.eq_ignore_ascii_case(&media));
@@ -4153,6 +4188,11 @@ impl Desktop {
             cfg,
             &self.cached_skins,
             &self.cached_shaders,
+            if refresh_disk {
+                i18n::available_languages()
+            } else {
+                i18n::cached_languages()
+            },
         );
         let source = self.view.display().active_shader();
         snapshot.shader = source.builtin_name().unwrap_or_default().to_owned();
@@ -4253,7 +4293,6 @@ impl Desktop {
             self.last_media_epoch = snapshot.media_epoch;
             self.rta_banner_until = Some(now + Duration::from_secs(4));
         }
-        let cfg = self.effective(media);
         self.last_revision = revision;
         if let Some(mut nsf) = media.nsf_frame(&snapshot.spectrum) {
             let song = nsf.panel.state.song;
@@ -4275,14 +4314,14 @@ impl Desktop {
                     nsf.panel.state.mode_hint(x, y).map(|hint| (hint, false))
                 });
             self.overlay_key = None;
+            self.osd_renderer = Default::default();
             return self.view.set_overlay(Some(Overlay::Nsf(nsf)));
         }
 
-        let input_players = self
-            .store
-            .values
-            .int("InputHudPlayers", 1)
-            .clamp(1, 4) as u8;
+        // HUD preferences are global. Rebuilding a game and skin profile
+        // here would copy the entire settings tree on every presentation.
+        let cfg = &self.store.values;
+        let input_players = cfg.int("InputHudPlayers", 1).clamp(1, 4) as u8;
         let rta = cfg.flag("RtaMode", false);
         let (show_fps, show_input, show_frame_counter, show_lag_counter, show_movie_status) = if rta {
             (
@@ -4302,7 +4341,7 @@ impl Desktop {
             )
         };
         let rta_info = if rta {
-            yukines_desktop::rta::build_info(&cfg, media.rta.as_ref())
+            yukines_desktop::rta::build_info(cfg, media.rta.as_ref())
         } else {
             osd::RtaInfo::default()
         };
@@ -4351,8 +4390,7 @@ impl Desktop {
             && timer_hud.is_none()
         {
             if self.overlay_key.is_some() || self.view.display().overlay_present() {
-                self.view.set_overlay(None)?;
-                self.overlay_key = None;
+                self.clear_overlay()?;
             }
             return Ok(());
         }
@@ -4388,14 +4426,18 @@ impl Desktop {
         let layout = osd::layout_with_tip(&osd_state, layer_w as i32, layer_h as i32, tip);
         if layout.is_empty() {
             if self.overlay_key.is_some() || self.view.display().overlay_present() {
-                self.view.set_overlay(None)?;
-                self.overlay_key = None;
+                self.clear_overlay()?;
             }
             return Ok(());
         }
         let key = hash_osd(layer_w, layer_h, &layout);
         if self.overlay_key != Some(key) {
-            let rgba = crate::video::overlay::osd(&layout, layer_w as i32, layer_h as i32)?;
+            let rgba = crate::video::overlay::osd(
+                &mut self.osd_renderer,
+                &layout,
+                layer_w as i32,
+                layer_h as i32,
+            )?;
             self.view.set_overlay(Some(Overlay::Osd(rgba)))?;
             self.overlay_key = Some(key);
         }

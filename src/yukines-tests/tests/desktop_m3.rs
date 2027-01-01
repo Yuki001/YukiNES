@@ -15,6 +15,108 @@ fn skins_dir() -> PathBuf {
 }
 
 #[test]
+fn osd_upload_rows_reproduce_every_change_and_erasure() {
+    use yukines_desktop::native_ui::text_layer::{FillRect, LayerRenderer};
+
+    let (w, h) = (13, 8);
+    let stride = w as usize * 4;
+    let mut renderer = LayerRenderer::default();
+    let mut old = renderer.render(w, h, &[], &[], &[]).unwrap();
+    let mut texture = old.pixels().to_vec();
+    let mut visible = 0;
+    for mask in 0..=255u8 {
+        visible ^= mask;
+        let fills: Vec<_> = (0..h)
+            .filter(|&y| visible & (1 << y) != 0)
+            .map(|y| FillRect {
+                x: if y % 2 == 0 { 0 } else { w - 1 },
+                y,
+                w: 1,
+                h: 1,
+                color: [0, 0, 0, 255],
+            })
+            .collect();
+        let next = renderer.render(w, h, &fills, &[], &[]).unwrap();
+        let rows = next.changed_rows(&old);
+        let expected = if mask == 0 {
+            0..0
+        } else {
+            mask.trailing_zeros()..h as u32 - mask.leading_zeros()
+        };
+        assert_eq!(rows, expected);
+        for span in next.changed_bands(&old) {
+            let bytes = span.start as usize * stride..span.end as usize * stride;
+            texture[bytes.clone()].copy_from_slice(&next.pixels()[bytes]);
+        }
+        assert_eq!(texture, next.pixels());
+        old = next;
+    }
+
+    // Rotating the layer can change the row stride without changing the byte count.
+    let resized = renderer.render(h, w, &[], &[], &[]).unwrap();
+    assert_eq!(resized.changed_rows(&old), 0..w as u32);
+    assert_eq!(resized.changed_bands(&old), [0..w as u32, 0..0]);
+
+    let empty = renderer.render(w, h, &[], &[], &[]).unwrap();
+    let marks = [0, h - 1].map(|y| FillRect {
+        x: 2,
+        y,
+        w: 1,
+        h: 1,
+        color: [255; 4],
+    });
+    let both = renderer.render(w, h, &marks, &[], &[]).unwrap();
+    assert_eq!(both.changed_bands(&empty), [0..1, 7..8]);
+    assert_eq!(empty.changed_bands(&both), [0..1, 7..8]);
+    let center = FillRect { y: 3, ..marks[0] };
+    let middle = renderer.render(w, h, &[center], &[], &[]).unwrap();
+    // Replacing the old center pixel must not leave it in a skipped band.
+    assert_eq!(both.changed_bands(&middle), [0..8, 0..0]);
+}
+
+#[test]
+fn osd_reused_text_mask_matches_fresh_layers_including_edges_and_resize() {
+    use yukines_desktop::native_ui::text_layer::{
+        render_layer, LayerRenderer, StrokeLine, TextFace, TextRun,
+    };
+
+    let mut renderer = LayerRenderer::default();
+    let mut previous = renderer.render(1, 1, &[], &[], &[]).unwrap();
+    for (w, h) in [(160, 120), (120, 160), (160, 120)] {
+        for (x, y, text) in [(2, 4, "823456"), (-3, -2, "9"), (2, h - 7, "计時器"), (6, 6, "")] {
+            let runs = [TextRun {
+                x,
+                y,
+                height: 16,
+                face: TextFace::Message,
+                bold: true,
+                color: [255, 220, 10, 193],
+                outline: Some([0, 0, 0, 220]),
+                text: text.into(),
+            }];
+            let lines = [StrokeLine {
+                x1: w - 1,
+                y1: y,
+                x2: w - 3,
+                y2: y + 2,
+                color: [255; 4],
+            }];
+            let fresh = render_layer(w, h, &[], &lines, &runs).unwrap();
+            let next = renderer.render(w, h, &[], &lines, &runs).unwrap();
+            assert!(next.pixels() == fresh);
+            let rows = next.changed_rows(&previous);
+            let mut texture = previous.pixels().to_vec();
+            texture.resize(fresh.len(), 0);
+            let stride = w as usize * 4;
+            let span = rows.start as usize * stride..rows.end as usize * stride;
+            texture[span.clone()].copy_from_slice(&next.pixels()[span]);
+            assert!(texture == fresh);
+            previous = next;
+        }
+    }
+}
+
+#[test]
 fn osd_clips_fills_before_blending_premultiplied_pixels() {
     use yukines_desktop::native_ui::text_layer::{render_layer, FillRect};
     let red = FillRect {

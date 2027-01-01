@@ -246,6 +246,7 @@ pub struct Ppu {
     /// Active master palette (64 base colors + full 512-color emphasis table).
     pub palette: Palette,
     color_settings: VideoColorSettings,
+    color_neutral: bool,
     adjusted_palette: [u32; FULL_PALETTE_LEN],
     adjusted_palette_source: Palette,
     adjusted_vs_rgb: [u32; FULL_PALETTE_LEN],
@@ -360,6 +361,7 @@ impl Ppu {
             sprite_16: false,
             palette: Palette::default(),
             color_settings: VideoColorSettings::default(),
+            color_neutral: VideoColorSettings::default().is_color_neutral(),
             adjusted_palette: VideoColorSettings::default().build_adjusted_lut(&Palette::default()),
             adjusted_palette_source: Palette::default(),
             adjusted_vs_rgb: VideoColorSettings::default().build_adjusted_vs_rgb(),
@@ -383,7 +385,12 @@ impl Ppu {
     pub fn set_palette(&mut self, palette: Palette) {
         if !self.stn_lcd {
             self.palette = palette;
-            self.rebuild_adjusted_palettes();
+            // Replays reapply the host palette. Compare the LUT source, since
+            // callers can also change the public palette directly. Color
+            // settings rebuild both tables independently when they change.
+            if self.adjusted_palette_source != palette {
+                self.rebuild_adjusted_palettes();
+            }
         }
     }
 
@@ -397,6 +404,7 @@ impl Ppu {
         let clamped = settings.clamped();
         if self.color_settings != clamped {
             self.color_settings = clamped;
+            self.color_neutral = clamped.is_color_neutral();
             self.rebuild_adjusted_palettes();
         }
     }
@@ -409,9 +417,11 @@ impl Ppu {
 
     /// Rebuilds the adjusted palette LUT if the public `palette` field was
     /// mutated directly while non-neutral picture settings are active.
-    #[inline]
+    // Keep the 512-entry LUT rebuild and its stack space out of the
+    // per-dot loop. Direct palette edits are still sampled at dot zero.
+    #[inline(never)]
     pub(crate) fn sync_adjusted_palette(&mut self) {
-        if !self.color_settings.is_color_neutral() && self.adjusted_palette_source != self.palette {
+        if !self.color_neutral && self.adjusted_palette_source != self.palette {
             self.adjusted_palette = self.color_settings.build_adjusted_lut(&self.palette);
             self.adjusted_palette_source = self.palette;
         }
@@ -419,12 +429,12 @@ impl Ppu {
 
     #[inline]
     pub(crate) fn needs_palette_sync(&self) -> bool {
-        !self.color_settings.is_color_neutral() && self.adjusted_palette_source != self.palette
+        !self.color_neutral && self.adjusted_palette_source != self.palette
     }
 
     #[inline]
     pub(super) fn lookup_adjusted(&self, color_index: u8, tint_bits: u8) -> u32 {
-        if self.color_settings.is_color_neutral() {
+        if self.color_neutral {
             self.palette.lookup(color_index, tint_bits)
         } else {
             let idx = ((usize::from(tint_bits & 0x07)) << 6) | usize::from(color_index & 0x3F);
@@ -466,7 +476,7 @@ impl Ppu {
                     ((usize::from(tint & 0x07)) << 6) | palette::vs_color_index(color, vs_ppu_model);
                 *dst = vs_lut[idx];
             }
-        } else if self.color_settings.is_color_neutral() {
+        } else if self.color_neutral {
             let full = self.palette.full_colors();
             for (dst, &raw) in self.framebuffer.iter_mut().zip(self.raw_pixels.iter()) {
                 *dst = 0xFF00_0000 | full[(raw & 0x1FF) as usize];
@@ -852,6 +862,24 @@ impl Ppu {
             self.sprite_x = [0; 8];
         }
 
+        // These effects land after the dot's accesses and before the
+        // mapper sees the address. If any timer is live, clock all three.
+        if (self.oam_corruption_delay | self.render_start_delay | self.pending2007_read) != 0 {
+            self.advance_register_delays();
+        }
+
+        if MAPPER_OBSERVER && gg.map(|g| g.booting()) != Some(true) {
+            let ctx = self.bus_ctx();
+            if VT {
+                cart.mapper
+                    .ppu_clock_vt(&mut cart.data, self.addr_bus, &ctx, regs.unwrap());
+            } else {
+                cart.ppu_clock(self.addr_bus, &ctx);
+            }
+        }
+    }
+
+    fn advance_register_delays(&mut self) {
         // $2001's rendering-disable signal reaches the OAM corruption logic
         // several PPU dots after the CPU write.
         if self.oam_corruption_delay > 0 {
@@ -878,18 +906,9 @@ impl Ppu {
                 self.addr_bus = self.v & 0x3FFF;
             }
         }
-
-        if MAPPER_OBSERVER && gg.map(|g| g.booting()) != Some(true) {
-            let ctx = self.bus_ctx();
-            if VT {
-                cart.mapper
-                    .ppu_clock_vt(&mut cart.data, self.addr_bus, &ctx, regs.unwrap());
-            } else {
-                cart.ppu_clock(self.addr_bus, &ctx);
-            }
-        }
     }
 
+    #[inline(always)]
     fn do_visible_line_ops<const VT: bool>(
         &mut self,
         cart: &mut Cartridge,
@@ -901,8 +920,9 @@ impl Ppu {
             return;
         }
         if (2..=257).contains(&self.dot) {
-            self.do_pixel_output::<VT>(self.dot - 2, cart, gg, regs);
-            self.clock_sprite_units::<VT>();
+            let pixel = self.dot - 2;
+            let sprite = self.clock_sprite_units::<VT>(pixel);
+            self.do_pixel_output::<VT>(pixel, sprite, cart, gg, regs);
         }
 
         if self.render_enabled() {
@@ -1044,6 +1064,7 @@ impl Ppu {
         }
     }
 
+    #[inline(always)]
     fn do_bg_fetches<const VT: bool>(
         &mut self,
         cart: &mut Cartridge,
@@ -1054,18 +1075,6 @@ impl Ppu {
             return self.fetch_um6578();
         }
         self.bg_fetch = true;
-        // PEC-586's `PEC586Hack` interleaved background fetch: the pattern table
-        // base comes from `v` bit 9 instead of `$2000` bit 4, and both bitplanes
-        // of a tile are taken from the byte selected by `v` bit 0. Every other
-        // board keeps the stock two-plane fetch (single capability check).
-        let pec586 = cart.mapper.pec586_bg_fetch();
-        let pat_base = if pec586 {
-            // In 1 bpp mode nametable A9 and A0 drive CHR A12 and A3.
-            // Both pattern fetches must address the selected plane.
-            (self.v & 0x0201) << 3
-        } else {
-            self.bg_pat_addr
-        };
         match (self.dot - 1) & 7 {
             0 => {
                 if VT && regs.unwrap().reg4100[6] & 2 != 0 {
@@ -1078,7 +1087,14 @@ impl Ppu {
                 0x23C0 | (self.v & 0x0C00) | ((self.v >> 4) & 0x38) | ((self.v >> 2) & 7),
             ),
             3 => self.at_byte = self.read_render_bus::<VT>(cart, gg, regs),
-            4 => {
+            phase @ (4 | 6) => {
+                // Sample PEC-586 mode on each pattern address dot. In 1 bpp
+                // mode nametable A9 and A0 drive CHR A12 and A3 for both planes.
+                let pat_base = if cart.mapper.pec586_bg_fetch() {
+                    (self.v & 0x0201) << 3
+                } else {
+                    self.bg_pat_addr.wrapping_add(if phase == 6 { 8 } else { 0 })
+                };
                 let addr = pat_base
                     .wrapping_add(16u16.wrapping_mul(self.nt_byte as u16))
                     .wrapping_add(self.v >> 12);
@@ -1089,13 +1105,6 @@ impl Ppu {
                 if VT && self.extended.is_some() {
                     self.fetch_vt03_bg_high(cart, gg, regs.unwrap(), 0);
                 }
-            }
-            6 => {
-                let addr = pat_base
-                    .wrapping_add(16u16.wrapping_mul(self.nt_byte as u16))
-                    .wrapping_add(self.v >> 12)
-                    .wrapping_add(if pec586 { 0 } else { 8 });
-                self.set_render_address(addr);
             }
             7 => {
                 // Sample the RC666 tile before the high-plane read clocks
@@ -1165,13 +1174,15 @@ impl Ppu {
             return;
         }
         for dot in 2..=self.dot {
-            self.do_pixel_output::<false>(dot - 2, cart, None, None);
+            self.do_pixel_output::<false>(dot - 2, None, cart, None, None);
         }
     }
 
+    #[inline(always)]
     fn do_pixel_output<const VT: bool>(
         &mut self,
         pixel: i32,
+        sprite: Option<(usize, u8)>,
         cart: &mut Cartridge,
         gg: Option<&GameGenieBios>,
         regs: Option<&VtRegFile>,
@@ -1212,17 +1223,13 @@ impl Ppu {
                 }
             }
 
-            let mut spr_pat = 0u8;
-            let mut spr_pal = 0u8;
-            let mut spr_behind = false;
-            let mut spr_is_s0 = false;
-            self.get_sprite_pixel::<VT>(
-                pixel,
-                &mut spr_pat,
-                &mut spr_pal,
-                &mut spr_behind,
-                &mut spr_is_s0,
-            );
+            let (mut spr_pat, mut spr_pal, mut spr_behind, spr_is_s0) =
+                if let Some((i, pattern)) = sprite {
+                    let attr = self.sprite_attribs[i];
+                    (pattern, attr & 3, attr & 0x20 != 0, self.s0_on_cur_scanline && i == 0)
+                } else {
+                    (0, 0, false, false)
+                };
 
             // The first eight slots always come from the actual shifters.
             // A display-only sprite cannot replace their priority or set a hit.
@@ -1343,62 +1350,84 @@ impl Ppu {
         self.framebuffer[idx] = rgb;
     }
 
-    fn get_sprite_pixel<const VT: bool>(
-        &self,
-        pixel: i32,
-        pat: &mut u8,
-        pal: &mut u8,
-        behind: &mut bool,
-        is_s0: &mut bool,
-    ) {
-        if pixel < self.sprite_clip {
-            return;
-        }
+    // One byte per sprite, slot 0 first. Adding 127 to the low seven
+    // bits sets bit 7 for any nonzero low part, without cross-byte carry.
+    // Including the original high bit covers counters 128..=255.
+    const SPRITE_HIGH: u64 = 0x8080_8080_8080_8080;
+    const SPRITE_ONE: u64 = 0x0101_0101_0101_0101;
 
-        for i in 0..8 {
-            if self.sprite_x[i] == 0 {
-                let mut p =
-                    (((self.sprite_pat_hi[i] >> 7) & 1) << 1) | ((self.sprite_pat_lo[i] >> 7) & 1);
-                if VT {
-                    if let Some(ext) = self.extended.as_deref().filter(|ext| ext.sprite_wide[i] == 0) {
-                        let [lo, hi] = ext.sprite_planes[i];
-                        p |= ppu_ext::pixel_bits(lo.into(), hi.into(), 7) << 5;
-                    }
-                }
-                if p != 0 {
-                    *pal = self.sprite_attribs[i] & 3;
-                    *behind = (self.sprite_attribs[i] & 0x20) != 0;
-                    *is_s0 = self.s0_on_cur_scanline && i == 0;
-                    *pat = p;
-                    return;
-                }
-            }
-        }
+    #[inline]
+    fn waiting_sprites(&self) -> u64 {
+        let x = u64::from_le_bytes(self.sprite_x);
+        let low = !Self::SPRITE_HIGH;
+        (((x & low) + low) | x) & Self::SPRITE_HIGH
     }
 
-    /// Advance the eight hardware sprite units once per visible dot. X counters
-    /// keep counting through forced blanking, while active pattern shifters
-    /// freeze until either background or sprite rendering resumes.
-    fn clock_sprite_units<const VT: bool>(&mut self) {
+    /// Sample the highest priority opaque sprite before clocking its shifter.
+    /// During forced blank the X counters keep counting, but patterns freeze.
+    fn clock_sprite_units<const VT: bool>(&mut self, pixel: i32) -> Option<(usize, u8)> {
+        if VT {
+            return self.clock_vt_sprites(pixel);
+        }
+
+        // Only nonzero counters decrement. Use their pre-clock values so
+        // a counter reaching zero doesn't consume its first pixel early.
+        let waiting = self.waiting_sprites();
+        let decrement = waiting >> 7;
+        self.sprite_x = (u64::from_le_bytes(self.sprite_x) - decrement).to_le_bytes();
+        if !self.render_enabled() {
+            return None;
+        }
+
+        let lo = u64::from_le_bytes(self.sprite_pat_lo);
+        let hi = u64::from_le_bytes(self.sprite_pat_hi);
+        // Expand each decrement bit to a byte mask. Clear the low bit of
+        // every shifted byte so adjacent slots never shift into each other.
+        let hold = decrement * 0xff;
+        let shift = |plane: u64| {
+            let shifted = (plane << 1) & !Self::SPRITE_ONE;
+            ((plane & hold) | (shifted & !hold)).to_le_bytes()
+        };
+        self.sprite_pat_lo = shift(lo);
+        self.sprite_pat_hi = shift(hi);
+
+        let opaque = (lo | hi) & Self::SPRITE_HIGH & !waiting;
+        if opaque == 0 || pixel < self.sprite_clip {
+            return None;
+        }
+        let bit = opaque.trailing_zeros();
+        let pattern = ((lo >> bit) & 1) as u8 | (((hi >> bit) & 1) as u8) << 1;
+        Some(((bit / 8) as usize, pattern))
+    }
+
+    // Wide sprites feed the extra planes into the normal shifters instead
+    // of using them as additional color bits.
+    fn clock_vt_sprites(&mut self, pixel: i32) -> Option<(usize, u8)> {
+        let mut selected = None;
         for i in 0..8 {
             if self.sprite_x[i] != 0 {
                 self.sprite_x[i] -= 1;
             } else if self.render_enabled() {
+                let mut p = (self.sprite_pat_hi[i] >> 7) << 1 | (self.sprite_pat_lo[i] >> 7);
                 self.sprite_pat_lo[i] <<= 1;
                 self.sprite_pat_hi[i] <<= 1;
-                if VT {
-                    if let Some(ext) = self.extended.as_deref_mut() {
-                        let [lo, hi] = &mut ext.sprite_planes[i];
-                        if ext.sprite_wide[i] != 0 {
-                            self.sprite_pat_lo[i] |= *lo >> 7;
-                            self.sprite_pat_hi[i] |= *hi >> 7;
-                        }
-                        *lo <<= 1;
-                        *hi <<= 1;
+                if let Some(ext) = self.extended.as_deref_mut() {
+                    let [lo, hi] = &mut ext.sprite_planes[i];
+                    if ext.sprite_wide[i] != 0 {
+                        self.sprite_pat_lo[i] |= *lo >> 7;
+                        self.sprite_pat_hi[i] |= *hi >> 7;
+                    } else {
+                        p |= ppu_ext::pixel_bits((*lo).into(), (*hi).into(), 7) << 5;
                     }
+                    *lo <<= 1;
+                    *hi <<= 1;
+                }
+                if p != 0 && selected.is_none() && pixel >= self.sprite_clip {
+                    selected = Some((i, p));
                 }
             }
         }
+        selected
     }
 
     // ------------------------------------------------------------------

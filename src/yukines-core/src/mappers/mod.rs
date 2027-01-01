@@ -79,11 +79,13 @@ pub struct PpuBusCtx {
 }
 
 impl PpuBusCtx {
+    pub(crate) const HBLANK_DOT: i32 = 260;
+
     /// One HBlank clock per visible rendered scanline for boards modeled with
     /// Per-scanline HBlank IRQ hook. A12-driven boards use the PPU address bus.
     #[inline]
     pub(crate) fn rendered_hblank(&self) -> bool {
-        self.dot == 260 && self.render_enabled && (0..240).contains(&self.scanline)
+        self.dot == Self::HBLANK_DOT && self.render_enabled && (0..240).contains(&self.scanline)
     }
 }
 
@@ -115,6 +117,18 @@ pub trait Mapper: Send {
     /// The bus may cache this property for the lifetime of the cartridge.
     fn observes_ppu_bus(&self) -> bool {
         true
+    }
+
+    /// Set on boards whose selected circuit can change the clock requirements.
+    /// The bus then checks the active circuit for each group of PPU dots.
+    fn switches_ppu_clock(&self) -> bool {
+        false
+    }
+
+    /// True when no PPU clock outside rendered HBlank has any effect.
+    /// Fixed for the cartridge unless `switches_ppu_clock` is set.
+    fn clocks_only_on_hblank(&self) -> bool {
+        false
     }
 
     // ---- capability flags ----
@@ -654,8 +668,30 @@ pub trait Mapper: Send {
     fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
         Vec::new()
     }
+    /// Number of private NSV1 blocks. If a writer is supplied, append
+    /// those blocks with their length prefixes in the same order.
+    fn write_battery_blocks(&self, writer: Option<&mut StateWriter>) -> usize {
+        let blocks = self.get_battery_blocks();
+        if let Some(w) = writer {
+            for block in &blocks {
+                w.write_sized_bytes(block);
+            }
+        }
+        blocks.len()
+    }
     /// Restores the mapper-private battery regions.
     fn set_battery_blocks(&mut self, _blocks: &[Vec<u8>]) {}
+    /// All NSV1 block lengths have been checked. Boards with large
+    /// nonvolatile images can consume the original slices directly.
+    fn set_battery_slices(&mut self, blocks: &[&[u8]]) {
+        let owned: Vec<_> = blocks.iter().map(|block| block.to_vec()).collect();
+        self.set_battery_blocks(&owned);
+    }
+    /// Bytes guaranteed to be present in the current mapper snapshot.
+    /// Count only unconditionally serialized data. An unknown size is zero.
+    fn state_size_lower_bound(&self) -> usize {
+        0
+    }
     fn save_state(&self, _w: &mut StateWriter) {}
     fn load_state(
         &mut self,

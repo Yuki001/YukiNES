@@ -158,7 +158,7 @@ pub(super) fn find_skin_point(
 
 fn overlay_from_osd(state: &OsdState, width: i32, height: i32) -> Result<Overlay, String> {
     let layout = osd::layout_pixels(state, width, height);
-    crate::video::overlay::osd(&layout, width, height).map(Overlay::Osd)
+    crate::video::overlay::osd(&mut Default::default(), &layout, width, height).map(Overlay::Osd)
 }
 
 fn activate_preset(view: &mut DesktopView, name: &str, frame: &[u8]) -> Result<(), String> {
@@ -872,6 +872,62 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
         format!("GPU OSD draws the FPS readout ({green_pixels} bright-green pixels)"),
     );
     save_rgba_png(&out_dir.join("osd_overlay.png"), ow, oh, &osd_rgba)?;
+
+    // Change the top readout and erase the bottom controller in one present.
+    // Compare the partial upload with a fresh texture-wide replacement.
+    let changed = OsdState {
+        frame_count: 121,
+        show_input: false,
+        ..osd_state.clone()
+    };
+    let overlay = |state| overlay_from_osd(state, lw as i32, lh as i32).map(Some);
+    view.set_overlay(overlay(&changed)?)?;
+    view.present_frame(None)?;
+    let partial = view.capture()?.2;
+    view.set_overlay(None)?;
+    view.set_overlay(overlay(&changed)?)?;
+    view.present_frame(None)?;
+    report.check(
+        partial != osd_rgba && view.capture()?.2 == partial,
+        "Separate OSD updates and erasure match a full upload",
+    );
+
+    // The second submission must not cancel uploads still pending from the first.
+    view.set_overlay(overlay(&osd_state)?)?;
+    view.set_overlay(overlay(&osd_state)?)?;
+    view.present_frame(None)?;
+    report.check(
+        view.capture()?.2 == osd_rgba,
+        "Repeated OSD submission before present restores the complete layer",
+    );
+
+    // Update only the frame counter, at a non-zero row, then compare the
+    // entire GPU result with a forced full upload of the same layer.
+    let overlay = |state: &OsdState| overlay_from_osd(state, lw as i32, lh as i32).map(Some);
+    let mut next = osd_state.clone();
+    next.frame_count += 1;
+    view.set_overlay(overlay(&next)?)?;
+    view.present_frame(Some(&black))?;
+    let (_, _, partial) = view.capture()?;
+    view.set_overlay(None)?;
+    view.set_overlay(overlay(&next)?)?;
+    view.present_frame(Some(&black))?;
+    report.check(
+        partial != osd_rgba && partial == view.capture()?.2,
+        "OSD counter update matches a full texture upload",
+    );
+
+    // No present between updates: the second diff alone would leave the
+    // previous frame number in the GPU texture.
+    next.frame_count = osd_state.frame_count;
+    next.pads[0] ^= 0x80;
+    view.set_overlay(overlay(&next)?)?;
+    view.set_overlay(overlay(&osd_state)?)?;
+    view.present_frame(Some(&black))?;
+    report.check(
+        view.capture()?.2 == osd_rgba,
+        "OSD recovers all pixels after multiple updates before presentation",
+    );
 
     let (x, y) = (ow / 2, oh / 2);
     for (style, name) in [(1, "cross"), (2, "dot")] {

@@ -754,6 +754,22 @@ impl Probe<'_> {
             require(matches!(self.app.window_of(id).map(|w| &w.window),
                 Some(super::BusinessWindow::History(state)) if state.position() == 4),
                 "slider + next did not land on frame four")?;
+            if !commit {
+                self.app.on_dialog_button(id, viewer::PLAY)?;
+                let start = Instant::now();
+                while matches!(self.app.window_of(id).map(|w| &w.window),
+                    Some(super::BusinessWindow::History(state)) if state.playing)
+                {
+                    self.app.tick_history()?;
+                    self.tick()?;
+                    require(start.elapsed() < Duration::from_secs(5), "history playback stalled")?;
+                }
+                require(matches!(self.app.window_of(id).map(|w| &w.window),
+                    Some(super::BusinessWindow::History(state)) if state.position() == state.total),
+                    "history playback did not reach the final frame")?;
+                // Restart at the beginning, then cancel with a preview pending.
+                self.app.on_dialog_button(id, viewer::PLAY)?;
+            }
             require(self.video() == live, "preview changed the live timeline")?;
             self.app.close_dialog(id, commit)?;
             if !commit {
@@ -764,7 +780,7 @@ impl Probe<'_> {
         self.app.worker.pause.set_bits(pause_bits::USER);
         self.app.worker.call(|_| Ok(()))?;
         require(self.video().1 > live.1, "takeover did not invalidate temporal feedback")?;
-        report.push("Movie recording, replay, slider seek, single frame, cancel and takeover passed.".into());
+        report.push("Movie recording, replay, slider seek, single frame, preview playback, cancel and takeover passed.".into());
         let archive = self.dir.join("recorded.fm2.zip");
         let target = archive.clone();
         self.app.worker.call(move |engine| engine.start_movie(target, true, true))?;

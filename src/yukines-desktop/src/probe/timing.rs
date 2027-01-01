@@ -709,27 +709,71 @@ impl Harness<'_> {
         self.window.hide();
         self.view.settings(&cfg, false)?;
         self.view.counters = Default::default();
+        let mut video_ready = self.worker.video_notifications()?;
+        let mut wakeups = 0u64;
+        let mut skipped = 0u64;
+        let mut last_sequence = self.view.presented_video_sequence();
+        let mut last_return = None;
+        let mut intervals = Vec::with_capacity(3800);
         let _ = self.worker.take_stats()?;
         self.worker.pause.clear_bits(pause_bits::USER);
 
         let started = Instant::now();
-        let mut restarted = false;
+        let mut restart_time = None;
+        let mut restart_interval = None;
         let duration = Duration::from_secs(62);
         while started.elapsed() < duration {
             self.pump(None)?;
             self.view.present(&self.worker, false)?;
-            if !restarted && started.elapsed() >= duration / 2 {
-                self.worker.call(Engine::restart_audio)?;
-                restarted = true;
+            let sequence = self.view.presented_video_sequence();
+            if sequence != last_sequence {
+                let now = Instant::now();
+                if let Some(prev) = last_return.replace(now) {
+                    skipped += sequence.saturating_sub(last_sequence).saturating_sub(1);
+                    let interval = now.duration_since(prev);
+                    if restart_time.is_some() && restart_interval.is_none() {
+                        restart_interval = Some(interval);
+                    }
+                    intervals.push(interval);
+                }
+                last_sequence = sequence;
             }
-            self.sdl.delay_precise(2_000_000);
+            if restart_time.is_none() && started.elapsed() >= duration / 2 {
+                let restart = Instant::now();
+                self.worker.call(Engine::restart_audio)?;
+                restart_time = Some(restart.elapsed());
+            }
+            wakeups += u64::from(crate::desktop::wait_for_video(self.sdl, &mut video_ready, true));
         }
         self.worker.pause.set_bits(pause_bits::USER);
         let (stats, audio) = self.worker.take_stats()?;
+        // Report host presentation jitter separately from emulation timing.
+        intervals.sort_unstable();
+        if let Some(p99) = intervals.get(intervals.len() * 99 / 100) {
+            let on_time = intervals.partition_point(|&d| d <= Duration::from_millis(25));
+            let _ = writeln!(
+                report,
+                "Skin presentation: wakeups={wakeups} skipped={skipped} intervals={} p99_ms={:.3} max_ms={:.3} >25ms={}",
+                intervals.len(),
+                milliseconds(*p99),
+                milliseconds(intervals[intervals.len() - 1]),
+                intervals.len() - on_time,
+            );
+        }
+        if let (Some(restart), Some(interval)) = (restart_time, restart_interval) {
+            let _ = writeln!(
+                report,
+                "Audio restart: call_ms={:.3} presentation_interval_ms={:.3}",
+                milliseconds(restart),
+                milliseconds(interval),
+            );
+        }
         let _ = writeln!(report, "Long skin run: elapsed={:.3}s sim={} published={} display_submits={} present_returns={} audio={audio:?}",
             started.elapsed().as_secs_f64(), stats.completed, stats.published, self.view.counters.submissions, self.view.counters.present_returns);
-        if !restarted
-            || audio.opens == 0
+        // The initial stream and the replacement must both finish prefill.
+        if restart_interval.is_none()
+            || audio.opens != 1
+            || audio.resumes < 2
             || stats.core_discontinuities != 0
             || stats.completed != stats.published
             || stats.completed < 3500

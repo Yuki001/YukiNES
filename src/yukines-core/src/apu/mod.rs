@@ -85,6 +85,54 @@ struct Pulse {
     len_reload_flag: bool,
 }
 
+/// The five DACs usually hold their level for many CPU cycles. Cache only
+/// the instantaneous nonlinear transfer function, never the accumulators,
+/// expansion channels or filter state. All its inputs are part of the key.
+#[derive(Clone, Copy, Debug)]
+struct DacMix {
+    levels: [i32; 4],
+    dmc: f64,
+    volumes: [i32; 5],
+    output: f64,
+}
+
+impl DacMix {
+    const SILENT: Self = Self {
+        levels: [0; 4],
+        dmc: 0.0,
+        volumes: [0; 5],
+        output: -1.0,
+    };
+
+    #[inline]
+    fn level(&mut self, levels: [i32; 4], dmc: f64, volumes: &[i32]) -> f64 {
+        if self.levels != levels || self.dmc != dmc || self.volumes != volumes[..5] {
+            self.levels = levels;
+            self.dmc = dmc;
+            self.volumes.copy_from_slice(&volumes[..5]);
+            let [p0, p1, t, n] = levels;
+            let p = p0 as f64 * volumes[0] as f64 / 100.0
+                + p1 as f64 * volumes[1] as f64 / 100.0;
+            let t = t as f64 * volumes[2] as f64 / 100.0;
+            let n = n as f64 * volumes[3] as f64 / 100.0;
+            let d = dmc * volumes[4] as f64 / 100.0;
+            self.output = nonlinear_mix(p, 3.0 * t + 2.0 * n + d);
+        }
+        self.output
+    }
+}
+
+#[inline]
+fn nonlinear_mix(p: f64, tnd_in: f64) -> f64 {
+    let pulse_out = if p == 0.0 { 0.0 } else { 95.52 / (8128.0 / p + 100.0) };
+    let tnd_out = if tnd_in == 0.0 {
+        0.0
+    } else {
+        163.67 / (22338.0 / tnd_in + 100.0)
+    };
+    (pulse_out + tnd_out) * 2.0 - 1.0
+}
+
 /// Transient audio output filter / delay-line state preserved across run-ahead rollbacks.
 #[derive(Clone, Debug)]
 pub(crate) struct ApuFilterSnapshot {
@@ -149,6 +197,7 @@ pub struct Apu {
     /// Channel pan positions (-100 left .. 0 center .. +100 right).
     pub channel_pans: [i32; AudioChannel::COUNT],
     expansion_gains: [f32; AudioChannel::COUNT],
+    dac_mix: DacMix,
 
     /// Stereo delay applied to the right channel, in milliseconds.
     pub stereo_delay_ms: i32,
@@ -300,6 +349,7 @@ impl Apu {
             channel_enabled: [true; AudioChannel::COUNT],
             channel_pans: [-50, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             expansion_gains: [0.0; AudioChannel::COUNT],
+            dac_mix: DacMix::SILENT,
             stereo_delay_ms: 0,
             acc_p0: 0.0,
             acc_p1: 0.0,
@@ -481,11 +531,10 @@ impl Apu {
     /// Reads generated samples from the ring buffer.
     pub fn read_samples(&mut self, out: &mut [i16]) -> usize {
         let n = out.len().min(self.available);
-        let mut read_pos = (self.write_pos + SAMPLE_BUFFER_LEN - self.available) % SAMPLE_BUFFER_LEN;
-        for slot in out.iter_mut().take(n) {
-            *slot = self.samples[read_pos];
-            read_pos = (read_pos + 1) % SAMPLE_BUFFER_LEN;
-        }
+        let read_pos = (self.write_pos + SAMPLE_BUFFER_LEN - self.available) % SAMPLE_BUFFER_LEN;
+        let (first, wrapped) = out[..n].split_at_mut(n.min(SAMPLE_BUFFER_LEN - read_pos));
+        first.copy_from_slice(&self.samples[read_pos..read_pos + first.len()]);
+        wrapped.copy_from_slice(&self.samples[..wrapped.len()]);
         self.available -= n;
         n
     }
@@ -522,6 +571,7 @@ impl Apu {
         }
     }
 
+    #[inline(always)]
     fn tick_inner<const VT: bool, const VT32: bool, const VT369: bool>(
         &mut self,
         input: &mut InputPorts,
@@ -714,6 +764,7 @@ impl Apu {
     // Frame counter
     // ------------------------------------------------------------------
 
+    #[inline(always)]
     fn clock_frame_counter<const VT: bool>(&mut self, cart: &mut Cartridge) {
         if self.machine == Machine::Pal {
             // PAL frame counter event positions. Dendy
@@ -1090,20 +1141,7 @@ impl Apu {
         cart: &mut Cartridge,
     ) {
         let (p0v, p1v, tv, nv, dv) = self.dac_outputs::<VT>();
-        let p = p0v as f64 * self.channel_volumes[0] as f64 / 100.0
-            + p1v as f64 * self.channel_volumes[1] as f64 / 100.0;
-        let t = tv as f64 * self.channel_volumes[2] as f64 / 100.0;
-        let n = nv as f64 * self.channel_volumes[3] as f64 / 100.0;
-        let d = dv * self.channel_volumes[4] as f64 / 100.0;
-
-        let pulse_out = if p == 0.0 { 0.0 } else { 95.52 / (8128.0 / p + 100.0) };
-        let tnd_in = 3.0 * t + 2.0 * n + d;
-        let tnd_out = if tnd_in == 0.0 {
-            0.0
-        } else {
-            163.67 / (22338.0 / tnd_in + 100.0)
-        };
-        let mut level = (pulse_out + tnd_out) * 2.0 - 1.0;
+        let mut level = self.dac_mix.level([p0v, p1v, tv, nv], dv, &self.channel_volumes);
         if (self.exp_audio_clock || self.exp_audio_frame_clock) && self.enable_expansion {
             self.set_expansion_gains(None);
             level += cart.mix_expansion_audio(&self.expansion_gains) as f64 * self.expansion_gain;
@@ -1187,14 +1225,8 @@ impl Apu {
         let wd = pan_weight(self.channel_pans[4], left) * self.channel_volumes[4] as f64 / 100.0;
 
         let p = wp0 * a_p0 + wp1 * a_p1;
-        let pulse_out = if p == 0.0 { 0.0 } else { 95.52 / (8128.0 / p + 100.0) };
         let tnd_in = 3.0 * wt * a_t + 2.0 * wn * a_n + wd * a_d;
-        let tnd_out = if tnd_in == 0.0 {
-            0.0
-        } else {
-            163.67 / (22338.0 / tnd_in + 100.0)
-        };
-        let mut level = (pulse_out + tnd_out) * 2.0 - 1.0;
+        let mut level = nonlinear_mix(p, tnd_in);
         if (self.exp_audio_clock || self.exp_audio_frame_clock) && self.enable_expansion {
             self.set_expansion_gains(Some(left));
             level += cart.mix_expansion_audio(&self.expansion_gains) as f64 * self.expansion_gain;
@@ -1545,7 +1577,6 @@ impl Apu {
         }
     }
 
-    /// Clears buffered output samples and resets filter/delay-line state.
     /// Discards queued PCM samples without disturbing resampling phase or filters.
     pub fn discard_buffered_samples(&mut self) {
         self.write_pos = 0;
@@ -1590,6 +1621,7 @@ impl Apu {
         self.delay_pos = snap.delay_pos;
     }
 
+    /// Clears buffered output samples and resets filter/delay-line state.
     pub fn clear_samples(&mut self) {
         self.dmc_offset = 0.0;
         self.write_pos = 0;

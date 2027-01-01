@@ -217,17 +217,25 @@ impl CartData {
         (self.chr.len() / bank_size).max(1)
     }
 
-    /// Reads one byte from a 16 KB PRG bank, masking the bank with
-    /// `rem_euclid`.
+    /// On power-of-two chips only the connected address lines matter.
+    /// The mask also mirrors chips smaller than one bank and wraps negative banks.
+    #[inline]
+    fn bank_offset(len: usize, bank: i32, bank_size: usize, offset: usize) -> usize {
+        let within = offset & (bank_size - 1);
+        if len.is_power_of_two() && bank_size.is_power_of_two() {
+            return ((bank as usize).wrapping_mul(bank_size) | within) & (len - 1);
+        }
+        let count = (len / bank_size).max(1) as i32;
+        (bank.rem_euclid(count) as usize * bank_size + within) % len
+    }
+
+    /// Reads one byte from a PRG bank.
     #[inline]
     pub fn read_prg_bank(&self, bank: i32, bank_size: usize, offset: usize) -> u8 {
         if self.prg.is_empty() {
             return 0;
         }
-        let count = self.prg_bank_count(bank_size) as i32;
-        let b = bank.rem_euclid(count) as usize;
-        let idx = b * bank_size + (offset & (bank_size - 1));
-        self.prg[idx % self.prg.len()]
+        self.prg[Self::bank_offset(self.prg.len(), bank, bank_size, offset)]
     }
 
     /// Reads one byte from a CHR bank.
@@ -236,10 +244,7 @@ impl CartData {
         if self.chr.is_empty() {
             return 0;
         }
-        let count = self.chr_bank_count(bank_size) as i32;
-        let b = bank.rem_euclid(count) as usize;
-        let idx = b * bank_size + (offset & (bank_size - 1));
-        self.chr[idx % self.chr.len()]
+        self.chr[Self::bank_offset(self.chr.len(), bank, bank_size, offset)]
     }
 
     /// Writes one byte into a CHR bank (only when CHR is RAM).
@@ -248,9 +253,7 @@ impl CartData {
         if !self.chr_is_ram || self.chr.is_empty() {
             return;
         }
-        let count = self.chr_bank_count(bank_size) as i32;
-        let b = bank.rem_euclid(count) as usize;
-        let idx = (b * bank_size + (offset & (bank_size - 1))) % self.chr.len();
+        let idx = Self::bank_offset(self.chr.len(), bank, bank_size, offset);
         self.chr[idx] = val;
     }
 
@@ -351,16 +354,24 @@ impl CartData {
     /// blocks. Optional CHR NVRAM follows the counted blocks so older
     /// readers still locate flash and EEPROM at their original positions.
     pub fn battery_bytes(&self, mapper: &dyn Mapper) -> Vec<u8> {
-        let blocks = mapper.get_battery_blocks();
+        let mut bytes = Vec::new();
+        self.battery_bytes_into(mapper, &mut bytes);
+        bytes
+    }
+
+    fn battery_bytes_into(&self, mapper: &dyn Mapper, dst: &mut Vec<u8>) {
         let ram = mapper.private_wram().unwrap_or(&self.wram);
         let ram = &ram[..self.primary_save_len(ram.len())];
-        let mut w = StateWriter::with_capacity(16 + ram.len());
+        let mut w = StateWriter::from_vec(std::mem::take(dst));
+        // Magic, block count and the size-prefixed primary RAM.
+        w.reserve_block(12 + ram.len());
         w.write_u32(SAV_MAGIC);
-        w.write_i32(1 + blocks.len() as i32 + i32::from(mapper.persistent_prg()));
+        // Fill the count after the board has streamed its private blocks.
+        w.write_i32(0);
         w.write_sized_bytes(ram);
-        for block in &blocks {
-            w.write_sized_bytes(block);
-        }
+        let blocks = mapper.write_battery_blocks(Some(&mut w));
+        let count = 1 + blocks as i32 + i32::from(mapper.persistent_prg());
+        w.as_mut_vec()[4..8].copy_from_slice(&count.to_le_bytes());
         if mapper.persistent_prg() {
             w.write_sized_bytes(&self.prg);
         }
@@ -369,7 +380,7 @@ impl CartData {
             w.write_bytes(b"CHRN");
             w.write_sized_bytes(chr);
         }
-        w.into_bytes()
+        *dst = w.into_bytes();
     }
 
     /// Restores an NSV1 payload or a raw RAM image.
@@ -381,14 +392,14 @@ impl CartData {
             let wram = r.read_sized_bytes()?;
             let mut blocks = Vec::new();
             for _ in 1..count {
-                blocks.push(r.read_sized_bytes()?.to_vec());
+                blocks.push(r.read_sized_bytes()?);
             }
             if mapper.persistent_prg() {
                 if let Some(image) = blocks.pop().filter(|image| image.len() == self.prg.len()) {
-                    self.prg.copy_from_slice(&image);
+                    self.prg.copy_from_slice(image);
                 }
             }
-            mapper.set_battery_blocks(&blocks);
+            mapper.set_battery_slices(&blocks);
             if r.consume_prefix(b"CHRN") {
                 self.load_chr_nvram(mapper, r.read_sized_bytes()?);
             }
@@ -646,6 +657,17 @@ impl Cartridge {
         }
     }
 
+    /// Minimum payload of the current cartridge snapshot. Legacy split
+    /// layouts still write the rest of each RAM chip in WRMX or CHRX.
+    pub fn state_size_lower_bound(&self) -> usize {
+        let chr = if self.data.chr_is_ram {
+            self.data.chr.len()
+        } else {
+            0
+        };
+        self.data.wram.len() + chr + self.mapper.state_size_lower_bound()
+    }
+
     /// Serializes WRAM (and CHR when it is RAM) followed by the mapper state.
     pub fn save_state(&self, w: &mut StateWriter) {
         if self.data.quirk.needs_computer_id() {
@@ -747,7 +769,7 @@ impl Cartridge {
             || self.data.chr_ram_save_size != 0
             || self.mapper.private_wram().is_some()
             || self.mapper.persistent_prg()
-            || !self.mapper.get_battery_blocks().is_empty()
+            || self.mapper.write_battery_blocks(None) != 0
         {
             None
         } else {
@@ -758,6 +780,11 @@ impl Cartridge {
     /// Battery payload for this cartridge.
     pub fn battery_bytes(&self) -> Vec<u8> {
         self.data.battery_bytes(self.mapper.as_ref())
+    }
+
+    /// Exports the same payload while reusing a host-owned buffer.
+    pub fn battery_bytes_into(&self, dst: &mut Vec<u8>) {
+        self.data.battery_bytes_into(self.mapper.as_ref(), dst);
     }
 
     /// Restores a battery payload.

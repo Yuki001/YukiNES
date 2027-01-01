@@ -3,7 +3,9 @@ use yukines_desktop::nsf_screen::{
     NsfAction, NsfPanel, NsfScreenState, ACCENT, HEIGHT, MUTED, TRANSPORT, WIDTH,
 };
 use yukines_desktop::osd::{Fill, OsdLayout, Text};
-use yukines_native_ui::text_layer::{render_layer, FillRect, TextFace, TextRun};
+use yukines_native_ui::text_layer::{
+    render_layer, FillRect, LayerRenderer, RenderedLayer, TextFace, TextRun,
+};
 
 fn fill(rect: &Fill, scale: i32) -> FillRect {
     FillRect {
@@ -34,9 +36,14 @@ fn runs(text: &[Text], scale: i32) -> Vec<TextRun> {
         .collect()
 }
 
-pub fn osd(layout: &OsdLayout, width: i32, height: i32) -> Result<Vec<u8>, String> {
+pub fn osd(
+    renderer: &mut LayerRenderer,
+    layout: &OsdLayout,
+    width: i32,
+    height: i32,
+) -> Result<RenderedLayer, String> {
     let fills: Vec<_> = layout.fills.iter().map(|rect| fill(rect, 1)).collect();
-    render_layer(width, height, &fills, &[], &runs(&layout.text, 1))
+    renderer.render(width, height, &fills, &[], &runs(&layout.text, 1))
 }
 
 pub(super) fn nsf(panel: &NsfPanel, scale: i32) -> Result<Vec<u8>, String> {

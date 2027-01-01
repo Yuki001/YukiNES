@@ -53,6 +53,10 @@ impl Default for MapperGxrom {
 }
 
 impl Mapper for MapperGxrom {
+    fn observes_ppu_bus(&self) -> bool {
+        false
+    }
+
     // no WRAM at $6000-$7FFF
     fn wram_enabled(&self) -> bool {
         false

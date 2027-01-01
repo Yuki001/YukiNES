@@ -412,6 +412,10 @@ impl MapperDataLatch {
 }
 
 impl Mapper for MapperDataLatch {
+    fn observes_ppu_bus(&self) -> bool {
+        false
+    }
+
     fn wram_enabled(&self) -> bool {
         self.kind.wram_flag()
     }

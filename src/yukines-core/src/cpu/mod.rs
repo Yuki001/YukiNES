@@ -323,15 +323,15 @@ impl Cpu6502 {
             bus.tick_vt369_ppu();
             return;
         }
-        if bus.machine != Machine::Pal {
-            // NTSC and Dendy both use the 3.0 ratio
-            bus.tick_ppu_dots::<3>();
-            return;
-        }
-        self.dot_accum += 16;
-        while self.dot_accum >= 5 {
-            self.dot_accum -= 5;
-            bus.tick_ppu();
+        // PAL's 16/5 ratio is three dots plus one fifth. Keep the residual
+        // phase in the same 0..5 range as the replay and save-state formats.
+        bus.tick_ppu_dots::<3>();
+        if bus.machine == Machine::Pal {
+            self.dot_accum += 1;
+            if self.dot_accum == 5 {
+                self.dot_accum = 0;
+                bus.tick_ppu();
+            }
         }
     }
 

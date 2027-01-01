@@ -5,11 +5,37 @@ use sdl3_sys::{
 };
 use std::marker::PhantomData;
 use std::rc::Rc;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug)]
 pub enum WaitBackend {
     SdlPrecise,
+}
+
+/// The UI only needs to know that a newer publication is available.
+pub struct VideoSignal(mpsc::SyncSender<()>);
+pub struct VideoWaiter(mpsc::Receiver<()>);
+
+impl VideoSignal {
+    pub fn notify(&self) {
+        let _ = self.0.try_send(());
+    }
+}
+
+impl VideoWaiter {
+    pub fn channel() -> (VideoSignal, Self) {
+        let (tx, rx) = mpsc::sync_channel(1);
+        (VideoSignal(tx), Self(rx))
+    }
+
+    pub fn wait(&mut self, delay: Duration) -> Option<bool> {
+        match self.0.recv_timeout(delay) {
+            Ok(()) => Some(true),
+            Err(mpsc::RecvTimeoutError::Timeout) => Some(false),
+            Err(mpsc::RecvTimeoutError::Disconnected) => None,
+        }
+    }
 }
 
 #[derive(Default)]

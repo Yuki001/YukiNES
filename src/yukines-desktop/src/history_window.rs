@@ -1,7 +1,6 @@
 use super::*;
 use yukines_desktop::ui::history_dialog as viewer;
 use yukines_desktop::ui::movie_dialog;
-use yukines_desktop::video_frame::RgbaFrame;
 
 impl Desktop {
     pub(super) fn open_history(&mut self) -> Result<(), String> {
@@ -35,22 +34,20 @@ impl Desktop {
         self.show_history_frame(id)
     }
 
-    pub(super) fn show_history_frame(&self, id: u32) -> Result<(), String> {
-        let Some(window) = self.window_of(id) else {
+    pub(super) fn show_history_frame(&mut self, id: u32) -> Result<(), String> {
+        let Some(window) = self.dialogs.iter_mut().find(|window| window.id == id) else {
             return Ok(());
         };
-        let BusinessWindow::History(state) = &window.window else {
+        let BusinessWindow::History(state) = &mut window.window else {
             return Ok(());
         };
         let Some(native) = &window.native else {
             return Ok(());
         };
         let at = state.position();
-        let frame = self.worker.call(move |engine| {
-            engine.history.inspect(&mut engine.app.host, at, |host| {
-                host.frame_view()
-                    .map(RgbaFrame::from)
-                    .map_err(|e| e.to_string())
+        let frame = state.preview_frame(|position, count| {
+            self.worker.request(move |engine| {
+                engine.history.preview_frames(&mut engine.app.host, position, count)
             })
         })?;
         native.set_frame_preview(viewer::PREVIEW, frame.size, &frame.pixels);
@@ -61,6 +58,13 @@ impl Desktop {
         native.set_control_enabled(viewer::NEXT, at < state.total);
         native.write_values(&state.model);
         Ok(())
+    }
+
+    pub(super) fn history_playback_delay(&self) -> Option<Duration> {
+        match &self.dialogs.last()?.window {
+            BusinessWindow::History(state) => state.playback_delay(Instant::now()),
+            _ => None,
+        }
     }
 
     pub(super) fn tick_history(&mut self) -> Result<(), String> {

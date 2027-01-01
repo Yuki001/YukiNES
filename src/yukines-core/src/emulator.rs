@@ -1915,8 +1915,11 @@ impl Emulator {
         });
         self.save_state_inner(state_scratch, StateContents::Checkpoint)?;
         let count = frames.min(4);
-        for _ in 0..count {
-            self.step_frame();
+        // The decoder uses the last raw raster and the two PPU phases.
+        // Speculative frames still run every dot and produce normal PCM.
+        let composite = self.can_use_composite();
+        for i in 1..=count {
+            self.step_frame_with_video(!composite || i == count);
             self.core_mut().bus.apu.discard_buffered_samples();
         }
         let view = self.frame_view();

@@ -118,6 +118,10 @@ impl Default for MapperMmc1 {
 }
 
 impl Mapper for MapperMmc1 {
+    fn observes_ppu_bus(&self) -> bool {
+        false
+    }
+
     fn reset(&mut self, cart: &mut CartData) {
         // Both Nm vs. Ji builds vector straight to $8000. Only bank 0
         // contains the entry point, before any serial writes can run.

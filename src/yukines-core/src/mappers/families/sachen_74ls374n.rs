@@ -91,6 +91,10 @@ impl Mapper74Ls374n {
 }
 
 impl Mapper for Mapper74Ls374n {
+    fn observes_ppu_bus(&self) -> bool {
+        false
+    }
+
     fn power_on(&mut self, cart: &mut CartData) {
         *self = Self::new(self.is150, cart);
     }

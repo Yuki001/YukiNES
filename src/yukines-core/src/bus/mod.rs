@@ -20,6 +20,14 @@ use crate::vt::{ppu_ext, VtCapabilities, VtRegFile};
 mod um6578;
 pub(crate) mod vt369;
 
+#[derive(Clone, Copy)]
+enum MapperPpuClock {
+    Off,
+    EveryDot,
+    HBlank,
+    Switched,
+}
+
 /// Machine bus.
 pub struct Bus {
     pub ram: Box<[u8]>,
@@ -61,8 +69,7 @@ pub struct Bus {
     pub mapper_handles_apu: bool,
     /// True when the mapper moves bytes through its own DMA engine.
     pub mapper_bus_engine: bool,
-    /// True when the mapper observes each PPU dot.
-    mapper_observes_ppu_bus: bool,
+    mapper_ppu_clock: MapperPpuClock,
     /// True when the mapper snoops `$2000-$3FFF` writes (including OAM DMA).
     mapper_observes_ppu_writes: bool,
     /// True when the loaded board is the FDS RAM adapter (mapper 20).
@@ -122,7 +129,7 @@ impl Bus {
             mapper_handles_ppu_regs: false,
             mapper_handles_apu: false,
             mapper_bus_engine: false,
-            mapper_observes_ppu_bus: false,
+            mapper_ppu_clock: MapperPpuClock::Off,
             mapper_observes_ppu_writes: false,
             is_fds: false,
             vs_protection_counter: 0,
@@ -134,8 +141,17 @@ impl Bus {
             data_pins_not_floating: false,
         };
         bus.apu.machine = machine;
-        bus.mapper_observes_ppu_bus =
-            bus.cart.mapper.observes_ppu_bus() || bus.cart.data.plug_through.is_some();
+        bus.mapper_ppu_clock = if bus.cart.data.plug_through.is_some() {
+            MapperPpuClock::EveryDot
+        } else if !bus.cart.mapper.observes_ppu_bus() {
+            MapperPpuClock::Off
+        } else if bus.cart.mapper.switches_ppu_clock() {
+            MapperPpuClock::Switched
+        } else if bus.cart.mapper.clocks_only_on_hblank() {
+            MapperPpuClock::HBlank
+        } else {
+            MapperPpuClock::EveryDot
+        };
         bus.mapper_observes_ppu_writes = bus.cart.mapper.observes_ppu_writes();
         if kind == ConsoleKind::Vt01Stn {
             bus.ppu.use_stn_palette();
@@ -1059,6 +1075,20 @@ impl Bus {
     }
 
     #[inline]
+    fn observe_ppu_dots<const DOTS: usize>(&self) -> bool {
+        // CPU writes, reset or a state load may have switched circuits since
+        // the last group. No CPU access can occur inside this group.
+        match self.mapper_ppu_clock {
+            MapperPpuClock::Off => return false,
+            MapperPpuClock::EveryDot => return true,
+            MapperPpuClock::Switched if !self.cart.mapper.clocks_only_on_hblank() => return true,
+            MapperPpuClock::HBlank | MapperPpuClock::Switched => {}
+        }
+        self.ppu.dot < PpuBusCtx::HBLANK_DOT
+            && self.ppu.dot + DOTS as i32 >= PpuBusCtx::HBLANK_DOT
+    }
+
+    #[inline]
     pub(crate) fn tick_ppu_dots<const DOTS: usize>(&mut self) {
         let before = self.ppu.frame_count;
         if let Some(regs) = self.vt_regs.as_deref() {
@@ -1066,7 +1096,9 @@ impl Bus {
                 self.ppu
                     .tick_vt(&mut self.cart, self.game_genie.as_ref(), regs);
             }
-        } else if self.mapper_observes_ppu_bus {
+        } else if self.observe_ppu_dots::<DOTS>() {
+            // The PPU increments the dot before dispatch. Use the ordinary
+            // per-dot path for the entire group containing the IRQ edge.
             for _ in 0..DOTS {
                 self.ppu.tick(&mut self.cart, self.game_genie.as_ref());
             }

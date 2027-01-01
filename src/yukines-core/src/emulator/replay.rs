@@ -93,7 +93,7 @@ impl Emulator {
         let state_len = dst.len() as u32;
         let core = self.core();
         let ppu = &core.bus.ppu;
-        let mut w = StateWriter::new();
+        let mut w = StateWriter::append_to(std::mem::take(dst));
         // The next recorded power cycle must use the same RAM pattern
         // and CPU/PPU alignment sequence.
         w.write_i64(self.ram_rng.state as i64);
@@ -123,7 +123,7 @@ impl Emulator {
             w.write_u8(u8::from(lagged) | (u8::from(polled) << 1));
         }
         w.write_u32(state_len);
-        dst.extend_from_slice(w.as_bytes());
+        *dst = w.into_bytes();
         Ok(())
     }
 

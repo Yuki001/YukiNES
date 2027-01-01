@@ -573,6 +573,9 @@ impl Mapper446 {
 
     fn prg_byte(&self, cart: &CartData, bank: i32, addr: u16) -> u8 {
         let offset = usize::from(addr & 0x1FFF);
+        if self.flash.is_empty() {
+            return cart.read_prg_bank(bank, 8192, offset);
+        }
         let banks = (cart.prg.len() / 8192).max(1) as i32;
         let index = bank.rem_euclid(banks) as usize;
         self.flash.read(&cart.prg, index * 8192 + offset)
@@ -587,7 +590,7 @@ impl Mapper446 {
         let slot = ((addr >> 10) & 7) as usize;
         let offset = usize::from(addr & 0x3FF);
         let bank = self.chr1k[slot];
-        if cart.chr_is_ram {
+        if cart.chr_is_ram || self.chr_image.is_empty() {
             return cart.read_chr_bank(bank, 1024, offset);
         }
         let banks = (cart.chr.len() / 1024).max(1) as i32;
@@ -1202,7 +1205,17 @@ impl Mapper for Mapper446 {
     }
 
     fn wants_cpu_tick(&self) -> bool {
+        !matches!(self.active, Asic::Latch | Asic::Mmc3Asic | Asic::Tc3294)
+    }
+
+    fn switches_ppu_clock(&self) -> bool {
         true
+    }
+
+    fn clocks_only_on_hblank(&self) -> bool {
+        // The selector is restored from the save state. PNROM alone latches
+        // pattern addresses, even on dots outside rendered HBlank.
+        self.persona != 0x109
     }
 
     fn wram_enabled(&self) -> bool {

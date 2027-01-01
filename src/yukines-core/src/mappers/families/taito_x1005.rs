@@ -198,6 +198,10 @@ impl MapperX1005 {
 }
 
 impl Mapper for MapperX1005 {
+    fn observes_ppu_bus(&self) -> bool {
+        self.is_ex_mirr()
+    }
+
     fn power_on(&mut self, cart: &mut CartData) {
         let mut fresh = Self::new(self.kind, cart);
         if self.kind == X1005Kind::M80 {

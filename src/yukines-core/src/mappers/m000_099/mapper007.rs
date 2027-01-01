@@ -83,6 +83,10 @@ impl Default for MapperAxrom {
 }
 
 impl Mapper for MapperAxrom {
+    fn observes_ppu_bus(&self) -> bool {
+        false
+    }
+
     // A populated RAM socket takes $6000-$7FFF out of the latch window.
     fn wram_enabled(&self) -> bool {
         self.work_ram

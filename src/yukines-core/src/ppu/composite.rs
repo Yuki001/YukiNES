@@ -131,25 +131,19 @@ const SIN12: [i32; 36] = [
     0, 64, 111, 128, 111, 64, 0, -64, -111, -128, -111, -64,
 ];
 
-/// Stateful composite video decoder with reusable output buffer.
-#[derive(Clone, Debug)]
-pub struct CompositeDecoder {
-    signal_low: [i8; 128],
-    signal_high: [i8; 128],
-    output: Box<[u32; COMPOSITE_WIDTH * COMPOSITE_HEIGHT]>,
-    merge_scratch: Box<[u32; COMPOSITE_WIDTH]>,
-    pal_prev_u: Box<[i32; COMPOSITE_WIDTH]>,
-    pal_prev_v: Box<[i32; COMPOSITE_WIDTH]>,
+// A pixel starts at any of 12 phases. Repeat the start of the cycle so
+// each 8- or 10-sample run can be copied without wrapping inside a pixel.
+const WAVE_LEN: usize = 12 + PAL_SAMPLES_PER_PIXEL - 1;
+type SignalTable = [[i8; WAVE_LEN]; 512];
+
+struct Waveforms {
+    composite: SignalTable,
+    luma: SignalTable,
+    chroma: SignalTable,
 }
 
-impl Default for CompositeDecoder {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl CompositeDecoder {
-    pub fn new() -> Self {
+impl Waveforms {
+    fn new(emphasis: &[u16; 8], flip_v: bool) -> Self {
         // Measured terminated 2C02 output voltages (unattenuated and emphasized).
         const LUMA_LOW: [[f64; 4]; 2] = [
             [0.228, 0.312, 0.552, 0.880],
@@ -187,9 +181,60 @@ impl CompositeDecoder {
             }
         }
 
+        let mut waves = Self {
+            composite: [[0; WAVE_LEN]; 512],
+            luma: [[0; WAVE_LEN]; 512],
+            chroma: [[0; WAVE_LEN]; 512],
+        };
+        for word in 0..512 {
+            let color = word & 0x3F;
+            let hue = color & 0x0F;
+            let has_chroma = (1..=12).contains(&hue);
+            // PAL odd lines reflect the high half-cycle about phase 2.
+            let hue = if flip_v && has_chroma { (23 - hue) % 12 } else { hue };
+            let mask = emphasis[word >> 6];
+            for sample in 0..WAVE_LEN {
+                let phase = sample % 12;
+                let atten = usize::from((mask >> phase) & 1);
+                let idx = (atten << 6) | color;
+                let (lo, hi) = (signal_low[idx], signal_high[idx]);
+                let high = !has_chroma || (phase + 12 - hue) % 12 < 6;
+                let wave = if high { hi } else { lo };
+                let dc = ((i32::from(lo) + i32::from(hi)) >> 1) as i8;
+                waves.composite[word][sample] = wave;
+                waves.luma[word][sample] = dc;
+                waves.chroma[word][sample] = wave.saturating_sub(dc);
+            }
+        }
+        waves
+    }
+}
+
+static NTSC_WAVES: std::sync::LazyLock<Waveforms> =
+    std::sync::LazyLock::new(|| Waveforms::new(&EMPHASIS_LUT_NTSC, false));
+static PAL_EVEN_WAVES: std::sync::LazyLock<Waveforms> =
+    std::sync::LazyLock::new(|| Waveforms::new(&EMPHASIS_LUT_PAL_EVEN, false));
+static PAL_ODD_WAVES: std::sync::LazyLock<Waveforms> =
+    std::sync::LazyLock::new(|| Waveforms::new(&EMPHASIS_LUT_PAL_ODD, true));
+
+/// Stateful composite video decoder with reusable output buffer.
+#[derive(Clone, Debug)]
+pub struct CompositeDecoder {
+    output: Box<[u32; COMPOSITE_WIDTH * COMPOSITE_HEIGHT]>,
+    merge_scratch: Box<[u32; COMPOSITE_WIDTH]>,
+    pal_prev_u: Box<[i32; COMPOSITE_WIDTH]>,
+    pal_prev_v: Box<[i32; COMPOSITE_WIDTH]>,
+}
+
+impl Default for CompositeDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CompositeDecoder {
+    pub fn new() -> Self {
         Self {
-            signal_low,
-            signal_high,
             output: Box::new([0xFF00_0000; COMPOSITE_WIDTH * COMPOSITE_HEIGHT]),
             merge_scratch: Box::new([0xFF00_0000; COMPOSITE_WIDTH]),
             pal_prev_u: Box::new([0; COMPOSITE_WIDTH]),
@@ -282,7 +327,6 @@ impl CompositeDecoder {
     /// composite or separated luma/chroma (S-Video).
     #[inline]
     fn synthesize_line<const SPP: usize>(
-        &self,
         raw_row: &[u16],
         start_phase: usize,
         pal_emphasis: bool,
@@ -290,79 +334,27 @@ impl CompositeDecoder {
         composite_out: &mut [i8],
         luma_out: Option<&mut [i8]>,
     ) {
-        let emph_lut = if pal_emphasis {
-            if flip_v_phase {
-                &EMPHASIS_LUT_PAL_ODD
-            } else {
-                &EMPHASIS_LUT_PAL_EVEN
-            }
-        } else {
-            &EMPHASIS_LUT_NTSC
+        let waves = match (pal_emphasis, flip_v_phase) {
+            (false, _) => &*NTSC_WAVES,
+            (true, false) => &*PAL_EVEN_WAVES,
+            (true, true) => &*PAL_ODD_WAVES,
         };
-        let mut luma_out = luma_out;
-        let mut phase = start_phase % 12;
-
-        for (x, &ppu_word) in raw_row.iter().enumerate() {
-            let color = (ppu_word & 0x3F) as usize;
-            let emphasis = ((ppu_word >> 6) & 0x07) as usize;
-            let hue = color & 0x0F;
-            let base = x * SPP;
-
-            let emph_mask = emph_lut[emphasis];
-            let has_chroma = (1..=12).contains(&hue);
-
-            let eff_hue = if flip_v_phase && has_chroma {
-                // Reflection of `[hue, hue + 5]` under `p -> (4 - p) mod 12`
-                // maps the high half-cycle to `[(11 - hue) mod 12, (4 - hue) mod 12]`.
-                let h = (23 - hue) % 12;
-                if h == 0 { 12 } else { h }
-            } else {
-                hue
-            };
-
-            let mut p = phase;
-            if let Some(ref mut y_buf) = luma_out {
-                for j in 0..SPP {
-                    let atten = usize::from(((emph_mask >> p) & 1) != 0);
-                    let idx = (atten << 6) | color;
-                    let lo = self.signal_low[idx];
-                    let hi = self.signal_high[idx];
-                    let dc = ((i32::from(lo) + i32::from(hi)) >> 1) as i8;
-                    y_buf[base + j] = dc;
-                    let high_half = if has_chroma {
-                        ((p + 12 - eff_hue) % 12) < 6
-                    } else {
-                        true
-                    };
-                    let wave = if high_half { hi } else { lo };
-                    composite_out[base + j] = wave.saturating_sub(dc);
-                    p += 1;
-                    if p == 12 {
-                        p = 0;
-                    }
-                }
-            } else {
-                for j in 0..SPP {
-                    let atten = usize::from(((emph_mask >> p) & 1) != 0);
-                    let idx = (atten << 6) | color;
-                    let high_half = if has_chroma {
-                        ((p + 12 - eff_hue) % 12) < 6
-                    } else {
-                        true
-                    };
-                    composite_out[base + j] = if high_half {
-                        self.signal_high[idx]
-                    } else {
-                        self.signal_low[idx]
-                    };
-                    p += 1;
-                    if p == 12 {
-                        p = 0;
-                    }
+        let emit = |table: &SignalTable, dst: &mut [i8]| {
+            let mut phase = start_phase % 12;
+            for (&word, run) in raw_row.iter().zip(dst.chunks_exact_mut(SPP)) {
+                let wave = &table[usize::from(word & 0x1FF)];
+                run.copy_from_slice(&wave[phase..phase + SPP]);
+                phase += SPP;
+                if phase >= 12 {
+                    phase -= 12;
                 }
             }
-
-            phase = p;
+        };
+        if let Some(luma) = luma_out {
+            emit(&waves.luma, luma);
+            emit(&waves.chroma, composite_out);
+        } else {
+            emit(&waves.composite, composite_out);
         }
     }
 
@@ -391,7 +383,7 @@ impl CompositeDecoder {
             let row_end = row_start + COMPOSITE_WIDTH;
 
             if svideo {
-                self.synthesize_line::<NTSC_SAMPLES_PER_PIXEL>(
+                Self::synthesize_line::<NTSC_SAMPLES_PER_PIXEL>(
                     raw_row,
                     line_phase,
                     false,
@@ -406,7 +398,7 @@ impl CompositeDecoder {
                     &mut self.output[row_start..row_end],
                 );
             } else {
-                self.synthesize_line::<NTSC_SAMPLES_PER_PIXEL>(
+                Self::synthesize_line::<NTSC_SAMPLES_PER_PIXEL>(
                     raw_row,
                     line_phase,
                     false,
@@ -423,7 +415,7 @@ impl CompositeDecoder {
 
                 if merge_fields {
                     let alt_phase = (merge_field_phase + y * 4) % 12;
-                    self.synthesize_line::<NTSC_SAMPLES_PER_PIXEL>(
+                    Self::synthesize_line::<NTSC_SAMPLES_PER_PIXEL>(
                         raw_row,
                         alt_phase,
                         false,
@@ -471,7 +463,7 @@ impl CompositeDecoder {
             let flip_v = (y & 1) != 0;
             // PAL 2C07 advances subcarrier phase by (341 * 10) mod 12 = 2 per scanline.
             let line_phase = (field_phase + y * 2) % 12;
-            self.synthesize_line::<PAL_SAMPLES_PER_PIXEL>(
+            Self::synthesize_line::<PAL_SAMPLES_PER_PIXEL>(
                 raw_row,
                 line_phase,
                 true,
@@ -483,7 +475,7 @@ impl CompositeDecoder {
 
             if merge_fields {
                 let alt_phase = (line_phase + 6) % 12;
-                self.synthesize_line::<PAL_SAMPLES_PER_PIXEL>(
+                Self::synthesize_line::<PAL_SAMPLES_PER_PIXEL>(
                     raw_row,
                     alt_phase,
                     true,
@@ -564,7 +556,7 @@ impl CompositeDecoder {
         for y in 0..FB_HEIGHT {
             let raw_row = &raw_pixels[y * FB_WIDTH..(y + 1) * FB_WIDTH];
             let line_phase = (base_field_phase + y * 4) % 12;
-            self.synthesize_ntsc_channels(
+            Self::synthesize_ntsc_channels(
                 raw_row,
                 line_phase,
                 svideo,
@@ -607,7 +599,7 @@ impl CompositeDecoder {
 
             if !svideo && merge_fields {
                 let alt_phase = (merge_field_phase + y * 4) % 12;
-                self.synthesize_ntsc_channels(
+                Self::synthesize_ntsc_channels(
                     raw_row,
                     alt_phase,
                     false,
@@ -655,7 +647,6 @@ impl CompositeDecoder {
 
     #[allow(clippy::too_many_arguments)]
     fn synthesize_ntsc_channels(
-        &self,
         raw_row: &[u16],
         line_phase: usize,
         svideo: bool,
@@ -666,7 +657,7 @@ impl CompositeDecoder {
         mix_chroma: &mut [i8; NTSC_LINE_SAMPLES],
     ) {
         if svideo {
-            self.synthesize_line::<NTSC_SAMPLES_PER_PIXEL>(
+            Self::synthesize_line::<NTSC_SAMPLES_PER_PIXEL>(
                 raw_row,
                 line_phase,
                 false,
@@ -677,7 +668,7 @@ impl CompositeDecoder {
             mix_luma.copy_from_slice(luma_sig);
             mix_chroma.copy_from_slice(comp_sig);
         } else if artifacts == 0 {
-            self.synthesize_line::<NTSC_SAMPLES_PER_PIXEL>(
+            Self::synthesize_line::<NTSC_SAMPLES_PER_PIXEL>(
                 raw_row,
                 line_phase,
                 false,
@@ -688,7 +679,7 @@ impl CompositeDecoder {
             mix_luma.copy_from_slice(comp_sig);
             mix_chroma.copy_from_slice(comp_sig);
         } else {
-            self.synthesize_line::<NTSC_SAMPLES_PER_PIXEL>(
+            Self::synthesize_line::<NTSC_SAMPLES_PER_PIXEL>(
                 raw_row,
                 line_phase,
                 false,
@@ -736,7 +727,7 @@ impl CompositeDecoder {
             let v_sign = if flip_v { -1 } else { 1 };
             let line_phase = (field_phase + y * 2) % 12;
 
-            self.synthesize_pal_channels(
+            Self::synthesize_pal_channels(
                 raw_row,
                 line_phase,
                 flip_v,
@@ -759,7 +750,7 @@ impl CompositeDecoder {
 
             if merge_fields {
                 let alt_phase = (line_phase + 6) % 12;
-                self.synthesize_pal_channels(
+                Self::synthesize_pal_channels(
                     raw_row,
                     alt_phase,
                     flip_v,
@@ -818,7 +809,6 @@ impl CompositeDecoder {
 
     #[allow(clippy::too_many_arguments)]
     fn synthesize_pal_channels(
-        &self,
         raw_row: &[u16],
         line_phase: usize,
         flip_v: bool,
@@ -829,7 +819,7 @@ impl CompositeDecoder {
         mix_chroma: &mut [i8; PAL_LINE_SAMPLES],
     ) {
         if artifacts == 0 {
-            self.synthesize_line::<PAL_SAMPLES_PER_PIXEL>(
+            Self::synthesize_line::<PAL_SAMPLES_PER_PIXEL>(
                 raw_row,
                 line_phase,
                 true,
@@ -840,7 +830,7 @@ impl CompositeDecoder {
             mix_luma.copy_from_slice(comp_sig);
             mix_chroma.copy_from_slice(comp_sig);
         } else {
-            self.synthesize_line::<PAL_SAMPLES_PER_PIXEL>(
+            Self::synthesize_line::<PAL_SAMPLES_PER_PIXEL>(
                 raw_row,
                 line_phase,
                 true,
@@ -931,76 +921,79 @@ fn demodulate_line_tuned<const LINE_SAMPLES: usize, const RES_DIVIDER: usize>(
     out_c1: &mut [i32; COMPOSITE_WIDTH],
     out_c2: &mut [i32; COMPOSITE_WIDTH],
 ) {
-    const C24: isize = 24;
-    const HALF_C24: isize = 12;
-    const C12: isize = 12;
-    const HALF_C12: isize = 6;
+    demodulate_line::<LINE_SAMPLES, RES_DIVIDER>(
+        luma_signal,
+        chroma_signal,
+        start_phase,
+        tuning.y_width,
+        (-tuning.bleed).max(0),
+        |x, y, c1, c2| {
+            out_y[x] = y;
+            out_c1[x] = c1;
+            out_c2[x] = c2 * c2_sign;
+        },
+    );
+}
 
-    let y_width = tuning.y_width;
+/// Sliding luma and quadrature chroma windows, centered on each output sample.
+/// The 24-sample window spans two complete carrier cycles, so the entering
+/// and leaving samples have identical phase. Mix their difference only once.
+#[inline]
+fn demodulate_line<const N: usize, const STEP: usize>(
+    luma: &[i8; N],
+    chroma: &[i8; N],
+    start_phase: usize,
+    y_width: isize,
+    narrow_weight: i32,
+    mut emit: impl FnMut(usize, i32, i32, i32),
+) {
+    #[inline]
+    fn sample(signal: &[i8], index: isize) -> i32 {
+        i32::from(signal.get(index as usize).copied().unwrap_or(0))
+    }
+
+    // The widest luma window is 20 samples, inside the chroma window.
+    debug_assert!((6..=20).contains(&y_width) && y_width % 2 == 0);
     let half_y = y_width / 2;
-    let max_half = HALF_C24.max(half_y);
-    let phase0 = (start_phase + 7) % 12;
-    let narrow_weight = if tuning.bleed < 0 { -tuning.bleed } else { 0 };
-
-    #[inline]
-    fn sample<const N: usize>(buf: &[i8; N], idx: isize) -> i32 {
-        if idx >= 0 && (idx as usize) < N {
-            i32::from(buf[idx as usize])
-        } else {
-            0
-        }
-    }
-
-    #[inline]
-    fn carrier_1(idx: isize, phase0: usize) -> i32 {
-        SIN12[((idx.rem_euclid(12)) as usize) + phase0]
-    }
-
-    #[inline]
-    fn carrier_2(idx: isize, phase0: usize) -> i32 {
-        SIN12[((idx.rem_euclid(12)) as usize) + phase0 + 3]
-    }
-
-    let mut ysum = 0i32;
-    let mut c1_24 = 0i32;
-    let mut c2_24 = 0i32;
-    let mut c1_12 = 0i32;
-    let mut c2_12 = 0i32;
-    let mut out_idx = 0usize;
-
-    for s in -max_half..(LINE_SAMPLES as isize) {
-        let sy = s + half_y;
-        ysum += sample(luma_signal, sy) - sample(luma_signal, sy - y_width);
-
-        let sc24 = s + HALF_C24;
-        let c_add24 = sample(chroma_signal, sc24);
-        let c_sub24 = sample(chroma_signal, sc24 - C24);
-        c1_24 += c_add24 * carrier_1(sc24, phase0) - c_sub24 * carrier_1(sc24 - C24, phase0);
-        c2_24 += c_add24 * carrier_2(sc24, phase0) - c_sub24 * carrier_2(sc24 - C24, phase0);
-
+    let mut phase = (start_phase + 7) % 12;
+    let mut y = 0;
+    let (mut c1, mut c2) = (0, 0);
+    let (mut narrow1, mut narrow2) = (0, 0);
+    let mut advance = |s: isize| {
+        y += sample(luma, s + half_y) - sample(luma, s - half_y);
+        let (i, q) = (SIN12[phase], SIN12[phase + 3]);
+        let delta = sample(chroma, s + 12) - sample(chroma, s - 12);
+        c1 += delta * i;
+        c2 += delta * q;
         if narrow_weight > 0 {
-            let sc12 = s + HALF_C12;
-            let c_add12 = sample(chroma_signal, sc12);
-            let c_sub12 = sample(chroma_signal, sc12 - C12);
-            c1_12 += c_add12 * carrier_1(sc12, phase0) - c_sub12 * carrier_1(sc12 - C12, phase0);
-            c2_12 += c_add12 * carrier_2(sc12, phase0) - c_sub12 * carrier_2(sc12 - C12, phase0);
+            // Both edges are a half-cycle away from the wide window.
+            let reverse = sample(chroma, s - 6) - sample(chroma, s + 6);
+            narrow1 += reverse * i;
+            narrow2 += reverse * q;
         }
+        phase = if phase == 11 { 0 } else { phase + 1 };
+        (y, c1, c2, narrow1, narrow2)
+    };
 
-        if s >= 0 && (s as usize) % RES_DIVIDER == 0 {
-            out_y[out_idx] = ysum;
-            let (c1, c2) = if narrow_weight > 0 {
-                // Scale C12 by 2 to match C24 normalization, then blend smoothly.
-                let inv = 100 - narrow_weight;
-                (
-                    (c1_24 * inv + c1_12 * 2 * narrow_weight) / 100,
-                    (c2_24 * inv + c2_12 * 2 * narrow_weight) / 100,
-                )
-            } else {
-                (c1_24, c2_24)
+    // Warm up the left edge so each output advances by exactly four NTSC
+    // or five PAL samples, with the first window centered on sample zero.
+    debug_assert_eq!(N, COMPOSITE_WIDTH * STEP);
+    for s in -12..=-(STEP as isize) {
+        advance(s);
+    }
+    for x in 0..COMPOSITE_WIDTH {
+        let center = (x * STEP) as isize;
+        for k in (1..STEP).rev() {
+            advance(center - k as isize);
+        }
+        let (y, c1, c2, narrow1, narrow2) = advance(center);
+        if narrow_weight > 0 {
+            let blend = |wide, narrow| {
+                (wide * (100 - narrow_weight) + narrow * 2 * narrow_weight) / 100
             };
-            out_c1[out_idx] = c1;
-            out_c2[out_idx] = c2 * c2_sign;
-            out_idx += 1;
+            emit(x, y, blend(c1, narrow1), blend(c2, narrow2));
+        } else {
+            emit(x, y, c1, c2);
         }
     }
 }
@@ -1116,34 +1109,6 @@ fn demodulate_ntsc_line(
     start_phase: usize,
     out: &mut [u32],
 ) {
-    const Y_WIDTH: isize = 12;
-    const C_WIDTH: isize = 24;
-    const HALF_Y: isize = Y_WIDTH / 2;
-    const HALF_C: isize = C_WIDTH / 2;
-    const MAX_HALF: isize = HALF_C;
-
-    // Colorburst reference phase alignment for NES 2C02 (matches standard NTSC hue).
-    let phase0 = (start_phase + 7) % 12;
-
-    #[inline]
-    fn sample(buf: &[i8; NTSC_LINE_SAMPLES], idx: isize) -> i32 {
-        if idx >= 0 && (idx as usize) < NTSC_LINE_SAMPLES {
-            i32::from(buf[idx as usize])
-        } else {
-            0
-        }
-    }
-
-    #[inline]
-    fn carrier_i(idx: isize, phase0: usize) -> i32 {
-        SIN12[((idx.rem_euclid(12)) as usize) + phase0]
-    }
-
-    #[inline]
-    fn carrier_q(idx: isize, phase0: usize) -> i32 {
-        SIN12[((idx.rem_euclid(12)) as usize) + phase0 + 3]
-    }
-
     // Calibrated 2C02 NTSC demodulation matrix (fixed point >> 16, SIN12 scale 128).
     // For Y in [0..100] summed over Y_WIDTH=12: 255 * 65536 / 1200 = 13926.
     // For I/Q summed over C_WIDTH=24 with SIN12 amplitude 128 (16x Bisqwit's scale 8):
@@ -1156,29 +1121,20 @@ fn demodulate_ntsc_line(
     const K_IB: i32 = -64;
     const K_QB: i32 = 105;
 
-    let mut ysum = 0i32;
-    let mut isum = 0i32;
-    let mut qsum = 0i32;
-    let mut out_idx = 0usize;
-
-    for s in -MAX_HALF..(NTSC_LINE_SAMPLES as isize) {
-        let sy = s + HALF_Y;
-        let sc = s + HALF_C;
-        ysum += sample(luma_signal, sy) - sample(luma_signal, sy - Y_WIDTH);
-        let c_add = sample(chroma_signal, sc);
-        let c_sub = sample(chroma_signal, sc - C_WIDTH);
-        isum += c_add * carrier_i(sc, phase0) - c_sub * carrier_i(sc - C_WIDTH, phase0);
-        qsum += c_add * carrier_q(sc, phase0) - c_sub * carrier_q(sc - C_WIDTH, phase0);
-
-        if s >= 0 && (s as usize) % NTSC_RES_DIVIDER == 0 {
+    demodulate_line::<NTSC_LINE_SAMPLES, NTSC_RES_DIVIDER>(
+        luma_signal,
+        chroma_signal,
+        start_phase,
+        12,
+        0,
+        |x, ysum, isum, qsum| {
             let yv = ysum * K_Y;
             let r = ((yv + isum * K_IR + qsum * K_QR) >> 16).clamp(0, 255) as u32;
             let g = ((yv + isum * K_IG + qsum * K_QG) >> 16).clamp(0, 255) as u32;
             let b = ((yv + isum * K_IB + qsum * K_QB) >> 16).clamp(0, 255) as u32;
-            out[out_idx] = 0xFF00_0000 | (r << 16) | (g << 8) | b;
-            out_idx += 1;
-        }
-    }
+            out[x] = 0xFF00_0000 | (r << 16) | (g << 8) | b;
+        },
+    );
 }
 
 /// Demodulates one PAL scanline into separate Y, U, V arrays (512 samples each)
@@ -1191,56 +1147,19 @@ fn demodulate_pal_yuv(
     out_u: &mut [i32; COMPOSITE_WIDTH],
     out_v: &mut [i32; COMPOSITE_WIDTH],
 ) {
-    const Y_WIDTH: isize = 12;
-    const C_WIDTH: isize = 24;
-    const HALF_Y: isize = Y_WIDTH / 2;
-    const HALF_C: isize = C_WIDTH / 2;
-    const MAX_HALF: isize = HALF_C;
-
-    let phase0 = (start_phase + 7) % 12;
     let v_sign = if flip_v { -1 } else { 1 };
-
-    #[inline]
-    fn sample(buf: &[i8; PAL_LINE_SAMPLES], idx: isize) -> i32 {
-        if idx >= 0 && (idx as usize) < PAL_LINE_SAMPLES {
-            i32::from(buf[idx as usize])
-        } else {
-            0
-        }
-    }
-
-    #[inline]
-    fn carrier_u(idx: isize, phase0: usize) -> i32 {
-        SIN12[((idx.rem_euclid(12)) as usize) + phase0]
-    }
-
-    #[inline]
-    fn carrier_v(idx: isize, phase0: usize) -> i32 {
-        SIN12[((idx.rem_euclid(12)) as usize) + phase0 + 3]
-    }
-
-    let mut ysum = 0i32;
-    let mut usum = 0i32;
-    let mut vsum = 0i32;
-    let mut out_idx = 0usize;
-
-    for s in -MAX_HALF..(PAL_LINE_SAMPLES as isize) {
-        let sy = s + HALF_Y;
-        let sc = s + HALF_C;
-        ysum += sample(signal, sy) - sample(signal, sy - Y_WIDTH);
-        let c_add = sample(signal, sc);
-        let c_sub = sample(signal, sc - C_WIDTH);
-        usum += c_add * carrier_u(sc, phase0) - c_sub * carrier_u(sc - C_WIDTH, phase0);
-        vsum += c_add * carrier_v(sc, phase0) - c_sub * carrier_v(sc - C_WIDTH, phase0);
-
-        if s >= 0 && (s as usize) % PAL_RES_DIVIDER == 0 {
-            out_y[out_idx] = ysum;
-            // Retain precision for 1H averaging before applying the PAL RGB matrix.
-            out_u[out_idx] = usum;
-            out_v[out_idx] = vsum * v_sign;
-            out_idx += 1;
-        }
-    }
+    demodulate_line::<PAL_LINE_SAMPLES, PAL_RES_DIVIDER>(
+        signal,
+        signal,
+        start_phase,
+        12,
+        0,
+        |x, y, u, v| {
+            out_y[x] = y;
+            out_u[x] = u;
+            out_v[x] = v * v_sign;
+        },
+    );
 }
 
 #[inline]

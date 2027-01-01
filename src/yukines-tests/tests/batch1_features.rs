@@ -175,6 +175,62 @@ fn ntsc_composite_phase_history_survives_run_ahead() {
 }
 
 #[test]
+fn composite_run_ahead_matches_every_predicted_frame_and_restores_live_output() {
+    // Change the backdrop on each NMI so a stale frame cannot pass.
+    let code = [
+        0xa9, 0x80, 0x8d, 0, 0x20, // enable NMI
+        0x4c, 5, 0x80, // wait
+        0xe6, 0, // NMI at $8008, increment the color index
+        0xa9, 0x3f, 0x8d, 6, 0x20, 0xa9, 0, 0x8d, 6, 0x20, // point at $3f00
+        0xa5, 0, 0x29, 0x0f, 0x09, 0x10, 0x8d, 7, 0x20, // write the backdrop
+        0xa9, 0, 0x8d, 6, 0x20, 0x8d, 6, 0x20, 0x40, // restore v and return
+    ];
+    let mut rom = build_nrom(&code, 0, 0);
+    rom[16 + 0x3ffa] = 8;
+
+    for (region, mode, merge, bleed) in [
+        (0, CompositeVideoMode::NtscComposite, true, 0),
+        (0, CompositeVideoMode::NtscSVideo, false, 37),
+        (1, CompositeVideoMode::Auto, true, -48),
+        (3, CompositeVideoMode::PalComposite, false, 0),
+    ] {
+        rom[12] = region;
+        let mut emu = Emulator::new();
+        emu.load_rom_from_bytes(&rom, "predicted.nes").unwrap();
+        emu.set_composite_video(mode, merge);
+        emu.set_color_settings(yukines_core::VideoColorSettings {
+            bleed,
+            ..Default::default()
+        });
+        let mut samples = [0; 4096];
+        let step = |emu: &mut Emulator, pcm: &mut [i16]| {
+            emu.step_frame();
+            emu.bus_mut().apu.read_samples(pcm);
+        };
+        for _ in 0..3 {
+            step(&mut emu, &mut samples);
+        }
+        let mut scratch = Vec::new();
+        let mut predicted = Vec::new();
+        for count in 1..=4 {
+            let live = emu.frame_view().pixels.to_vec();
+            let phase = emu.composite_phases();
+            let state = emu.save_state().unwrap();
+            let dims = emu.speculate_run_ahead(count, &mut scratch, &mut predicted).unwrap();
+            assert_eq!(dims, Some((COMPOSITE_WIDTH as u32, COMPOSITE_HEIGHT as u32)));
+            assert_eq!(emu.composite_phases(), phase);
+            assert!(emu.frame_view().pixels == live);
+            assert!(emu.save_state().unwrap() == state);
+            for _ in 0..count {
+                step(&mut emu, &mut samples);
+            }
+            assert!(predicted != live, "{mode:?} {count}");
+            assert!(emu.frame_view().pixels == predicted, "{mode:?} {count}");
+        }
+    }
+}
+
+#[test]
 fn composite_pal_delay_line_blends_adjacent_rows_and_preserves_solid_hue() {
     let mut decoder = CompositeDecoder::new();
     // Verify U-axis symmetry across ALL 12 hues and ALL 8 emphasis combinations:
@@ -937,6 +993,39 @@ fn pal_run_ahead_preserves_dot_accum_and_reset_preserves_dip() {
 }
 
 #[test]
+fn composite_carrier_phases_and_filter_edges_match_reference_frames() {
+    use yukines_core::ppu::CompositeVideoMode::{NtscComposite, NtscSVideo, PalComposite};
+    use yukines_core::VideoColorSettings;
+
+    // Four consecutive lines cover all 512 color/emphasis combinations.
+    // Include both ends of the line and phases that wrap within a pixel.
+    let raw = std::array::from_fn(|i| ((i * 137 + (i / FB_WIDTH) * 24) & 511) as u16);
+    let mut decoder = CompositeDecoder::new();
+    for (mode, phase, merge, resolution, bleed, artifacts, expected) in [
+        (NtscComposite, 11, false, 0, 0, 0, 0xbabf_5678_19a8_2b41),
+        (NtscComposite, 4, true, 0, 0, 0, 0x5c22_1f38_fc76_a525),
+        (NtscSVideo, 7, false, 0, 0, 0, 0x4456_b7aa_903a_64fd),
+        (PalComposite, 9, true, 0, 0, 0, 0x2d7e_8455_e367_d6b1),
+        (NtscComposite, 2, true, 100, -73, -86, 0xc9eb_5ffb_a0b7_3c59),
+        (PalComposite, 1, true, -100, -100, 81, 0xf5ea_d0e3_14d5_b129),
+    ] {
+        decoder.decode_with_settings(
+            &raw,
+            mode,
+            Machine::Ntsc,
+            phase,
+            0,
+            merge,
+            VideoColorSettings { resolution, bleed, artifacts, ..Default::default() },
+        );
+        let hash = decoder.pixels().iter().fold(0xcbf29ce484222325u64, |hash, &argb| {
+            (hash ^ u64::from(argb)).wrapping_mul(0x100000001b3)
+        });
+        assert_eq!(hash, expected, "{mode:?} phase {phase} merge {merge}");
+    }
+}
+
+#[test]
 fn composite_tuning_neutral_is_bit_exact_and_all_10_controls_affect_output() {
     use yukines_core::VideoColorSettings;
 
@@ -1285,6 +1374,48 @@ fn direct_ppu_palette_mutation_syncs_under_non_neutral_color_settings() {
     emu.bus_mut().ppu.palette.set_colors([0x4080C0; 64]);
     emu.step_frame();
     assert_eq!(emu.framebuffer()[idx], 0xFF00_0000 | tuned.adjust_rgb(0x4080C0));
+
+    // The public field can already have the requested value while the
+    // adjusted table still belongs to the preceding palette.
+    emu.bus_mut().ppu.palette = custom_a;
+    emu.set_palette(custom_a);
+    assert_eq!(emu.framebuffer()[idx], 0xFF00_0000 | tuned.adjust_rgb(0x102030));
+    emu.set_palette(custom_a);
+    emu.set_color_settings(VideoColorSettings::default());
+    assert_eq!(emu.framebuffer()[idx], 0xff10_2030);
+    emu.set_color_settings(tuned);
+    assert_eq!(emu.framebuffer()[idx], 0xFF00_0000 | tuned.adjust_rgb(0x102030));
+}
+
+#[test]
+fn direct_palette_edits_reach_the_adjusted_table_at_dot_zero() {
+    use yukines_core::ppu::palette::Palette;
+    use yukines_core::VideoColorSettings;
+
+    let mut emu = Emulator::new();
+    let rom = build_nrom(&[0x4c, 0, 0x80], 0, 0);
+    emu.load_rom_from_bytes(&rom, "palette_dot.nes").unwrap();
+    let color = VideoColorSettings {
+        brightness: 15,
+        ..Default::default()
+    };
+    emu.set_color_settings(color);
+    emu.set_palette(Palette::from_colors([0x102030; 64]));
+    let bus = emu.bus_mut();
+    bus.ppu.scanline = 10;
+    bus.ppu.dot = 1;
+    bus.tick_ppu();
+    bus.ppu.palette.set_colors([0x4080c0; 64]);
+    // No frame-step helper here. The PPU must perform its own check.
+    for _ in 0..341 {
+        bus.tick_ppu();
+    }
+    let first = 10 * FB_WIDTH;
+    let old = 0xff00_0000 | color.adjust_rgb(0x102030);
+    let new = 0xff00_0000 | color.adjust_rgb(0x4080c0);
+    assert_eq!((bus.ppu.scanline, bus.ppu.dot), (11, 2));
+    assert!(bus.ppu.framebuffer[first..first + FB_WIDTH].iter().all(|&p| p == old));
+    assert_eq!(bus.ppu.framebuffer[first + FB_WIDTH], new);
 }
 
 #[test]

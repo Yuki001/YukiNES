@@ -392,8 +392,12 @@ impl InputRouter {
         }
         consumed.extend(&self.chord_keys);
         for (action, key, modifiers) in shortcuts.into_iter().flatten() {
-            let button = cfg.shortcut_button(action).map_or(0, |bit| 1u64 << bit);
-            let from_gamepad = enabled && button != enable && held & button != 0;
+            let button = if enabled && held & !enable != 0 {
+                cfg.shortcut_button(action).map_or(0, |bit| 1u64 << bit)
+            } else {
+                0
+            };
+            let from_gamepad = button != enable && held & button != 0;
             if from_gamepad && suppress {
                 self.blocked_buttons |= button;
             }
@@ -450,7 +454,6 @@ impl InputRouter {
             .into_iter()
             .enumerate()
         {
-            let bindings = cfg.value(name);
             let snes = self.snes_ports.get(i).copied().unwrap_or(false);
             if let Some(pad) = pads[i] {
                 let blocked = if i == 0 { self.blocked_buttons } else { 0 };
@@ -460,8 +463,9 @@ impl InputRouter {
                     state.pad[i] = (state.pad[i] & !3) | u16::from(buttons & 3);
                     state.snes_extra[i] = buttons >> 2;
                 }
+                let bindings = &cfg.value("SdlGamepadBindings")[i];
                 for (bit, button) in PAD_BUTTONS.into_iter().enumerate() {
-                    let binding = &cfg.value("SdlGamepadBindings")[i][button];
+                    let binding = &bindings[button];
                     if let Some(sdl) = binding.as_i64() {
                         state.pad[i] &= !(1 << bit);
                         if (0..64).contains(&sdl) && pad.held() & !blocked & (1 << sdl) != 0 {
@@ -479,13 +483,19 @@ impl InputRouter {
                     state.snes_extra[i] |= u8::from(keyboard.contains(key)) << bit;
                 }
             }
+            // A quick scale accelerator can outlive its key-up. Still check
+            // its conflicts, even when there are no held keyboard keys.
+            if passthrough || (self.keys.is_empty() && scale.is_none()) {
+                continue;
+            }
+            let bindings = cfg.value(name);
             for (bit, button) in PAD_BUTTONS.into_iter().enumerate() {
                 let key = if bindings.is_object() {
                     key_value(&bindings[button])
                 } else {
                     DEFAULT_PADS.get(i).and_then(|pad| binding_key(pad[bit]))
                 };
-                if let Some(key) = key.filter(|_| !passthrough) {
+                if let Some(key) = key {
                     if scale.is_some_and(|(digit, _, _)| digit == key) {
                         scale = None;
                     }
@@ -687,16 +697,22 @@ pub fn claim_gamepads<'a>(
     pads: &'a [GamepadState],
     four_players: bool,
 ) -> ([Option<&'a GamepadState>; 4], bool) {
-    let mut saved: [GamepadIdentity; 4] = cfg.decode("SdlGamepads");
-    let original = saved.clone();
     let mut assigned = [None; 4];
-    let mut taken = HashSet::new();
+    if pads.is_empty() {
+        return (assigned, false);
+    }
     let enabled = [
         cfg.flag("EnableJoystick", false),
         cfg.flag("EnableJoystick2", false),
         four_players,
         four_players,
     ];
+    if !enabled.contains(&true) {
+        return (assigned, false);
+    }
+    let mut saved: [GamepadIdentity; 4] = cfg.decode("SdlGamepads");
+    let mut changed = false;
+    let mut taken = HashSet::new();
     let mut order_by_guid = std::collections::BTreeMap::new();
     let order: Vec<_> = pads
         .iter()
@@ -740,6 +756,12 @@ pub fn claim_gamepads<'a>(
                 assigned[i] = Some(pad);
                 if pass < 3 || identity.guid.is_empty() {
                     let order = if pass < 2 { identity.order } else { ordinal };
+                    if identity.instance == pad.id && identity.order == order
+                        && identity.guid == pad.guid && identity.path == pad.path
+                    {
+                        continue;
+                    }
+                    changed = true;
                     saved[i] = GamepadIdentity {
                         guid: pad.guid.clone(),
                         path: pad.path.clone(),
@@ -750,7 +772,6 @@ pub fn claim_gamepads<'a>(
             }
         }
     }
-    let changed = saved != original;
     if changed {
         cfg.set("SdlGamepads", saved);
     }

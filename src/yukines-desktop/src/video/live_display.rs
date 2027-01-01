@@ -23,7 +23,7 @@ pub enum OverlayMode {
 }
 
 pub enum Overlay {
-    Osd(Vec<u8>),
+    Osd(yukines_native_ui::text_layer::RenderedLayer),
     Nsf(Box<NsfFrame>),
 }
 
@@ -32,6 +32,7 @@ struct OverlayGpu {
     overlay_view: wgpu::TextureView,
     overlay_w: u32,
     overlay_h: u32,
+    dirty_rows: [std::ops::Range<u32>; 2],
     overlay_bgl: wgpu::BindGroupLayout,
     osd_layer_pipe: wgpu::RenderPipeline,
     composite_tex: wgpu::Texture,
@@ -55,7 +56,6 @@ pub struct LiveDisplay {
     source_frame: Option<RgbaFrame>,
     overlay: Option<Overlay>,
     nsf_renderer: NsfRenderer,
-    overlay_dirty: bool,
     overlay_gpu: Option<OverlayGpu>,
     layer_tex: wgpu::Texture,
     layer_view: wgpu::TextureView,
@@ -184,7 +184,6 @@ impl LiveDisplay {
             source_frame: None,
             overlay: None,
             nsf_renderer: NsfRenderer::default(),
-            overlay_dirty: false,
             overlay_gpu: None,
             layer_tex,
             layer_view,
@@ -275,6 +274,7 @@ impl LiveDisplay {
                 overlay_view,
                 overlay_w: LAYER_W,
                 overlay_h: LAYER_H,
+                dirty_rows: [0..LAYER_H, 0..0],
                 overlay_bgl,
                 osd_layer_pipe,
                 composite_tex,
@@ -425,14 +425,22 @@ impl LiveDisplay {
                 return Ok(false);
             }
         }
-        if matches!(overlay, Some(Overlay::Osd(_))) {
+        if let Some(Overlay::Osd(new)) = &overlay {
             self.ensure_overlay_gpu()?;
+            let og = self.overlay_gpu.as_mut().expect("overlay_gpu");
+            // Diff only against a layer already uploaded. Two updates before
+            // a present (e.g. while occluded) require a complete replacement.
+            og.dirty_rows = match &self.overlay {
+                Some(Overlay::Osd(old)) if og.dirty_rows.iter().all(|r| r.is_empty()) => {
+                    new.changed_bands(old)
+                }
+                _ => [0..og.overlay_h, 0..0],
+            };
         }
         if matches!(self.overlay, Some(Overlay::Nsf(_))) && !matches!(overlay, Some(Overlay::Nsf(_))) {
             self.nsf_renderer = NsfRenderer::default();
         }
         self.overlay = overlay;
-        self.overlay_dirty = true;
         Ok(true)
     }
 
@@ -448,7 +456,7 @@ impl LiveDisplay {
     }
 
     fn sync_overlay_texture(&mut self) {
-        let Some(Overlay::Osd(rgba)) = &self.overlay else { return };
+        let Some(Overlay::Osd(layer)) = &self.overlay else { return };
         let layer_w = self.layer_w.max(1);
         let layer_h = self.layer_h.max(1);
         let (w, h) = yukines_desktop::osd::raster_size((layer_w, layer_h));
@@ -487,36 +495,38 @@ impl LiveDisplay {
             og.overlay_tex = tex;
             og.overlay_w = w;
             og.overlay_h = h;
-            self.overlay_dirty = true;
+            og.dirty_rows = [0..h, 0..0];
         }
         // The caller rasterizes at the current layer size; if it is one frame behind a resize,
         // skip the OSD for this frame instead of failing the presentation.
-        if rgba.len() != (w * h * 4) as usize {
-            self.overlay_dirty = true;
+        if layer.size() != (w, h) {
+            og.dirty_rows = [0..h, 0..0];
             return;
         }
-        if self.overlay_dirty {
+        for rows in og.dirty_rows.iter().filter(|r| !r.is_empty()) {
+            let height = rows.end - rows.start;
+            let stride = (w * 4) as usize;
             self.gpu.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &og.overlay_tex,
                     mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
+                    origin: wgpu::Origin3d { x: 0, y: rows.start, z: 0 },
                     aspect: wgpu::TextureAspect::All,
                 },
-                rgba,
+                &layer.pixels()[rows.start as usize * stride..rows.end as usize * stride],
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(w * 4),
-                    rows_per_image: Some(h),
+                    rows_per_image: Some(height),
                 },
                 wgpu::Extent3d {
                     width: w,
-                    height: h,
+                    height,
                     depth_or_array_layers: 1,
                 },
             );
-            self.overlay_dirty = false;
         }
+        og.dirty_rows = [0..0, 0..0];
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -579,7 +589,6 @@ impl LiveDisplay {
                 &self.present_sampler,
                 &self.present_uniform,
             );
-            self.overlay_dirty = true;
         }
         self.sync_overlay_texture();
 
@@ -791,7 +800,7 @@ impl LiveDisplay {
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<bool, String> {
         let (w, h) = yukines_desktop::osd::raster_size((self.layer_w, self.layer_h));
-        if !matches!(&self.overlay, Some(Overlay::Osd(rgba)) if rgba.len() == (w * h * 4) as usize) {
+        if !matches!(&self.overlay, Some(Overlay::Osd(layer)) if layer.size() == (w, h)) {
             return Ok(false);
         }
         let Some(og) = self.overlay_gpu.as_ref() else {

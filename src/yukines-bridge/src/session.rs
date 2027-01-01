@@ -576,6 +576,16 @@ impl HostSession {
         Ok(())
     }
 
+    /// A lower bound for a checkpoint taken now, without serializing it.
+    /// Unsupported media still go through the normal save/error path.
+    pub fn replay_size_lower_bound(&self) -> usize {
+        if self.is_loaded() && !self.emu.is_nsf() {
+            self.emu.cart().state_size_lower_bound()
+        } else {
+            0
+        }
+    }
+
     pub fn save_replay_into(&self, dst: &mut Vec<u8>) -> EmuResult<()> {
         self.require_loaded()?;
         self.emu.save_replay_into(dst)
@@ -588,10 +598,15 @@ impl HostSession {
     }
 
     pub fn load_replay(&mut self, data: &[u8]) -> EmuResult<()> {
+        self.load_replay_with_video(data, true)
+    }
+
+    /// When a seek will immediately render another frame, the checkpoint's
+    /// intermediate display can stay undecoded until that frame is ready.
+    pub fn load_replay_with_video(&mut self, data: &[u8], render_video: bool) -> EmuResult<()> {
         self.require_loaded()?;
         self.emu.load_replay(data)?;
-        self.run_ahead_valid = false;
-        self.apply_live_state();
+        self.apply_live_state_with_video(render_video);
         Ok(())
     }
 
@@ -601,7 +616,9 @@ impl HostSession {
         let output = self.emu.live_output();
         let speculative = self.run_ahead_valid;
         let result = inspect(self);
-        self.load_replay(&live).map_err(|e| e.to_string())?;
+        // restore_output refreshes the display from the saved live pixels.
+        self.load_replay_with_video(&live, false)
+            .map_err(|e| e.to_string())?;
         self.emu.restore_output(output);
         self.run_ahead_valid = speculative;
         result
@@ -954,8 +971,7 @@ impl HostSession {
 
     pub fn has_save_ram(&self) -> bool {
         self.emu.machine.as_ref().is_some_and(|machine| {
-            machine.bus.cart.data.battery
-                || !machine.bus.cart.mapper.get_battery_blocks().is_empty()
+            machine.bus.cart.data.battery || machine.bus.cart.mapper.write_battery_blocks(None) != 0
         })
     }
 
@@ -1013,11 +1029,20 @@ impl HostSession {
     }
 
     pub fn export_battery_bytes(&self) -> EmuResult<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.export_battery_bytes_into(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// Replace the previous export, including when the cartridge has no save RAM.
+    pub fn export_battery_bytes_into(&self, dst: &mut Vec<u8>) -> EmuResult<()> {
         self.require_loaded()?;
-        if !self.has_save_ram() {
-            return Ok(Vec::new());
+        if self.has_save_ram() {
+            self.emu.bus().cart.battery_bytes_into(dst);
+        } else {
+            dst.clear();
         }
-        Ok(self.emu.bus().cart.battery_bytes())
+        Ok(())
     }
 
     pub fn import_battery_bytes(&mut self, data: &[u8]) -> EmuResult<()> {

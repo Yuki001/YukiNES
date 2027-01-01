@@ -50,22 +50,118 @@ pub fn render_layer(
     lines: &[StrokeLine],
     runs: &[TextRun],
 ) -> Result<Vec<u8>, String> {
-    if width <= 0 || height <= 0 || width > 4096 || height > 4096 {
-        return Err(format!("invalid OSD layer size {width}x{height}"));
+    Ok(LayerRenderer::default().render(width, height, fills, lines, runs)?.rgba)
+}
+
+/// The alpha of an untouched row is zero. Keep the map with its immutable
+/// pixels so it can also identify old content that needs erasing.
+pub struct RenderedLayer {
+    width: u32,
+    touched: Vec<bool>,
+    rgba: Vec<u8>,
+}
+
+impl RenderedLayer {
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.touched.len() as u32)
     }
-    let (w, h) = (width as usize, height as usize);
-    let mut canvas = vec![0u8; w * h * 4];
-    for fill in fills {
-        blend_rect(&mut canvas, w, h, *fill);
+
+    pub fn pixels(&self) -> &[u8] {
+        &self.rgba
     }
-    for line in lines {
-        blend_line(&mut canvas, w, h, *line);
+
+    /// Full-width rows that must be replaced in the previous texture.
+    pub fn changed_rows(&self, old: &Self) -> std::ops::Range<u32> {
+        if self.size() != old.size() {
+            return 0..self.size().1;
+        }
+        let stride = self.width as usize * 4;
+        let mut changed = (0..self.touched.len()).filter(|&y| {
+            let row = y * stride..(y + 1) * stride;
+            (self.touched[y] || old.touched[y]) && self.rgba[row.clone()] != old.rgba[row]
+        });
+        let Some(first) = changed.next() else {
+            return 0..0;
+        };
+        first as u32..(changed.next_back().unwrap_or(first) + 1) as u32
     }
-    let outlined = expand_outlines(runs);
-    if !outlined.is_empty() {
-        rasterize_text(&mut canvas, width, height, &outlined)?;
+
+    /// At most two uploads. When unrelated changes at the top and bottom
+    /// enclose a mostly clear layer, omit the untouched middle. Use both
+    /// coverage maps so pixels from a previous layer still get erased.
+    pub fn changed_bands(&self, old: &Self) -> [std::ops::Range<u32>; 2] {
+        let rows = self.changed_rows(old);
+        if rows.is_empty() || self.size() != old.size() {
+            return [rows, 0..0];
+        }
+        let covered = |y: u32| self.touched[y as usize] || old.touched[y as usize];
+        let mut top = (rows.start + rows.end) / 2;
+        let mut bottom = top;
+        while top > rows.start && !covered(top - 1) {
+            top -= 1;
+        }
+        while bottom < rows.end && !covered(bottom) {
+            bottom += 1;
+        }
+        // Only pay for a second upload if it saves at least half the data.
+        if (bottom - top) * 2 >= rows.end - rows.start {
+            [rows.start..top, bottom..rows.end]
+        } else {
+            [rows, 0..0]
+        }
     }
-    Ok(canvas)
+}
+
+/// Reuses native glyph storage across updates of a single visible layer.
+#[derive(Default)]
+pub struct LayerRenderer {
+    #[cfg(windows)]
+    mask: Option<crate::win32::text_layer::GlyphMask>,
+}
+
+impl LayerRenderer {
+    /// Rasterize the complete layer, recording rows as they are drawn. Text
+    /// coverage comes from the native rasterizer, never estimated font heights.
+    pub fn render(
+        &mut self,
+        width: i32,
+        height: i32,
+        fills: &[FillRect],
+        lines: &[StrokeLine],
+        runs: &[TextRun],
+    ) -> Result<RenderedLayer, String> {
+        if width <= 0 || height <= 0 || width > 4096 || height > 4096 {
+            return Err(format!("invalid OSD layer size {width}x{height}"));
+        }
+        let (w, h) = (width as usize, height as usize);
+        let mut canvas = vec![0u8; w * h * 4];
+        let mut touched = vec![false; h];
+        for fill in fills {
+            blend_rect(&mut canvas, w, &mut touched, *fill);
+        }
+        for line in lines {
+            blend_line(&mut canvas, w, &mut touched, *line);
+        }
+        let outlined = expand_outlines(runs);
+        if !outlined.is_empty() {
+            rasterize_text(
+                &mut canvas,
+                width,
+                height,
+                &outlined,
+                &mut touched,
+                #[cfg(windows)]
+                &mut self.mask,
+            )?;
+        } else {
+            *self = Self::default();
+        }
+        Ok(RenderedLayer {
+            width: width as u32,
+            touched,
+            rgba: canvas,
+        })
+    }
 }
 
 const OUTLINE_OFFSETS: [(i32, i32); 8] = [
@@ -119,14 +215,15 @@ pub(crate) fn blend_pixel(canvas: &mut [u8], dst: usize, color: [u8; 4]) {
     canvas[dst + 3] = (sa + u32::from(canvas[dst + 3]) * ia / 255) as u8;
 }
 
-fn blend_rect(canvas: &mut [u8], w: usize, h: usize, rect: FillRect) {
+fn blend_rect(canvas: &mut [u8], w: usize, touched: &mut [bool], rect: FillRect) {
     let x0 = rect.x.max(0) as usize;
     let y0 = rect.y.max(0) as usize;
     let x1 = (rect.x.saturating_add(rect.w).max(0) as usize).min(w);
-    let y1 = (rect.y.saturating_add(rect.h).max(0) as usize).min(h);
+    let y1 = (rect.y.saturating_add(rect.h).max(0) as usize).min(touched.len());
     if x0 >= x1 || y0 >= y1 {
         return;
     }
+    touched[y0..y1].fill(true);
     for y in y0..y1 {
         for x in x0..x1 {
             let dst = (y * w + x) * 4;
@@ -135,7 +232,7 @@ fn blend_rect(canvas: &mut [u8], w: usize, h: usize, rect: FillRect) {
     }
 }
 
-fn blend_line(canvas: &mut [u8], w: usize, h: usize, line: StrokeLine) {
+fn blend_line(canvas: &mut [u8], w: usize, touched: &mut [bool], line: StrokeLine) {
     let (mut x, mut y) = (line.x1, line.y1);
     let (x2, y2) = (line.x2, line.y2);
     let dx = (x2 - x).abs();
@@ -144,7 +241,8 @@ fn blend_line(canvas: &mut [u8], w: usize, h: usize, line: StrokeLine) {
     let sy = if y < y2 { 1 } else { -1 };
     let mut err = dx + dy;
     loop {
-        if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+        if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < touched.len() {
+            touched[y as usize] = true;
             let dst = (y as usize * w + x as usize) * 4;
             blend_pixel(canvas, dst, line.color);
         }

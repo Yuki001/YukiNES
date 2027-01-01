@@ -110,6 +110,10 @@ impl MapperTc0190 {
 }
 
 impl Mapper for MapperTc0190 {
+    fn observes_ppu_bus(&self) -> bool {
+        self.is48()
+    }
+
     fn power_on(&mut self, cart: &mut CartData) {
         *self = Self::new(self.kind, cart);
     }

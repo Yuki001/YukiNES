@@ -3,7 +3,7 @@
 use super::CartData;
 use crate::error::EmuResult;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -66,8 +66,31 @@ fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
+// Periodic saves run between frames. Avoid a synchronous disk flush for an
+// unchanged save, but still recreate a missing or externally modified file.
+// Compare in bounded chunks even for large flash and peripheral images.
+fn same_contents(path: &Path, data: &[u8]) -> io::Result<bool> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() != data.len() as u64 {
+        return Ok(false);
+    }
+    let mut file = fs::File::open(path)?;
+    let mut buf = [0; 16 * 1024];
+    for expected in data.chunks(buf.len()) {
+        let chunk = &mut buf[..expected.len()];
+        file.read_exact(chunk)?;
+        if chunk != expected {
+            return Ok(false);
+        }
+    }
+    Ok(file.read(&mut buf[..1])? == 0)
+}
+
 fn write_sidecar(path: &Path, data: &[u8]) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    if same_contents(path, data).unwrap_or(false) {
+        return Ok(());
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

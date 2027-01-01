@@ -321,6 +321,15 @@ pub fn current_code() -> String {
         .unwrap_or_else(|_| DEFAULT_LANGUAGE.to_string())
 }
 
+/// Snapshot of the most recent discovery. Background menu updates should
+/// not scan and parse the language packs while a game is running.
+pub fn cached_languages() -> Vec<LanguageInfo> {
+    state()
+        .read()
+        .map(|guard| guard.available.clone())
+        .unwrap_or_default()
+}
+
 /// Returns all discovered languages (refreshing from the `Locales/` directory).
 pub fn available_languages() -> Vec<LanguageInfo> {
     if let Ok(mut guard) = state().write() {

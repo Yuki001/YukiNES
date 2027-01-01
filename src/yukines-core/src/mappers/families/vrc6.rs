@@ -329,6 +329,10 @@ impl MapperVrc6 {
 }
 
 impl Mapper for MapperVrc6 {
+    fn observes_ppu_bus(&self) -> bool {
+        false
+    }
+
     fn power_on(&mut self, cart: &mut CartData) {
         *self = Self::new(cart, self.is26);
     }

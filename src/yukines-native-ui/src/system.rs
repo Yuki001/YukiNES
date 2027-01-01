@@ -5,7 +5,9 @@ use std::path::{Component, Path};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub use crate::backend::frame_deadline::{FrameDeadlineWaiter, WaitBackend};
+pub use crate::backend::frame_deadline::{
+    FrameDeadlineWaiter, VideoSignal, VideoWaiter, WaitBackend,
+};
 pub use crate::backend::platform::{open_folder, prevent_sleep};
 pub use crate::backend::{measure_text_width, set_clipboard_text};
 

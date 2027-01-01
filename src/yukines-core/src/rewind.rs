@@ -6,7 +6,7 @@
 //! * stepping backwards (`pop_before`) decodes a single delta in `O(1)`;
 //! * two full-state buffers (`latest` and `scratch`) ping-pong with zero
 //!   steady-state full-snapshot allocations;
-//! * if a delta would not save space or the state length changes, the entry
+//! * if a delta would not save space, the entry
 //!   falls back to storing the exact-sized uncompressed snapshot (`Full`).
 
 use std::collections::VecDeque;
@@ -20,22 +20,39 @@ const LITERAL_MAX: usize = 128;
 
 #[derive(Debug)]
 enum DeltaPayload {
-    /// XOR + Zero-RLE transition transforming `curr` (the successor) into `prev`.
-    XorRle(Box<[u8]>),
-    /// Exact-sized fallback snapshot used when length changed or XOR-RLE did not shrink.
+    /// XOR the shared range, then restore any extra bytes of the older state.
+    XorRle { bytes: Box<[u8]>, prev_len: usize },
+    /// Exact-sized fallback when XOR-RLE did not shrink the state.
     Full(Box<[u8]>),
 }
 
 impl DeltaPayload {
     fn byte_len(&self) -> usize {
         match self {
-            Self::XorRle(bytes) | Self::Full(bytes) => bytes.len(),
+            Self::XorRle { bytes, .. } | Self::Full(bytes) => bytes.len(),
         }
     }
 
     fn apply_in_place(&self, buf: &mut Vec<u8>) -> bool {
         match self {
-            Self::XorRle(bytes) => apply_xor_rle(buf, bytes),
+            Self::XorRle { bytes, prev_len } => {
+                let extra = prev_len.saturating_sub(buf.len());
+                let Some(split) = bytes.len().checked_sub(extra) else {
+                    return false;
+                };
+                let (delta, tail) = bytes.split_at(split);
+                buf.truncate(*prev_len);
+                if !apply_xor_rle(buf, delta) {
+                    return false;
+                }
+                // A sealed checkpoint has no spare capacity. Restoring a
+                // short trailer must not double the entire decoded image.
+                if buf.capacity() < *prev_len {
+                    buf.reserve_exact(extra + 64);
+                }
+                buf.extend_from_slice(tail);
+                true
+            }
             Self::Full(bytes) => {
                 buf.clear();
                 buf.extend_from_slice(bytes);
@@ -56,6 +73,7 @@ struct RewindDelta {
 pub struct RewindBuffer {
     latest: Option<(i64, Vec<u8>)>,
     deltas: VecDeque<RewindDelta>,
+    payload_bytes: usize,
     scratch: Vec<u8>,
     delta_scratch: Vec<u8>,
 }
@@ -81,35 +99,34 @@ impl RewindBuffer {
 
     /// Drops all buffered snapshots and releases scratch allocations.
     pub fn clear(&mut self) {
-        self.latest = None;
-        self.deltas = VecDeque::new();
-        self.scratch = Vec::new();
-        self.delta_scratch = Vec::new();
+        *self = Self::default();
+    }
+
+    /// Heap space for the current full checkpoint and reusable encoder buffers.
+    pub fn working_bytes(&self) -> usize {
+        self.latest.as_ref().map_or(0, |(_, buf)| buf.capacity())
+            + self.scratch.capacity()
+            + self.delta_scratch.capacity()
     }
 
     /// Approximate heap bytes currently allocated by this buffer.
     pub fn memory_bytes(&self) -> usize {
-        let latest_bytes = self
-            .latest
-            .as_ref()
-            .map_or(0, |(_, buf)| buf.capacity());
-        let delta_payload_bytes: usize = self
-            .deltas
-            .iter()
-            .map(|entry| entry.payload.byte_len())
-            .sum();
-        let deque_bytes = self.deltas.capacity() * std::mem::size_of::<RewindDelta>();
-        latest_bytes
-            + self.scratch.capacity()
-            + self.delta_scratch.capacity()
-            + delta_payload_bytes
-            + deque_bytes
+        self.working_bytes()
+            + self.payload_bytes
+            + self.deltas.capacity() * std::mem::size_of::<RewindDelta>()
     }
 
     /// Takes the reusable serialization buffer (emptied, keeping its capacity).
     pub fn take_scratch(&mut self) -> Vec<u8> {
         let mut buf = std::mem::take(&mut self.scratch);
         buf.clear();
+        if let Some((_, latest)) = &self.latest {
+            // Size the second serialization buffer from the first checkpoint.
+            // Allow a small optional trailer without doubling a large buffer.
+            if buf.capacity() < latest.len() {
+                buf.reserve_exact(latest.len() + 64);
+            }
+        }
         buf
     }
 
@@ -140,14 +157,25 @@ impl RewindBuffer {
         }
 
         let curr_state = &self.latest.as_ref().expect("latest set").1;
-        let payload = if encode_xor_rle(&prev_state, curr_state, &mut self.delta_scratch)
-            && self.delta_scratch.len() < prev_state.len()
-        {
-            DeltaPayload::XorRle(self.delta_scratch.as_slice().into())
+        // Optional trailers can come and go between checkpoints. A length
+        // change should not force a full copy of unchanged cartridge RAM.
+        let shared = prev_state.len().min(curr_state.len());
+        encode_xor_rle(
+            &prev_state[..shared],
+            &curr_state[..shared],
+            &mut self.delta_scratch,
+        );
+        let payload = if self.delta_scratch.len() < shared {
+            self.delta_scratch.extend_from_slice(&prev_state[shared..]);
+            DeltaPayload::XorRle {
+                bytes: self.delta_scratch.as_slice().into(),
+                prev_len: prev_state.len(),
+            }
         } else {
             DeltaPayload::Full(prev_state.as_slice().into())
         };
 
+        self.payload_bytes += payload.byte_len();
         self.deltas.push_back(RewindDelta {
             frame: prev_frame,
             payload,
@@ -160,14 +188,21 @@ impl RewindBuffer {
         let max_deltas = capacity.saturating_sub(1);
         if max_deltas == 0 {
             self.deltas = VecDeque::new();
+            self.payload_bytes = 0;
         } else {
             while self.deltas.len() > max_deltas {
-                self.deltas.pop_front();
+                self.payload_bytes -= self.deltas.pop_front().unwrap().payload.byte_len();
             }
             if self.deltas.capacity() > max_deltas.saturating_mul(2).max(16) {
                 self.deltas.shrink_to(max_deltas);
             }
         }
+    }
+
+    fn pop_delta(&mut self) -> Option<RewindDelta> {
+        let delta = self.deltas.pop_back()?;
+        self.payload_bytes -= delta.payload.byte_len();
+        Some(delta)
     }
 
     /// Discards snapshots at or after `now_frame` and pops the most recent
@@ -185,7 +220,7 @@ impl RewindBuffer {
         }
 
         let (_, target_state) = self.latest.take()?;
-        if let Some(prev_delta) = self.deltas.pop_back() {
+        if let Some(prev_delta) = self.pop_delta() {
             let mut prev_buf = self.take_scratch();
             prev_buf.clear();
             prev_buf.extend_from_slice(&target_state);
@@ -194,6 +229,7 @@ impl RewindBuffer {
             } else {
                 // Defensive fallback: never leave a half-decoded chain.
                 self.deltas.clear();
+                self.payload_bytes = 0;
                 self.recycle_scratch(prev_buf);
             }
         }
@@ -223,7 +259,8 @@ impl RewindBuffer {
         }
     }
 
-    /// Finished segments no longer need encoder or serialization work space.
+    /// Release working storage without discarding checkpoints. Subsequent
+    /// pushes can allocate new scratch buffers if the segment is still active.
     pub fn seal(&mut self) {
         self.scratch = Vec::new();
         self.delta_scratch = Vec::new();
@@ -236,11 +273,12 @@ impl RewindBuffer {
         let Some((_, mut state)) = self.latest.take() else {
             return;
         };
-        if let Some(prev_delta) = self.deltas.pop_back() {
+        if let Some(prev_delta) = self.pop_delta() {
             if prev_delta.payload.apply_in_place(&mut state) {
                 self.latest = Some((prev_delta.frame, state));
             } else {
                 self.deltas.clear();
+                self.payload_bytes = 0;
                 self.recycle_scratch(state);
             }
         } else {
@@ -266,6 +304,11 @@ pub fn encode_xor_rle(prev: &[u8], curr: &[u8], out: &mut Vec<u8>) -> bool {
 
     while i < n {
         let zero_start = i;
+        // Compare long unchanged RAM runs in blocks before locating the
+        // first changed byte. Short fields still use the word/byte loops.
+        while i + 32 <= n && prev[i..i + 32] == curr[i..i + 32] {
+            i += 32;
+        }
         while i + 8 <= n && prev[i..i + 8] == curr[i..i + 8] {
             i += 8;
         }

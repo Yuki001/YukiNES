@@ -96,6 +96,93 @@ fn seek_branch_and_clip_match_real_frames_across_checkpoints() {
 }
 
 #[test]
+fn history_keeps_compressed_inputs_when_only_one_full_checkpoint_fits() {
+    use yukines_tests::synthetic_rom::{build, Spec};
+
+    let mut rom = build(Spec {
+        chr_banks8k: 0,
+        ..Default::default()
+    });
+    rom[11] = 12; // 256 KiB of mostly unchanged CHR RAM.
+    rom[16..19].copy_from_slice(&[0x4c, 0x00, 0x80]);
+    rom[16 + 0x3ffc..16 + 0x3ffe].copy_from_slice(&0x8000u16.to_le_bytes());
+    let mut host = HostSession::new();
+    host.set_battery_mode(BatteryMode::HostManaged);
+    host.load_bytes(&rom, "large-ram.nes").unwrap();
+    let checkpoint = host.save_replay().unwrap().len();
+    assert!(checkpoint > 256 * 1024);
+    let limit = checkpoint + checkpoint / 2;
+    let mut history = History::new(30, limit);
+    let mut expected = Vec::new();
+    for i in 1..=72 {
+        append(&mut host, &mut history, i);
+        assert!(history.bytes() <= limit);
+        if i == 37 {
+            expected = host.save_replay().unwrap();
+        }
+    }
+    assert_eq!(history.len(), 72);
+    let inputs = history.clip(&mut host, 0, 72).unwrap().frames;
+    assert_eq!(inputs.at(0).unwrap().input.pad[0], 1);
+    assert_eq!(inputs.at(71).unwrap().input.pad[0], 72);
+    history.takeover(&mut host, 37).unwrap();
+    assert!(host.save_replay().unwrap() == expected);
+    for i in 38..=72 {
+        append(&mut host, &mut history, i);
+        assert!(history.bytes() <= limit);
+    }
+    assert_eq!(history.len(), 72);
+}
+
+#[test]
+fn history_retries_an_oversized_checkpoint_as_soon_as_flash_shrinks() {
+    use yukines_core::{rom::SAV_MAGIC, savestate::StateWriter};
+    use yukines_tests::synthetic_rom::{build, Spec};
+
+    let mut rom = build(Spec {
+        mapper: 342,
+        prg_banks16k: 2,
+        chr_banks8k: 0,
+        battery: true,
+        prg_ram_byte10: 0x90,
+        ..Default::default()
+    });
+    rom[16..19].copy_from_slice(&[0x4c, 0x00, 0x80]);
+    rom[16 + 32768 - 4..16 + 32768 - 2].copy_from_slice(&[0, 128]);
+    let mut host = HostSession::new();
+    host.set_battery_mode(BatteryMode::HostManaged);
+    host.load_bytes(&rom, "flash.nes").unwrap();
+    let small = host.export_battery_bytes().unwrap();
+    let limit = host.save_replay().unwrap().len() + 64 * 1024;
+    let mut history = History::new(30, limit);
+
+    let mut full = StateWriter::new();
+    full.write_u32(SAV_MAGIC);
+    full.write_i32(3);
+    full.write_sized_bytes(&[]);
+    full.write_sized_bytes(&[]);
+    full.write_sized_bytes(&vec![0; 1 + 128 * 1024]);
+    host.import_battery_bytes(full.as_bytes()).unwrap();
+    assert!(host.save_replay().unwrap().len() > limit);
+    for i in 0..3 {
+        history.before_frame(&host).unwrap();
+        assert_eq!(history.bytes(), 0);
+        let input = FrameInput::default();
+        step(&mut host, input);
+        history.after_frame(input, host.target_fps());
+        assert_eq!(history.len(), 0, "oversized checkpoint {i}");
+    }
+
+    host.import_battery_bytes(&small).unwrap();
+    append(&mut host, &mut history, 4);
+    let expected = host.save_replay().unwrap();
+    append(&mut host, &mut history, 5);
+    assert_eq!(history.len(), 2);
+    history.takeover(&mut host, 1).unwrap();
+    assert!(host.save_replay().unwrap() == expected);
+}
+
+#[test]
 fn budget_duration_and_disable_apply_to_one_history() {
     let mut h = machine("AccuracyCoin.nes");
     let mut history = History::new(1, 1 << 20);
@@ -365,6 +452,171 @@ fn fm2_zip_command_follows_fm2_recording_availability() {
     snapshot.movie_active = false;
     snapshot.is_fds = true;
     check(&snapshot, false);
+}
+
+#[test]
+fn composite_history_renders_the_destination_and_preserves_live_output() {
+    let mut h = machine("games/ny2011.nes");
+    h.set_live_config(yukines_bridge::LiveConfig {
+        composite_mode: yukines_bridge::CompositeVideoMode::NtscComposite,
+        composite_merge_fields: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let mut history = History::default();
+    for i in 0..120 {
+        append(&mut h, &mut history, i);
+    }
+    let expected = h.frame_view().unwrap().pixels.to_vec();
+    assert!(expected.len() > 256 * 240);
+    let phases = h.composite_phases();
+    let state = h.save_replay().unwrap();
+    for i in 120..129 {
+        append(&mut h, &mut history, i);
+    }
+    let live = h.frame_view().unwrap().pixels.to_vec();
+    history
+        .inspect(&mut h, 120, |host| {
+            assert!(host.frame_view().unwrap().pixels == expected);
+            assert_eq!(host.composite_phases(), phases);
+            Ok(())
+        })
+        .unwrap();
+    assert!(h.frame_view().unwrap().pixels == live);
+    history.takeover(&mut h, 120).unwrap();
+    assert!(h.frame_view().unwrap().pixels == expected);
+    assert!(h.save_replay().unwrap() == state);
+}
+
+#[test]
+fn preview_batches_stop_at_checkpoints_and_restore_the_live_output() {
+    use yukines_desktop::video_frame::RgbaFrame;
+
+    for composite in [false, true] {
+        let mut h = machine("games/ny2011.nes");
+        if composite {
+            h.set_live_config(yukines_bridge::LiveConfig {
+                composite_mode: yukines_bridge::CompositeVideoMode::NtscComposite,
+                composite_merge_fields: true,
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let mut history = History::default();
+        let mut expected = Vec::new();
+        for i in 0..21 {
+            if i == 8 {
+                h.reset_lag_count();
+                history.split_next_frame();
+            }
+            append(&mut h, &mut history, i);
+            expected.push(RgbaFrame::from(h.frame_view().unwrap()));
+        }
+        let live = h.save_replay().unwrap();
+        let live_pixels = h.frame_view().unwrap().pixels.to_vec();
+        let size = history.bytes();
+        for (at, limit, count) in [
+            (1, 10, 6), (3, 2, 2), (6, 6, 1), (7, 6, 2), (8, 6, 1),
+            (9, 6, 6), (15, 6, 6), (19, 6, 2), (21, 6, 1),
+        ] {
+            let frames = history.preview_frames(&mut h, at, limit).unwrap();
+            assert_eq!(frames.len(), count);
+            for (frame, reference) in frames.iter().zip(&expected[at - 1..]) {
+                assert_eq!(frame.size, reference.size);
+                assert!(frame.pixels == reference.pixels, "preview at {at}");
+            }
+            assert!(h.save_replay().unwrap() == live);
+            assert!(h.frame_view().unwrap().pixels == live_pixels);
+            assert_eq!((history.len(), history.bytes()), (21, size));
+        }
+        assert!(history.preview_frames(&mut h, 0, 1).is_err());
+        assert!(history.preview_frames(&mut h, 1, 0).is_err());
+        assert!(history.preview_frames(&mut h, 22, 1).is_err());
+        assert!(h.save_replay().unwrap() == live);
+        assert!(h.frame_view().unwrap().pixels == live_pixels);
+    }
+}
+
+#[test]
+fn viewer_keeps_its_frame_clock_across_late_polls_without_skipping_after_a_stall() {
+    use std::time::{Duration, Instant};
+
+    for (fps, expected) in [(60.0988, 300), (50.007, 250)] {
+        let mut v = viewer::Viewer::new(1000, fps, 0);
+        assert_eq!(v.playback_delay(Instant::now()), None);
+        v.button(viewer::PLAY);
+        let start = Instant::now() + Duration::from_secs(1);
+        assert!(v.tick_at(start));
+        assert_eq!(v.position(), 2);
+        let mut advanced = 0;
+        for poll in 1..=2500 {
+            let now = start + Duration::from_millis(poll * 2);
+            if v.tick_at(now) {
+                advanced += 1;
+                assert_eq!(v.position(), 2 + advanced);
+                assert!(!v.tick_at(now));
+            }
+        }
+        assert_eq!(advanced, expected);
+
+        let resume = start + Duration::from_secs(8);
+        assert_eq!(v.playback_delay(resume), Some(Duration::ZERO));
+        assert!(v.tick_at(resume));
+        assert_eq!(v.position(), 3 + expected);
+        let period = Duration::from_secs_f64(1.0 / fps);
+        assert_eq!(v.playback_delay(resume), Some(period));
+        assert_eq!(v.playback_delay(resume + period), Some(Duration::ZERO));
+        assert!(!v.tick_at(resume + period - Duration::from_nanos(1)));
+        assert!(v.tick_at(resume + period));
+        assert_eq!(v.position(), 4 + expected);
+        v.button(viewer::PLAY);
+        assert_eq!(v.playback_delay(resume + period), None);
+        assert!(!v.tick_at(resume + period * 2));
+    }
+}
+
+#[test]
+fn playing_viewer_drops_queued_images_on_pause_seek_or_error() {
+    use std::sync::mpsc;
+    use yukines_desktop::video_frame::RgbaFrame;
+
+    let mut requested = Vec::new();
+    let mut render = |viewer: &mut viewer::Viewer, generation: u8| {
+        viewer.preview_frame(|at, count| {
+            requested.push((at, count));
+            let (tx, rx) = mpsc::sync_channel(1);
+            let frames = (at..(at + count).min(15))
+                .map(|i| RgbaFrame {
+                    size: (1, 1),
+                    pixels: [i as u8, generation, 0, 255].into(),
+                })
+                .collect();
+            tx.send(Ok(frames)).unwrap();
+            Ok(rx)
+        })
+    };
+    let mut v = viewer::Viewer::new(14, 60.0, 0);
+    v.button(viewer::PLAY);
+    let start = std::time::Instant::now();
+    for i in 1..=9 {
+        if i > 1 {
+            assert!(v.tick_at(start + std::time::Duration::from_millis(17 * i)));
+        }
+        assert_eq!(v.position(), i as usize);
+        let image = render(&mut v, 1).unwrap();
+        assert_eq!(image.pixels[..2], [i as u8, 1]);
+    }
+    v.button(viewer::PLAY);
+    assert!(!v.playing);
+    assert_eq!(render(&mut v, 2).unwrap().pixels[..2], [9, 2]);
+    v.button(viewer::PLAY);
+    assert_eq!(render(&mut v, 3).unwrap().pixels[..2], [9, 3]);
+    v.seek(10);
+    assert_eq!(render(&mut v, 4).unwrap().pixels[..2], [10, 4]);
+    v.seek(12);
+    assert!(v.preview_frame(|_, _| Ok(mpsc::channel().1)).is_err());
+    assert_eq!(render(&mut v, 5).unwrap().pixels[..2], [12, 5]);
+    assert_eq!(requested[..4], [(1, 2), (3, 6), (9, 6), (9, 1)]);
 }
 
 #[test]

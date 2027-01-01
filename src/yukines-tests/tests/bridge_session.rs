@@ -141,6 +141,44 @@ fn memory_load_dispatches_fds_with_system_bios() {
 }
 
 #[test]
+fn unchanged_battery_flush_keeps_the_file_and_repairs_external_changes() {
+    use std::fs;
+    use std::time::{Duration, SystemTime};
+
+    let dir = TempDirGuard::new("unchanged-battery");
+    let path = dir.join("battery.nes");
+    let save = dir.join("battery.sav");
+    let mut rom = nrom();
+    rom[6] |= 2;
+    let mut host = HostSession::new();
+    host.load_bytes(&rom, &path.to_string_lossy()).unwrap();
+    host.save_battery_disk().unwrap();
+    let original = fs::read(&save).unwrap();
+    let marker = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&save)
+        .unwrap()
+        .set_modified(marker)
+        .unwrap();
+    let modified = fs::metadata(&save).unwrap().modified().unwrap();
+    host.save_battery_disk().unwrap();
+    assert_eq!(fs::metadata(&save).unwrap().modified().unwrap(), modified);
+
+    let mut corrupt = original.clone();
+    *corrupt.last_mut().unwrap() ^= 1;
+    fs::write(&save, corrupt).unwrap();
+    host.save_battery_disk().unwrap();
+    assert_eq!(fs::read(&save).unwrap(), original);
+    fs::remove_file(&save).unwrap();
+    host.save_battery_disk().unwrap();
+    assert_eq!(fs::read(&save).unwrap(), original);
+    host.direct_save_ram_mut().unwrap()[0] ^= 1;
+    host.save_battery_disk().unwrap();
+    assert_ne!(fs::read(&save).unwrap(), original);
+}
+
+#[test]
 fn host_managed_battery_never_reads_or_writes_sav() {
     let dir = TempDirGuard::new("bridge_battery");
     let path = dir.join("battery.nes");
@@ -217,6 +255,12 @@ fn direct_battery_only_exposes_stable_live_nonvolatile_work_ram() {
         assert_eq!(session.direct_save_ram_mut().map(|v| v.len()), direct);
         let before = session.export_battery_bytes().unwrap();
         assert!(!before.is_empty());
+        let mut shared = vec![0xee; before.len()];
+        let storage = shared.as_ptr();
+        session.export_battery_bytes_into(&mut shared).unwrap();
+        assert_eq!(shared.capacity(), before.len());
+        assert_eq!(shared.as_ptr(), storage);
+        assert!(shared == before);
         if let Some(ram) = session.direct_save_ram_mut() {
             ram[0] = 0x3c;
             let data = session.export_battery_bytes().unwrap();
@@ -226,6 +270,10 @@ fn direct_battery_only_exposes_stable_live_nonvolatile_work_ram() {
         }
         session.import_battery_bytes(&before).unwrap();
         assert_eq!(session.export_battery_bytes().unwrap(), before);
+        session.load_bytes(&nrom(), "nosave.nes").unwrap();
+        session.export_battery_bytes_into(&mut shared).unwrap();
+        assert!(shared.is_empty());
+        assert_eq!(shared.as_ptr(), storage);
     }
 }
 

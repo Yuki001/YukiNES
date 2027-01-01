@@ -182,6 +182,30 @@ fn cartridge_bank_counts_never_divide_by_zero() {
 }
 
 #[test]
+fn cartridge_address_lines_match_wrapped_banks_and_short_chips() {
+    for len in [512, 1024, 1536, 3072, 4096, 8192] {
+        let mut cart = cart_with_prg(len);
+        for (i, byte) in cart.prg.iter_mut().enumerate() {
+            *byte = (i % 251) as u8;
+        }
+        cart.chr = cart.prg.clone();
+        cart.chr_is_ram = true;
+        for bank in [i32::MIN, -9, -1, 0, 1, 5, i32::MAX] {
+            for offset in [0, 1, 511, 512, 1023, 1024, 0x1fff] {
+                let page = bank.rem_euclid((len / 1024).max(1) as i32) as usize;
+                let index = (page * 1024 + (offset & 1023)) % len;
+                let expected = cart.prg[index];
+                assert_eq!(cart.read_prg_bank(bank, 1024, offset), expected);
+                assert_eq!(cart.read_chr_bank(bank, 1024, offset), expected);
+                cart.write_chr_bank(bank, 1024, offset, !expected);
+                assert_eq!(cart.chr[index], !expected);
+                cart.chr[index] = expected;
+            }
+        }
+    }
+}
+
+#[test]
 fn cartridge_negative_banks_wrap_like_rem_euclid() {
     let mut cart = cart_with_prg(0x8000);
     cart.prg[0] = 0xAA;

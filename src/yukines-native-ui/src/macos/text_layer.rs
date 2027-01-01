@@ -79,6 +79,7 @@ pub(crate) fn rasterize_text(
     w: i32,
     h: i32,
     runs: &[TextRun],
+    touched: &mut [bool],
 ) -> Result<(), String> {
     autoreleasepool(|_| {
         let rep = bitmap(w, h)?;
@@ -116,6 +117,8 @@ pub(crate) fn rasterize_text(
             }
         }
         NSGraphicsContext::restoreGraphicsState_class();
+        // AppKit draws into the entire bitmap without a per-row coverage mask.
+        touched.fill(true);
         unsafe {
             std::ptr::copy_nonoverlapping(rep.bitmapData(), canvas.as_mut_ptr(), canvas.len());
         }
