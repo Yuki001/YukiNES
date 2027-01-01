@@ -278,7 +278,6 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
         false,
     )?;
 
-    let scales = [0.35, 0.5, 0.65, 0.8, 1.0, 1.25, 1.5];
     let frame = generate_deterministic_frame(11);
     let mut last_skin: Option<(LoadedSkin, SkinGeometrySpec)> = None;
 
@@ -288,9 +287,9 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
         base_cfg.set("VideoVSync", false);
         base_cfg.set("Scale", 3);
         let definition = &skin.definition;
-        for scale in scales {
+        for scale in ids::SCALES {
             let mut cfg = base_cfg.clone();
-            if scale != 0.8 {
+            if scale != definition.scale.default {
                 manager::set_skin_override(&mut cfg, &definition.id, "Scale", scale);
             }
             let cfg = manager::resolve(&cfg, None, Some((&definition.id, definition.aspect_ratio)));
@@ -309,6 +308,10 @@ pub fn run(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
             view.settings(&cfg, skin.definition.viewport.fit == "stretch")?;
             let (aw, ah, vp_now, input_scale, input_rect) = {
                 let host = view.skin.as_ref().expect("skin host");
+                report.check(
+                    host.scale() == scale,
+                    format!("{}: requested scale {scale}, applied {}", definition.id, host.scale()),
+                );
                 (
                     host.artwork_size().0,
                     host.artwork_size().1,
@@ -1453,7 +1456,11 @@ pub fn run_offscreen(out: &Path, cases: &mut Cases) -> Result<(), String> {
         view.install_skin_with(&skin, &config, tx.clone(), (80, 80), probe::create_hidden)?;
         view.settings(&config, false)?;
         let range = &skin.definition.scale;
-        for scale in [range.min, 0.5, 0.65, range.default, 1., 1.25, range.max] {
+        let mut scales = ids::SCALES.to_vec();
+        scales.extend([range.min, range.default, range.max]);
+        scales.sort_unstable_by(f64::total_cmp);
+        scales.dedup();
+        for scale in scales {
             if !(range.min..=range.max).contains(&scale) {
                 continue;
             }

@@ -695,7 +695,8 @@ fn builtin_skins_load_and_validate_against_the_v1_schema() {
         let skin = LoadedSkin::load(&dir.join(folder).join("skin.json")).expect(folder);
         assert!(skin.definition.id.ends_with(folder));
         assert_eq!(skin.definition.schema_version, 1);
-        assert_eq!(skin.definition.scale.default, 0.8, "{folder}");
+        assert_eq!(skin.definition.scale.default, 1.0, "{folder}");
+        assert_eq!(skin.definition.default_shader.as_deref(), Some("crt"), "{folder}");
         assert_eq!(skin.definition.aspect_ratio, Some(2), "{folder}");
         assert_eq!(skin.width as i32, skin.definition.design_size.width);
         assert_eq!(skin.height as i32, skin.definition.design_size.height);
