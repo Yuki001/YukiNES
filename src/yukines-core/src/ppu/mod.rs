@@ -1192,17 +1192,14 @@ impl Ppu {
         }
         let pal_index: usize;
         if !self.render_enabled() {
-            // "background palette hack": if v points into palette range while
-            // rendering is disabled, output that palette entry
+            // During forced blank, v selects palette RAM directly, with
+            // the same address mirrors as a PPUDATA access.
             pal_index = if self.um6578.is_none() && (self.v & 0x3F00) == 0x3F00 {
-                usize::from(
-                    self.v
-                        & if VT && self.extended.is_some() {
-                            0x7F
-                        } else {
-                            0x1F
-                        },
-                )
+                if VT && self.extended.is_some() {
+                    usize::from(self.v & 0x7F)
+                } else {
+                    Self::palette_index(self.v)
+                }
             } else {
                 0
             };
@@ -1989,11 +1986,7 @@ impl Ppu {
         } else if addr < 0x3F00 {
             self.poke_nametable(cart, gg, addr, value);
         } else {
-            let mut index = (addr & 0x1F) as usize;
-            if (index & 0x13) == 0x10 {
-                index &= !0x10;
-            }
-            self.palette_ram[index] = value;
+            self.palette_ram[Self::palette_index(addr)] = value;
         }
     }
 
@@ -2083,12 +2076,13 @@ impl Ppu {
         }
     }
 
+    // $3F10/$14/$18/$1C share storage with $3F00/$04/$08/$0C.
+    fn palette_index(addr: u16) -> usize {
+        usize::from(addr & if addr & 3 == 0 { 0x0F } else { 0x1F })
+    }
+
     fn read_palette(&self, addr: u16) -> u8 {
-        let mut index = (addr & 0x1F) as usize;
-        if (index & 0x13) == 0x10 {
-            index &= !0x10;
-        }
-        self.palette_ram[index]
+        self.palette_ram[Self::palette_index(addr)]
     }
 
     // ------------------------------------------------------------------

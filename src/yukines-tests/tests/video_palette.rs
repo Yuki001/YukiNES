@@ -17,6 +17,51 @@ fn luma(c: u32) -> u32 {
 }
 
 #[test]
+fn forced_blank_uses_the_same_palette_mirrors_as_ppudata() {
+    use yukines_core::{Bus, Emulator};
+    use yukines_tests::synthetic_rom::{build, Spec};
+
+    fn point_at(bus: &mut Bus, low: u8) {
+        bus.cpu_write(0x2006, 0x3F, 0);
+        bus.cpu_write(0x2006, low, 0);
+        // Allow the address transfer and the previous $2007 read to finish.
+        for _ in 0..6 {
+            bus.tick_ppu();
+        }
+    }
+
+    let mut emu = Emulator::new();
+    emu.load_rom_from_bytes(&build(Spec::default()), "blank-palette.nes")
+        .unwrap();
+    let bus = emu.bus_mut();
+    // Give the four shared entries distinct colors. Neighboring sprite
+    // colors must remain independent of their background counterparts.
+    for index in [0x00, 0x04, 0x08, 0x0C, 0x01, 0x11] {
+        point_at(bus, index);
+        bus.cpu_write(0x2007, 0x20 + index, 0);
+    }
+    for (index, expected) in [
+        (0x10, 0x20),
+        (0x14, 0x24),
+        (0x18, 0x28),
+        (0x1C, 0x2C),
+        (0x38, 0x28),
+        (0x11, 0x31),
+        (0x01, 0x21),
+    ] {
+        point_at(bus, index);
+        let x = (bus.ppu.dot - 2) as usize;
+        let color = bus.cpu_read(0x2007, 0) & 0x3F;
+        assert_eq!(color, expected, "read $3F{index:02X}");
+        assert_eq!(
+            bus.ppu.raw_pixels[x],
+            u16::from(color),
+            "pixel $3F{index:02X}"
+        );
+    }
+}
+
+#[test]
 fn presets_are_64_colors() {
     assert_eq!(DEFAULT.len(), PALETTE_LEN);
     assert_eq!(SONY_CXA2025.len(), PALETTE_LEN);
