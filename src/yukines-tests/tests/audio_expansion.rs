@@ -919,16 +919,10 @@ fn mmc5_scanline_and_pcm_acknowledge_independently_across_states() {
     assert!(!emu.cart().irq_line());
     emu.bus_mut().cpu_read(0x8001, 0);
     assert!(emu.cart().irq_line());
-    for scanline in [0, 1] {
-        emu.cart_mut().ppu_clock(
-            0x2000,
-            &yukines_core::mappers::PpuBusCtx {
-                dot: 1,
-                scanline,
-                render_enabled: true,
-                ..Default::default()
-            },
-        );
+    for _ in 0..2 {
+        for addr in [0x2000, 0x2000, 0x2000, 0x23c0] {
+            emu.cart_mut().read_nt(addr, &Default::default());
+        }
     }
     let saved = emu.save_state().unwrap();
     for (first, second) in [(0x5204, 0x5010), (0x5010, 0x5204)] {

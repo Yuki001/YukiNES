@@ -63,7 +63,7 @@ pub struct Bus {
     pub mapper_bus_engine: bool,
     /// True when the mapper observes each PPU dot.
     mapper_observes_ppu_bus: bool,
-    /// True when the mapper snoops `$2000-$2007` writes (including OAM DMA).
+    /// True when the mapper snoops `$2000-$3FFF` writes (including OAM DMA).
     mapper_observes_ppu_writes: bool,
     /// True when the loaded board is the FDS RAM adapter (mapper 20).
     is_fds: bool,
@@ -284,8 +284,12 @@ impl Bus {
             let Cartridge { data, mapper } = &mut self.cart;
             return mapper.cpu_read_vt(data, addr, ctx, regs);
         }
-        self.ppu
-            .read_register((addr & 7) as u8, &mut self.cart, self.game_genie.as_ref())
+        let value = self.ppu
+            .read_register((addr & 7) as u8, &mut self.cart, self.game_genie.as_ref());
+        if addr == 0x2002 && value & 0x80 != 0 {
+            self.cart.mapper.on_ppustatus_vblank_read();
+        }
+        value
     }
 
     fn read_expansion<const CPU_ACCESS: bool>(&mut self, addr: u16, ctx: &CpuBusCtx) -> u8 {
@@ -769,12 +773,11 @@ impl Bus {
                 let Cartridge { data, mapper } = &mut self.cart;
                 mapper.cpu_write_ppu_reg(data, addr, value, &ctx);
             } else {
-                let reg = (addr & 7) as u8;
                 if self.mapper_observes_ppu_writes {
-                    self.cart.mapper.on_ppu_reg_write(reg, value);
+                    self.cart.mapper.on_ppu_reg_write(addr, value);
                 }
                 self.ppu.write_register(
-                    reg,
+                    (addr & 7) as u8,
                     value,
                     &mut self.cart,
                     self.game_genie.as_ref(),
@@ -1084,7 +1087,7 @@ impl Bus {
 
     pub(crate) fn oam_dma_write(&mut self, value: u8) {
         if self.mapper_observes_ppu_writes {
-            self.cart.mapper.on_ppu_reg_write(4, value);
+            self.cart.mapper.on_ppu_reg_write(0x2004, value);
         }
         self.ppu.oam_dma_write(value);
     }

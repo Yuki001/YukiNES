@@ -48,7 +48,7 @@ fn mini_palette_and_row_latches() {
     assert_eq!(c.ppu_read(0x1000, &ppu), 8);
     c.cpu_write_wram(0x6000, 1, &cpu);
     assert_eq!(c.peek_nt(0x3c0, &ppu), 0x55);
-    c.mapper.on_ppu_reg_write(5, 0);
+    c.mapper.on_ppu_reg_write(0x2005, 0);
     assert_eq!(c.peek_nt(0x3c0, &ppu), 0);
     for _ in 0..170 {
         c.ppu_read(0, &ppu);

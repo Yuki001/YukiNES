@@ -85,7 +85,11 @@ fn mapper005_eight_by_eight_sprites_use_chr_set_a_even_when_set_b_was_written_la
 
     // In 8x16 mode, background fetches use B and sprite fetches use A.
     emu.bus_mut().cpu_write(0x2000, 0x20, 0);
+    emu.bus_mut().cpu_write(0x2001, 0x18, 0);
     let bg_ctx = PpuBusCtx {
+        bg_fetch: true,
+        render_enabled: true,
+        dot: 6,
         sprite_16: true, // $2000 bit 5
         ..PpuBusCtx::default()
     };
@@ -110,35 +114,23 @@ fn mapper005_extended_attributes_select_per_tile_four_k_chr_bank() {
     let mut emu = load(5, 16, 8);
     {
         let bus = emu.bus_mut();
-        bus.cpu_write(0x5104, 1, 0); // extended-attribute mode
-        bus.cpu_write(0x5105, 0, 0); // nametable 0 uses internal CIRAM page 0
+        bus.cpu_write(0x5104, 2, 0);
+        bus.cpu_write(0x5105, 0, 0);
         bus.cpu_write(0x5C00, 0x82, 0); // palette 2, 4 KiB CHR bank 2
-    }
-
-    let ctx = PpuBusCtx::default();
-    let cart = emu.cart_mut();
-    let yukines_core::rom::Cartridge { data, mapper } = cart;
-    assert_eq!(0, mapper.read_nt(data, 0, &ctx));
-    assert_eq!(0xAA, mapper.read_nt(data, 0x3C0, &ctx));
-
-    // Place the synthetic access in a rendered background-fetch window.
-    {
-        let bus = emu.bus_mut();
+        bus.cpu_write(0x5104, 1, 0);
         bus.cpu_write(0x2001, 0x08, 0);
-        bus.ppu.scanline = 0;
-        bus.ppu.dot = 6;
     }
-    // $2001 = 0x08 with dot 6 puts the fetch inside the rendered background
-    // window the mapper keys the extended-attribute bank on.
-    let bg_ctx = PpuBusCtx {
+
+    let fetch = |dot| PpuBusCtx {
         render_enabled: true,
-        scanline: 0,
-        dot: 6,
+        bg_fetch: true,
+        dot,
         ..PpuBusCtx::default()
     };
     let cart = emu.cart_mut();
-    let yukines_core::rom::Cartridge { data, mapper } = cart;
-    assert_eq!(8, mapper.ppu_read(data, 0x0000, &bg_ctx));
+    assert_eq!(0, cart.read_nt(0x2000, &fetch(2)));
+    assert_eq!(0xAA, cart.read_nt(0x23C0, &fetch(4)));
+    assert_eq!(8, cart.ppu_read(0, &fetch(6)));
 }
 
 #[test]

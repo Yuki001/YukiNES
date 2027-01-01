@@ -259,7 +259,8 @@ fn mmc5_window_follows_bank_register_and_exram_survives_soft_reset() {
     assert_eq!(bytes(), (0x58, 0x42));
     let active = save(retro_serialize_size());
     retro_reset();
-    assert_eq!(bytes(), (0x58, 0x27));
+    // Only $5117 is restored on reset. The $5113 window stays on page 1.
+    assert_eq!(bytes(), (0x58, 0x42));
     restore(&active);
     assert_eq!(bytes(), (0x58, 0x42));
 }

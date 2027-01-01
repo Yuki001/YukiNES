@@ -361,8 +361,8 @@ impl Mapper for Mxm1 {
     fn observes_ppu_writes(&self) -> bool {
         true
     }
-    fn on_ppu_reg_write(&mut self, reg: u8, v: u8) {
-        if reg == 5 {
+    fn on_ppu_reg_write(&mut self, addr: u16, v: u8) {
+        if addr & 7 == 5 {
             self.raster.scroll = Some(v);
         }
     }

@@ -66,7 +66,7 @@ pub struct PpuBusCtx {
     pub sprite_fetch: bool,
     /// Extra display reads must not switch CHR banks or clock an IRQ.
     pub display_only: bool,
-    /// True while fetching 8x16 sprite patterns (MMC5 page select).
+    /// Sprite size seen by the PPU, including writes to PPUCTRL mirrors.
     pub sprite_16: bool,
     /// Source of a VT CHR access.
     pub vt_access: VtChrAccess,
@@ -204,13 +204,15 @@ pub trait Mapper: Send {
     fn handles_ppu_regs(&self) -> bool {
         false
     }
-    /// True when the board snoops standard `$2000-$2007` CPU writes (including
+    /// True when the board snoops standard `$2000-$3FFF` CPU writes (including
     /// OAM DMA writes to `$2004`).
     fn observes_ppu_writes(&self) -> bool {
         false
     }
-    /// Snoops a standard PPU register write (`reg = addr & 7`).
-    fn on_ppu_reg_write(&mut self, _reg: u8, _val: u8) {}
+    /// CPU address before the PPU decodes its register mirrors.
+    fn on_ppu_reg_write(&mut self, _addr: u16, _val: u8) {}
+    /// A CPU read of $2002 (excluding mirrors) returned a set vblank flag.
+    fn on_ppustatus_vblank_read(&mut self) {}
     /// True when the board wraps the `$4000-$401F` APU/IO registers.
     fn handles_apu_regs(&self) -> bool {
         false

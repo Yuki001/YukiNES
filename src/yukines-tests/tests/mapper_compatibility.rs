@@ -679,33 +679,88 @@ fn vrc2_hybrids_do_not_decode_a_ninth_chr_page() {
 }
 
 #[test]
-fn mmc5_keeps_the_latched_tile_across_an_exram_mode_change_and_reload() {
-    let rom = image(5, 0, 16, 8);
+fn mmc5_decodes_ppuctrl_separately_from_its_mirrors_across_states() {
+    use yukines_core::mappers::PpuBusCtx;
+
+    let rom = image(5, 0, 16, 17);
     let mut e = load(&rom);
-    let ctx = yukines_core::mappers::PpuBusCtx {
+    write(&mut e, 0x5101, 3);
+    write(&mut e, 0x2001, 0x18);
+    write(&mut e, 0x5124, 0x6E);
+    write(&mut e, 0x5128, 5);
+    let pattern = |e: &mut Emulator, sprite: bool| {
+        let ctx = PpuBusCtx {
+            render_enabled: true,
+            dot: if sprite { 262 } else { 6 },
+            bg_fetch: !sprite,
+            sprite_fetch: sprite,
+            sprite_16: e.bus().ppu.sprite_16,
+            ..Default::default()
+        };
+        e.cart_mut().ppu_read(0x1000, &ctx)
+    };
+
+    // The PPU sees 8x16 sprites, but the board has never seen a $2000 write.
+    write(&mut e, 0x2008, 0xB0);
+    assert!(e.bus().ppu.sprite_16);
+    assert_eq!(pattern(&mut e, false), 0x6E);
+    assert_eq!(pattern(&mut e, true), 0x6E);
+    let mut e = restored(&e, &rom);
+    assert!(e.bus().ppu.sprite_16);
+    assert_eq!(pattern(&mut e, false), 0x6E);
+
+    // Reverse the mismatch and leave A as the last set written. During
+    // rendering the board must still supply B for background fetches.
+    write(&mut e, 0x2000, 0x20);
+    write(&mut e, 0x3FF8, 0);
+    write(&mut e, 0x5124, 7);
+    let mut e = restored(&e, &rom);
+    assert!(!e.bus().ppu.sprite_16);
+    assert_eq!(pattern(&mut e, false), 5);
+    assert_eq!(pattern(&mut e, true), 7);
+    write(&mut e, 0x2000, 0);
+    assert_eq!(pattern(&mut e, false), 7);
+}
+
+#[test]
+fn mmc5_keeps_the_latched_tile_across_an_exram_mode_change_and_reload() {
+    let mut rom = image(5, 0, 16, 8);
+    // The standard image tags only byte zero of each 1 KiB bank.
+    rom[16 + 16 * 16384 + 12 * 1024 + 8] = 0x6B;
+    let mut e = load(&rom);
+    let fetch = |dot| yukines_core::mappers::PpuBusCtx {
         render_enabled: true,
+        bg_fetch: true,
         scanline: 176,
-        dot: 82,
+        dot,
         ..Default::default()
     };
+    write(&mut e, 0x2001, 8);
+    write(&mut e, 0x5104, 2);
+    write(&mut e, 0x5C22, 0xC2);
     write(&mut e, 0x5104, 1);
+    e.cart_mut().read_nt(0x2022, &fetch(82));
+    // The address survives a save before the attribute fetch. The data can
+    // still change at this point. After dot 84 both bitplanes share bank 3.
+    let mut e = restored(&e, &rom);
+    write(&mut e, 0x5104, 2);
     write(&mut e, 0x5C22, 0x83);
-    e.cart_mut().read_nt(0x2022, &ctx);
-    // A split-screen game can leave mode 1 before saving. The last
-    // tile's latched bank and palette are independent of subsequent writes.
+    write(&mut e, 0x5104, 1);
+    assert_eq!(e.cart_mut().read_nt(0x23C0, &fetch(84)), 0xAA);
     write(&mut e, 0x5104, 2);
     write(&mut e, 0x5C22, 0x41);
     let mut other = restored(&e, &rom);
     for m in [&mut e, &mut other] {
         write(m, 0x5104, 1);
-        assert_eq!(m.cart_mut().read_nt(0x23C0, &ctx), 0xAA);
-        assert_eq!(m.cart_mut().ppu_read(0, &ctx), 12);
-        m.cart_mut().read_nt(0x2022, &ctx);
-        assert_eq!(m.cart_mut().read_nt(0x23C0, &ctx), 0x55);
-        assert_eq!(m.cart_mut().ppu_read(0, &ctx), 4);
+        assert_eq!(m.cart_mut().ppu_read(0, &fetch(86)), 12);
+        assert_eq!(m.cart_mut().ppu_read(8, &fetch(88)), 0x6B);
+        m.cart_mut().read_nt(0x2022, &fetch(90));
+        assert_eq!(m.cart_mut().read_nt(0x23C0, &fetch(92)), 0x55);
+        assert_eq!(m.cart_mut().ppu_read(0, &fetch(94)), 4);
         m.soft_reset();
         write(m, 0x5104, 1);
-        assert_eq!(m.cart_mut().read_nt(0x23C0, &ctx), 0);
+        m.cart_mut().read_nt(0x2000, &fetch(98));
+        assert_eq!(m.cart_mut().read_nt(0x23C0, &fetch(100)), 0);
     }
 }
 
@@ -3134,16 +3189,10 @@ fn expansion_peeks_do_not_advance_namco_audio_or_acknowledge_mmc5_irq() {
     let mut mmc5 = load(&rom);
     write(&mut mmc5, 0x5203, 1);
     write(&mut mmc5, 0x5204, 0x80);
-    for scanline in [0, 1] {
-        mmc5.cart_mut().ppu_clock(
-            0x2000,
-            &yukines_core::mappers::PpuBusCtx {
-                dot: 1,
-                scanline,
-                render_enabled: true,
-                ..Default::default()
-            },
-        );
+    for _ in 0..2 {
+        for addr in [0x2000, 0x2000, 0x2000, 0x23c0] {
+            mmc5.cart_mut().read_nt(addr, &Default::default());
+        }
     }
     for _ in 0..2 {
         assert_eq!(mmc5.bus().peek(0x5204), 0xc0);

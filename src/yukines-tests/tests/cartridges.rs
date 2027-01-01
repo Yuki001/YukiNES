@@ -13,6 +13,7 @@ mod mapper_bus_pins;
 mod mapper_compatibility;
 mod mapper_irq_audit;
 mod mapper_mmc_audit;
+mod mapper_mmc5;
 mod mapper_namco_audit;
 mod mapper_memory_audit;
 mod mapper_power_cycle;

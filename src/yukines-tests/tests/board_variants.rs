@@ -13,6 +13,8 @@ fn board_variants() {
         "m289_pattern_rom_stays_read_only",
         "m310_pattern_rom_stays_read_only",
         "m375_pattern_rom_stays_read_only",
+        "m005_mmc5_write_only_bus",
+        "m005_mmc5_ppuctrl_mirrors",
         "m005_mmc5_single_socket",
         "m005_mmc5_two_sockets",
         "m030_unrom512_flash",

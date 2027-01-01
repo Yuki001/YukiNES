@@ -1220,8 +1220,8 @@ impl Mapper for Mapper682 {
         true
     }
 
-    fn on_ppu_reg_write(&mut self, reg: u8, val: u8) {
-        match reg {
+    fn on_ppu_reg_write(&mut self, addr: u16, val: u8) {
+        match addr & 7 {
             0 => self.large_sprites = (val & 0x20) != 0,
             3 => self.oam_addr = val,
             4 => {

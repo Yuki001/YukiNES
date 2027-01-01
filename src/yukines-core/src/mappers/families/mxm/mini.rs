@@ -81,8 +81,8 @@ impl Mapper for Mxm0 {
     fn observes_ppu_writes(&self) -> bool {
         true
     }
-    fn on_ppu_reg_write(&mut self, reg: u8, _: u8) {
-        if reg == 5 {
+    fn on_ppu_reg_write(&mut self, addr: u16, _: u8) {
+        if addr & 7 == 5 {
             self.fine_y = 7;
             self.reads = 0;
         }

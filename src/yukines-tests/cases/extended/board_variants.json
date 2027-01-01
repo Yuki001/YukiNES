@@ -109,6 +109,44 @@
       ]
     },
     {
+      "name": "m005_mmc5_write_only_bus",
+      "mapper": 5,
+      "description": "Write-only MMC5 registers leave the CPU data bus undriven. Decoded multiplier reads still drive the bus.",
+      "rom": {"mapper":5,"prg_16k":16,"chr_8k":16},
+      "steps": [
+        {"op":"cpu_write","addr":"0x5205","val":155},
+        {"op":"cpu_read","addr":"0x5105","expect":155},
+        {"op":"cpu_write","addr":"0x5206","val":3},
+        {"op":"cpu_read","addr":"0x5117","expect":3},
+        {"op":"cpu_read","addr":"0x5205","expect":209},
+        {"op":"cpu_read","addr":"0x512B","expect":209},
+        {"op":"cpu_read","addr":"0x5206","expect":1},
+        {"op":"cpu_read","addr":"0x5203","expect":1}
+      ]
+    },
+    {
+      "name": "m005_mmc5_ppuctrl_mirrors",
+      "mapper": 5,
+      "description": "Only $2000 controls MMC5 sprite size. With separate CHR sets, blanked pattern reads follow the last set written even after a mirrored PPUCTRL write.",
+      "rom": {"mapper":5,"prg_16k":16,"chr_8k":16},
+      "steps": [
+        {"op":"cpu_write","addr":"0x5101","val":3},
+        {"op":"cpu_write","addr":"0x5124","val":110},
+        {"op":"cpu_write","addr":"0x2008","val":32},
+        {"op":"cpu_write","addr":"0x2006","val":16},
+        {"op":"cpu_write","addr":"0x2006","val":0},
+        {"op":"cpu_read","addr":"0x2007","mask":0,"expect":0},
+        {"op":"ppu_scanline","count":1},
+        {"op":"cpu_read","addr":"0x2007","expect":110},
+        {"op":"cpu_write","addr":"0x2000","val":32},
+        {"op":"cpu_write","addr":"0x5128","val":5},
+        {"op":"cpu_write","addr":"0x3FF8","val":0},
+        {"op":"chr_read16","addr":"0x1000","expect":5},
+        {"op":"cpu_write","addr":"0x5124","val":7},
+        {"op":"chr_read16","addr":"0x1000","expect":7}
+      ]
+    },
+    {
       "name": "m005_mmc5_single_socket",
       "mapper": 5,
       "description": "An 8 KiB MMC5 chip mirrors in the first socket. The other socket leaves CPU data floating.",
