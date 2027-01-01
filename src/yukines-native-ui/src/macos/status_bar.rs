@@ -171,7 +171,7 @@ impl NormalHost {
         Ok(())
     }
 
-    pub fn resize_game_area(&mut self, width: i32, height: i32) -> Option<RectI32> {
+    pub fn resize_game_area(&mut self, width: i32, height: i32, preset: bool) -> Option<RectI32> {
         let w = &self.game.window;
         if self.fullscreen || w.isMiniaturized() {
             return None;
@@ -185,10 +185,19 @@ impl NormalHost {
         let old = w.frame();
         frame.origin.x = old.origin.x;
         frame.origin.y = old.origin.y + old.size.height - frame.size.height;
-        w.setFrame_display(
-            w.constrainFrameRect_toScreen(frame, w.screen().as_deref()),
-            true,
-        );
+        if preset {
+            if let Some(screen) = w.screen() {
+                let work = screen.visibleFrame();
+                let left = work.origin.x;
+                let top = work.origin.y + work.size.height;
+                frame.origin.x = frame.origin.x.clamp(left, left + (work.size.width - frame.size.width).max(0.));
+                let bottom = top - frame.size.height;
+                frame.origin.y = frame.origin.y.clamp(work.origin.y.min(bottom), bottom);
+            }
+        } else {
+            frame = w.constrainFrameRect_toScreen(frame, w.screen().as_deref());
+        }
+        w.setFrame_display(frame, true);
         Some(self.sync_layout().0)
     }
 

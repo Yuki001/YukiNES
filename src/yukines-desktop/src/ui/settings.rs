@@ -859,10 +859,7 @@ impl SettingsState {
         model.define_index(ids::RECORD_CODEC, AviCodec::config_index(config));
         model.define_bool(ids::HIDE_BACKGROUND, flag("HideBackground", false));
         model.define_bool(ids::HIDE_SPRITES, flag("HideSprites", false));
-        model.define_index(
-            ids::SCALE,
-            nearest_index(&[1, 2, 3, 4, 5, 6], int("Scale", 3)),
-        );
+        model.define_index(ids::SCALE, (config.window_scale() - 1) as usize);
 
         // --- RTA / speedrun mode -----------------------------------------
         model.define_bool(ids::RTA_ENABLE, flag("RtaMode", false));

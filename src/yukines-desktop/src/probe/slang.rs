@@ -45,6 +45,7 @@ fn run_cases(dir: &Path, report: &mut Vec<String>, cases: &mut Cases) -> Result<
     let missing = ShaderSource::RetroArch("missing.slangp".into());
     let mut config = ConfigStore::open(dir.to_owned());
     config.values.set_shader_source(None, &missing);
+    config.values.set("Scale", 2);
     config.values.set("EnableAudio", false);
     config.values.set("RecordResolution", 2);
     // check_avi compares uncompressed BGR rows in the interleaved AVI.
@@ -68,7 +69,34 @@ fn run_cases(dir: &Path, report: &mut Vec<String>, cases: &mut Cases) -> Result<
     report.push("Startup failure fell back to display.wgsl and preserved the saved selection.".into());
 
     cases.pass("slang.fallback", "Saved preset survives startup failure");
+    require(probe.app.view.target_size() == (512, 480), "Saved 2x scale was lost at startup")?;
     probe.state_tips(report)?;
+    for scale in 1..=6 {
+        probe.app.command(ids::SCALE_ITEM + scale - 1)?;
+        probe.tick()?;
+        if scale == 1 {
+            let before = yukines_native_ui::probe::window_bounds(&probe.app.sdl_window)?;
+            probe.app.toggle_fullscreen()?;
+            probe.app.toggle_fullscreen()?;
+            probe.tick()?;
+            let after = yukines_native_ui::probe::window_bounds(&probe.app.sdl_window)?;
+            require(before == after, &format!("1x fullscreen round trip moved {before:?} to {after:?}"))?;
+        }
+        let (game, _) = yukines_native_ui::probe::tiling(&mut probe.app.normal, &probe.app.sdl_window)?;
+        let expected = (256 * u32::from(scale), 240 * u32::from(scale));
+        require(
+            probe.app.view.target_size() == expected && (game.w as u32, game.h as u32) == expected,
+            &format!("{scale}x game area was {game:?}, surface {:?}", probe.app.view.target_size()),
+        )?;
+    }
+    probe.app.toggle_fullscreen()?;
+    let fullscreen = probe.app.view.target_size();
+    probe.app.command(ids::SCALE_ITEM + 1)?;
+    require(probe.app.view.target_size() == fullscreen, "Scale changed the fullscreen surface")?;
+    probe.app.toggle_fullscreen()?;
+    probe.tick()?;
+    require(probe.app.view.target_size() == (512, 480), "Pending 2x scale was lost on fullscreen exit")?;
+    cases.pass("desktop.scale", "Saved scale, 1x–6x game areas and deferred fullscreen changes");
     probe.crt_fast_forward(report)?;
     cases.pass("slang.crt_fast_forward", report.last().cloned().unwrap_or_default());
     probe.outputs(report)?;
@@ -144,11 +172,15 @@ impl Probe<'_> {
             dialog.select_tab(settings::TAB_GENERAL);
             require(dialog.select_item(settings::ids::LANGUAGE, lang), "Language picker failed")?;
             dialog.select_tab(settings::TAB_VIDEO);
+            require(dialog.select_item(settings::ids::SCALE, 2), "Window scale picker failed")?;
             self.tick()?;
             self.click_dialog_button(id, dialog_ids::APPLY)?;
             let saved = ConfigStore::open(self.dir.to_owned());
             require(i18n::current_code() == code && saved.values.text("Language", "") == code,
                 "Language change was not applied and persisted")?;
+            // The preceding NSF scenario left a cropped 239×224 image rotated by 270 degrees.
+            require(saved.values.window_scale() == 3 && self.app.view.target_size() == (672, 717),
+                "Settings did not apply 3x to the rotated, cropped game area")?;
             let current = self.app.window_of_kind("Settings").ok_or("Settings closed on Apply")?;
             let dialog = self.app.window_of(current).and_then(|w| w.native.as_ref()).ok_or("Missing refreshed settings")?;
             require(dialog.current_tab() == settings::TAB_VIDEO, "Language change reset the active tab")?;
@@ -644,7 +676,7 @@ impl Probe<'_> {
     }
 
     fn scissor(&mut self, report: &mut Vec<String>) -> Result<(), String> {
-        self.app.resize_normal_client(Some(2))?;
+        self.app.command(ids::SCALE_ITEM + 1)?;
         self.tick()?;
         let log_index = self.app.log.len();
         self.select(fixtures::RESIZE_SCISSOR);
@@ -656,12 +688,12 @@ impl Probe<'_> {
                 self.app.status, self.app.view.display().active_shader(),
             ),
         )?;
-        self.app.resize_normal_client(Some(1))?;
+        self.app.command(ids::SCALE_ITEM)?;
         self.app.command(ids::RELOAD_SLANG)?;
         self.wait("scissor fixture at 1x", |p| p.is_active(fixtures::RESIZE_SCISSOR))?;
         let renders = |p: &Self| p.app.view.counters.present_returns + p.app.view.counters.offscreen;
         let previous = renders(self);
-        self.app.resize_normal_client(Some(2))?;
+        self.app.command(ids::SCALE_ITEM + 1)?;
         self.wait("2x viewport exceeding the fixture's 320px feedback target", |p| {
             let viewport = p.app.view.layout.output_rect;
             renders(p) > previous && viewport.w.max(viewport.h) > 320

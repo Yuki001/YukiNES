@@ -23,6 +23,7 @@ use yukines_desktop::ui::shader_parameters::{valid_overrides, ParameterSpec};
 pub(crate) struct SlangDevice {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    surface_lock: Arc<Mutex<()>>,
     worker_error: Arc<Mutex<Option<String>>>,
     owner_error: Arc<Mutex<Option<String>>>,
     device_lost: Arc<Mutex<Option<String>>>,
@@ -53,6 +54,7 @@ impl SlangDevice {
         Self {
             device: context.device.clone(),
             queue: context.queue.clone(),
+            surface_lock: Arc::clone(&context.surface_lock),
             worker_error,
             owner_error,
             device_lost,
@@ -266,7 +268,10 @@ impl SlangChain {
                 pack.clone(), &gpu.device, &gpu.queue, &mut encoder, None,
             )
             .map_err(|error| error.to_string())?;
-            Ok((chain, gpu.queue.submit([encoder.finish()])))
+            // Only submission competes with resizing. Compile and wait outside the lock.
+            let commands = encoder.finish();
+            let _guard = gpu.surface_lock.lock().expect("surface lock poisoned");
+            Ok((chain, gpu.queue.submit([commands])))
         }).and_then(|(chain, submission)| {
             gpu.wait(Some(submission))?;
             Ok(chain)

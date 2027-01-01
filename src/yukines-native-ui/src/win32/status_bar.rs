@@ -1,5 +1,5 @@
 use crate::win32::menu::MenuBarHost;
-use crate::win32::{hwnd_from_isize, to_wide_null, window_rect_screen};
+use crate::win32::{hwnd_from_isize, monitor_work_rect, to_wide_null, window_rect_screen};
 use crate::{sdl_host::SdlWindow, MouseBtn, RectI32, UiEvent};
 use std::ptr::null_mut;
 use std::sync::mpsc::Sender;
@@ -13,8 +13,8 @@ use windows_sys::Win32::UI::Controls::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, LoadCursorW,
     IsIconic, IsZoomed, MoveWindow, RegisterClassExW, SendMessageW, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, CREATESTRUCTW, CS_DBLCLKS, CS_OWNDC, GWLP_USERDATA, IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOZORDER, SW_HIDE, SW_SHOWNA, WM_CREATE, WM_DROPFILES, WM_ERASEBKGND,
+    ShowWindow, CREATESTRUCTW, CS_DBLCLKS, CS_OWNDC, GWLP_USERDATA, IDC_ARROW, SWP_NOACTIVATE,
+    SWP_NOSENDCHANGING, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOWNA, WM_CREATE, WM_DROPFILES, WM_ERASEBKGND,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP,
     WM_SIZE, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_ACCEPTFILES, WS_VISIBLE,
 };
@@ -118,6 +118,7 @@ pub struct NormalHost {
     status_hwnd: HWND,
     game_child_hwnd: HWND,
     fullscreen: bool,
+    before_fullscreen: Option<(i32, i32, i32, i32)>,
     last_parts_width: i32,
     last_part_count: usize,
     last_segments: Vec<String>,
@@ -192,6 +193,7 @@ impl NormalHost {
             status_hwnd,
             game_child_hwnd,
             fullscreen: false,
+            before_fullscreen: None,
             last_parts_width: -1,
             last_part_count: 0,
             last_segments: Vec::new(),
@@ -298,6 +300,10 @@ impl NormalHost {
         // SDL measures the attached menu when restoring the window frame.
         // Attaching it afterwards would shrink the game area on every round trip.
         if fullscreen {
+            let parent = hwnd_from_isize(self.parent_hwnd);
+            if !self.fullscreen && unsafe { IsZoomed(parent) == 0 && IsIconic(parent) == 0 } {
+                self.before_fullscreen = window_rect_screen(self.parent_hwnd);
+            }
             window.set_fullscreen(true)?;
             self.set_fullscreen(true, menu);
         } else {
@@ -305,6 +311,14 @@ impl NormalHost {
             if let Err(error) = window.set_fullscreen(false) {
                 self.set_fullscreen(window.is_fullscreen(), menu);
                 return Err(error);
+            }
+            // SDL accounts for only one menu row. Restore the original frame so a wrapped
+            // menu cannot move the caption down and shrink the client on each round trip.
+            if let Some(bounds) = self.before_fullscreen.take() {
+                if window_rect_screen(self.parent_hwnd) != Some(bounds) {
+                    let (x, y, w, h) = bounds;
+                    self.position_frame(x, y, w, h, true);
+                }
             }
             self.sync_layout();
         }
@@ -327,31 +341,45 @@ impl NormalHost {
         self.sync_layout();
     }
 
+    fn position_frame(&self, x: i32, y: i32, w: i32, h: i32, exact: bool) -> bool {
+        // Default WM_WINDOWPOSCHANGING processing clamps to the desktop's tracking size.
+        // Allow larger presets while keeping normal tracking limits for mouse drags.
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE | if exact { SWP_NOSENDCHANGING } else { 0 };
+        unsafe {
+            SetWindowPos(hwnd_from_isize(self.parent_hwnd), null_mut(), x, y, w, h, flags) != 0
+        }
+    }
+
     /// Sizes the game child in physical pixels and measures the actual frame, menu and status bar.
-    pub fn resize_game_area(&mut self, width: i32, height: i32) -> Option<RectI32> {
+    pub fn resize_game_area(&mut self, width: i32, height: i32, preset: bool) -> Option<RectI32> {
         let parent = hwnd_from_isize(self.parent_hwnd);
-        if self.fullscreen || unsafe { IsIconic(parent) != 0 || IsZoomed(parent) != 0 } {
+        if self.fullscreen || unsafe { IsIconic(parent) != 0 } {
             return None;
         }
+        if unsafe { IsZoomed(parent) != 0 } {
+            if !preset {
+                return None;
+            }
+            unsafe { ShowWindow(parent, SW_RESTORE) };
+        }
+        let work = preset.then(|| monitor_work_rect(self.parent_hwnd)).flatten();
         let (mut game, _) = self.sync_layout();
         // A narrower window can wrap the native menu, so measure again after the first resize.
         for _ in 0..2 {
-            if (game.w, game.h) == (width, height) {
+            let (x, y, outer_w, outer_h) = window_rect_screen(self.parent_hwnd)?;
+            let w = outer_w + width - game.w;
+            let h = outer_h + height - game.h;
+            // Keep the caption reachable even when the requested game area exceeds the monitor.
+            let (left, top) = work.map_or((x, y), |area| {
+                (
+                    x.clamp(area.left, (area.right - w).max(area.left)),
+                    y.clamp(area.top, (area.bottom - h).max(area.top)),
+                )
+            });
+            if (x, y, game.w, game.h) == (left, top, width, height) {
                 break;
             }
-            let (_, _, outer_w, outer_h) = window_rect_screen(self.parent_hwnd)?;
-            let resized = unsafe {
-                SetWindowPos(
-                    parent,
-                    null_mut(),
-                    0,
-                    0,
-                    outer_w + width - game.w,
-                    outer_h + height - game.h,
-                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            };
-            if resized == 0 {
+            if !self.position_frame(left, top, w, h, preset) {
                 return None;
             }
             (game, _) = self.sync_layout();

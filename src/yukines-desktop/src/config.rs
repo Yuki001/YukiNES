@@ -451,6 +451,10 @@ impl Config {
         self.flag("AlwaysOnTop", false)
     }
 
+    pub fn window_scale(&self) -> i32 {
+        self.int("Scale", 3).clamp(1, 6)
+    }
+
     /// Zero selects uncapped fast-forward. Positive values are fixed multipliers.
     pub fn fast_forward_speed(&self) -> u32 {
         self.int("FastForwardSpeed", 0).clamp(0, 16) as u32

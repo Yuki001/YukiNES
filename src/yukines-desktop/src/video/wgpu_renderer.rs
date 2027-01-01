@@ -1,4 +1,4 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll, Wake, Waker};
 use yukines_native_ui::graphics::{GpuBackend, RenderTarget};
 
@@ -183,6 +183,9 @@ pub struct PresentContext {
     pub backend_name: String,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    // Surface configuration requires an idle queue. Exclude background shader uploads
+    // while the presentation thread waits for the queue and replaces the swapchain.
+    pub(crate) surface_lock: Arc<Mutex<()>>,
     surface_format: wgpu::TextureFormat,
     m0_probe: OnceLock<M0ProbeResources>,
 }
@@ -227,6 +230,7 @@ impl PresentContext {
             backend_name: format!("{:?}", info.backend),
             device,
             queue,
+            surface_lock: Arc::default(),
             surface_format: active_gpu_backend().preferred_surface_format(),
             m0_probe: OnceLock::new(),
         })
@@ -463,6 +467,7 @@ impl PresentContext {
         // so mark the surface unconfigured until the call succeeds.
         active.configured = false;
         capture_device_errors(&self.device, || {
+            let _guard = self.surface_lock.lock().expect("surface lock poisoned");
             active.surface.configure(&self.device, &config);
         })
         .map_err(|e| format!("surface.configure failed: {e}"))?;

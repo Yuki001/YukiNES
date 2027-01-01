@@ -19,8 +19,9 @@ use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HMODULE, HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
-    GetDC, GetDIBits, HBITMAP, HDC, ReleaseDC, ScreenToClient, SelectObject, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, SRCCOPY,
+    GetDC, GetDIBits, GetMonitorInfoW, HBITMAP, HDC, MonitorFromWindow, ReleaseDC, ScreenToClient,
+    SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
 use windows_sys::Win32::Storage::Xps::PrintWindow;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
@@ -83,6 +84,15 @@ pub fn to_wide_null(s: &str) -> Vec<u16> {
 
 pub fn hwnd_from_isize(v: isize) -> HWND {
     v as HWND
+}
+
+fn monitor_work_rect(hwnd: isize) -> Option<RECT> {
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd_from_isize(hwnd), MONITOR_DEFAULTTONEAREST);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        (GetMonitorInfoW(monitor, &mut info) != 0).then_some(info.rcWork)
+    }
 }
 
 /// Gameplay and binding controls need key events even when an IME uses the

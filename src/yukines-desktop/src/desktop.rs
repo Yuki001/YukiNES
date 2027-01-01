@@ -90,6 +90,16 @@ impl Startup {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum WindowPreset {
+    // Startup or an explicit scale change may restore a maximized window.
+    Requested,
+    // Remember the preset separately from any subsequent manual resize.
+    Applied((u32, u32)),
+    // Reapply only after the user returns to an ordinary window.
+    Restore,
+}
+
 struct Desktop {
     dialogs: Vec<OpenWindow>,
     view: DesktopView,
@@ -114,6 +124,7 @@ struct Desktop {
     wav: bool,
     study_bios_override: Option<PathBuf>,
     fullscreen: bool,
+    window_preset: WindowPreset,
     fps: f32,
     fps_frames: u64,
     fps_last: Instant,
@@ -539,7 +550,7 @@ fn create_desktop(
             width: 720,
             height: 560,
             resizable: true,
-            hidden: false,
+            hidden: true,
             transparent: false,
             borderless: false,
         },
@@ -625,6 +636,7 @@ fn create_desktop(
         wav: false,
         study_bios_override: start.study_bios,
         fullscreen: false,
+        window_preset: WindowPreset::Requested,
         fps: 0.0,
         fps_frames: 0,
         fps_last: Instant::now(),
@@ -689,7 +701,7 @@ fn fill_config_snapshot(
     let sample_rate = cfg.int("SampleRate", 48000);
     let _ = sample_rate;
     snapshot.set_recording_shortcuts(cfg);
-    snapshot.scale = cfg.int("Scale", 3).clamp(1, 6);
+    snapshot.scale = cfg.window_scale();
     snapshot.always_on_top = cfg.always_on_top();
     snapshot.composite_mode = cfg.text("CompositeVideo", "Off").to_string();
     snapshot.composite_merge_fields = cfg.flag("CompositeMergeFields", false);
@@ -882,7 +894,7 @@ impl Desktop {
         }
         let previous = self.view.display().shader_generation();
         if self.view.present_snapshot(snapshot, repeat || overlay.is_err())? {
-            self.resize_normal_client(None)?;
+            self.resize_normal_client()?;
         }
         self.sync_shader_activation(previous);
         self.handle_shader_notice();
@@ -944,6 +956,11 @@ impl Desktop {
             UiEvent::WindowResized { .. } | UiEvent::DpiChanged { .. }
                 if self.skin.is_none() || self.fullscreen =>
             {
+                if !self.fullscreen
+                    && (self.sdl_window.is_maximized() || matches!(event, UiEvent::DpiChanged { .. }))
+                {
+                    self.remember_window_preset();
+                }
                 let (rect, _) = self.normal.sync_layout();
                 self.view.resize(
                     rect.w as u32,
@@ -2491,10 +2508,14 @@ impl Desktop {
 
     fn commit_dialog_config(&mut self, mut config: Config) -> Result<(), String> {
         let global = self.store.values.clone();
+        let previous_scale = global.window_scale();
         config.retain_preset_preferences_from(&global);
         self.store.values = self.worker.call(move |engine| {
             engine.app.media.commit_settings(config, &global)
         })?;
+        if self.store.values.window_scale() != previous_scale {
+            self.window_preset = WindowPreset::Requested;
+        }
         self.apply_timer_config();
         self.save_preferences();
         Ok(())
@@ -2560,11 +2581,16 @@ impl Desktop {
         if let Ok(mut guard) = self.snapshot.lock() {
             *guard = snapshot.clone();
         }
+        // The new labels may change the number of menu rows in a narrow window.
+        if !self.fullscreen && self.skin.is_none() {
+            self.remember_window_preset();
+        }
         self.menu.replace(
             self.main_window,
             &menus::build_menu(&snapshot, false),
             !self.fullscreen && self.skin.is_none(),
         )?;
+        self.resize_normal_client()?;
         self.menu_dirty = false;
         self.last_snapshot_refresh = Instant::now();
         // Refresh open modeless Log window and open Settings window (when triggered via Apply).
@@ -3019,9 +3045,9 @@ impl Desktop {
                 let scale = i32::from(id - ids::SCALE_ITEM) + 1;
                 self.store.values.set("Scale", scale);
                 self.save_preferences();
-                if self.skin.is_none() {
-                    self.apply_skin_or_normal()?;
-                }
+                // Re-selecting the checked item also undoes a manual resize.
+                self.window_preset = WindowPreset::Requested;
+                self.resize_normal_client()?;
             }
             ids::FULLSCREEN => {
                 self.toggle_fullscreen()?;
@@ -3251,14 +3277,14 @@ impl Desktop {
                     manager::set_skin_override(&mut self.store.values, &skin, "Scale", value);
                 }
                 self.save_preferences();
-                self.apply_skin_or_normal()?;
+                self.apply_skin_visuals()?;
             }
             ids::SKIN_DEFAULTS => {
                 if let Some(skin) = self.skin_id() {
                     manager::clear_skin_overrides(&mut self.store.values, &skin);
                 }
                 self.save_preferences();
-                self.apply_skin_or_normal()?;
+                self.apply_skin_visuals()?;
             }
             _ => {}
         }
@@ -3266,6 +3292,13 @@ impl Desktop {
     }
 
     fn shortcut(&mut self, action: &str) -> Result<(), String> {
+        if let Some(index) = menus::WINDOW_SCALE_ACTIONS.iter().position(|&name| name == action) {
+            if self.skin.is_none() && !self.fullscreen {
+                self.menu_dirty = true;
+                self.command(ids::SCALE_ITEM + index as u16)?;
+            }
+            return Ok(());
+        }
         if let Some((slot, save)) = slot_shortcut_target(action) {
             return self.state_in_slot(None, slot, save);
         }
@@ -3655,7 +3688,7 @@ impl Desktop {
         let previous = self.view.display().shader_generation();
         let settings = self.view.settings_at(&config, stretch, &self.dir);
         self.sync_shader_activation(previous);
-        let resize = self.resize_normal_client(None);
+        let resize = self.resize_normal_client();
         if let Err(error) = settings.and(resize) {
             self.status = error;
         }
@@ -3799,19 +3832,9 @@ impl Desktop {
         )?;
         self.skin = None;
         self.fullscreen = false;
-        self.sdl_window.show();
         self.apply_video();
+        self.sdl_window.show();
         Ok(())
-    }
-
-    fn apply_skin_or_normal(&mut self) -> Result<(), String> {
-        if self.skin.is_some() {
-            self.apply_skin_visuals()
-        } else {
-            self.apply_video();
-            let scale = self.store.values.int("Scale", 3).clamp(1, 6);
-            self.resize_normal_client(Some(scale))
-        }
     }
 
     fn apply_skin_visuals(&mut self) -> Result<(), String> {
@@ -3843,7 +3866,13 @@ impl Desktop {
         Ok(())
     }
 
-    fn resize_normal_client(&mut self, scale: Option<i32>) -> Result<(), String> {
+    fn remember_window_preset(&mut self) {
+        if self.window_preset == WindowPreset::Applied(self.view.target_size()) {
+            self.window_preset = WindowPreset::Restore;
+        }
+    }
+
+    fn resize_normal_client(&mut self) -> Result<(), String> {
         let (frame_w, frame_h) = self.view.display_size();
         let aspect = frame_w / frame_h;
         let windowed = self.skin.is_none() && !self.fullscreen;
@@ -3852,19 +3881,33 @@ impl Desktop {
         if !windowed {
             return Ok(());
         }
-        let (current_w, current_h) = self.view.target_size();
-        let height = scale.map_or(current_h, |scale| {
-            (frame_h * f64::from(scale)).round() as u32
-        });
-        let width = (f64::from(height) * aspect).round().max(1.0) as u32;
-        if width != current_w || height != current_h {
-            if let Some(rect) = self.normal.resize_game_area(width as i32, height as i32) {
-                self.view.resize(
-                    rect.w as u32,
-                    rect.h as u32,
-                    self.store.values.flag("VideoVSync", false),
-                )?;
+        // Round each dimension once, including fractional pixel aspects after rotation.
+        let scale = f64::from(self.store.values.window_scale());
+        let preset = ((frame_w * scale).round() as u32, (frame_h * scale).round() as u32);
+        let current = self.view.target_size();
+        let apply_preset = match self.window_preset {
+            WindowPreset::Requested => true,
+            _ if self.sdl_window.is_maximized() => return Ok(()),
+            WindowPreset::Restore => true,
+            WindowPreset::Applied(previous) => current == previous && current != preset,
+        };
+        let (width, height) = if apply_preset {
+            preset
+        } else {
+            // Keep the height from a manual drag when updating the aspect ratio.
+            let width = (f64::from(current.1) * aspect).round().max(1.0) as u32;
+            if current == preset || current.0 == width {
+                return Ok(());
             }
+            (width, current.1)
+        };
+        if let Some(rect) = self.normal.resize_game_area(width as i32, height as i32, apply_preset) {
+            self.view.resize(
+                rect.w as u32,
+                rect.h as u32,
+                self.store.values.flag("VideoVSync", false),
+            )?;
+            self.window_preset = WindowPreset::Applied(preset);
         }
         Ok(())
     }
@@ -3962,6 +4005,9 @@ impl Desktop {
             return Ok(());
         }
         let target = !self.fullscreen;
+        if target {
+            self.remember_window_preset();
+        }
         let res = self.set_host_fullscreen(target).and_then(|()| {
             let (rect, _) = self.normal.sync_layout();
             self.view.resize(rect.w as u32, rect.h as u32, vsync)

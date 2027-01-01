@@ -275,6 +275,11 @@ impl SdlWindow {
         (flags & SDL_WindowFlags::FULLSCREEN) != SDL_WindowFlags(0)
     }
 
+    pub fn is_maximized(&self) -> bool {
+        let flags = unsafe { SDL_GetWindowFlags(self.raw) };
+        (flags & SDL_WindowFlags::MAXIMIZED) != SDL_WindowFlags(0)
+    }
+
     pub fn size_in_pixels(&self) -> (u32, u32) {
         let mut w = 0i32;
         let mut h = 0i32;

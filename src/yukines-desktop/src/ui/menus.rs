@@ -17,6 +17,10 @@ use yukines_native_ui::host::{MenuCommands, MenuHandle, Popup};
 pub use yukines_native_ui::MenuItemSpec;
 use yukines_native_ui::MenuSpec;
 
+pub const WINDOW_SCALE_ACTIONS: [&str; 6] = [
+    "Scale1", "Scale2", "Scale3", "Scale4", "Scale5", "Scale6",
+];
+
 /// Command ids. Ranges are reserved so the dynamic lists can be rebuilt on demand.
 pub mod ids {
     pub const FILE_ROOT: u16 = 100;

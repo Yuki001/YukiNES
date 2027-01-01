@@ -1,5 +1,6 @@
 use crate::config::{Config, GamepadIdentity};
 use crate::ui::input_dialog::PAD_BUTTONS;
+use crate::ui::menus::WINDOW_SCALE_ACTIONS;
 use crate::ui::settings::SHORTCUT_DEFAULTS;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -182,7 +183,14 @@ impl InputRouter {
                 self.pending_fullscreen = Some("Fullscreen");
                 return;
             }
-            if let Some(action) = menu_shortcut(key, groups) {
+            let menu = menu_shortcut(key, groups).or_else(|| {
+                if groups != 0 || fullscreen || self.keys.contains(&key) {
+                    return None;
+                }
+                let index = key.checked_sub(u32::from(b'1'))?;
+                WINDOW_SCALE_ACTIONS.get(index as usize).copied()
+            });
+            if let Some(action) = menu {
                 self.pending_menu = Some((key, groups, action));
             }
             if groups != 0 && key_modifier_group(key) == 0 && !self.keys.contains(&key) {
@@ -401,6 +409,9 @@ impl InputRouter {
                 }
             }
         }
+        // The number row is a fallback. Explicit shortcuts (including the timer) have
+        // already claimed their keys, and a game control binding also takes priority.
+        let mut scale = menu.take_if(|(_, _, action)| WINDOW_SCALE_ACTIONS.contains(action));
         if let Some((key, _, action)) = menu {
             consumed.insert(key);
             actions.push(action);
@@ -475,11 +486,17 @@ impl InputRouter {
                     DEFAULT_PADS.get(i).and_then(|pad| binding_key(pad[bit]))
                 };
                 if let Some(key) = key.filter(|_| !passthrough) {
+                    if scale.is_some_and(|(digit, _, _)| digit == key) {
+                        scale = None;
+                    }
                     if self.keys.contains(&key) && consumed.insert(key) {
                         state.pad[i] |= 1 << bit;
                     }
                 }
             }
+        }
+        if let Some((_, _, action)) = scale {
+            actions.push(action);
         }
         (state, actions)
     }

@@ -825,6 +825,31 @@ fn recording_shortcuts_follow_keyboard_and_gamepad_edits_in_both_menu_states() {
 }
 
 #[test]
+fn window_scale_uses_unclaimed_number_row_keys_only() {
+    let mut cfg = Config::default();
+    let mut router = InputRouter::default();
+    for digit in 1..=6 {
+        let key = winforms_key(&format!("D{digit}")).unwrap();
+        router.key(key, 0, true);
+        assert_eq!(poll(&mut router, &cfg, 0).1, [format!("Scale{digit}")]);
+        assert!(poll(&mut router, &cfg, 0).1.is_empty());
+        router.key(key, 0, false);
+        assert!(poll(&mut router, &cfg, 0).1.is_empty());
+    }
+    let key = winforms_key("D2").unwrap();
+    router.window_key(key, 0, true, true);
+    router.window_key(key, 0, false, true);
+    assert!(poll(&mut router, &cfg, 0).1.is_empty());
+    cfg.set("ShortcutKeys", BTreeMap::from([("Pause", "D2")]));
+    router.key(key, 0, true);
+    assert_eq!(poll(&mut router, &cfg, 0).1, ["Pause"]);
+    router.key(key, 0, false);
+    router.set_keyboard_connected(true);
+    router.key(winforms_key("D5").unwrap(), 0, true);
+    assert!(poll(&mut router, &cfg, 0).1.is_empty());
+}
+
+#[test]
 fn timer_shortcuts_only_claim_game_controls_while_enabled() {
     let mut cfg = Config::default();
     cfg.set("Pad1", BTreeMap::from([("A", "D1")]));

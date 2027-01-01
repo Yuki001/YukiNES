@@ -297,7 +297,7 @@ pub fn run_m0_probe(out_dir: &Path, cases: &mut Cases) -> Result<(), String> {
         let ratio = display_w / display_h;
         subclass.set_game_aspect(Some(ratio), &normal_host);
         let game = normal_host
-            .resize_game_area(expected_width, 480)
+            .resize_game_area(expected_width, 480, true)
             .ok_or("Gate 2 FAIL: could not size normal window")?;
         require(
             (game.w, game.h) == (expected_width, 480),
@@ -1178,14 +1178,14 @@ fn verify_live(host: &mut Host, out: &Path, cases: &mut Cases) -> Result<(), Str
     println!("GPU adapter: {:?}", ctx.adapter().get_info());
     let smallest = host
         .normal
-        .resize_game_area(256, 240)
+        .resize_game_area(256, 240, true)
         .ok_or("1x resize failed")?;
     require(
         (smallest.w, smallest.h) == (256, 240),
         "Incorrect 1x drawable",
     )?;
     host.normal
-        .resize_game_area(768, 720)
+        .resize_game_area(768, 720, true)
         .ok_or("Resize failed")?;
     host.pump(None);
     let (game, status) = host.normal.sync_layout();

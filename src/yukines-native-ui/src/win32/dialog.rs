@@ -18,7 +18,7 @@ use crate::win32::controls::{
     is_gamepad_capture_active, key_capture_value, set_content_height, set_grid_colors,
     set_grid_selected, set_key_capture_value, set_scroll_offset, scroll_offset,
 };
-use crate::win32::{hwnd_from_isize, to_wide_null, window_dpi, window_rect_screen};
+use crate::win32::{hwnd_from_isize, monitor_work_rect, to_wide_null, window_dpi, window_rect_screen};
 use crate::{
     pause_bits, DialogControlKind, DialogControlSpec, DialogLayoutSpec, DialogModel, DialogSpec,
     DialogValue, PauseWakeHandle, UiEvent,
@@ -29,8 +29,7 @@ use std::sync::mpsc::Sender;
 use std::sync::Once;
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateFontIndirectW, CreateFontW, DeleteObject, GetMonitorInfoW, GetSysColorBrush,
-    MonitorFromWindow, COLOR_BTNFACE, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    CreateFontIndirectW, CreateFontW, DeleteObject, GetSysColorBrush, COLOR_BTNFACE, HFONT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
@@ -127,15 +126,6 @@ fn ensure_dialog_classes(hinst: HINSTANCE) {
         };
         RegisterClassExW(&wc_dlg);
     });
-}
-
-fn monitor_work_rect(hwnd: isize) -> Option<RECT> {
-    unsafe {
-        let monitor = MonitorFromWindow(hwnd_from_isize(hwnd), MONITOR_DEFAULTTONEAREST);
-        let mut info: MONITORINFO = std::mem::zeroed();
-        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        (GetMonitorInfoW(monitor, &mut info) != 0).then_some(info.rcWork)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
