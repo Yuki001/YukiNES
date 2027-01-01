@@ -113,6 +113,8 @@ pub struct CartData {
     pub mapper_number: u16,
     pub submapper: u8,
     pub nes2: bool,
+    /// The original iNES header had no explicit NES 2.0 RAM size fields.
+    pub legacy_ines: bool,
     /// TV system: 0=NTSC, 1=PAL, 2=multi, 3=Dendy (NES 2.0 byte 12; iNES 1 byte 9).
     pub tv_system: u8,
     /// Power-on DIP switch value (multicart menus). There is no header field
@@ -166,6 +168,7 @@ impl Default for CartData {
             mapper_number: 0,
             submapper: 0,
             nes2: false,
+            legacy_ines: false,
             tv_system: 0,
             dip_switch: 0,
             multiplex_n163: false,
@@ -255,6 +258,19 @@ impl CartData {
     #[inline]
     pub fn prg_bank_mask16(&self) -> i32 {
         self.prg_bank_count(16384) as i32 - 1
+    }
+
+    /// Presence of an ordinary external PRG RAM chip. The backing buffer
+    /// has a minimum size even on NES 2.0 boards without a populated socket.
+    /// Legacy headers and trainers may rely on an implicit RAM window.
+    pub(crate) fn has_prg_ram(&self) -> bool {
+        !self.nes2
+            || self.legacy_ines
+            || self.from_unif
+            || self.trainer
+            || self.battery
+            || self.prg_ram_size != 0
+            || self.prg_ram_save_size != 0
     }
 
     /// Applies the NES 2.0 PRG RAM size (byte 10) to `wram`, keeping at least 8 KB.

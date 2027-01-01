@@ -20,6 +20,7 @@ fn prg8(cart: &CartData, bank: i32, addr: u16) -> u8 {
 
 /// Mappers 64 and 158.
 pub struct Mapper064 {
+    has_wram: bool,
     is158: bool,
     cmd: u8,
     mirr: u8,
@@ -49,6 +50,7 @@ impl Mapper064 {
     /// Creates the board (`is158` selects the Alien Syndrome variant).
     pub fn new(is158: bool, cart: &mut CartData) -> Mapper064 {
         let mut board = Mapper064 {
+            has_wram: cart.has_prg_ram(),
             is158,
             cmd: 0,
             mirr: 0,
@@ -178,6 +180,10 @@ impl Mapper064 {
 }
 
 impl Mapper for Mapper064 {
+    fn wram_enabled(&self) -> bool {
+        self.has_wram
+    }
+
     fn power_on(&mut self, cart: &mut CartData) {
         *self = Self::new(self.is158, cart);
     }

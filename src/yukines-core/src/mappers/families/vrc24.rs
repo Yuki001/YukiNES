@@ -224,7 +224,7 @@ impl MapperVrc24 {
                 self.prg[((a >> 13) & 1) as usize] = value;
             }
             0x9000 => {
-                if !self.is_vrc4 || (a & 3) == 0 {
+                if !self.is_vrc4 || (a & 2) == 0 {
                     self.mirroring = value;
                     self.update_mirroring(cart);
                 } else if (a & 3) == 2 {
@@ -266,26 +266,19 @@ impl MapperVrc24 {
         }
     }
 
+    fn chr_bank(&self, addr: u16) -> i32 {
+        let bank = self.chr[usize::from((addr & 0x1FFF) >> 10)];
+        i32::from(bank >> u32::from(self.chr_shift))
+    }
+
     /// PPU read with 1 KiB CHR banking.
     pub fn read_chr(&self, cart: &CartData, addr: u16) -> u8 {
-        let addr = addr & 0x1FFF;
-        let mut bank = i32::from(self.chr[(addr >> 10) as usize]);
-        if self.chr_shift {
-            bank >>= 1;
-        }
-        let banks = i32::max(1, cart.chr.len() as i32 / 1024);
-        let index = ((bank % banks) as usize * 1024) | (addr & 0x3FF) as usize;
-        cart.chr.get(index).copied().unwrap_or(0)
+        cart.read_chr_bank(self.chr_bank(addr), 1024, usize::from(addr))
     }
 
     /// PPU write (CHR RAM boards only).
     pub fn write_chr(&self, cart: &mut CartData, addr: u16, value: u8) {
-        if cart.chr_is_ram {
-            let index = (addr & 0x1FFF) as usize;
-            if index < cart.chr.len() {
-                cart.chr[index] = value;
-            }
-        }
+        cart.write_chr_bank(self.chr_bank(addr), 1024, usize::from(addr), value);
     }
 
     /// Clocks the VRC4 IRQ prescaler once per CPU cycle.

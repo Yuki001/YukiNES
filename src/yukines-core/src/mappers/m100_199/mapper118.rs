@@ -48,6 +48,8 @@ impl M118 {
 }
 
 impl Mmc3Variant for M118 {
+    const TXROM_WRAM: bool = true;
+
     fn handles_nametables(&self) -> bool {
         true
     }

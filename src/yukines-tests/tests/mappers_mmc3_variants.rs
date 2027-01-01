@@ -121,11 +121,14 @@ fn mapper076_maps_all_four_two_kilobyte_windows() {
     assert_eq!(7, cart_ppu_read(&mut bus, 0x0400));
     assert_eq!(8, cart_ppu_read(&mut bus, 0x0800));
 
+    write_bank(&mut bus, 4, 5);
+    write_bank(&mut bus, 5, 6);
+    // R0/R1 are disconnected and D7 cannot invert the pattern tables.
     write_bank(&mut bus, 0x80, 2);
     write_bank(&mut bus, 0x81, 4);
-    assert_eq!(4, cart_ppu_read(&mut bus, 0x0000));
-    assert_eq!(6, cart_ppu_read(&mut bus, 0x0800));
-    assert_eq!(8, cart_ppu_read(&mut bus, 0x1000));
+    for slot in 0..8 {
+        assert_eq!(6 + slot as u8, cart_ppu_read(&mut bus, slot * 0x400));
+    }
 }
 
 #[test]

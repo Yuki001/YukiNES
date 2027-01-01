@@ -1109,7 +1109,7 @@
     },
     {
       "name": "unif_tkrom_battery_wram_and_mmc3",
-      "description": "TKROM with BATR uses 8 KiB WRAM alongside MMC3 banking and mirroring.",
+      "description": "TKROM with BATR uses 8 KiB WRAM alongside MMC3 banking and mirroring. TxROM keeps its selected banks across a console reset.",
       "rom": {"format":"unif","board":"NES-TKROM","prg_kb":128,"chr_kb":64,"battery":true},
       "steps": [
         {"op": "expect_mirror", "val": "V"},
@@ -1125,8 +1125,8 @@
         {"op": "cpu_write", "addr": "0xA000", "val": 1},
         {"op": "expect_mirror", "val": "H"},
         {"op": "soft_reset"},
-        {"op": "cpu_read16", "addr": "0x8000", "expect": 0},
-        {"op": "chr_read16", "addr": "0x1000", "expect": 4},
+        {"op": "cpu_read16", "addr": "0x8000", "expect": 0,"yukines_expect":40},
+        {"op": "chr_read16", "addr": "0x1000", "expect": 4,"yukines_expect":10},
         {"op": "cpu_read", "addr": "0x6000", "expect": 41},
         {"op": "cpu_read", "addr": "0x7FFF", "expect": 178}
       ]

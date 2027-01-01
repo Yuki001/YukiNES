@@ -13,6 +13,8 @@ pub struct M119 {
 }
 
 impl Mmc3Variant for M119 {
+    const TXROM_WRAM: bool = true;
+
     fn c_wrap(&mut self, _core: &Mmc3Core, _phys: i32, v: i32) -> i32 {
         self.ram_select = (v & 0x40) != 0;
         v & 0x3F

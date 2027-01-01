@@ -109,6 +109,7 @@ pub fn parse_ines(data: &[u8], path: &str) -> EmuResult<CartData> {
             .or_else(|| legacy_board_header(header, payload))
     };
     let mut cart = parse_ines_parts(corrected.as_ref().unwrap_or(header), payload, path)?;
+    cart.legacy_ines = !nes2;
     let (mut prg, chr) = rom_sizes(header, nes2, payload.len())?;
     if !nes2 && prg == 0 {
         prg = 256 << 14;

@@ -18,6 +18,7 @@ fn prg8(cart: &CartData, bank: i32, addr: u16) -> u8 {
 
 /// Mapper 75.
 pub struct MapperVrc1 {
+    has_wram: bool,
     preg: [u8; 3],
     creg: [u8; 2],
     mode: u8,
@@ -27,6 +28,7 @@ impl MapperVrc1 {
     /// Creates the board.
     pub fn new(cart: &mut CartData) -> MapperVrc1 {
         let board = MapperVrc1 {
+            has_wram: cart.has_prg_ram(),
             preg: [0; 3],
             creg: [0; 2],
             mode: 0,
@@ -36,15 +38,28 @@ impl MapperVrc1 {
     }
 
     fn update_all(&self, cart: &mut CartData) {
+        if cart.mirroring.is_four_screen() {
+            return;
+        }
         cart.mirroring = if (self.mode & 1) != 0 {
             Mirroring::Horizontal
         } else {
             Mirroring::Vertical
         };
     }
+
+    fn chr_bank(&self, addr: u16) -> i32 {
+        let slot = usize::from((addr >> 12) & 1);
+        let high = (self.mode >> (slot + 1)) & 1;
+        i32::from(self.creg[slot] | (high << 4))
+    }
 }
 
 impl Mapper for MapperVrc1 {
+    fn wram_enabled(&self) -> bool {
+        self.has_wram
+    }
+
     fn power_on(&mut self, cart: &mut CartData) {
         *self = Self::new(cart);
     }
@@ -93,27 +108,11 @@ impl Mapper for MapperVrc1 {
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
-        let addr = addr & 0x1FFF;
-        let banks = i32::max(1, cart.chr.len() as i32 / 4096);
-        let bank = if addr < 0x1000 {
-            i32::from(self.creg[0] | ((self.mode & 2) << 3))
-        } else {
-            i32::from(self.creg[1] | ((self.mode & 4) << 2))
-        };
-        let b = bank.rem_euclid(banks);
-        cart.chr
-            .get((b * 4096) as usize | usize::from(addr & 0xFFF))
-            .copied()
-            .unwrap_or(0)
+        cart.read_chr_bank(self.chr_bank(addr), 4096, usize::from(addr))
     }
 
     fn ppu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &PpuBusCtx) {
-        if cart.chr_is_ram {
-            let index = usize::from(addr & 0x1FFF);
-            if index < cart.chr.len() {
-                cart.chr[index] = value;
-            }
-        }
+        cart.write_chr_bank(self.chr_bank(addr), 4096, usize::from(addr), value);
     }
 
     fn save_state(&self, w: &mut StateWriter) {

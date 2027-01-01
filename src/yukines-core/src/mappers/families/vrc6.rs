@@ -15,6 +15,7 @@ use crate::savestate::{StateReader, StateWriter};
 /// VRC6 board (mapper 24 Rev A, mapper 26 Rev B).
 #[derive(Clone, Debug)]
 pub struct MapperVrc6 {
+    has_wram: bool,
     is26: bool, // Rev B: swaps A1/A0 of the register address
     prg: [u8; 2],
     chr: [u8; 8],
@@ -56,6 +57,7 @@ impl MapperVrc6 {
 
     fn new(cart: &mut CartData, is26: bool) -> MapperVrc6 {
         let mut board = MapperVrc6 {
+            has_wram: cart.has_prg_ram(),
             is26,
             prg: [0; 2],
             chr: [0; 8],
@@ -344,7 +346,7 @@ impl Mapper for MapperVrc6 {
     }
 
     fn wram_enabled(&self) -> bool {
-        self.mode & 0x80 != 0
+        self.has_wram && self.mode & 0x80 != 0
     }
 
     fn cpu_read(&mut self, cart: &CartData, addr: u16, ctx: &CpuBusCtx) -> u8 {

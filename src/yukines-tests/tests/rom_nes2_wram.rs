@@ -66,6 +66,7 @@ fn nes2_byte10_zero_keeps_default_8kb() {
     let dir = TempDirGuard::new("nes2wram0");
     let cart = load(&dir, "nes2wram0", false, 0);
     assert_eq!(8192, cart.data.wram.len());
+    assert!(!cart.mapper.wram_enabled()); // allocated storage, no chip selected
 }
 
 #[test]
@@ -109,6 +110,6 @@ fn mmc1_sorom_16kb_banks_wram_via_chr_reg0_bit3() {
 #[test]
 fn mmc1_8kb_keeps_fast_path() {
     let dir = TempDirGuard::new("nes2mmc1_8k");
-    let cart = load(&dir, "nes2mmc1_8k", false, 0);
+    let cart = load(&dir, "nes2mmc1_8k", false, 7);
     assert!(cart.mapper.wram_enabled()); // unbanked: bus writes WRAM directly
 }

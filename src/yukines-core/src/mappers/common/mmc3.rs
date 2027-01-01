@@ -72,7 +72,8 @@ impl Mmc3Core {
             chr_ram: None,
             is_rev_b: !(cart.mapper_number == 4 && cart.nes2 && matches!(cart.submapper, 1 | 4)),
             submapper: i32::from(cart.submapper),
-            fixed_mirroring: cart.mirroring == Mirroring::FourScreen
+            fixed_mirroring: cart.mapper_number == 76
+                || cart.mirroring == Mirroring::FourScreen
                 || (cart.mapper_number == 4 && cart.nes2 && cart.submapper == 2),
         };
         core.reset_regs();
@@ -119,15 +120,25 @@ impl Mmc3Core {
 
     /// Resets the bank/IRQ registers (called on power-on and reset).
     pub fn reset_regs(&mut self) {
+        self.bank_select = 0;
+        self.regs = [0, 2, 4, 5, 6, 7, 0, 1];
+        self.reset_irq();
+    }
+
+    fn reset_irq(&mut self) {
         self.irq_counter = 0;
         self.irq_latch = 0;
         self.irq_enabled = false;
         self.irq_asserted = false;
         self.irq_reload = false;
-        self.bank_select = 0;
-        self.regs = [0, 2, 4, 5, 6, 7, 0, 1];
         self.ppu_cycle = 0;
         self.last_a12_high_cycle = -16;
+    }
+
+    /// External WRAM chip select and write protect on ordinary TxROM boards.
+    pub(crate) fn wram_access(&self, cart: &CartData, write: bool) -> bool {
+        let mask = if write { 0xC0 } else { 0x80 };
+        cart.has_prg_ram() && self.a001b & mask == 0x80
     }
 
     /// Stock `$8000-$BFFF` register decode.
@@ -277,6 +288,9 @@ impl Mmc3Core {
 
 /// Board-specific hooks for MMC3 variant mappers.
 pub trait Mmc3Variant: Send {
+    /// Use the standard $A001 gate for the default $6000-$7FFF mapping.
+    const TXROM_WRAM: bool = false;
+
     /// Number of pages seen by the fixed MMC3 slots before the outer latch.
     fn inner_prg_banks(&self, physical_banks: i32) -> i32 {
         physical_banks
@@ -414,7 +428,10 @@ pub trait Mmc3Variant: Send {
     }
 
     /// `$6000-$7FFF` read.
-    fn read_wram(&self, _core: &Mmc3Core, cart: &CartData, addr: u16, _open_bus: u8) -> u8 {
+    fn read_wram(&self, core: &Mmc3Core, cart: &CartData, addr: u16, open_bus: u8) -> u8 {
+        if Self::TXROM_WRAM && !core.wram_access(cart, false) {
+            return open_bus;
+        }
         cart.wram
             .get(usize::from(addr & 0x1FFF))
             .copied()
@@ -424,11 +441,14 @@ pub trait Mmc3Variant: Send {
     /// `$6000-$7FFF` write.
     fn write_wram(
         &mut self,
-        _core: &mut Mmc3Core,
+        core: &mut Mmc3Core,
         cart: &mut CartData,
         addr: u16,
         value: u8,
     ) {
+        if Self::TXROM_WRAM && !core.wram_access(cart, true) {
+            return;
+        }
         let index = usize::from(addr & 0x1FFF);
         if index < cart.wram.len() {
             cart.wram[index] = value;
@@ -650,7 +670,7 @@ impl<V: Mmc3Variant> Mapper for Mmc3Board<V> {
 
     fn power_on(&mut self, cart: &mut CartData) {
         self.core.a000b = u8::from(cart.mirroring == Mirroring::Horizontal);
-        self.core.a001b = 0;
+        self.core.a001b = if V::TXROM_WRAM { 0x80 } else { 0 };
         self.core.reset_regs();
         self.core.exp.fill(0);
         if self.variant.dip_at_5000() {
@@ -662,6 +682,9 @@ impl<V: Mmc3Variant> Mapper for Mmc3Board<V> {
     fn reset(&mut self, cart: &mut CartData) {
         if self.core.ax5202p.is_some() {
             self.core.irq_asserted = false;
+        } else if matches!((cart.mapper_number, cart.submapper), (4 | 118 | 119, 0)) {
+            // A console reset does not select new PRG/CHR banks on TxROM.
+            self.core.reset_irq();
         } else {
             self.core.reset_regs();
         }

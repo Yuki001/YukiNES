@@ -983,6 +983,13 @@ fn execute_step(
         .and_then(Json::as_str)
         .ok_or_else(|| format!("{case}, step {}: missing op", index + 1))?;
     let fail = |message: String| format!("{case}, step {} ({op}): {message}", index + 1);
+    // Shared traces retain the reference runner's assertions. A documented
+    // board difference can supply a separate expected result for this core.
+    let expectation = if step.get("yukines_expect").is_some() {
+        "yukines_expect"
+    } else {
+        "expect"
+    };
     match op {
         "cpu_write" => {
             let addr = step_number(step, "addr", 0xFFFF)? as u16;
@@ -1005,7 +1012,7 @@ fn execute_step(
             } else {
                 i64::from(step_mask(step)?)
             };
-            let expect = step_number(step, "expect", mask)?;
+            let expect = step_number(step, expectation, mask)?;
             let mut got = i64::from(emu.bus_mut().cpu_read(addr, timeline.cycle));
             if width == 2 {
                 let high = emu.bus_mut().cpu_read(addr.wrapping_add(1), timeline.cycle);
@@ -1032,7 +1039,7 @@ fn execute_step(
             } else {
                 i64::from(step_mask(step)?)
             };
-            let expect = step_number(step, "expect", mask)?;
+            let expect = step_number(step, expectation, mask)?;
             let ctx = PpuBusCtx::default();
             emu.cart_mut().ppu_clock(addr, &ctx);
             let mut got = i64::from(emu.cart_mut().ppu_read(addr, &ctx));
@@ -1063,7 +1070,7 @@ fn execute_step(
             if addr < 0x2000 {
                 return Err(fail("nametable address must be in 0x2000..0x2fff".to_string()));
             }
-            let expect = step_number(step, "expect", 255)?;
+            let expect = step_number(step, expectation, 255)?;
             let ctx = PpuBusCtx::default();
             emu.cart_mut().ppu_clock(addr, &ctx);
             let got = i64::from(emu.bus().peek_nametable(addr));
@@ -1071,7 +1078,8 @@ fn execute_step(
         }
         "expect_mirror" => {
             let wanted = step
-                .get("val")
+                .get("yukines_expect")
+                .or_else(|| step.get("val"))
                 .and_then(Json::as_str)
                 .filter(|value| value.len() == 1 && "HV014".contains(*value))
                 .ok_or_else(|| fail("val must be H, V, 0, 1 or 4".to_string()))?;
@@ -1129,7 +1137,8 @@ fn execute_step(
         }
         "expect_irq" => {
             let wanted = step
-                .get("val")
+                .get("yukines_expect")
+                .or_else(|| step.get("val"))
                 .and_then(Json::as_bool)
                 .ok_or_else(|| fail("val must be boolean".to_string()))?;
             let actual = emu.cart().irq_line();

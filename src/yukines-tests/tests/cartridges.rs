@@ -17,6 +17,7 @@ mod mapper_mmc5;
 mod mapper_namco_audit;
 mod mapper_memory_audit;
 mod mapper_power_cycle;
+mod mapper_registers;
 mod mapper_800;
 mod mapper_761;
 mod mapper_767;

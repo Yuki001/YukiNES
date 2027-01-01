@@ -8,6 +8,7 @@ use crate::savestate::{StateReader, StateWriter};
 
 /// Mapper 73.
 pub struct MapperVrc3 {
+    has_wram: bool,
     preg: u8,
     irq_x: u8, // autoenable (bit 0)
     irq_m: u8, // mode: 0 = 16-bit, 1 = 8-bit (bit 2)
@@ -23,8 +24,9 @@ impl MapperVrc3 {
     }
 
     /// Creates the board.
-    pub fn new(_cart: &mut CartData) -> MapperVrc3 {
+    pub fn new(cart: &mut CartData) -> MapperVrc3 {
         MapperVrc3 {
+            has_wram: cart.has_prg_ram(),
             preg: 0,
             irq_x: 0,
             irq_m: 0,
@@ -37,6 +39,10 @@ impl MapperVrc3 {
 }
 
 impl Mapper for MapperVrc3 {
+    fn wram_enabled(&self) -> bool {
+        self.has_wram
+    }
+
     fn power_on(&mut self, cart: &mut CartData) {
         *self = Self::new(cart);
     }
@@ -84,11 +90,8 @@ impl Mapper for MapperVrc3 {
                 self.irq_x = value & 1;
                 self.irq_a = value & 2;
                 if self.irq_a != 0 {
-                    if self.irq_m != 0 {
-                        self.irq_count = (self.irq_count & 0xFF00) | (self.irq_reload & 0xFF);
-                    } else {
-                        self.irq_count = self.irq_reload;
-                    }
+                    // Enabling always loads both bytes, even in 8-bit mode.
+                    self.irq_count = self.irq_reload;
                 }
                 self.irq_asserted = false;
             }
@@ -126,7 +129,7 @@ impl Mapper for MapperVrc3 {
             let temp = self.irq_count & 0xFF;
             self.irq_count &= 0xFF00;
             if temp == 0xFF {
-                self.irq_count = self.irq_reload | (self.irq_reload & 0xFF);
+                self.irq_count = self.irq_reload;
                 self.irq_asserted = true;
             } else {
                 self.irq_count |= temp + 1;

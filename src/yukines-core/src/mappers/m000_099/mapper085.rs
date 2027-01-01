@@ -31,6 +31,7 @@ fn prg8(cart: &CartData, bank: i32, addr: u16) -> u8 {
 
 /// Mapper 85.
 pub struct MapperVrc7 {
+    has_wram: bool,
     preg: [u8; 3],
     creg: [u8; 8],
     mirr: u8,
@@ -80,6 +81,7 @@ impl MapperVrc7 {
     /// Creates the board.
     pub fn new(cart: &mut CartData) -> MapperVrc7 {
         let board = MapperVrc7 {
+            has_wram: cart.has_prg_ram(),
             preg: [0; 3],
             creg: [0, 1, 2, 3, 4, 5, 6, 7],
             mirr: if cart.quirk == RomQuirk::Vrc7BootRam { 0x80 } else { 0 },
@@ -117,7 +119,7 @@ impl Mapper for MapperVrc7 {
     }
 
     fn wram_enabled(&self) -> bool {
-        self.mirr & 0x80 != 0
+        self.has_wram && self.mirr & 0x80 != 0
     }
 
     fn wants_audio_clock(&self) -> bool {

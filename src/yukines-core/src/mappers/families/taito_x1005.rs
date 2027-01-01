@@ -23,7 +23,7 @@ fn prg8(cart: &CartData, bank: i32, addr: u16) -> u8 {
 /// Which X1-005 flavour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum X1005Kind {
-    /// Mapper 80: registers at `$7EF0-$7EFF` plus a 256-byte WRAM window.
+    /// Mapper 80: registers at `$7EF0-$7EFF` plus 128 bytes of mirrored WRAM.
     M80,
     /// Mapper 95: `$8000/$8001` command interface, extended mirroring.
     M95,
@@ -239,7 +239,7 @@ impl Mapper for MapperX1005 {
 
     fn peek_cpu_wram(&self, _cart: &CartData, addr: u16, _ctx: &CpuBusCtx) -> u8 {
         if self.kind == X1005Kind::M80 && addr >= 0x7F00 && self.wram_enable == 0xA3 {
-            return self.wram[usize::from(addr & 0xFF)];
+            return self.wram[usize::from(addr & 0x7F)];
         }
         0xFF
     }
@@ -249,8 +249,10 @@ impl Mapper for MapperX1005 {
             X1005Kind::M80 => {
                 if addr >= 0x7F00 {
                     if self.wram_enable == 0xA3 {
-                        let index = usize::from(addr & 0xFF);
+                        let index = usize::from(addr & 0x7F);
                         self.wram[index] = value;
+                        // Keep both halves coherent for older 256-byte saves.
+                        self.wram[index + 128] = value;
                     }
                 } else if addr >= 0x7EF0 {
                     self.write_x1005(cart, addr, value);
@@ -337,6 +339,7 @@ impl Mapper for MapperX1005 {
         match self.kind {
             X1005Kind::M80 => {
                 r.read_into(&mut self.wram)?;
+                self.wram.copy_within(..128, 128);
                 self.wram_enable = r.read_u8()?;
             }
             X1005Kind::M95 => self.cmd = r.read_u8()?,
@@ -347,7 +350,7 @@ impl Mapper for MapperX1005 {
     }
 
     fn get_battery_blocks(&self) -> Vec<Vec<u8>> {
-        // battery .sav: the 256-byte X1-005 WRAM
+        // Preserve the 256-byte battery block used by earlier saves.
         if self.kind == X1005Kind::M80 {
             vec![self.wram.clone()]
         } else {
@@ -360,8 +363,9 @@ impl Mapper for MapperX1005 {
             return;
         }
         if let Some(block) = blocks.first() {
-            let n = block.len().min(256);
+            let n = block.len().min(128);
             self.wram[..n].copy_from_slice(&block[..n]);
+            self.wram.copy_within(..128, 128);
         }
     }
 }

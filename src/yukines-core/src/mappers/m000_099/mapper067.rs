@@ -9,6 +9,7 @@ use crate::savestate::{StateReader, StateWriter};
 
 /// Mapper 67.
 pub struct Mapper067 {
+    has_wram: bool,
     preg: u8,
     creg: [u8; 4],
     mirr: u8,
@@ -23,6 +24,7 @@ impl Mapper067 {
     /// Creates the board.
     pub fn new(cart: &mut CartData) -> Mapper067 {
         let board = Mapper067 {
+            has_wram: cart.has_prg_ram(),
             preg: 0,
             creg: [0; 4],
             mirr: 0,
@@ -44,9 +46,17 @@ impl Mapper067 {
             _ => Mirroring::SingleHigh,
         };
     }
+
+    fn chr_bank(&self, addr: u16) -> i32 {
+        i32::from(self.creg[usize::from((addr & 0x1FFF) >> 11)])
+    }
 }
 
 impl Mapper for Mapper067 {
+    fn wram_enabled(&self) -> bool {
+        self.has_wram
+    }
+
     fn power_on(&mut self, cart: &mut CartData) {
         *self = Self::new(cart);
     }
@@ -112,22 +122,11 @@ impl Mapper for Mapper067 {
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
-        let addr = addr & 0x1FFF;
-        let banks = i32::max(1, cart.chr.len() as i32 / 2048);
-        let b = i32::from(self.creg[usize::from(addr >> 11)]).rem_euclid(banks);
-        cart.chr
-            .get((b * 2048) as usize | usize::from(addr & 0x7FF))
-            .copied()
-            .unwrap_or(0)
+        cart.read_chr_bank(self.chr_bank(addr), 2048, usize::from(addr))
     }
 
     fn ppu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &PpuBusCtx) {
-        if cart.chr_is_ram {
-            let index = usize::from(addr & 0x1FFF);
-            if index < cart.chr.len() {
-                cart.chr[index] = value;
-            }
-        }
+        cart.write_chr_bank(self.chr_bank(addr), 2048, usize::from(addr), value);
     }
 
     fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {

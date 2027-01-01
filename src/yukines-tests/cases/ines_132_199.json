@@ -1135,7 +1135,7 @@
     {
       "name": "m155_mmc1a_serial_prg_chr_mirror_wram",
       "mapper": 155,
-      "description": "MMC1A five-bit serial writes, 16/32 KiB PRG modes, 4/8 KiB CHR and all mirrors; PRG bit4 does not disable WRAM.",
+      "description": "MMC1A five-bit serial writes, 16/32 KiB PRG modes, 4/8 KiB CHR and all mirrors; PRG bit4 does not disable WRAM. MMC1A PRG D4 lets D3 drive A17 in the fixed bank.",
       "rom": {"mapper":155,"prg_16k":16,"chr_8k":64,"mirroring":"V","prg_ram_kb":8},
       "steps": [
         {"op":"cpu_tick","cycles":2},
@@ -1262,7 +1262,7 @@
         {"op":"open_bus","val":60},
         {"op":"cpu_read","addr":"0x6123","expect":166},
         {"op":"cpu_write","addr":"0x8000","val":128},
-        {"op":"cpu_read16","addr":"0xC000","expect":240}
+        {"op":"cpu_read16","addr":"0xC000","expect":240,"yukines_expect":112}
       ]
     },
     {

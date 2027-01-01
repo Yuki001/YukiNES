@@ -51,6 +51,10 @@ impl Mapper018 {
             _ => Mirroring::SingleHigh,
         };
     }
+
+    fn chr_bank(&self, addr: u16) -> i32 {
+        i32::from(self.creg[usize::from((addr & 0x1FFF) >> 10)])
+    }
 }
 
 impl Mapper for Mapper018 {
@@ -108,12 +112,12 @@ impl Mapper for Mapper018 {
     fn cpu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &CpuBusCtx) {
         if addr < 0xA000 {
             // M18WritePrg: nibble-wide PRG bank registers
-            let i = usize::from(((addr >> 1) & 1) | ((addr - 0x8000) >> 11));
+            let i = usize::from(((addr >> 1) & 1) | (((addr - 0x8000) & 0x3000) >> 11));
             let shift = (addr & 1) << 2;
             self.preg[i] = (self.preg[i] & (0xF0 >> shift)) | ((value & 0xF) << shift);
         } else if addr < 0xE000 {
             // M18WriteChr: nibble-wide CHR bank registers
-            let i = usize::from(((addr >> 1) & 1) | ((addr - 0xA000) >> 11));
+            let i = usize::from(((addr >> 1) & 1) | (((addr - 0xA000) & 0x3000) >> 11));
             let shift = (addr & 1) << 2;
             self.creg[i] = (self.creg[i] & (0xF0 >> shift)) | ((value & 0xF) << shift);
         } else {
@@ -147,22 +151,11 @@ impl Mapper for Mapper018 {
     }
 
     fn ppu_read(&mut self, cart: &CartData, addr: u16, _ctx: &PpuBusCtx) -> u8 {
-        let addr = addr & 0x1FFF;
-        let banks = i32::max(1, cart.chr.len() as i32 / 1024);
-        let b = i32::from(self.creg[usize::from(addr >> 10)]).rem_euclid(banks);
-        cart.chr
-            .get((b * 1024) as usize | usize::from(addr & 0x3FF))
-            .copied()
-            .unwrap_or(0)
+        cart.read_chr_bank(self.chr_bank(addr), 1024, usize::from(addr))
     }
 
     fn ppu_write(&mut self, cart: &mut CartData, addr: u16, value: u8, _ctx: &PpuBusCtx) {
-        if cart.chr_is_ram {
-            let index = usize::from(addr & 0x1FFF);
-            if index < cart.chr.len() {
-                cart.chr[index] = value;
-            }
-        }
+        cart.write_chr_bank(self.chr_bank(addr), 1024, usize::from(addr), value);
     }
 
     fn cpu_tick(&mut self, _cart: &mut CartData, _ctx: &CpuBusCtx) {

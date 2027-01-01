@@ -18,7 +18,7 @@ pub struct MapperMmc1 {
     prg_bank: i32,
     banked_wram: bool,
     five_bit_prg: bool,
-    /// False for UNIF PCBs without a `$6000-$7FFF` WRAM chip.
+    /// False for PCBs without a `$6000-$7FFF` WRAM chip.
     has_wram: bool,
 }
 
@@ -32,7 +32,7 @@ impl MapperMmc1 {
         MapperMmc1 {
             banked_wram: cart.wram.len() > 8192,
             five_bit_prg: cart.quirk == RomQuirk::Mmc1FiveBitPrg,
-            has_wram: !cart.from_unif || cart.prg_ram_size > 0,
+            has_wram: cart.has_prg_ram() && (!cart.from_unif || cart.prg_ram_size > 0),
             ..Self::default()
         }
     }

@@ -271,7 +271,8 @@ fn mmc1_partial_chr_keeps_populated_pages_and_mirrors_the_last_chip() {
 
 #[test]
 fn mmc1_prg_bit_four_disables_wram_without_changing_a18() {
-    let rom = image(1, 0, 32, 0);
+    let mut rom = image(1, 0, 32, 0);
+    rom[10] = 7; // 8 KiB of PRG RAM
     let mut e = load(&rom);
     write(&mut e, 0x6A00, 0xC7);
     serial(&mut e, 0xA000, 16);
@@ -3298,7 +3299,8 @@ fn fk23_irq_requires_ppu_pulses_and_saves_the_filter_phase() {
 #[test]
 fn vrc6_b003_selects_ram_pattern_pairs_and_individual_nametable_pages() {
     for mapper in [24, 26] {
-        let rom = image(mapper, 0, 16, 32);
+        let mut rom = image(mapper, 0, 16, 32);
+        rom[10] = 7; // 8 KiB of PRG RAM
         let mut e = load(&rom);
         let (e1, e2) = if mapper == 24 {
             (0xe001, 0xe002)

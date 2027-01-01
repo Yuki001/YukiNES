@@ -114,7 +114,7 @@ impl Mmc3Variant for StockMmc3 {
 
     fn read_wram(&self, core: &Mmc3Core, cart: &CartData, addr: u16, open_bus: u8) -> u8 {
         if !self.mmc6_hardware {
-            if core.a001b & 0x80 == 0 && !Self::always_mapped(core, cart, addr) {
+            if !core.wram_access(cart, false) && !Self::always_mapped(core, cart, addr) {
                 return open_bus;
             }
             return cart
@@ -146,7 +146,7 @@ impl Mmc3Variant for StockMmc3 {
 
     fn write_wram(&mut self, core: &mut Mmc3Core, cart: &mut CartData, addr: u16, value: u8) {
         if !self.mmc6_hardware {
-            if core.a001b & 0xC0 != 0x80 && !Self::always_mapped(core, cart, addr) {
+            if !core.wram_access(cart, true) && !Self::always_mapped(core, cart, addr) {
                 return;
             }
             let index = usize::from(addr & 0x1FFF);

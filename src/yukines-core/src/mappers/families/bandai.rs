@@ -296,6 +296,11 @@ impl MapperBandai {
         // A zero counter asserts on the following CPU cycle.
         if self.irq_count == 0 {
             self.irq_asserted = true;
+            // FCG-1/2 have a live counter. Acknowledging the IRQ does
+            // not reload it, so the next period starts at $FFFF.
+            if self.kind == BandaiKind::Fcg12 {
+                self.irq_count = u16::MAX;
+            }
         } else {
             self.irq_count -= 1;
         }
